@@ -2101,6 +2101,14 @@ internal class SkidbladnirController(
         enterTerminal(target.machineHandle, session)
     }
 
+    fun openObservedVisit(target: SessionTarget) {
+        val dashboard = state as? SkidbladnirUiState.Dashboard ?: return
+        if (dashboard.groupEditor != null || target.visitStore == null) return
+        val visit = machines[target.machineHandle]?.observedVisit(target) ?: return
+        claimNavigation()
+        enterTerminal(visit.machineHandle, visit.session, visitStore = visit.visitStore)
+    }
+
     fun openAsideChild(target: SessionTarget): Boolean {
         val exact = target.session.managedLiveTarget
         val machine = machines[target.machineHandle] ?: return false
@@ -2232,6 +2240,7 @@ internal class SkidbladnirController(
         rawPane: RawPane? = session.terminalPane,
         excerptDestination: TerminalDraftTarget? = null,
         openedShellPage: ShellPagePreparation? = null,
+        visitStore: String? = null,
     ) {
         val machine = machines[handle] ?: return
         session.openNotice?.let {
@@ -2244,7 +2253,7 @@ internal class SkidbladnirController(
         }
         attachment?.detach()
         textSize.sheet(open = false)
-        val target = SessionTarget(handle, session)
+        val target = SessionTarget(handle, session, visitStore)
         if (session.managed && rawPane == null) {
             state = SkidbladnirUiState.Conversation(target)
             return
@@ -2693,8 +2702,12 @@ internal class SkidbladnirController(
                 )
             }
             is SkidbladnirUiState.Conversation -> {
-                val observed = machines[current.target.machineHandle]?.inventory?.observedSession(current.target.session)
-                if (observed?.managed == true) current.copy(target = SessionTarget(current.target.machineHandle, observed)) else current
+                val owner = machines[current.target.machineHandle]
+                val observed = owner?.inventory?.observedSession(current.target.session)
+                if (current.target.visitStore != null && owner?.canMutate != true) current
+                else if (current.target.visitStore != null && owner?.observedVisit(current.target) == null) {
+                    return publishDashboard(notice = "Selected conversation changed.")
+                } else if (observed?.managed == true) current.copy(target = SessionTarget(current.target.machineHandle, observed)) else current
             }
             is SkidbladnirUiState.Terminal -> all.firstOrNull { it.machine.handle == current.target.machineHandle }?.let { machine ->
                 // The inventory can update the current foreground and retire a raw binding.

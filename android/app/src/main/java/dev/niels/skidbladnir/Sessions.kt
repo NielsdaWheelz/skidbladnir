@@ -282,7 +282,7 @@ internal sealed interface TerminalBinding {
     val evidence: String? = null,
 )
 
-internal data class SessionTarget(val machineHandle: MachineHandle, val session: TmuxSession) {
+internal data class SessionTarget(val machineHandle: MachineHandle, val session: TmuxSession, val visitStore: String? = null) {
     val lifetime: SessionLifetime get() = session.lifetime(machineHandle)
 
     fun lifecycleTarget(rawPane: RawPane? = session.terminalPane): LifecycleLiveTarget? {

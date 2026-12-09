@@ -458,7 +458,9 @@ internal object GatewayClient {
         credential: MachineCredential, target: SessionTarget, pane: TerminalBinding,
         live: LifecycleLiveTarget?, size: TerminalViewport.Fitted,
     ): Request {
-        if (live != null) return authorizedRequest(credential, listOf("v2", "instances", live.address.instance, "terminal"))
+        require(target.visitStore == null || live != null)
+        if (live != null) return authorizedRequest(credential, listOf("v2", "instances", live.address.instance, "terminal"),
+            target.visitStore?.let { mapOf("storeIncarnation" to it) }.orEmpty())
             .header("Sec-WebSocket-Protocol", TERMINAL_TOUCH_PROTOCOL)
             .header(LIFECYCLE_TARGET_HEADER, live.encodeLifecycleReference())
             .header(LIFECYCLE_COLUMNS_HEADER, size.columns.toString())

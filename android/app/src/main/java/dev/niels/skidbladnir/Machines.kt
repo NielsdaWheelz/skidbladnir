@@ -77,6 +77,18 @@ internal data class MachineState(
         MachineAccess.AuthRequired, MachineAccess.IdentityChanged -> false
     }
 
+    // Opening a retained row requires an exact v2 binding and the store that supplied it.
+    fun observedVisit(target: SessionTarget): SessionTarget? {
+        if (access != MachineAccess.Ready || target.machineHandle != machine.handle || target.session.openNotice != null) return null
+        val snapshot = inventory.lastSnapshot() ?: return null
+        val authority = snapshot.lifecycleAuthority ?: return null
+        val live = target.lifecycleTarget() ?: return null
+        if (live.address.host != authority.host || live.address.enrollment != authority.enrollment ||
+            target.visitStore != null && target.visitStore != authority.storeIncarnation) return null
+        val session = inventory.observedSession(target.session) ?: return null
+        return SessionTarget(machine.handle, session, authority.storeIncarnation).takeIf { it.lifecycleTarget() == live }
+    }
+
     fun inventoryFailed(cause: GatewayFailure): MachineState = copy(inventory = inventory.downgraded(cause))
 }
 

@@ -94,7 +94,7 @@ internal fun DashboardScreen(
     val openNotificationSettings = { context.startActivity(context.notificationOwner().settingsIntent()) }
     val machineChoice = remember { NavigationSelection<DashboardMachineSelection?>(null, controller::claimNavigation) }
     var machineSelection by machineChoice
-    val sessionChoice = remember { NavigationSelection<SessionLifetime?>(null, controller::claimNavigation) }
+    val sessionChoice = remember { NavigationSelection<SessionTarget?>(null, controller::claimNavigation) }
     var inspecting by sessionChoice
     val machines = state.machines
     val view = entry.view
@@ -174,7 +174,9 @@ internal fun DashboardScreen(
                 )
             }
 
-            DwarfCollection(state, entry, items, controller, onInspect = { inspecting = it.lifetime })
+            DwarfCollection(state, entry, items, controller, onInspect = { target ->
+                inspecting = machines.singleOrNull { it.machine.handle == target.machineHandle }?.observedVisit(target) ?: target
+            })
         }
 
         // The margin is the wrapper's, so the seal's semantics bounds stay the 56dp the grid's clearance measures.
@@ -195,7 +197,8 @@ internal fun DashboardScreen(
         )
     }
     inspecting?.let { captured ->
-        val row = tree.sessions.find { it.target.lifetime == captured }
+        val row = tree.sessions.find { it.target.lifetime == captured.lifetime &&
+            (captured.visitStore == null || it.owner.observedVisit(captured) != null) }
         if (row == null) {
             SideEffect { inspecting = null }
             return@let
@@ -209,9 +212,15 @@ internal fun DashboardScreen(
                     Text(listOfNotNull(row.status.label, row.status.detail, row.status.evidence).joinToString(" · "))
                     val session = row.target.session
                     session.openNotice?.let { Text(it) }
+                    if (!row.owner.canMutate && captured.visitStore != null) {
+                        Text("session list is out of date")
+                        TextButton(onClick = { inspecting = null; controller.openObservedVisit(captured) }) {
+                            Text(if (session.managed) "open conversation" else "open terminal")
+                        }
+                    }
                     session.nativeStatus?.details()?.forEach { Text(it) }
                     tree.parentDescription(row.target)?.let { Text(it) }
-                    val count = tree.sessions.count { tree.parentOf(it.target)?.target?.lifetime == captured }
+                    val count = tree.sessions.count { tree.parentOf(it.target)?.target?.lifetime == captured.lifetime }
                     if (tree.hasUnresolvedParents) Text("observed children: $count")
                     else Text(if (count == 1) "1 child" else "$count children")
                 }
