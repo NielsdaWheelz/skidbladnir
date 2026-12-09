@@ -20,7 +20,7 @@ from ._antigravity_history import begin_prompt, prompt_outcome
 from ._input_attachments import ANTIGRAVITY_IMAGE, ComposedInput, Input, require_input
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._process import ManagedProcess, ProcessLimits
-from ._review_items import block
+from ._review_items import block, visible_text
 from ._review_steps import State, Verb, activity, typed_row
 from ._selection import Selection, selection
 from ._session_interaction import SessionInteraction
@@ -42,6 +42,26 @@ _HARNESS_UPDATES = {
 
 def _object(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _text(*values: object) -> str:
+    return next((value for value in values if isinstance(value, str) and value), "")
+
+
+def _part(row: dict[str, Any] | None, kind: str) -> str:
+    if row is not None and (span := row["step"].get(kind)):
+        return row["visibleText"].encode()[span["startByte"]:span["endByte"]].decode()
+    return ""
+
+
+def _plan(value: object, title: str) -> tuple[str, str, dict[str, int] | None]:
+    if not isinstance(value, list):
+        return "plan", "", None
+    entries = [(entry[title], entry.get("status")) for entry in map(_object, value)
+               if isinstance(entry.get(title), str)]
+    current = next((text for text, status in entries if status == "in_progress"), "plan")
+    progress = {"current": sum(status in ("done", "completed") for _, status in entries), "total": len(entries)}
+    return current, "\n".join(text for text, _ in entries), progress if entries else None
 
 
 def _funding_settings(path: Path) -> dict[str, Any]:
@@ -500,12 +520,7 @@ class AntigravityWorker:
             obj = body.partition(". ")[0].partition("\n")[0] or "thought"
         elif kind == "plan":
             verb = "plan"
-            supplied = update.get("entries")
-            entries = [_object(entry) for entry in supplied] if isinstance(supplied, list) else []
-            descriptions = [entry["content"] for entry in entries if isinstance(entry.get("content"), str)]
-            body = "\n".join(descriptions)
-            obj = next((entry["content"] for entry in entries if entry.get("status") == "in_progress"
-                        and isinstance(entry.get("content"), str)), "plan")
+            obj, body, progress = _plan(update.get("entries"), "content")
         elif kind in _HARNESS_UPDATES:
             verb = "sys"
             detail = update.get("summary") or update.get("message") or update.get("state")
@@ -515,9 +530,8 @@ class AntigravityWorker:
             obj = str(_object(update.get("content")).get("type") or kind)
         row = activity("antigravity", native, address, item, kind, verb, obj, text=body,
                        timestamp=timestamp, observed=True)
-        if kind == "plan" and entries:
-            row["step"]["plan"] = {"current": sum(entry.get("status") == "completed" for entry in entries),
-                                   "total": len(entries)}
+        if kind == "plan" and progress:
+            row["step"]["plan"] = progress
         if turn and kind == "agent_thought_chunk":
             turn.thought = row
         view.observe(row, retain=True, rendered=True, raw=raw)
@@ -533,29 +547,61 @@ class AntigravityWorker:
         state: State = {"completed": "done", "failed": "failed", "cancelled": "stopped",
                         "pending": "running", "in_progress": "running"}.get(
                             status if isinstance(status, str) else "", facts.get("state", "running"))
-        label = update.get("title") or facts.get("object") or "tool call"
+        label = _text(update.get("title"), facts.get("object"), "tool call")
         native_kind = update.get("kind")
         verb = facts.get("verb") or _TOOL_VERBS.get(native_kind if isinstance(native_kind, str) else "", "call")
         if label == "Run update_steps":
             verb = "plan"
         if previous is None and verb != "plan":
             turn.next_segment = True
-        output = _object(update.get("rawOutput"))
-        body = output.get("stdout") or output.get("output") or update.get("content")
-        if isinstance(body, list):
-            body = "\n".join(content["text"] for part in map(_object, body)
-                             if isinstance((content := _object(part.get("content"))).get("text"), str))
-        if not isinstance(body, str):
-            body = previous["visibleText"] if previous and "body" in facts else ""
+        arguments, output = _object(update.get("rawInput")), _object(update.get("rawOutput"))
+        body = next(
+            (value for value in (output.get("combinedOutput"), output.get("formatted_output"), output.get("output"),
+                                 output.get("stdout"), update.get("rawOutput"), update.get("content"))
+             if isinstance(value, str)),
+            None,
+        )
+        if body is None:
+            if isinstance(parts := update.get("content"), list):
+                body = "\n".join(content["text"] for part in map(_object, parts)
+                                 if isinstance((content := _object(part.get("content"))).get("text"), str))
+            else:
+                body = _part(previous, "output")
+        command = directory = ""
+        if verb == "run":
+            command = _text(arguments.get("CommandLine"), arguments.get("command_line"), arguments.get("commandLine"),
+                            arguments.get("command"), output.get("commandLine"), _part(previous, "input"))
+            directory = _text(arguments.get("Cwd"), arguments.get("WorkingDirectory"), arguments.get("working_dir"),
+                              arguments.get("workingDir"), arguments.get("cwd"), output.get("workingDir"), facts.get("directory"))
+            label = command or label
+        progress = facts.get("plan")
+        if verb == "plan":
+            if isinstance(supplied := arguments.get("steps"), list):
+                label, body, progress = _plan(supplied, "title")
+            elif progress:
+                body = _part(previous, "output")
+        command, body = visible_text(command), visible_text(body)
         row = activity("antigravity", self.thread_id, turn.wire, f"{turn.wire}:tool:{tool}",
-                       "tool_call", verb, str(label), text=body, state=state,
+                       "tool_call", verb, label, text="\n".join(filter(None, (command, body))), state=state,
                        timestamp=update.get("timestamp"), observed=True)
         new = row["step"]
         if facts.get("at"):
             new["at"] = facts["at"]
-        if "body" in new:
-            new["output"] = new["body"]
-        if type(exit_code := output.get("exitCode")) is int:
+        command_end = len(command.encode())
+        if command:
+            new["input"] = {"startByte": 0, "endByte": command_end}
+        if body:
+            new["output"] = new["body"] = {"startByte": command_end + int(bool(command)),
+                                            "endByte": len(row["visibleText"].encode())}
+        else:
+            new.pop("body", None)
+        if directory:
+            new["directory"] = visible_text(directory)
+        if progress:
+            new["plan"] = progress
+        exit_code = next((value for value in (output.get("exitCode"), output.get("exit_code"), facts.get("exit"))
+                          if type(value) is int), None)
+        if exit_code is not None:
             new["exit"] = exit_code
             if exit_code:
                 new["state"] = "failed"
@@ -590,18 +636,25 @@ class AntigravityWorker:
                 options[key] = (name, option["kind"])
         if (
             not self._ready or request.repeated or params.get("sessionId") != self.thread_id
-            or not isinstance(tool_id, str) or not tool_id or tool_id.startswith("interaction_")
-            or not options
+            or not isinstance(tool_id, str) or not tool_id
         ):
+            await request.respond(cancelled)
+            return
+        view = self.session.review_view
+        turn = self._prompt.wire if self._prompt and self._prompt.wire else f"session:{self._acp.visit}"
+        item = f"{turn}:request:{request.key}"
+        unsupported = tool_id.startswith("interaction_")
+        if unsupported or not options:
+            if unsupported:
+                row = activity("antigravity", self.thread_id, turn, item, "unsupported_question",
+                               "ask", _text(tool.get("title"), "unsupported question"), state="stopped", observed=True)
+                view.observe(row, retain=True, rendered=True, raw=request.raw)
             await request.respond(cancelled)
             return
         title = params.get("title") if subject.get("type") == "command" else tool.get("title")
         title = title if isinstance(title, str) and title else "tool approval"
         choices = tuple(options)
         labels = " · ".join(f"{key} ({label})" for key, (label, _) in options.items())
-        view = self.session.review_view
-        turn = self._prompt.wire if self._prompt and self._prompt.wire else f"session:{self._acp.visit}"
-        item = f"{turn}:request:{request.key}"
         pending = activity("antigravity", self.thread_id, turn, item, "approval_request", "call", title,
                            state="running", observed=True)
         pending["step"]["requestId"] = request.key
