@@ -93,8 +93,7 @@ func OwnRawTerminal(args []string) error {
 	config := filepath.Join(directory, args[1]+".conf")
 	// The embedded config is not a birth receipt. An unchanged private
 	// copy serves future starts without a new sync on every shell birth.
-	saved, _ := privatefile.Read(config, len(rawPaneConfig))
-	if !bytes.Equal(saved, rawPaneConfig) {
+	if saved, err := privatefile.Read(config, len(rawPaneConfig)); err != nil || !bytes.Equal(saved, rawPaneConfig) {
 		if err := privatefile.WriteFile(config, rawPaneConfig); err != nil {
 			return err
 		}
