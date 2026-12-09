@@ -804,10 +804,7 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 	}
 
 	var names []string
-	for _, file := range *p.composerAttachments(p.note) {
-		if p.historyCycle != nil && p.historyCycle.draft != nil {
-			break
-		}
+	for _, file := range p.composerDraft().files {
 		name := file.Descriptor.Name + preparationLabel(file.Descriptor, file.SourceName, file.FileOnly)
 		if file.stashUsable(p.latest.EnvironmentID, p.now()) != nil {
 			name += " (reattach)"
