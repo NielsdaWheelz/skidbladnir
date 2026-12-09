@@ -26,7 +26,6 @@ const recoverySessionSchema = `CREATE TABLE recovery_session (
  live_surface TEXT NOT NULL DEFAULT 'terminal' CHECK(live_surface IN ('shell','terminal','chat')),
  pane_missing INTEGER NOT NULL DEFAULT 0 CHECK(pane_missing IN (0,1)),
  subject TEXT NOT NULL DEFAULT '' CHECK(subject='' OR (length(subject)=64 AND subject NOT GLOB '*[^0-9a-f]*')),
- producer_revision INTEGER NOT NULL DEFAULT 0 CHECK(producer_revision>=0),
  host_boot TEXT NOT NULL DEFAULT '' CHECK(length(host_boot)<=128),
  native_pid INTEGER NOT NULL DEFAULT 0 CHECK(native_pid>=0),
  native_start TEXT NOT NULL DEFAULT '' CHECK(length(native_start)<=128),
@@ -41,7 +40,7 @@ const recoverySessionSchema = `CREATE TABLE recovery_session (
  settings_data TEXT NOT NULL CHECK(settings_data='' OR length(settings_data)<=32768 AND json_type(settings_data)='object'),
  managed_writer TEXT NOT NULL DEFAULT '' CHECK(managed_writer='' OR (kind='managed' AND length(managed_writer)<=4096 AND json_type(managed_writer)='object')),
  app_thread TEXT NOT NULL CHECK(app_thread='' OR (length(app_thread)=36 AND app_thread GLOB '????????-????-????-????-????????????' AND length(replace(app_thread,'-',''))=32 AND replace(app_thread,'-','') NOT GLOB '*[^0-9a-f]*')), native_thread TEXT NOT NULL CHECK(native_thread='' OR (length(native_thread)=36 AND native_thread GLOB '????????-????-????-????-????????????' AND length(replace(native_thread,'-',''))=32 AND replace(native_thread,'-','') NOT GLOB '*[^0-9a-f]*')),
- evidence TEXT NOT NULL, reason TEXT NOT NULL CHECK(length(reason)<=256),
+ evidence TEXT NOT NULL, observed_title TEXT NOT NULL DEFAULT '' CHECK(length(observed_title)<=240 AND (evidence='codex_title')=(observed_title<>'')), reason TEXT NOT NULL CHECK(length(reason)<=256),
  close_incarnation TEXT, close_id TEXT, member_root TEXT, member_attempt TEXT,
  local_close_incarnation TEXT GENERATED ALWAYS AS (CASE WHEN member_root IS NULL THEN close_incarnation END),
  local_close_id TEXT GENERATED ALWAYS AS (CASE WHEN member_root IS NULL THEN close_id END),
@@ -56,7 +55,7 @@ const recoverySessionSchema = `CREATE TABLE recovery_session (
       ((reason<>'' AND app_thread='' AND native_thread='' AND evidence='') OR
        (reason='' AND profile<>'' AND provider<>'' AND account<>'' AND (settings<>'' OR settings_data<>'') AND app_thread<>'' AND native_thread<>'' AND
         (evidence='owner_choice' OR kind='managed' AND evidence='managed_peer' OR
-         kind='native' AND lower(provider)='codex' AND evidence='codex_receiver' OR
+         kind='native' AND lower(provider)='codex' AND evidence='codex_title' OR
          kind='native' AND lower(provider)='claude' AND evidence='claude_registry')))))
 ) STRICT;
 ALTER TABLE writer_claim ADD COLUMN return_wait_key TEXT CHECK(return_wait_key IS NULL OR
@@ -114,7 +113,7 @@ type recoveryIntent struct {
 	Profile, Provider, Account string
 	Settings, SettingsData     string
 	AppThread, NativeThread    string
-	Evidence, Reason           string
+	Evidence, Title, Reason    string
 }
 
 type recoverySession struct {
@@ -131,7 +130,6 @@ type recoverySession struct {
 	NativePID                 int
 	NativeStart               string
 	WaitKey                   string
-	ProducerRevision          int64
 	Destination               string
 	Intent                    recoveryIntent
 	Close                     api.OperationKey
@@ -168,12 +166,15 @@ func (i recoveryIntent) valid() bool {
 		i.SettingsData != "" && (len(i.SettingsData) > 32768 || i.SettingsData[0] != '{' || !json.Valid([]byte(i.SettingsData))) {
 		return false
 	}
+	if (i.Evidence == "codex_title") != (i.Title != "") || len([]rune(i.Title)) > 240 {
+		return false
+	}
 	if i.Reason != "" {
 		return i.AppThread == "" && i.NativeThread == "" && i.Evidence == ""
 	}
 	return i.Profile != "" && i.Provider != "" && i.Account != "" && (i.Settings != "" || i.SettingsData != "") && api.ValidUUID(i.AppThread) && api.ValidUUID(i.NativeThread) &&
 		(i.Evidence == "owner_choice" || i.Kind == "managed" && i.Evidence == "managed_peer" ||
-			i.Kind == "native" && (provider == "codex" && i.Evidence == "codex_receiver" || provider == "claude" && i.Evidence == "claude_registry"))
+			i.Kind == "native" && (provider == "codex" && i.Evidence == "codex_title" || provider == "claude" && i.Evidence == "claude_registry"))
 }
 
 func (i recoveryIntent) saved(s *Store) (api.SavedAddress, bool) {
@@ -183,10 +184,10 @@ func (i recoveryIntent) saved(s *Store) (api.SavedAddress, bool) {
 	return api.SavedAddress{Host: s.host, Enrollment: s.enrollment, Conversation: api.AgentConversation{Provider: i.Provider, Account: i.Account, Thread: i.AppThread}}, true
 }
 
-const recoveryIntentColumns = "kind,cwd,server,pane,profile,provider,account,settings,settings_data,app_thread,native_thread,evidence,reason"
+const recoveryIntentColumns = "kind,cwd,server,pane,profile,provider,account,settings,settings_data,app_thread,native_thread,evidence,observed_title,reason"
 
 func (i recoveryIntent) values() []any {
-	return []any{i.Kind, i.CWD, i.Server, i.Pane, i.Profile, i.Provider, i.Account, i.Settings, i.SettingsData, i.AppThread, i.NativeThread, i.Evidence, i.Reason}
+	return []any{i.Kind, i.CWD, i.Server, i.Pane, i.Profile, i.Provider, i.Account, i.Settings, i.SettingsData, i.AppThread, i.NativeThread, i.Evidence, i.Title, i.Reason}
 }
 
 var errRecoverySessionChanged = errors.New("the recovery session changed")
@@ -198,7 +199,7 @@ func insertRecoverySession(ctx context.Context, tx *sql.Tx, id api.RecoverySessi
 		return ErrBinding
 	}
 	args := append([]any{id, instance, at, origin}, intent.values()...)
-	_, err := tx.ExecContext(ctx, `INSERT INTO recovery_session(id,instance,revision,observation_revision,observed_at,origin,`+recoveryIntentColumns+`) VALUES (?,NULLIF(?,''),1,1,?,?, ?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
+	_, err := tx.ExecContext(ctx, `INSERT INTO recovery_session(id,instance,revision,observation_revision,observed_at,origin,`+recoveryIntentColumns+`) VALUES (?,NULLIF(?,''),1,1,?,?, ?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
 	if err != nil {
 		return err
 	}
@@ -214,14 +215,14 @@ func recordRecoveryInstance(ctx context.Context, tx *sql.Tx, slot api.RecoverySe
 	return changedRecoverySession(tx.ExecContext(ctx, "UPDATE instance SET recovery_slot=? WHERE id=? AND (recovery_slot IS NULL OR recovery_slot=?)", slot, instance, slot))
 }
 
-const selectRecoverySession = `SELECT id,revision,coalesce(instance,''),observation_revision,observed_at,origin,live_executor,live_surface,pane_missing,subject,producer_revision,host_boot,native_pid,native_start,wait_key,destination,` + recoveryIntentColumns + `,coalesce(close_incarnation,''),coalesce(close_id,''),coalesce(member_root,''),coalesce(member_attempt,''),
+const selectRecoverySession = `SELECT id,revision,coalesce(instance,''),observation_revision,observed_at,origin,live_executor,live_surface,pane_missing,subject,host_boot,native_pid,native_start,wait_key,destination,` + recoveryIntentColumns + `,coalesce(close_incarnation,''),coalesce(close_id,''),coalesce(member_root,''),coalesce(member_attempt,''),
     (kind='managed' AND json_extract(nullif(settings_data,''),'$.activeAntigravity') IS 1)
     OR EXISTS(SELECT 1 FROM instance i WHERE i.id=recovery_session.instance AND i.kind='managed'
            AND json_extract(CAST(i.binding AS TEXT),'$.value.account.kind')='ownerHome') FROM recovery_session`
 
 func scanRecoverySession(row interface{ Scan(...any) error }) (s recoverySession, err error) {
 	i := &s.Intent
-	err = row.Scan(&s.SessionID, &s.Revision, &s.Instance, &s.ObservationRevision, &s.ObservedAt, &s.Origin, &s.LiveExecutor, &s.LiveSurface, &s.PaneMissing, &s.Subject, &s.ProducerRevision, &s.HostBoot, &s.NativePID, &s.NativeStart, &s.WaitKey, &s.Destination, &i.Kind, &i.CWD, &i.Server, &i.Pane, &i.Profile, &i.Provider, &i.Account, &i.Settings, &i.SettingsData, &i.AppThread, &i.NativeThread, &i.Evidence, &i.Reason, &s.Close.Incarnation, &s.Close.ID, &s.MemberRoot, &s.MemberAttempt, &s.ManagedOwnerHome)
+	err = row.Scan(&s.SessionID, &s.Revision, &s.Instance, &s.ObservationRevision, &s.ObservedAt, &s.Origin, &s.LiveExecutor, &s.LiveSurface, &s.PaneMissing, &s.Subject, &s.HostBoot, &s.NativePID, &s.NativeStart, &s.WaitKey, &s.Destination, &i.Kind, &i.CWD, &i.Server, &i.Pane, &i.Profile, &i.Provider, &i.Account, &i.Settings, &i.SettingsData, &i.AppThread, &i.NativeThread, &i.Evidence, &i.Title, &i.Reason, &s.Close.Incarnation, &s.Close.ID, &s.MemberRoot, &s.MemberAttempt, &s.ManagedOwnerHome)
 	if err == nil && (!s.SessionID.Valid() || !i.valid() || s.Close != (api.OperationKey{}) && !s.Close.Valid()) {
 		err = ErrBinding
 	}
@@ -260,7 +261,7 @@ func changedRecoverySession(result sql.Result, err error) error {
 	return err
 }
 
-const updateRecoveryIntent = `UPDATE recovery_session SET (` + recoveryIntentColumns + `)=(?,?,?,?,?,?,?,?,?,?,?,?,?),revision=revision+1`
+const updateRecoveryIntent = `UPDATE recovery_session SET (` + recoveryIntentColumns + `)=(?,?,?,?,?,?,?,?,?,?,?,?,?,?),revision=revision+1`
 const matchRecoveryObservation = ` WHERE id=? AND revision=? AND observation_revision=? AND instance IS NULLIF(?,'') AND close_id IS NULL`
 
 // Commit a changed source as unknown before resolving its identity. Recording

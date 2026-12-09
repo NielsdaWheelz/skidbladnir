@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,10 +19,9 @@ import (
 var errRecoverySettings = errors.New("original launch settings are unverified")
 
 type recoveryAdmission struct {
-	slot     recoverySession
-	auto     bool
-	managed  *ManagedRecoveryLoss
-	released *releasedCodexWriter
+	slot    recoverySession
+	auto    bool
+	managed *ManagedRecoveryLoss
 }
 
 func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.OperationKey, generation string, command api.ResolveRecoveryCreate, auto bool, managed *ManagedRecoveryLoss) (recoverySession, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, error) {
@@ -57,6 +55,7 @@ func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.Operat
 		mode = api.LaunchNative
 	}
 	native := ""
+	var observedTitle sessions.RecoveryTitle
 	if auto {
 		saved, ok := slot.Intent.saved(s.Store)
 		if !ok || saved != command.Saved || mode == api.LaunchNative && !nativeRecoveryWriterExited(slot) ||
@@ -67,8 +66,9 @@ func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.Operat
 			return slot, permit, request, errRecoverySettings
 		}
 		native = slot.Intent.NativeThread
+		observedTitle = sessions.RecoveryTitle{Text: slot.Intent.Title, CWD: slot.Intent.CWD}
 	}
-	permit, request, err = s.Runtime.PrepareRecoveryAgent(ctx, key, generation, mode, command.Saved.Conversation, native, settings)
+	permit, request, err = s.Runtime.PrepareRecoveryAgent(ctx, key, generation, mode, command.Saved.Conversation, native, observedTitle, settings)
 	if err == nil && mode == api.LaunchNative {
 		if to.Server != permit.Server {
 			err = ErrBinding
@@ -109,23 +109,6 @@ func (s LaunchService) ReopenRecovery(ctx context.Context, ref api.RecoverySlotR
 	return s.put(ctx, backgroundLaunchOwner, "", key, cmd, nil, nil, nil, managed)
 }
 
-// The original pane may have held a different thread from the owner's choice.
-// Prove release against its own journal, then compare that exact claim at dispatch.
-func (s LaunchService) releasedRecoveryCodexWriter(ctx context.Context, slot recoverySession) (*releasedCodexWriter, error) {
-	c := api.AgentConversation{Provider: "Codex", Account: slot.Intent.Account}
-	var native string
-	err := s.Store.db.QueryRowContext(ctx, `SELECT w.conversation,w.native_thread FROM writer_claim w
-        JOIN instance i ON i.id=w.instance WHERE i.id=? AND i.phase='ended' AND coalesce(i.exit_proof,'')<>''
-        AND w.provider='codex' AND w.account=? AND w.native_thread IS NOT NULL`, slot.Instance, c.Account).Scan(&c.Thread, &native)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.releasedCodexWriter(ctx, slot.Instance, c, native)
-}
-
 func (s *Store) admitRecoveryLaunch(ctx context.Context, tx *sql.Tx, key api.OperationKey, a recoveryAdmission, successor api.InstanceID, permit sessions.LifecycleLaunchPermit) error {
 	old := a.slot
 	if a.auto {
@@ -155,11 +138,6 @@ func (s *Store) admitRecoveryLaunch(ctx context.Context, tx *sql.Tx, key api.Ope
 		}
 		return bindRecoveryInstance(ctx, tx, old, successor)
 	}
-	if a.released != nil {
-		if err := a.released.retire(ctx, tx); err != nil {
-			return err
-		}
-	}
 	allowed, err := recoverySessionAllows(ctx, tx, old.RecoverySlotRef, chooseRecoveryGuard)
 	if err != nil {
 		return err
@@ -169,7 +147,7 @@ func (s *Store) admitRecoveryLaunch(ctx context.Context, tx *sql.Tx, key api.Ope
 	}
 	next := old.Intent
 	next.AppThread, next.NativeThread = permit.Conversation.Thread, permit.NativeThread
-	next.Evidence, next.Reason = "owner_choice", ""
+	next.Evidence, next.Title, next.Reason = "owner_choice", "", ""
 	data, err := api.EncodeJSON(permit.RecoverySettings)
 	if err != nil {
 		return err
@@ -247,17 +225,26 @@ func (s *Store) recordRecoveryOpen(ctx context.Context, tx *sql.Tx, id api.Insta
 		subject, origin := sample.Subject(), sample.Origin()
 		if !proof.Source.Valid() || proof.Source.Server != sample.Server || sample.Pane != pane ||
 			!slices.Contains(sample.Bindings, effect.Binding) || subject == "" || origin == "" ||
-			sample.Foreground.StartIdentity == "" || sample.Revision > math.MaxInt64 ||
+			sample.Foreground.StartIdentity == "" ||
 			intent.Kind != "native" || intent.Reason != "" || intent.Profile != string(sample.Profile) ||
-			intent.Provider != sample.Provider.String() || intent.Account != sample.Account || intent.NativeThread != sample.Thread ||
-			effect.Conversation == nil || effect.Conversation.Thread != intent.AppThread {
+			intent.Provider != sample.Provider.String() || intent.Account != sample.Account {
 			return ErrBinding
 		}
 		if sample.SettingsLaunch != "" {
 			intent.Settings = sample.SettingsLaunch
 		}
-		intent.Evidence = "codex_receiver"
-		if sample.Mode == "registry" {
+		surface := api.RecoveryTerminal
+		if strings.EqualFold(intent.Provider, "Codex") {
+			if sample.Mode != "title" || effect.Conversation != nil || effect.NativeThread != "" {
+				return ErrBinding
+			}
+			// The successor owns this terminal. Its requested UUID does not establish
+			// which thread is selected now. The next census resolves the observed title.
+			next := observedPaneIntent(intent, server, sample)
+			next.Settings, next.SettingsData = intent.Settings, intent.SettingsData
+			intent = next
+		} else if sample.Mode == "registry" && intent.NativeThread == sample.Thread && effect.Conversation != nil && effect.Conversation.Thread == intent.AppThread {
+			surface = api.RecoveryChat
 			intent.Evidence = "claude_registry"
 			if sample.LaunchWaitKey != "" {
 				owned, ok := effect.Binding.(api.OwnedBinding)
@@ -273,12 +260,15 @@ func (s *Store) recordRecoveryOpen(ctx context.Context, tx *sql.Tx, id api.Insta
 					return err
 				}
 			}
+		} else {
+			return ErrBinding
 		}
-		return changedRecoverySession(tx.ExecContext(ctx, `UPDATE recovery_session SET server=?,pane=?,destination='',pane_missing=0,
-			settings=?,evidence=?,live_executor=?,live_surface='chat',observed_at=?,subject=?,origin=?,host_boot=?,native_pid=?,native_start=?,
-			producer_revision=?,wait_key=?,revision=revision+1,observation_revision=observation_revision+1
-			WHERE id=? AND close_id IS NULL`, server, pane, intent.Settings, intent.Evidence, s.executor, time.Now().UnixMilli(),
-			subject, origin, proof.Source.BootID, sample.Foreground.PID, sample.Foreground.StartIdentity, sample.Revision, sample.WaitKey, slot.SessionID))
+		intent.Server, intent.Pane = server, pane
+		args := append(intent.values(), s.executor, surface, time.Now().UnixMilli(), subject, origin, proof.Source.BootID,
+			sample.Foreground.PID, sample.Foreground.StartIdentity, sample.WaitKey, slot.SessionID, slot.Revision)
+		return changedRecoverySession(tx.ExecContext(ctx, updateRecoveryIntent+`,destination='',pane_missing=0,live_executor=?,live_surface=?,
+			observed_at=?,subject=?,origin=?,host_boot=?,native_pid=?,native_start=?,wait_key=?,observation_revision=observation_revision+1
+			WHERE id=? AND revision=? AND close_id IS NULL`, args...))
 	}
 	surface := api.RecoveryTerminal
 	if managed {

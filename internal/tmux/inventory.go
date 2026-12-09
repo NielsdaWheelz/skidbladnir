@@ -44,7 +44,7 @@ type PaneProcess struct {
 	SessionID              string
 	PaneID                 string
 	PID                    int
-	CWD                    string
+	CWD, Title             string
 }
 
 type AgentStartPane struct {
@@ -122,6 +122,10 @@ func (client Client) ReadPaneProcesses(ctx context.Context, expected ServerIdent
 	for i, pane := range panes {
 		if owner, ok := anchors[pane.PID]; ok && owner.PaneID == pane.PaneID {
 			panes[i].PID, panes[i].CWD, panes[i].Generation = owner.ShellPID, owner.CWD, owner.Generation
+			panes[i].Title = owner.Title
+			if owner.Title == pane.Title {
+				panes[i].Title = "" // both panes start with the host name
+			}
 		}
 	}
 	return panes, nil
@@ -134,7 +138,7 @@ func (client Client) readOuterPaneProcesses(ctx context.Context, expected Server
 	if session != "" {
 		args = []string{"-s", "-t", session, "-f", "#{==:#{pane_id}," + formatLiteral(pane) + "}"}
 	}
-	args = append(args, "-F", inventoryFields("session_id", "pane_id", "pane_pid", "pane_current_path", "window_id", "window_index", "pane_index", "session_attached"))
+	args = append(args, "-F", inventoryFields("session_id", "pane_id", "pane_pid", "pane_current_path", "window_id", "window_index", "pane_index", "session_attached", "pane_title"))
 	list := commandText("list-panes", args...)
 	server, transcript, err := client.batch(ctx, commandText("if-shell", "-F", "#{server_sessions}", list, ""))
 	if err != nil {
@@ -146,7 +150,7 @@ func (client Client) readOuterPaneProcesses(ctx context.Context, expected Server
 	var panes []PaneProcess
 	attached := map[string]int{}
 	for len(transcript) != 0 {
-		fields, rest, err := parseInventoryFields(transcript, 8, "pane_process")
+		fields, rest, err := parseInventoryFields(transcript, 9, "pane_process")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -164,7 +168,7 @@ func (client Client) readOuterPaneProcesses(ctx context.Context, expected Server
 			return nil, nil, WorkspaceProtocolInvalid
 		}
 		attached[fields[0]] = count
-		panes = append(panes, PaneProcess{SessionID: fields[0], PaneID: fields[1], PID: pid, CWD: fields[3], WindowID: fields[4], WindowIndex: windowIndex, PaneIndex: paneIndex})
+		panes = append(panes, PaneProcess{SessionID: fields[0], PaneID: fields[1], PID: pid, CWD: fields[3], Title: fields[8], WindowID: fields[4], WindowIndex: windowIndex, PaneIndex: paneIndex})
 		transcript = rest
 	}
 	return panes, attached, nil

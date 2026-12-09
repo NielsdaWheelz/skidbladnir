@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,7 +48,7 @@ func (s *Store) StageRecoveryCensus(ctx context.Context, manager *sessions.Manag
 	failures := make([]error, len(work))
 	var checks sync.WaitGroup
 	for i, job := range work {
-		checks.Go(func() { failures[i] = s.settleRecovery(ctx, manager, job, true) })
+		checks.Go(func() { failures[i] = s.settleRecovery(ctx, manager.ResolveRecoverySelection, job, true) })
 	}
 	checks.Wait()
 	return errors.Join(ctx.Err(), errors.Join(failures...))
@@ -126,8 +125,7 @@ func (s *Store) checkRecoveryCensus(ctx context.Context, tx *sql.Tx, staged bool
 }
 
 func (s *Store) observeRecovery(ctx context.Context, collect func(context.Context) (sessions.RecoverySelectionBatch, error), staged bool) (sessions.RecoverySelectionBatch, []RecoveryObservation, error) {
-	// A missing or malformed file has no producer revision. Bind even that
-	// observation to the slot revision before the first runtime read.
+	// Bind the sample to the slot revision before the first runtime read.
 	before, err := recoveryPaneRevisions(s.db.QueryContext(ctx, "SELECT id,revision FROM recovery_session WHERE server<>'' AND close_id IS NULL"))
 	if err != nil {
 		return sessions.RecoverySelectionBatch{}, nil, err
@@ -194,9 +192,6 @@ func (s *Store) observeRecovery(ctx context.Context, collect func(context.Contex
 			if origin == "" {
 				origin = fmt.Sprintf("%x", sha256.Sum256([]byte(server+"/"+sample.Pane)))
 			}
-			if sample.Revision > math.MaxInt64 || old.Subject == subject && sample.Revision != 0 && int64(sample.Revision) < old.ProducerRevision {
-				continue
-			}
 			next := observedPaneIntent(old.Intent, server, sample)
 			if old.Intent.Kind == "native" && sample.Mode == "shell" && api.ValidSHA256(old.WaitKey) && sample.ReturnedWaitKey == old.WaitKey {
 				var held bool
@@ -228,16 +223,12 @@ func (s *Store) observeRecovery(ctx context.Context, collect func(context.Contex
 					return err
 				}
 			}
-			rev := int64(sample.Revision)
-			if old.Subject == subject {
-				rev = max(rev, old.ProducerRevision)
-			}
 			pid, start := 0, ""
 			waitKey := ""
 			surface := api.RecoveryTerminal
 			if next.Kind == "shell" {
 				surface = api.RecoveryShell
-			} else if old.Intent.Reason == "" && old.Intent.AppThread != "" && old.Origin == origin && sample.Reason == "" {
+			} else if old.Intent.Reason == "" && old.Intent.AppThread != "" && old.Origin == origin && sample.Mode == "registry" && sample.Reason == "" {
 				surface = api.RecoveryChat
 			}
 			if next.Kind == "native" {
@@ -249,16 +240,17 @@ func (s *Store) observeRecovery(ctx context.Context, collect func(context.Contex
 					pid, start, waitKey = old.NativePID, old.NativeStart, old.WaitKey
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE recovery_session SET subject=?,producer_revision=?,host_boot=?,live_executor=?,live_surface=?,native_pid=?,native_start=?,wait_key=?,pane_missing=0,revision=revision+1
-			   WHERE id=? AND (subject!=? OR producer_revision!=? OR host_boot!=? OR live_executor!=? OR live_surface!=? OR native_pid!=? OR native_start!=? OR wait_key!=? OR pane_missing=1)`,
-				subject, rev, boot, s.executor, surface, pid, start, waitKey, old.SessionID, subject, rev, boot, s.executor, surface, pid, start, waitKey); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE recovery_session SET subject=?,host_boot=?,live_executor=?,live_surface=?,native_pid=?,native_start=?,wait_key=?,pane_missing=0,revision=revision+1
+			   WHERE id=? AND (subject!=? OR host_boot!=? OR live_executor!=? OR live_surface!=? OR native_pid!=? OR native_start!=? OR wait_key!=? OR pane_missing=1)`,
+				subject, boot, s.executor, surface, pid, start, waitKey, old.SessionID, subject, boot, s.executor, surface, pid, start, waitKey); err != nil {
 				return err
 			}
 			slot, err := recoverySessionAt(ctx, tx, old.SessionID)
 			if err != nil {
 				return err
 			}
-			if slot.Intent.Kind == "native" && (slot.Intent.Reason != "" || sample.Reason == "receiver_image_unverified") && api.ValidUUID(sample.Thread) {
+			if slot.Intent.Kind == "native" && slot.Intent.Reason != "" && (sample.Mode == "title" &&
+				(sample.Reason == "" || sample.Reason == "title_missing" && slot.Intent.SettingsData == "") || sample.Mode == "registry" && sample.Reason == "" && api.ValidUUID(sample.Thread)) {
 				work = append(work, RecoveryObservation{slot, sample})
 			}
 		}
@@ -332,6 +324,9 @@ func observedPaneIntent(previous recoveryIntent, server string, sample sessions.
 		next.Reason = sample.Reason
 		if next.Reason == "" {
 			next.Reason = "conversation_unverified"
+			if sample.Mode == "title" {
+				next.Reason = "title_unverified"
+			}
 		}
 	}
 	return next
@@ -353,11 +348,11 @@ func recoveryPaneInstance(ctx context.Context, tx *sql.Tx, server string, sample
 }
 
 func (s *Store) SettleRecovery(ctx context.Context, manager *sessions.Manager, work RecoveryObservation) error {
-	return s.settleRecovery(ctx, manager, work, false)
+	return s.settleRecovery(ctx, manager.ResolveRecoverySelection, work, false)
 }
 
-func (s *Store) settleRecovery(ctx context.Context, manager *sessions.Manager, work RecoveryObservation, staged bool) error {
-	selection, err := manager.ResolveRecoverySelection(ctx, work.sample)
+func (s *Store) settleRecovery(ctx context.Context, resolve func(context.Context, sessions.RecoverySelection) (sessions.ResolvedRecoverySelection, error), work RecoveryObservation, staged bool) error {
+	selection, err := resolve(ctx, work.sample)
 	if err != nil {
 		return ctx.Err() // this observation is already durably unknown
 	}
@@ -367,17 +362,28 @@ func (s *Store) settleRecovery(ctx context.Context, manager *sessions.Manager, w
 	}
 	next := work.slot.Intent
 	next.Settings, next.SettingsData = selection.SettingsLaunch, string(settings)
-	next.Provider, next.Account = selection.Conversation.Provider, selection.Conversation.Account
 	next.AppThread, next.NativeThread = selection.Conversation.Thread, selection.NativeThread
-	next.Reason, next.Evidence = "", "codex_receiver"
-	if work.sample.Provider == agentruntime.ProviderClaude {
-		next.Evidence = "claude_registry"
+	next.Reason, next.Evidence, next.Title = "", "codex_title", work.sample.Report
+	if selection.Reason != "" {
+		next.Evidence, next.Title, next.Reason = "", "", selection.Reason
+	} else if work.sample.Provider == agentruntime.ProviderClaude {
+		next.Evidence, next.Title = "claude_registry", ""
 	}
 	err = closeTx(ctx, s.db, func(tx *sql.Tx) error {
 		if err := s.checkRecoveryCensus(ctx, tx, staged); err != nil {
 			return err
 		}
 		slot := work.slot
+		if selection.Reason != "" {
+			if slot.Intent == next {
+				return nil
+			}
+			if !next.valid() || slot.Intent.Reason == "" {
+				return ErrBinding
+			}
+			args := append(next.values(), slot.SessionID, slot.Revision, slot.ObservationRevision, slot.Instance, slot.Origin)
+			return changedRecoverySession(tx.ExecContext(ctx, updateRecoveryIntent+matchRecoveryObservation+" AND origin=?", args...))
+		}
 		if slot.Intent.Reason != "" {
 			if err := settleRecoveryObservation(ctx, tx, slot, time.Now().UnixMilli(), next); err != nil {
 				return err
@@ -386,6 +392,9 @@ func (s *Store) settleRecovery(ctx context.Context, manager *sessions.Manager, w
 		} else if slot.Intent.AppThread != next.AppThread || slot.Intent.NativeThread != next.NativeThread ||
 			!sameRecoveryScope(slot.Intent, next) {
 			return ErrBinding
+		}
+		if work.sample.Mode == "title" {
+			return nil
 		}
 		return changedRecoverySession(tx.ExecContext(ctx, `UPDATE recovery_session SET live_surface='chat',revision=revision+1`+matchRecoveryObservation+" AND origin=?",
 			slot.SessionID, slot.Revision, slot.ObservationRevision, slot.Instance, slot.Origin))

@@ -47,7 +47,7 @@ type LifecycleLaunchPermit struct {
 
 // An observed grant belongs to the slot, not a picker request. The caller
 // passes only the enrolled scope and immutable settings read from that slot.
-func (m *Manager) PrepareRecoveryAgent(ctx context.Context, key api.OperationKey, generation string, mode api.LaunchMode, saved api.AgentConversation, expectedNative, observedTitle string, settings RecoveryLaunchSettings) (LifecycleLaunchPermit, api.AgentLaunchRequest, error) {
+func (m *Manager) PrepareRecoveryAgent(ctx context.Context, key api.OperationKey, generation string, mode api.LaunchMode, saved api.AgentConversation, expectedNative string, observedTitle RecoveryTitle, settings RecoveryLaunchSettings) (LifecycleLaunchPermit, api.AgentLaunchRequest, error) {
 	var permit LifecycleLaunchPermit
 	var request api.AgentLaunchRequest
 	profile, ok := m.Profile(agentruntime.ProfileKey(settings.Profile))
@@ -85,7 +85,7 @@ func (m *Manager) PrepareRecoveryAgent(ctx context.Context, key api.OperationKey
 		settings.ActiveAntigravity && *permit.Conversation != saved {
 		return permit, request, ErrRetainedUnavailable
 	}
-	if observedTitle != "" {
+	if observedTitle.Text != "" {
 		if mode != api.LaunchNative || profile.Provider != agentruntime.ProviderCodex || !api.ValidUUID(expectedNative) {
 			return permit, request, ErrRecoveryTitleChanged
 		}

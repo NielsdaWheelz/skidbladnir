@@ -74,7 +74,7 @@ func TestManagedWriterReplacementArmsExactlyOnce(t *testing.T) {
 	proof := &writerReplacement{instance: old, birth: birth, binding: binding, proof: "verified exact exit"}
 	refuses := func(replacement *writerReplacement) {
 		t.Helper()
-		won, err := launch.arm(ctx, key, id, permit, nil, replacement, nil, nil)
+		won, err := launch.arm(ctx, key, id, permit, nil, replacement, nil)
 		if won || !errors.Is(err, ErrWriterClaim) {
 			t.Fatalf("replacement was allowed across a live claim or fence: %v %v", won, err)
 		}
@@ -95,7 +95,7 @@ func TestManagedWriterReplacementArmsExactlyOnce(t *testing.T) {
 	if _, err := store.Target(ctx, old); err != nil {
 		t.Fatalf("refused arm ended the incumbent: %v", err)
 	}
-	if won, err := launch.arm(ctx, key, id, permit, nil, proof, nil, nil); !won || err != nil {
+	if won, err := launch.arm(ctx, key, id, permit, nil, proof, nil); !won || err != nil {
 		t.Fatalf("verified replacement was not armed: %v %v", won, err)
 	}
 	var successor api.InstanceID
@@ -118,7 +118,7 @@ func TestManagedWriterReplacementArmsExactlyOnce(t *testing.T) {
 		t.Fatalf("revoked replacement should return an observable refusal: %v %v", refused, err)
 	}
 	key, id, permit = reserve()
-	if won, err := launch.arm(ctx, key, id, permit, nil, nil, nil, nil); !won || err != nil {
+	if won, err := launch.arm(ctx, key, id, permit, nil, nil, nil); !won || err != nil {
 		t.Fatalf("a fresh exact retry could not claim the same saved conversation: %v %v", won, err)
 	}
 	launch.Runtime = unavailableReplacementRuntime{revoked: false}

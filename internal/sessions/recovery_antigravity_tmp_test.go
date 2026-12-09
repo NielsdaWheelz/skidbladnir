@@ -32,7 +32,7 @@ func TestManagedRecoveryUsesTheExactAntigravityHomeAndChat(t *testing.T) {
 		RecoveryRouteDigest: launchRouteDigest(api.LaunchManaged, profile, account, "")}
 	key := api.OperationKey{Incarnation: api.StoreIncarnation(api.NewUUID()), ID: api.NewUUID()}
 	generation := api.NewUUID()
-	permit, request, err := m.PrepareRecoveryAgent(t.Context(), key, generation, api.LaunchManaged, saved, native, settings)
+	permit, request, err := m.PrepareRecoveryAgent(t.Context(), key, generation, api.LaunchManaged, saved, native, RecoveryTitle{}, settings)
 	if err != nil || !permit.Background || permit.Conversation == nil || *permit.Conversation != saved || permit.NativeThread != native ||
 		permit.RecoverySettings == nil || !permit.RecoverySettings.ActiveAntigravity || request.ExpectedAccount != account || request.RunAs != nil {
 		t.Fatalf("exact private recovery was not admitted without interactive authority: %+v, %+v, %v", permit, request, err)
@@ -54,13 +54,13 @@ func TestManagedRecoveryUsesTheExactAntigravityHomeAndChat(t *testing.T) {
 		{api.LaunchManaged, api.AgentConversation{Provider: saved.Provider, Account: saved.Account, Thread: native}, native},
 		{api.LaunchNative, saved, native},
 	} {
-		if _, _, err := m.PrepareRecoveryAgent(t.Context(), key, generation, changed.mode, changed.saved, changed.native, settings); err == nil {
+		if _, _, err := m.PrepareRecoveryAgent(t.Context(), key, generation, changed.mode, changed.saved, changed.native, RecoveryTitle{}, settings); err == nil {
 			t.Fatalf("different or incomplete recovery admitted: %+v", changed)
 		}
 	}
 	profile.Home = t.TempDir()
 	m.settings.Store(&runtimeSettings{byKey: map[agentruntime.ProfileKey]agentruntime.Profile{profile.Key: profile}})
-	if _, _, err := m.PrepareRecoveryAgent(t.Context(), key, generation, api.LaunchManaged, saved, native, settings); err == nil {
+	if _, _, err := m.PrepareRecoveryAgent(t.Context(), key, generation, api.LaunchManaged, saved, native, RecoveryTitle{}, settings); err == nil {
 		t.Fatal("same profile name authorized a different folder")
 	}
 }

@@ -47,7 +47,7 @@ func TestRecoverySlotFences(t *testing.T) {
 	get := func() recoverySession { t.Helper(); s, e := recoverySessionAt(ctx, tx, slot); must(e); return s }
 	origin := strings.Repeat("a", 64)
 	lost := recoveryIntent{Kind: "native", CWD: "/work", Server: "v1-" + strings.Repeat("a", 32) + ".12.34", Pane: "%0",
-		Provider: "Codex", Profile: "work", Account: origin, Settings: api.NewUUID(), Reason: "receiver_unavailable"}
+		Provider: "Codex", Profile: "work", Account: origin, Settings: api.NewUUID(), Reason: "title_missing"}
 	must(insertRecoverySession(ctx, tx, slot, instance, 100, origin, lost))
 	if e := insertRecoverySession(ctx, tx, api.RecoverySessionID(api.NewUUID()), "", 100, origin, lost); e == nil {
 		t.Fatal("two slots claimed the same pane")
@@ -55,7 +55,8 @@ func TestRecoverySlotFences(t *testing.T) {
 	first := get()
 	must(invalidateRecoveryObservation(ctx, tx, first, 101, strings.Repeat("b", 64), lost))
 	live := lost
-	live.AppThread, live.NativeThread, live.Evidence, live.Reason = api.NewUUID(), api.NewUUID(), "codex_receiver", ""
+	live.AppThread, live.NativeThread, live.Evidence, live.Reason = api.NewUUID(), api.NewUUID(), "codex_title", ""
+	live.Title = "the chat"
 	if e := settleRecoveryObservation(ctx, tx, first, 102, live); !errors.Is(e, errRecoverySessionChanged) {
 		t.Fatalf("stale sample: %v", e)
 	}
@@ -88,7 +89,7 @@ func TestRecoverySlotFences(t *testing.T) {
 		t.Fatalf("refusal before binding was hidden from its slot and view: %+v, %d -> %d", state, before, after)
 	}
 	op(choose, "launch", "reserved", successor, body)
-	live.Evidence = "owner_choice"
+	live.Evidence, live.Title = "owner_choice", ""
 	busy := api.OperationKey{Incarnation: inc, ID: api.NewUUID()}
 	op(busy, "launch", "unresolved", instance, []byte("{}"))
 	if e := store.chooseRecoverySession(ctx, tx, choose, pending, live); !errors.Is(e, errRecoverySessionChanged) {
@@ -161,16 +162,15 @@ func TestRecoverySlotFences(t *testing.T) {
 	var viewBefore int64
 	must(tx.QueryRowContext(ctx, "SELECT view_revision FROM meta").Scan(&viewBefore))
 	proof := sessions.RecoverySelection{
-		Server: server, Pane: "%1", CWD: live.CWD, Observed: true, Mode: "writable",
+		Server: server, Pane: "%1", CWD: live.CWD, Observed: true, Mode: "title",
 		Profile: agentruntime.ProfileKey(live.Profile), Provider: agentruntime.ProviderCodex,
-		Account: live.Account, Thread: live.NativeThread, Producer: generation, Revision: 2, Report: origin,
+		Account: live.Account, Report: "successor chat",
 		Bindings: []api.SessionBinding{binding}, SettingsLaunch: generation,
 		Root:       process.Observation{PID: 16, StartIdentity: "17"},
 		Foreground: process.Observation{PID: 16, StartIdentity: "17"},
 	}
 	must(store.recordRecoveryOpen(ctx, tx, successor, live.CWD, sessions.LifecycleAgentResult{
 		Receipt: api.AgentLaunchReceipt{Interface: api.LaunchNative, State: "created", LaunchID: generation}, Binding: binding,
-		Conversation: &saved.Conversation, NativeThread: live.NativeThread,
 		RecoveredNative: &sessions.RecoveredNativeSelection{
 			Source:    sessions.RecoverySource{Server: server, BootID: api.NewUUID(), ProcessStartIdentity: "18"},
 			Selection: proof,
@@ -182,9 +182,9 @@ func TestRecoverySlotFences(t *testing.T) {
 		t.Fatalf("opened native slot did not publish once: %d -> %d", viewBefore, viewOpened)
 	}
 	reopened := get()
-	if reopened.LiveSurface != api.RecoveryChat || reopened.Origin != proof.Origin() ||
+	if reopened.LiveSurface != api.RecoveryTerminal || reopened.Intent.AppThread != "" || reopened.Origin != proof.Origin() ||
 		reopened.NativePID != int(proof.Foreground.PID) || reopened.NativeStart != string(proof.Foreground.StartIdentity) ||
-		reopened.ProducerRevision != int64(proof.Revision) || reopened.Intent.Settings != generation ||
+		reopened.Intent.Settings != generation ||
 		reopened.ObservationRevision != beforeClose.ObservationRevision+1 {
 		t.Fatalf("opened native slot did not replace predecessor evidence: %+v", reopened)
 	}
