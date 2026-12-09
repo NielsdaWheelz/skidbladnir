@@ -592,6 +592,10 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		owner = event.view
 	case codeQuoteResult:
 		owner = m.managedViews[event.view.ref]
+	case ledgerOutputRead:
+		owner = event.view
+	case ledgerRawRead:
+		owner = event.view
 	case passageDetailRead:
 		owner = event.view
 	case passageAppClosed:
