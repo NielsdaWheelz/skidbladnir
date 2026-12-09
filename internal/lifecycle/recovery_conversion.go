@@ -220,8 +220,9 @@ func (s *Store) adoptLocalFamily(ctx context.Context) error {
 		// Births can still settle with their original owners. There is no
 		// continuation for an unpaired old move or converted registration.
 		var unpaired bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM edge WHERE state IN ('linked','reserved') AND child_slot IS NULL
-			AND (admission GLOB 'move:*' OR admission GLOB 'legacy/*')) OR EXISTS(
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM edge e JOIN instance i ON i.id=e.parent
+			WHERE (i.phase!='ended' OR i.recovery_slot IS NOT NULL) AND e.state IN ('linked','reserved') AND e.child_slot IS NULL
+			AND (e.admission GLOB 'move:*' OR e.admission GLOB 'legacy/*')) OR EXISTS(
 			SELECT 1 FROM moved_parent m JOIN instance i ON i.id=m.child LEFT JOIN recovery_session r ON r.id=i.recovery_slot
 			WHERE (i.phase!='ended' OR r.id IS NOT NULL) AND m.cleaned=0 AND m.parent IS NOT NULL AND COALESCE(r.family_edge,'')!=m.revision) OR EXISTS(
 			SELECT 1 FROM predecessor_parent p JOIN instance i ON i.id=p.child LEFT JOIN recovery_session r ON r.id=i.recovery_slot
