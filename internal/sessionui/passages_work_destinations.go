@@ -63,6 +63,7 @@ func (p *passageView) inspectInteraction(target api.ReviewTarget, epoch, workID,
 }
 
 func (p *passageView) visitWork(visit passageWorkVisit) tea.Cmd {
+	p.cancelScroll()
 	if visit.epoch != "" && visit.target.Session == p.ref.SessionRef() && visit.target.PaneID == p.ref.PaneID {
 		if p.latest.Target == nil && p.latest.Revision == "" && p.latestFailure == "" {
 			p.wantedWork = &visit

@@ -26,8 +26,6 @@ type passageReadKind uint8
 
 const (
 	passageLatest passageReadKind = iota
-	passageOlder
-	passageNewer
 	passageSeal
 	passageJump
 	passageWorkLatest
@@ -62,10 +60,11 @@ type passageBack struct {
 }
 
 type passageReturn struct {
-	book   transcriptBook
-	window api.ReviewPage
-	focus  passageFocus
-	follow bool
+	book    transcriptBook
+	window  api.ReviewPage
+	focus   passageFocus
+	reading *readingTranscript
+	copy    string
 }
 
 type passageChip struct {
@@ -75,18 +74,19 @@ type passageChip struct {
 }
 
 type passageView struct {
-	keysPaint     passageKeys
-	now           func() time.Time
-	heardAt       time.Time
-	clockTicking  bool
-	stoppedRoot   string
-	stopID        string
-	waiting       []passageActivity
-	waitingRow    int
-	noteField     bool
-	panelHits     map[int]answerHit
-	clickedAnswer answerHit
-	clickedWork   func() tea.Cmd
+	keysPaint       passageKeys
+	now             func() time.Time
+	heardAt         time.Time
+	clockTicking    bool
+	stoppedRoot     string
+	stopID          string
+	waiting         []passageActivity
+	waitingRow      int
+	noteField       bool
+	panelHits       map[int]answerHit
+	clickedAnswer   answerHit
+	clickedWork     func() tea.Cmd
+	wheelTranscript bool
 
 	keptCodeNote                     string // note of a quote whose reader closed under it
 	figureButton                     passageFigureButton
@@ -116,6 +116,7 @@ type passageView struct {
 	appReadID                        string
 	appReadFlight                    string
 	parkedEpoch                      string
+	parkedRoot                       *api.ReviewPage
 	pollGeneration                   uint64
 	composerFence                    uint64
 	composerPolling                  bool
@@ -200,7 +201,6 @@ type passageView struct {
 	width                            int
 	height                           int
 	focus                            passageFocus
-	follow                           bool
 	book                             transcriptBook
 	window                           api.ReviewPage
 	live                             *api.LiveTarget
@@ -216,13 +216,13 @@ type passageView struct {
 	readButtons                      []readingButton
 	clickedRead                      readingButton
 	pressedRead                      readingButton
-	revealMessage                    bool
 	dragStart                        transcriptPos
 	quoteDraft                       *readingDraft
 	drag                             bool
 	save                             bool
 	copy                             string
-	reading                          bool
+	reading                          *readingTranscript
+	transcriptHeight                 int
 	latestReading                    bool
 	latestFailure                    string
 	reveal                           *passageReturn
@@ -280,7 +280,7 @@ func (p *passageView) result(message string, failed bool) {
 }
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
 	ctx, cancel := context.WithCancel(ctx)
-	p := &passageView{now: time.Now, triage: &triageNotice{}, ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
+	p := &passageView{now: time.Now, triage: &triageNotice{}, ctx: ctx, cancel: cancel, client: client, ref: ref, name: name,
 		leave: tea.Quit, stateDir: client.StateDirectory()}
 	return p
 }
@@ -343,7 +343,7 @@ func (p *passageView) Init() tea.Cmd {
 
 func (p *passageView) tick() tea.Cmd {
 	delay := time.Second
-	if p.visible() && p.workCurrent && !p.blurred && p.follow && p.rootPainted &&
+	if p.visible() && p.workCurrent && !p.blurred && p.following() && p.rootPainted &&
 		(p.sending || p.latest.Activity == "working" && !p.hasBlockingInteraction()) {
 		delay = 100 * time.Millisecond
 	}
@@ -387,10 +387,8 @@ func (p *passageView) readScoped(kind passageReadKind, cursor string, seek *api.
 		request.Delta = request.Since != "" && p.candidatePage()
 	} else if kind == passageWorkLatest || kind == passageQueueEdit {
 		request.Latest = true
-	} else if seek != nil {
-		request.Seek = seek
 	} else {
-		p.reading = true
+		request.Seek = seek
 	}
 	return p.readPage(kind, request)
 }
@@ -601,6 +599,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case readingMessageResult:
 		return p, p.receiveMessage(event)
+	case scrollReply:
+		return p, p.settleScroll(event)
 	case passageRead:
 		if event.live != p.live {
 			return p, nil
@@ -843,6 +843,14 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, nil
 	case tea.MouseMsg:
+		if wheel, ok := event.(tea.MouseWheelMsg); ok && p.wheelTranscript {
+			switch wheel.Button {
+			case tea.MouseWheelUp:
+				return p, p.scroll(-3)
+			case tea.MouseWheelDown:
+				return p, p.scroll(3)
+			}
+		}
 		if p.commandsMenu != nil {
 			hit := p.clickedAnswer
 			p.clickedAnswer = answerHit{}
@@ -884,14 +892,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if p.answer != nil {
-			if wheel, ok := event.(tea.MouseWheelMsg); ok {
-				switch wheel.Button {
-				case tea.MouseWheelUp:
-					return p, p.scroll(-3)
-				case tea.MouseWheelDown:
-					return p, p.scroll(3)
-				}
-			}
 			hit := p.clickedAnswer
 			p.clickedAnswer = answerHit{}
 			if click, ok := event.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && hit.offer != nil && hit.offer == p.answer {
@@ -1172,12 +1172,9 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 			return p.back()
 		}
 		if back := p.reveal; back != nil {
-			p.book, p.window, p.focus, p.follow = back.book, back.window, back.focus, back.follow
+			p.restoreReader(back)
 			p.windowGeneration++
 			p.reveal = nil
-			if p.follow {
-				p.showPage(p.latest, true)
-			}
 
 			return nil
 		}
@@ -1210,8 +1207,13 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 			p.focus = passageShelf
 		}
 		return nil
+	case "ctrl+end":
+		if p.canGoLive() {
+			p.goLive()
+			return p.cancelSeek()
+		}
 	case "pgup", "pgdown":
-		step := max(1, len(p.rows)-1)
+		step := max(1, p.transcriptHeight-1)
 		if p.window.WorkInspection != nil {
 			step = max(1, p.inspectionHeight-1)
 		}

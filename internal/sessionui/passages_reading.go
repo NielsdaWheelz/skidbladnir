@@ -73,7 +73,8 @@ func (p *passageView) receiveSelection(r passageRead) tea.Cmd {
 		if current {
 			cmd, inserted := p.replaceEditor(*caret, *caret, []api.ReviewSegment{{Citation: c}})
 			if inserted {
-				p.book.anchor, p.book.verified, p.copy, p.focus = p.book.caret, nil, "", passageEditor
+				p.clearSelection()
+				p.focus = passageEditor
 				return cmd
 			}
 		}
@@ -83,7 +84,7 @@ func (p *passageView) receiveSelection(r passageRead) tea.Cmd {
 	}
 	p.shelf = append(p.shelf, *c)
 	p.row = len(p.shelf) - 1
-	p.book.anchor, p.book.verified, p.copy = p.book.caret, nil, ""
+	p.clearSelection()
 	return nil
 }
 
@@ -164,7 +165,7 @@ func (p *passageView) paintReadingActions(bottom int, stage func(int, string)) i
 		return bottom
 	}
 	var actions []readingAction
-	if p.book.anchor != p.book.caret {
+	if p.book.anchor != p.book.caret || p.book.detached != nil {
 		if p.copy == "" {
 			return bottom
 		}
@@ -239,10 +240,13 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 		b.prefix = key[0]
 		return true, nil
 	case "1", "2", "3", "4":
-		b.depth = ledgerDepth(key[0] - '0')
-		clear(b.folds)
-		clear(b.bodies)
-		p.reflowLedger(b.caret, true)
+		depth := ledgerDepth(key[0] - '0')
+		revealing := depth > b.depth || len(b.folds) != 0 || len(b.bodies) != 0
+		p.reflowLedger(b.caret, true, revealing, func() {
+			b.depth = depth
+			clear(b.folds)
+			clear(b.bodies)
+		})
 		return true, nil
 	case "up", "down", "left", "right", "shift+up", "shift+down", "shift+left", "shift+right":
 		p.moveCaret(key)
@@ -251,7 +255,7 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 		p.toggleEntry(b.caret)
 		return true, nil
 	case "c", "y", "q", "a":
-		if b.anchor != b.caret && p.copy != "" {
+		if (b.anchor != b.caret || b.detached != nil) && p.copy != "" {
 			if key == "c" || key == "y" {
 				return true, p.copyText()
 			}
@@ -262,7 +266,7 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 		}
 		return false, nil
 	case "enter":
-		if b.anchor != b.caret {
+		if b.anchor != b.caret || b.detached != nil {
 			return true, p.saveSelection()
 		}
 		if b.caret.place == foldPlace {
@@ -328,8 +332,7 @@ func (p *passageView) ledgerRowText(quote bool) tea.Cmd {
 		block := b.page.Blocks[r.at.block]
 		return p.browser.status.copy(p.ctx, block.VisibleText[lo:hi], "row")
 	}
-	b.anchor, b.caret, b.verified = r.at, transcriptPos{r.at.block, bytesPlace, hi}, nil
-	p.copy = b.selectedText()
+	p.selectRange(r.at, transcriptPos{r.at.block, bytesPlace, hi})
 	return p.sealSelection(true)
 }
 
@@ -387,7 +390,7 @@ func messageIndex(blocks []api.ReviewBlock, start, dir int, match readingMatch, 
 
 func (p *passageView) selectMessage(page api.ReviewPage, i int) {
 	if page.Revision != p.window.Revision || page.OlderCursor != p.window.OlderCursor || page.NewerCursor != p.window.NewerCursor || page.Epoch != p.window.Epoch {
-		p.showPage(page, false)
+		p.readAt(page, false)
 	}
 	b := &p.book
 	selected := page.Blocks[i]
@@ -415,18 +418,17 @@ func (p *passageView) selectMessage(page api.ReviewPage, i int) {
 		index = regionIndex(area, transcriptPos{i, place, 0})
 	}
 	pos := area[index].at
-	top := regionIndex(area, b.top)
-	if p.follow && len(p.rows) > 0 {
-		top = regionIndex(area, p.rows[0].at)
-	}
+	top := p.viewportTop(area, p.transcriptHeight)
 	if index < top {
 		top = index
 	}
-	if size := max(1, len(p.rows)); index >= top+size {
+	if size := max(1, p.transcriptHeight); index >= top+size {
 		top = index - size + 1
 	}
-	b.anchor, b.caret, b.top, b.verified = pos, pos, area[top].at, nil
-	p.focus, p.follow, p.copy = passageConversation, false, ""
+	p.selectRange(pos, pos)
+	p.cancelScroll()
+	p.holdTop(area, top)
+	p.focus = passageConversation
 }
 
 type readingMessageResult struct {
@@ -439,6 +441,7 @@ type readingMessageResult struct {
 }
 
 func (p *passageView) findMessage(page api.ReviewPage, start, dir int, match readingMatch) tea.Cmd {
+	p.cancelScroll()
 	cancel := p.cancelSeek()
 	var skip api.ReviewBlock
 	if p.focus == passageConversation && p.book.caret.block >= 0 && p.book.caret.block < len(p.book.page.Blocks) {
@@ -456,6 +459,10 @@ func (p *passageView) findMessage(page api.ReviewPage, start, dir int, match rea
 	if cursor == "" || !ok || page.Conversation == nil || *page.Conversation != scope.conversation || scope.epoch != page.Epoch {
 		return cancel
 	}
+	if !scrollWitness(page) {
+		p.fail(scrollUpgrade)
+		return cancel
+	}
 	request := p.transcriptRequest(scope)
 	request.Cursor = cursor
 	ctx, stop := context.WithCancel(p.ctx)
@@ -469,6 +476,10 @@ func (p *passageView) findMessage(page api.ReviewPage, start, dir int, match rea
 		for {
 			result.page, result.err = transcriptRead(ctx, client, scope, req)
 			if result.err != nil {
+				return result
+			}
+			if !scrollWitness(result.page) {
+				result.err = errors.New(scrollUpgrade)
 				return result
 			}
 			from := len(result.page.Blocks) - 1
@@ -503,7 +514,7 @@ func (p *passageView) receiveMessage(result readingMessageResult) tea.Cmd {
 		return nil
 	}
 	if result.index >= 0 {
-		p.showPage(result.page, false)
+		p.readAt(result.page, false)
 		p.selectMessage(result.page, result.index)
 		return p.readBindings()
 	}

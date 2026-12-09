@@ -18,6 +18,7 @@ type setRun struct {
 type delimiterPair struct{ open, inside, outside, close int }
 
 type setLine struct {
+	origin  int // source position of the physical line, including empty lines
 	runs    []setRun
 	prefix  string // repeated on every row, including wrapped continuations
 	hang    int    // additional indentation on continuations
@@ -29,7 +30,10 @@ type setLine struct {
 	cells   []tableCell
 }
 
-type setRow struct{ runs []setRun }
+type setRow struct {
+	runs   []setRun
+	origin int // position for a line with no selectable glyph
+}
 
 func markRun(s string) setRun {
 	return setRun{span: span{text: s, role: quietRole}, start: -1, end: -1}
@@ -43,7 +47,7 @@ func plainLines(text string, start int) []setLine {
 		if more {
 			shown = strings.TrimSuffix(raw, "\r")
 		}
-		result = append(result, setLine{runs: []setRun{{span: span{text: shown}, start: start, end: start + len(shown)}}})
+		result = append(result, setLine{origin: start, runs: []setRun{{span: span{text: shown}, start: start, end: start + len(shown)}}})
 		if !more {
 			return result
 		}
@@ -73,7 +77,7 @@ func expandSelection(lines []setLine, start, end int) (int, int) {
 			if c.first == c.limit || end < c.start || start > c.end {
 				continue
 			}
-			left, right := (setRow{l.runs[c.first:c.limit]}).bounds()
+			left, right := (setRow{runs: l.runs[c.first:c.limit]}).bounds()
 			if start == left && end >= right {
 				start = c.start
 			}
@@ -135,7 +139,7 @@ func rows(lines []setLine, width int) []setRow {
 			// Even a deeply nested list leaves space for the next glyph.
 			prefix = ansi.Truncate(prefix, max(0, limit-2), "")
 			x := ansi.StringWidth(prefix)
-			row := setRow{}
+			row := setRow{origin: l.origin}
 			if prefix != "" {
 				row.runs = append(row.runs, markRun(prefix))
 			}

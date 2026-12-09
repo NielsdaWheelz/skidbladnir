@@ -220,7 +220,7 @@ func (p paintedBrowser) at(x, y int) pointerHit {
 	if x < 0 || x >= p.width || y < 0 || y >= len(p.lines) {
 		return pointerHit{}
 	}
-	if p.selectionAt(x, y) {
+	if p.selection.contains(x, y) {
 		panel := p.selection
 		return (paintedBrowser{lines: panel.rows, width: panel.width}).at(x-panel.x, y-panel.y)
 	}
@@ -325,7 +325,16 @@ func (m *model) paintFooter(painted *paintedBrowser) {
 }
 
 func (m *model) View() tea.View {
-	if m.launchVisit != nil && m.launchVisit.park == nil {
+	p := m.chat()
+	launch := m.launchVisit != nil && m.launchVisit.park == nil
+	branch := m.fold.branch
+	showDiff := p != nil && p.diff != nil && (branch == nil || branch.reader != p)
+	if p != nil && (launch || showDiff || m.status.inspection != nil) {
+		p.setTranscriptHeight(0)
+		p.rootPainted, p.readPainted, p.appPainted = false, "", ""
+		m.chatPaint = stagePaint{}
+	}
+	if launch {
 		return m.visitLaunchView()
 	}
 	var scope reviewFocusTarget
@@ -335,11 +344,9 @@ func (m *model) View() tea.View {
 		}
 		defer func() { r.show(scope) }()
 	}
-	p := m.chat()
 	left, top, stageWidth, stageHeight := m.stage()
 	if p != nil {
-		if d := m.fold.branch; p.diff != nil && m.status.inspection == nil &&
-			(d == nil || d.reader != p) {
+		if showDiff && m.status.inspection == nil {
 			width, height := m.windowSize()
 			for diff := p.diff; diff != nil; diff = diff.parent {
 				diff.width, diff.height = width, height
@@ -350,11 +357,17 @@ func (m *model) View() tea.View {
 			view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), shown)
 			view.ReportFocus = true
 			view.MouseMode = tea.MouseModeAllMotion
-			pointer := view.OnMouse
-			view.OnMouse = func(message tea.MouseMsg) tea.Cmd { return m.diffPointer(pointer, message) }
+			pointer, diff, owner := view.OnMouse, p.diff, m.shown()
+			view.OnMouse = func(message tea.MouseMsg) tea.Cmd {
+				if owner != m.shown() || p != m.chat() || diff != p.diff || m.status.inspection != nil {
+					m.discardMouse = true
+					return nil
+				}
+				return m.diffPointer(pointer, message)
+			}
 			return m.panePaint(view)
 		}
-		if m.chatPaint.rows == nil {
+		if m.status.inspection == nil && m.chatPaint.rows == nil {
 			owns := m.keysOwner() == keysTenant && !m.rail.moving && m.closeInput == nil && m.parkClose == nil &&
 				m.fold.kind == foldNone && !m.side.popup && m.status.inspection == nil
 			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
@@ -402,7 +415,7 @@ func (m *model) View() tea.View {
 	// misreads one. A press on the sidebar fills its control until release.
 	hit := painted.at(m.touch.x, m.touch.y)
 	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x, m.touch.y)
-	if hit.target.kind != 0 && !painted.selectionAt(m.touch.x, m.touch.y) && (fill || hit.target == m.touch.hovered) {
+	if hit.target.kind != 0 && !painted.selection.contains(m.touch.x, m.touch.y) && (fill || hit.target == m.touch.hovered) {
 		l := painted.lines[m.touch.y]
 		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
 			if fill {

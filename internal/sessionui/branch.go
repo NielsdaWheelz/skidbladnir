@@ -131,7 +131,7 @@ func (m *model) previewClose(d *branchDialog) tea.Cmd {
 	if tty == nil {
 		return m.cancelBranch()
 	}
-	if err := tty.Close(); err != nil {
+	if err := m.releaseInput(); err != nil {
 		m.fail(err.Error())
 		return m.cancelBranch()
 	}

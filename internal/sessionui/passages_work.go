@@ -190,6 +190,7 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if key == "esc" || key == "ctrl+c" {
+		p.cancelScroll()
 		p.windowGeneration++
 		if panel.confirm != nil {
 			panel.confirm = nil

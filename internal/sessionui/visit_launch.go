@@ -149,7 +149,7 @@ func (m *model) paintLaunchKeys(v *visitLaunch) tea.Cmd {
 		v.cancelPaint()
 	}
 	tty := m.inputTTY
-	if err := tty.Close(); err != nil {
+	if err := m.releaseInput(); err != nil {
 		tty.err = err
 		return tea.Quit
 	}
@@ -200,7 +200,7 @@ func (m *model) leaveVisitLaunch(reason string, escaped bool) tea.Cmd {
 		v.cancelPaint()
 	}
 	t := m.inputTTY
-	if err := t.Close(); err != nil {
+	if err := m.releaseInput(); err != nil {
 		t.err = err
 		return tea.Quit
 	}
@@ -384,7 +384,7 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 			return m.leaveCreatedLaunch("session created · exact target unavailable")
 		}
 		t := m.inputTTY
-		if err := t.Close(); err != nil {
+		if err := m.releaseInput(); err != nil {
 			t.err = err
 			return tea.Quit
 		}
