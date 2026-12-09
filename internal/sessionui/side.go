@@ -363,7 +363,7 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 		r.review, r.reviewState = &observation, observation.State
 	}
 	r.compose()
-	if r.PullRequest != nil {
+	if msg.part == "review" && (r.PullRequest != nil || r.ReviewCommand != nil && r.Run == nil && !r.PullRequestOutcomeUnknown) {
 		s.unknownReview = nil
 	}
 	if run := r.Run; s.action == nil && run != nil && run.Matches(r.authority.StoreIncarnation, r.shown.live, r.key.Worktree, run.ID) {

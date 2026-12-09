@@ -10,10 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-var (
-	ErrChanged = errors.New("the checkout changed. read it and try again.")
-	ErrBusy    = errors.New("this checkout is already running an action.")
-)
+var ErrChanged = errors.New("the checkout changed. read it and try again.")
 
 type actions struct {
 	mu   sync.Mutex
@@ -41,9 +38,6 @@ func (r *Report) ApplyActionOffers(profile agentruntime.Profile, blocked bool) {
 			r.Push = &PushOffer{Reason: "session unavailable"}
 		}
 		return
-	}
-	if r.Push != nil && r.Push.Ready {
-		r.Push = &PushOffer{Reason: "cannot bind this push destination safely"}
 	}
 	if repo.Conflicts > 0 {
 		r.CanResolve = profile.Key != ""
@@ -95,7 +89,7 @@ func (s *Service) StartPullRequest(ctx context.Context, report Report, profile a
 		(current.receipt.Phase == api.CheckoutUnknown || current.receipt.Phase == api.CheckoutSucceeded):
 		return api.CheckoutAwaitingResult
 	case ctx.Err() != nil:
-		return api.CheckoutSubjectChanged
+		return api.CheckoutReadUnavailable
 	}
 	if a.runs == nil {
 		a.runs = make(map[string]run)

@@ -74,6 +74,10 @@ func (g *Gateway) startCheckoutAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	after, err := g.checkoutSession(ctx, in.Incarnation, in.Target)
+	if err != nil && !errors.Is(err, checkout.ErrChanged) {
+		refuse(api.CheckoutReadUnavailable)
+		return
+	}
 	if err != nil || after.CWD != session.CWD || after.Connection != nil || after.ForegroundFailed() ||
 		g.checkoutProfile(after) != profile || report.ReviewCommand == nil || *report.ReviewCommand != *review {
 		refuse(api.CheckoutSubjectChanged)

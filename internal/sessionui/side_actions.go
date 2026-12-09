@@ -31,6 +31,7 @@ type sideAction struct {
 	verb       string
 	delivery   string // the persisted chat command's action id
 	retryDelay time.Duration
+	reconcile  bool
 	pending    bool   // a request to start has not answered yet
 	refused    bool   // the reply refused the request, a fresh checkout read is due
 	provider   string // resolve sends a managed message
@@ -118,7 +119,7 @@ func (m *model) sideForeground() statusForeground {
 		if m.side.report == nil || a.key != m.side.report.key {
 			return nil
 		}
-		if a.retryDelay > 0 {
+		if a.retryDelay > 0 || a.reconcile {
 			return statusWorking{"checking pull request result…"}
 		}
 		return statusWorking{"creating pull request…"}
@@ -166,6 +167,9 @@ func (m *model) sideReview(report *sideReport) line {
 	case report.PullRequest != nil:
 		return pullRequestLink(report, m.side.copyReview)
 	case a != nil && a.id != "" && a.key == report.key:
+		if a.reconcile {
+			return line{{text: " checking pull request result…", role: quietRole}}
+		}
 		return line{{text: " creating pull request…", role: quietRole}}
 	case m.side.unknownReview != nil && m.side.unknownReview.key == report.key:
 		return pullRequestLine("→", "check pull request", "", report.control(pointerCheckoutSteps, "check-pr"))
@@ -229,6 +233,7 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 	if target.value == "check-pr" && s.unknownReview != nil && s.unknownReview.key == target.checkoutKey {
 		a := s.unknownReview
 		a.operation = m.status.begin()
+		a.reconcile = true
 		s.action, s.polling = a, true
 		return m.readSideRun(a, true)
 	}
@@ -383,7 +388,7 @@ func (m *model) acceptSideRun(msg sideRunMsg) tea.Cmd {
 		return nil
 	}
 	s.polling = false
-	if !msg.result.OK && !accessRejected(msg.result.Error) {
+	if f := msg.result.Error; f != nil && (f.Code == "unavailable" || f.HTTPStatus >= 500) {
 		a.retryDelay = min(4*time.Second, max(time.Second, 2*a.retryDelay))
 		return m.sidePoll()
 	}
