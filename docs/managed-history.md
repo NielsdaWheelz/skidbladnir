@@ -64,7 +64,7 @@ the outline, depth 1:
        ▸ codex · working 1m 37s       ▬▬▬▬▬▬▬▬▬▬                     ? needs you
 ```
 
-colour frames from the real painter and from a mock on the same fixture conversation are in `~/.local/state/dev-server/evidence/skid-history-ledger-design-20261208/`. the mock's figures are invented.
+colour frames from the real painter and from a mock on the same fixture conversation were captured in `skid-history-ledger-design-20261208`. the mock's figures are invented.
 
 | column | content |
 |---|---|
@@ -218,7 +218,7 @@ evidence is in [history totality](issues/history-totality.md).
 | 4 · outline and time | `internal/sessionui`, the adapters' clocks | strip lengths match recorded times. unknown is drawn as unknown |
 | 5 · android | the android reader | the same rows decode. an unknown verb draws as its own word |
 
-slice 1 can ship alone: afaict today's reader prints any verb it is given. journeys run through dev-server's `scripts/rehearse-worktree` on macbook with signed providers, with named and hashed evidence outside scratch. the product test is the owner's: the backup tui is no longer opened to learn what a turn did.
+slice 1 can ship alone: afaict today's reader prints any verb it is given. the qualification record distinguishes signed provider journeys from recorded playback. the product test is the owner's: the backup tui is no longer opened to learn what a turn did.
 
 **deleted in the same cuts.** provider events as `pane-output`. `ProgressKind`, `Warning`, `IsNativeEdit`, `progressRoot`. the past-tense tally table. the underline cursor. the half-block lips around prompts. the spacer row before each step. every provider-named branch in `internal/sessionui`.
 

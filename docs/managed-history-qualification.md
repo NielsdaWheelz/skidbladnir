@@ -1,7 +1,9 @@
 # managed history qualification
 
-hold for the full cutover. this record distinguishes source properties from
-checks of the installed-provider and reader paths.
+the owner accepted the prototype for merge with the remaining checks open.
+this record distinguishes source properties from checks of the installed
+providers and readers. external evidence names and digests identify what was
+checked. the owner directed disposal of those temporary records after merge.
 
 ## decisions at the seams
 
