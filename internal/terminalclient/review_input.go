@@ -52,27 +52,10 @@ func (r *ReviewInput) takeFraming() visitKeys {
 func (r *ReviewInput) ReturnToWork() func([]byte) []byte {
 	r.earlyY = false
 	r.resetWorkCounts()
-	discard := r.keys.incomplete()
+	resume := r.keys.resume()
 	return func(data []byte) []byte {
-		if !discard {
-			return data
-		}
-		var literal []byte
-		lateOpener := r.keys.suppressedEscape
-		tail := r.keys.scanOwned(data, func(token inputToken) bool {
-			if lateOpener && r.keys.pasteStartMatch != 0 {
-				return false
-			}
-			if lateOpener && token.kind == terminalData {
-				literal = token.wire
-			}
-			return !r.keys.pasting
-		})
-		discard = r.keys.incomplete()
-		if len(literal) != 0 {
-			return append(literal, tail...)
-		}
-		return tail
+		work, _ := resume(data)
+		return work
 	}
 }
 
@@ -332,7 +315,7 @@ func (r *ReviewInput) Read(ctx context.Context, tty *os.File, painted <-chan uin
 		if n == 0 {
 			// A lone escape inherited from work may still begin a paste.
 			if readHere && !r.blurred && r.fragment == r.question && bytes.Equal(r.keys.framing, []byte{0x1b}) && !time.Now().Before(r.keys.deadline) {
-				r.keys.expired()
+				r.EscapeHandled()
 				emit(ReviewStroke{Question: r.fragment, Key: "esc"})
 			}
 			continue

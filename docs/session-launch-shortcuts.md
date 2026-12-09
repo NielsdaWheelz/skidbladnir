@@ -40,6 +40,8 @@ use closed sum types at these seams. only payloads needed by a variant belong to
 
 arm before checking layout. on `n/c`, park the old physical reader without stopping its guest. discard unread tail and pre-form input while keeping incomplete framing and paired releases with their owners. paste, release, repeat, blur, pointer or origin change cannot start a form. grant keys only after the exact form is painted and the old route yielded. cancel resumes the binding captured at handoff, never re-resolves it. carry the original direct caller separately from the current visit. drop ordinary input between confirm and the exact destination's first frame, including the submitting read's tail. let only painted local park/recovery controls act while pending. report dropped typeahead. blur or navigation revokes the attach grant for that attempt. an accepted launch settles once anyway. a parked result never moves focus.
 
+on a legacy tty, retain the ambiguous prefix of a possible split paste after cancel until a later byte proves its meaning. a literal `[` can wait for that byte. commit only the literals first acquired by the resumed owner. complete or explicitly encoded keys do not wait.
+
 | owner and content designer | exclusive files / what good looks like |
 |---|---|
 | **input and stage** | `internal/terminalclient/{detach,navigation,terminal}.go`, `internal/compositor/{navigation,client,compositor.conf}`. decode once. share route admission and retirement across wide/narrow and direct raw. designer defines prefix cues and ignored-input feedback. no hints in guest cells, no ghost typing after a burst. |

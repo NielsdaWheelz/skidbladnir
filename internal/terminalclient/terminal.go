@@ -99,7 +99,7 @@ type inputRead struct {
 // escape sequence started early keeps that owner through its last byte.
 type inputGate struct {
 	mu      sync.Mutex
-	live    bool
+	resume  func([]byte) ([]byte, bool)
 	ignored bool
 	keys    visitKeys
 }
@@ -107,26 +107,25 @@ type inputGate struct {
 func (g *inputGate) read(body []byte) []byte {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.live && !g.keys.incomplete() {
-		return body
+	if g.resume != nil {
+		work, ignored := g.resume(body)
+		g.ignored = g.ignored || ignored
+		return work
 	}
-	tail := g.keys.scanOwned(body, func(token inputToken) bool {
+	g.keys.scanOwned(body, func(token inputToken) bool {
 		g.ignored = g.ignored || token.typeahead()
-		return g.live && !g.keys.pasting
+		return false
 	})
-	if g.live {
-		return tail
-	}
 	return nil
 }
 
 func (g *inputGate) presented() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.live {
+	if g.resume != nil {
 		return false
 	}
-	g.live = true
+	g.resume = g.keys.resume()
 	g.ignored = g.ignored || len(g.keys.framing) == 1
 	return g.ignored
 }
@@ -264,6 +263,9 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 			// Even after a refused handoff this discarded frame must finish
 			// in the input gate. Its suffix must never reach the guest.
 			gate.keys, stage.review.keys = stage.review.keys, visitKeys{}
+			if gate.resume != nil {
+				gate.resume = gate.keys.resume()
+			}
 		}
 		ack := compositor.NavParked
 		if !clear {

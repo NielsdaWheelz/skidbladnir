@@ -96,6 +96,38 @@ func (k *visitKeys) scanOwned(data []byte, stop func(inputToken) bool) []byte {
 	return k.scan(data, now, stop)
 }
 
+// resume discards a frame inherited at the input grant. If a tentative paste
+// opener is disproved, only literal bytes acquired after the grant are replayed.
+func (k *visitKeys) resume() func([]byte) ([]byte, bool) {
+	discard := k.incomplete()
+	inherited := max(0, k.pasteStartMatch-1)
+	return func(data []byte) ([]byte, bool) {
+		if !discard {
+			return data, false
+		}
+		lateOpener := k.suppressedEscape
+		var literal []byte
+		ignored := false
+		tail := k.scanOwned(data, func(token inputToken) bool {
+			ignored = ignored || token.typeahead()
+			if lateOpener && k.pasteStartMatch != 0 {
+				return false
+			}
+			if lateOpener && token.kind == terminalData {
+				skip := min(inherited, len(token.wire))
+				ignored = ignored || skip != 0
+				literal = token.wire[skip:]
+			}
+			return !k.pasting
+		})
+		discard = k.incomplete()
+		if len(literal) != 0 {
+			tail = append(literal, tail...)
+		}
+		return tail, ignored
+	}
+}
+
 // scan yields whole tokens, leaving the unread part of a read with its owner.
 func (k *visitKeys) scan(input []byte, now time.Time, stop func(inputToken) bool) []byte {
 	var deadline time.Time
