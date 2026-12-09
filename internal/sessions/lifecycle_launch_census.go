@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -30,9 +31,21 @@ type LegacyPaneProof struct {
 	NativeThread, Blocker           string
 }
 
+// LegacyPaneCensus separates outer pane adoption from observation-only private custody.
+type LegacyPaneCensus struct {
+	Panes    []LegacyPaneProof
+	Retained []LegacyRetainedPaneProof
+}
+
+type LegacyRetainedPaneProof struct {
+	Raw              tmux.UnanchoredRawPane
+	Root, Foreground process.Observation
+	codexAccount     string
+}
+
 // Call twice under cutover and compare. Another client can exec a new command
 // in a surviving pane, so this is a census, never a permanent writer grant.
-func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQualification) ([]LegacyPaneProof, error) {
+func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQualification) (LegacyPaneCensus, error) {
 	// A canonical key and its provider-native alias both name this writer.
 	seenThreads := map[api.AgentConversation]api.SessionBinding{}
 	claim := func(c api.AgentConversation, alias string, binding api.SessionBinding) error {
@@ -54,7 +67,7 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 	for _, w := range writers.Writers {
 		if w.Phase == "active" {
 			if err := claim(w.Conversation, w.NativeThread, w.Binding); err != nil {
-				return nil, err
+				return LegacyPaneCensus{}, err
 			}
 			known[w.Binding] = w
 		} else if (w.Phase == "ended" || w.Phase == LegacyLaunchStopped) && w.NativeThread != "" {
@@ -68,7 +81,7 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 	}
 	for alias := range released {
 		if seenThreads[alias] != nil {
-			return nil, errors.New("a historical thread still has a live writer")
+			return LegacyPaneCensus{}, errors.New("a historical thread still has a live writer")
 		}
 		seenThreads[alias] = nil // The detached census must check this account and alias too.
 	}
@@ -76,38 +89,38 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 		if h := proof.nativeHistory; h != nil && h.lostServer {
 			server, err := parseLifetime(h.target.TmuxID, h.target.IdentityToken)
 			if err != nil || !legacyServerAbsent(server.PID) {
-				return nil, fmt.Errorf("historical terminal %s source is unverified: %w", id, tmux.WorkspaceSourceChanged)
+				return LegacyPaneCensus{}, fmt.Errorf("historical terminal %s source is unverified: %w", id, tmux.WorkspaceSourceChanged)
 			}
 		}
 	}
 	server, present, err := m.tmux.InspectServer(ctx)
 	if err != nil {
-		return nil, err
+		return LegacyPaneCensus{}, err
 	}
 	if !present {
 		for _, proof := range writers.Births {
 			if h := proof.nativeHistory; h != nil && !h.lostServer {
-				return nil, tmux.WorkspaceSourceChanged
+				return LegacyPaneCensus{}, tmux.WorkspaceSourceChanged
 			}
 		}
-		if err := m.tmux.CheckRawLaunchCensus(ctx, nil); err != nil {
-			return nil, err
+		if _, err := m.tmux.ReadRawLaunchCensus(ctx, nil, false); err != nil {
+			return LegacyPaneCensus{}, err
 		}
 		census, err := readPaneProcessCensus(ctx)
 		if err != nil {
-			return nil, err
+			return LegacyPaneCensus{}, err
 		}
-		return nil, m.checkDetachedClaims(ctx, census, writers, seenThreads)
+		return LegacyPaneCensus{}, m.checkDetachedClaims(ctx, census, writers, seenThreads)
 	}
 	if server.Identity.Epoch == "" {
-		return nil, errors.New("terminal server has no verifiable birth")
+		return LegacyPaneCensus{}, errors.New("terminal server has no verifiable birth")
 	}
 	if err = m.requireManaged(ctx, server, true); err != nil {
-		return nil, err
+		return LegacyPaneCensus{}, err
 	}
 	inventory, err := m.tmux.ReadInventory(ctx, server.Identity)
 	if err != nil {
-		return nil, err
+		return LegacyPaneCensus{}, err
 	}
 	names := map[string]tmux.InventoryRow{}
 	for _, row := range inventory.Rows {
@@ -115,41 +128,42 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 	}
 	owners, err := m.tmux.ReadRawPanes(ctx, server.Identity)
 	if err != nil {
-		return nil, err
+		return LegacyPaneCensus{}, err
 	}
 	if err = m.tmux.CheckPendingRawAnchors(ctx, server.Identity, owners); err != nil {
-		return nil, err
+		return LegacyPaneCensus{}, err
 	}
-	if err = m.tmux.CheckRawLaunchCensus(ctx, owners); err != nil {
-		return nil, err
+	unanchored, err := m.tmux.ReadRawLaunchCensus(ctx, owners, writers.stoppedPredecessor)
+	if err != nil {
+		return LegacyPaneCensus{}, err
 	}
 	panes, err := m.tmux.ReadPaneProcesses(ctx, server.Identity)
 	if err != nil {
-		return nil, err
+		return LegacyPaneCensus{}, err
 	}
 	census, err := readPaneProcessCensus(ctx)
 	if err != nil {
-		return nil, err
+		return LegacyPaneCensus{}, err
 	}
 	scopes := map[int]map[process.PID]processLink{}
 	observed := map[process.PID]process.Observation{}
 	seen := map[string]bool{}
-	rows := make([]LegacyPaneProof, 0, len(panes))
+	result := LegacyPaneCensus{Panes: make([]LegacyPaneProof, 0, len(panes))}
 	for _, pane := range panes {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return LegacyPaneCensus{}, err
 		}
 		meta, ok := names[pane.SessionID]
 		if !ok {
-			return nil, tmux.WorkspaceSourceChanged
+			return LegacyPaneCensus{}, tmux.WorkspaceSourceChanged
 		}
 		if seen[pane.PaneID] {
-			return nil, fmt.Errorf("pane %s belongs to multiple sessions", pane.PaneID)
+			return LegacyPaneCensus{}, fmt.Errorf("pane %s belongs to multiple sessions", pane.PaneID)
 		}
 		seen[pane.PaneID] = true
 		scope, err := census.scope(process.PID(pane.PID))
 		if err != nil {
-			return nil, err
+			return LegacyPaneCensus{}, err
 		}
 		scopes[pane.PID] = scope
 		p := m.qualifyLegacyPane(ctx, server.Identity, pane, owners[pane.SessionID], scope, observed, known, writers.stoppedPredecessor)
@@ -157,10 +171,10 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 			alias := *p.Conversation
 			alias.Thread = p.NativeThread
 			if released[alias] || released[*p.Conversation] {
-				return nil, errors.New("a historical thread still has a live terminal writer")
+				return LegacyPaneCensus{}, errors.New("a historical thread still has a live terminal writer")
 			}
 			if err := claim(*p.Conversation, p.NativeThread, p.Binding); err != nil {
-				return nil, err
+				return LegacyPaneCensus{}, err
 			}
 		}
 		p.Group = group.DecodeMetadata(meta.LocalSession.Group).String()
@@ -168,44 +182,151 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 		if p.Blocker != "" {
 			p.Blocker = pane.SessionID + "/" + pane.PaneID + ": " + p.Blocker
 		}
-		rows = append(rows, p)
+		result.Panes = append(result.Panes, p)
+	}
+	for _, raw := range unanchored {
+		birth, recorded := writers.Births[raw.Generation]
+		history := birth.nativeHistory
+		_, writer := writers.Writers[raw.Generation]
+		_, duplicate := scopes[raw.Pane.PID]
+		if seen[raw.OuterPane] || writer || duplicate || recorded && (birth.Phase != "historical" || history == nil || history.lostServer ||
+			history.target.PaneID != raw.OuterPane ||
+			server.Identity.SessionToken(history.target.TmuxID) != history.target.IdentityToken) {
+			return LegacyPaneCensus{}, fmt.Errorf("private pane %s has unresolved original custody", raw.Pane.PaneID)
+		}
+		scope, err := census.scope(process.PID(raw.Pane.PID))
+		if err != nil {
+			return LegacyPaneCensus{}, fmt.Errorf("private pane %s: %w", raw.Pane.PaneID, err)
+		}
+		p, err := m.qualifyUnanchoredRawPane(ctx, raw, scope, observed, seenThreads)
+		if err != nil {
+			return LegacyPaneCensus{}, fmt.Errorf("private pane %s: %w", raw.Pane.PaneID, err)
+		}
+		if history != nil && p.codexAccount != "" && (history.provider != agentruntime.ProviderCodex || p.codexAccount != history.account) {
+			return LegacyPaneCensus{}, fmt.Errorf("private pane %s does not match its historical codex account", raw.Pane.PaneID)
+		}
+		scopes[raw.Pane.PID] = scope
+		result.Retained = append(result.Retained, p)
 	}
 	// Do not carry a terminal's history if an independently sampled
 	// anchor still owns the generation or the terminal epoch changed.
 	for id, proof := range writers.Births {
 		if h := proof.nativeHistory; h != nil && !h.lostServer &&
 			(server.Identity.SessionToken(h.target.TmuxID) != h.target.IdentityToken || seen[h.target.PaneID]) {
-			return nil, fmt.Errorf("historical terminal %s changed: %w", id, tmux.WorkspaceSourceChanged)
+			return LegacyPaneCensus{}, fmt.Errorf("historical terminal %s changed: %w", id, tmux.WorkspaceSourceChanged)
 		}
 	}
 	for _, anchors := range owners {
 		for _, owner := range anchors {
 			if writers.Births[owner.Generation].nativeHistory != nil {
-				return nil, fmt.Errorf("historical terminal %s still owns a raw pane", owner.Generation)
+				return LegacyPaneCensus{}, fmt.Errorf("historical terminal %s still owns a raw pane", owner.Generation)
 			}
 		}
 	}
 	after, err := m.tmux.ReadPaneProcesses(ctx, server.Identity)
 	if err != nil || !slices.EqualFunc(panes, after, tmux.PaneProcess.SamePlacement) {
-		return nil, fmt.Errorf("terminal census changed: %w", errors.Join(err, tmux.WorkspaceSourceChanged))
+		return LegacyPaneCensus{}, fmt.Errorf("terminal census changed: %w", errors.Join(err, tmux.WorkspaceSourceChanged))
+	}
+	if writers.stoppedPredecessor {
+		again, err := m.tmux.ReadRawLaunchCensus(ctx, owners, true)
+		if err != nil || !slices.Equal(unanchored, again) {
+			return LegacyPaneCensus{}, fmt.Errorf("private pane census changed: %w", errors.Join(err, tmux.WorkspaceSourceChanged))
+		}
 	}
 	last, err := readPaneProcessCensus(ctx)
 	if err != nil {
-		return nil, err
+		return LegacyPaneCensus{}, err
 	}
 	for pid, scope := range scopes {
 		again, err := last.scope(process.PID(pid))
 		if err != nil || !maps.Equal(again, scope) {
-			return nil, fmt.Errorf("pane process tree changed at pid %d: %w", pid, tmux.WorkspaceSourceChanged)
+			return LegacyPaneCensus{}, fmt.Errorf("pane process tree changed at pid %d: %w", pid, tmux.WorkspaceSourceChanged)
 		}
 	}
 	for pid, sample := range observed {
 		after, err := process.Observe(pid)
 		if err != nil || after != sample {
-			return nil, fmt.Errorf("pane process %d changed: %w", pid, tmux.WorkspaceSourceChanged)
+			return LegacyPaneCensus{}, fmt.Errorf("pane process %d changed: %w", pid, tmux.WorkspaceSourceChanged)
 		}
 	}
-	return rows, m.checkDetachedClaims(ctx, last, writers, seenThreads)
+	for _, pane := range result.Retained {
+		fg, err := process.ObserveForeground(pane.Root.PID)
+		if err != nil || fg != pane.Foreground {
+			return LegacyPaneCensus{}, fmt.Errorf("private pane %s foreground changed: %w", pane.Raw.Pane.PaneID, tmux.WorkspaceSourceChanged)
+		}
+	}
+	if err := m.checkDetachedClaims(ctx, last, writers, seenThreads); err != nil {
+		return LegacyPaneCensus{}, err
+	}
+	return result, nil
+}
+
+func (m *Manager) qualifyUnanchoredRawPane(ctx context.Context, raw tmux.UnanchoredRawPane, scope map[process.PID]processLink, observed map[process.PID]process.Observation, threads map[api.AgentConversation]api.SessionBinding) (p LegacyRetainedPaneProof, err error) {
+	root, err := process.Observe(process.PID(raw.Pane.PID))
+	if err != nil {
+		return p, fmt.Errorf("private root unavailable: %w", err)
+	}
+	if strconv.Itoa(int(root.ParentPID)) != raw.Server.PID {
+		return p, errors.New("private root does not descend from its recorded server")
+	}
+	tty, err := os.Stat(raw.TTY)
+	if err != nil {
+		return p, fmt.Errorf("private tty unavailable: %w", err)
+	}
+	device, ok := tty.Sys().(*syscall.Stat_t)
+	if !ok || tty.Mode()&os.ModeCharDevice == 0 || root.TerminalDevice == 0 || process.TerminalDevice(device.Rdev) != root.TerminalDevice {
+		return p, errors.New("private root does not own its recorded tty")
+	}
+	fg, err := process.ObserveForeground(root.PID)
+	if err != nil || fg.SessionID != root.SessionID || fg.TerminalDevice != root.TerminalDevice {
+		return p, fmt.Errorf("private foreground changed: %w", errors.Join(err, tmux.WorkspaceSourceChanged))
+	}
+	shell := root.ExecutableBase()
+	loginShell := (shell == "bash" || shell == "zsh") && process.InteractiveShellProcess(root, root.Executable)
+	agent, stock := agentruntime.Classify(fg)
+	var account string
+	if !loginShell || fg != root {
+		if !stock || agent.Provider != agentruntime.ProviderCodex || root.PID != fg.PID && !loginShell {
+			return p, errors.New("private foreground is not a proved shell or stock codex")
+		}
+		account = m.retainedStockCodexAccount(ctx, fg)
+		if account == "" {
+			return p, errors.New("private codex account or writer exclusion unproved")
+		}
+		for claimed, binding := range threads {
+			if binding != nil && claimed.MatchesAccount(agent.Provider.String(), account) {
+				return p, errors.New("private codex account has a separately claimed live writer")
+			}
+		}
+	}
+	for pid, link := range scope {
+		child, err := process.Observe(pid)
+		if err != nil || child.ParentPID != link.parent || (child.TerminalDevice == root.TerminalDevice) != (link.tty == scope[root.PID].tty) ||
+			pid == root.PID && child != root || pid == fg.PID && child != fg {
+			return p, fmt.Errorf("private process %d changed: %w", pid, errors.Join(err, tmux.WorkspaceSourceChanged))
+		}
+		switch child.ExecutableBase() {
+		case "tmux", "screen", "zellij", "dtach", "abduco":
+			return p, errors.New("nested private terminal custody unproved")
+		}
+		if other, found := agentruntime.Classify(child); found && child != fg {
+			if agent.Provider != agentruntime.ProviderCodex || other.Provider != agent.Provider || !m.retainedCodexChild(ctx, child, fg.PID, scope) {
+				return p, fmt.Errorf("private %s provider outside foreground at pid %d", other.Provider, pid)
+			}
+		}
+		env, err := process.ObserveEnvironment(child)
+		if err != nil {
+			return p, fmt.Errorf("private process %d environment unavailable: %w", pid, err)
+		}
+		if hasPredecessorCustody(env) {
+			return p, fmt.Errorf("private process %d has predecessor launch or input custody", pid)
+		}
+		observed[pid] = child
+	}
+	if observed[root.PID] != root || observed[fg.PID] != fg {
+		return p, fmt.Errorf("private root or foreground was not sampled: %w", tmux.WorkspaceSourceChanged)
+	}
+	return LegacyRetainedPaneProof{Raw: raw, Root: root, Foreground: fg, codexAccount: account}, nil
 }
 
 func (m *Manager) qualifyLegacyPane(ctx context.Context, server tmux.ServerIdentity, pane tmux.PaneProcess, owners []tmux.RawOwner, scope map[process.PID]processLink, observed map[process.PID]process.Observation, known map[api.SessionBinding]LegacyLaunchProof, stoppedPredecessor bool) (p LegacyPaneProof) {
@@ -255,17 +376,8 @@ func (m *Manager) qualifyLegacyPane(ctx context.Context, server tmux.ServerIdent
 		}
 		if a, ok := agentruntime.Classify(child); ok {
 			if stoppedPredecessor && native && foreground.Provider == agentruntime.ProviderCodex &&
-				a.Provider == foreground.Provider && child.TerminalDevice == 0 && known[p.Binding].Binding == nil {
-				fromForeground := false
-				for ancestor := child.ParentPID; ancestor > 1; ancestor = scope[ancestor].parent {
-					if ancestor == fg.PID {
-						fromForeground = true
-						break
-					}
-				}
-				if fromForeground && m.retainedStockCodexWriter(ctx, child) {
-					continue // Retain the exact pane but do not grant either process a writer.
-				}
+				a.Provider == foreground.Provider && known[p.Binding].Binding == nil && m.retainedCodexChild(ctx, child, fg.PID, scope) {
+				continue // Retain the exact pane but do not grant either process a writer.
 			}
 			p.Blocker = fmt.Sprintf("%s provider outside foreground at pid %d", a.Provider, pid)
 			return
@@ -549,7 +661,7 @@ func (m *Manager) checkDetachedClaims(ctx context.Context, c paneProcessCensus, 
 		}
 		if q.stoppedPredecessor && stock && agent.Provider == agentruntime.ProviderCodex &&
 			!slices.ContainsFunc(claims, func(key api.AgentConversation) bool { return threads[key] != nil }) &&
-			m.retainedStockCodexWriter(ctx, ob) {
+			m.retainedStockCodexAccount(ctx, ob) != "" {
 			continue
 		}
 		if historicalAccount && stock && agent.Provider == provider {
@@ -567,11 +679,28 @@ func (m *Manager) checkDetachedClaims(ctx context.Context, c paneProcessCensus, 
 	return nil
 }
 
-// An unmarked Codex writer can stay in its own custody. A known image must
-// enforce the native thread lock; it gains no authority from this migration.
-func (m *Manager) retainedStockCodexWriter(ctx context.Context, ob process.Observation) bool {
+func hasPredecessorCustody(env map[string]string) bool {
+	for key, value := range env {
+		if value != "" && (strings.HasPrefix(key, "SKID_MANAGED_") || strings.HasPrefix(key, "SKID_NATIVE_") || key == "SKID_LAUNCH_ID" || key == "SKID_RESUME_THREAD") {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) retainedCodexChild(ctx context.Context, ob process.Observation, foreground process.PID, scope map[process.PID]processLink) bool {
+	if ob.TerminalDevice != 0 {
+		return false
+	}
+	parent := ob.ParentPID
+	for parent > 1 && parent != foreground {
+		parent = scope[parent].parent
+	}
+	if parent != foreground {
+		return false
+	}
 	env, err := process.ObserveEnvironment(ob)
-	if err != nil || env["SKID_LAUNCH_ID"] != "" || env["SKID_MANAGED_SOCKET"] != "" || env["SKID_MANAGED_PROVIDER"] != "" || env["SKID_RESUME_THREAD"] != "" {
+	if err != nil || hasPredecessorCustody(env) {
 		return false
 	}
 	account, err := agentruntime.ObservedAccountScope(agentruntime.ProviderCodex, env)
@@ -579,10 +708,48 @@ func (m *Manager) retainedStockCodexWriter(ctx context.Context, ob process.Obser
 		return false
 	}
 	for _, p := range m.settings.Load().profiles {
-		if p.Provider == agentruntime.ProviderCodex && agentruntime.ConfiguredAccountScope(p) == account && m.codexWriterDigest(ctx, ob.Executable, ob.PID, p.Home) != "" {
-			after, err := process.Observe(ob.PID)
-			return err == nil && after == ob
+		if p.Provider == agentruntime.ProviderCodex && agentruntime.ConfiguredAccountScope(p) == account {
+			return m.retainedStockCodexAccount(ctx, ob) == account
 		}
 	}
-	return false
+	// An installed child in its own explicit, unconfigured account cannot
+	// contend for configured writers. The host census still checks old claims.
+	home := env["CODEX_HOME"]
+	if !filepath.IsAbs(home) {
+		return false
+	}
+	dir, err := os.Stat(home)
+	if err != nil || !dir.IsDir() {
+		return false
+	}
+	image, err := os.Stat(ob.Executable)
+	if err != nil || !image.Mode().IsRegular() || image.Mode().Perm()&0111 == 0 ||
+		installedCodexImage(ob.Executable, image) != ob.Executable || !process.SameMappedImage(ob.PID, image) {
+		return false
+	}
+	after, err := process.Observe(ob.PID)
+	return err == nil && after == ob
+}
+
+// An unmarked Codex writer in a known account may retain custody if its image
+// enforces the native thread lock. It gains no authority from this migration.
+func (m *Manager) retainedStockCodexAccount(ctx context.Context, ob process.Observation) string {
+	env, err := process.ObserveEnvironment(ob)
+	if err != nil || hasPredecessorCustody(env) {
+		return ""
+	}
+	account, err := agentruntime.ObservedAccountScope(agentruntime.ProviderCodex, env)
+	if err != nil {
+		return ""
+	}
+	for _, p := range m.settings.Load().profiles {
+		if p.Provider == agentruntime.ProviderCodex && agentruntime.ConfiguredAccountScope(p) == account && m.codexWriterDigest(ctx, ob.Executable, ob.PID, p.Home) != "" {
+			after, err := process.Observe(ob.PID)
+			if err == nil && after == ob {
+				return account
+			}
+			return ""
+		}
+	}
+	return ""
 }

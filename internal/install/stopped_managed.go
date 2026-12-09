@@ -75,7 +75,7 @@ func verifyStoppedManagedArchive(state, backup string) error {
 func (i *installer) archiveStoppedManagedWork(ctx context.Context, backup string, writers sessions.LegacyLaunchQualification) (work review.FrozenPredecessorWork, workerIDs []string, err error) {
 	state := i.dirs.State
 	threads := stoppedJournalThreads(writers)
-	workerIDs, err = checkPredecessorWorkers(ctx, state, nil, cutoverStoppedManagedThree, threads)
+	history, err := checkPredecessorWorkers(ctx, state, nil, cutoverStoppedManagedThree, threads)
 	if err != nil {
 		return work, nil, err
 	}
@@ -86,11 +86,12 @@ func (i *installer) archiveStoppedManagedWork(ctx context.Context, backup string
 	if err != nil {
 		return work, nil, err
 	}
+	workerIDs = history.IDs
 	ids, err := work.OperationIDs(workerIDs)
 	if err != nil {
 		return work, nil, err
 	}
-	files := slices.Clone(work.Files)
+	files := append(slices.Clone(work.Files), history.Journals...)
 	jobs := filepath.Base(managedworker.ResultDirectory(state))
 	for name := range threads {
 		files = append(files, filepath.Join(jobs, name), filepath.Join(jobs, strings.TrimSuffix(name, ".json")+".identity.json"))

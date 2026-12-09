@@ -177,19 +177,22 @@ func checkPredecessorStarts(ctx context.Context, rows []sessions.RetirementEntry
 	return nil
 }
 
-func checkPredecessorWorkers(ctx context.Context, state string, preservedSockets map[string]bool, generation cutoverGeneration, stoppedJournals map[string]string) ([]string, error) {
+type predecessorWorkerHistory struct {
+	IDs, Journals []string
+}
+
+func checkPredecessorWorkers(ctx context.Context, state string, preservedSockets map[string]bool, generation cutoverGeneration, stoppedJournals map[string]string) (history predecessorWorkerHistory, err error) {
 	dir := managedworker.ResultDirectory(state)
 	files, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return history, err
 	}
-	var frozenIDs []string
 	for _, file := range files {
 		name := file.Name()
 		id, ext := strings.CutSuffix(name, ".result")
 		if ext && api.ValidUUID(id) {
 			// The old ack commits its tombstone before unlinking the answer.
-			return nil, fmt.Errorf("predecessor job %s still has a saved result; verify the result and complete its acknowledgement", id)
+			return history, fmt.Errorf("predecessor job %s still has a saved result; verify the result and complete its acknowledgement", id)
 		}
 		base, ok := strings.CutSuffix(name, ".json")
 		if !ok {
@@ -205,26 +208,29 @@ func checkPredecessorWorkers(ctx context.Context, state string, preservedSockets
 			}
 			data, err := privatefile.Read(path, 8192)
 			if err != nil {
-				return nil, err
+				return history, err
 			}
 			if json.Unmarshal(data, &receipt) != nil || receipt.ID != base || !api.ValidSHA256(receipt.Digest) {
-				return nil, fmt.Errorf("predecessor job %s has an unreadable receipt", base)
+				return history, fmt.Errorf("predecessor job %s has an unreadable receipt", base)
 			}
 			if !receipt.Acked || !receipt.State.Terminal() {
-				return nil, fmt.Errorf("predecessor job %s needs its original result and acknowledgement", base)
+				return history, fmt.Errorf("predecessor job %s needs its original result and acknowledgement", base)
 			}
 		} else if key, ok := strings.CutPrefix(base, "managed-"); ok {
 			if _, err := managedworker.SocketKey(state, filepath.Join(managedworker.SocketDirectory(state), key)); err == nil {
 				ids, err := checkPredecessorEditor(path, state, generation, stoppedJournals[name])
 				if err != nil {
-					return nil, err
+					return history, err
 				}
-				frozenIDs = append(frozenIDs, ids...)
+				history.IDs = append(history.IDs, ids...)
+				if stoppedJournals[name] == "" && len(ids) != 0 {
+					history.Journals = append(history.Journals, filepath.Join(filepath.Base(dir), name))
+				}
 			}
 		}
 	}
 
-	return frozenIDs, checkPredecessorWorkerSockets(ctx, state, preservedSockets)
+	return history, checkPredecessorWorkerSockets(ctx, state, preservedSockets)
 }
 
 // A worker can drain its queue after the gateway or pane disappears.
@@ -279,6 +285,7 @@ func checkPredecessorEditor(path, state string, generation cutoverGeneration, st
 			QuestionImageBytes int             `json:"question_image_bytes"`
 			QuestionSource     json.RawMessage `json:"question_source"`
 			QuestionNames      []string        `json:"question_names"`
+			Home               string          `json:"home"`
 			Root               string          `json:"actual_root"`
 			AcceptedItem       string          `json:"accepted_item"`
 		}
@@ -320,6 +327,7 @@ func checkPredecessorEditor(path, state string, generation cutoverGeneration, st
 	if journal.Editor.UnknownAction != "" {
 		return nil, fmt.Errorf("predecessor editor has unresolved input %s", journal.Editor.UnknownAction)
 	}
+	var archived []string
 	for id, entry := range journal.Entries {
 		// The original worker reserves the requested thread before checking the
 		// editor revision or its current conversation. Both checks can refuse it.
@@ -329,6 +337,18 @@ func checkPredecessorEditor(path, state string, generation cutoverGeneration, st
 			if generation.managedThree() && (entry.State == "accepted" || entry.State == "steered") &&
 				(entry.ActionID != id || !api.ValidUUID(entry.Epoch) || !api.ValidSHA256(entry.Digest) ||
 					!api.ValidSHA256(entry.RequestDigest) || entry.AcceptedItem == "") {
+				if generation == cutoverStoppedManagedThree && entry.State == "accepted" && entry.ActionID == "" && entry.Epoch == "" && entry.RequestDigest == "" && api.ValidSHA256(entry.Digest) && entry.AcceptedItem != "" {
+					// The pre-epoch editor's digest is not the gateway's input digest. The
+					// frozen original receipt ties this completed row to its worker.
+					claim, _, err := review.New(state, "", "").Input(id, false)
+					socket := filepath.Join(managedworker.SocketDirectory(state), strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "managed-"), ".json"))
+					r := claim.Receipt
+					if err == nil && claim.Socket == socket && claim.Home == entry.Home && claim.Mode == "direct" && !claim.WantResult &&
+						r.ActionID == id && r.Epoch == "" && r.State == "accepted" && r.Target.Thread == entry.Thread && r.ActualRoot != "" && r.ActualRoot == entry.Root {
+						archived = append(archived, id)
+						continue
+					}
+				}
 				return nil, fmt.Errorf("predecessor worker input %s lacks its /3 binding", id)
 			}
 			if generation.managedThree() && entry.Thread == journal.Thread && entry.ActionID == id &&
@@ -363,5 +383,5 @@ func checkPredecessorEditor(path, state string, generation cutoverGeneration, st
 		}
 		return nil, fmt.Errorf("predecessor worker input %s needs its original disposition", id)
 	}
-	return nil, nil
+	return archived, nil
 }

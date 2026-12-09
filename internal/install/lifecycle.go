@@ -87,7 +87,7 @@ func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config
 	if err != nil {
 		return false, err
 	}
-	adoption, err := runtimeAdoption(manifest, writers, panes)
+	adoption, err := runtimeAdoption(manifest, writers, panes.Panes)
 	if err != nil {
 		return false, err
 	}
@@ -151,10 +151,6 @@ func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config
 	if err := manager.CheckRestoreRetirements(qualified); err != nil {
 		return false, err
 	}
-	resampled, err := i.qualifyPredecessorPanes(ctx, manager, qualified, expected)
-	if err != nil || !reflect.DeepEqual(resampled, panes) {
-		return false, errors.Join(err, errors.New("terminal evidence changed before publication"))
-	}
 	finalFamily, err := sessions.ReadPredecessorFamily(i.dirs.State, config.Machine)
 	if err != nil || finalFamily.SHA256 != family.SHA256 {
 		return false, errors.Join(err, errors.New("family evidence changed before publication"))
@@ -187,6 +183,10 @@ func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config
 			return false, err
 		}
 	}
+	resampled, err := i.qualifyPredecessorPanes(ctx, manager, qualified, expected)
+	if err != nil || !reflect.DeepEqual(resampled, panes) {
+		return false, errors.Join(err, errors.New("terminal evidence changed before publication"))
+	}
 	if err := i.requireTerminalSource(ctx, expected); err != nil {
 		return old.PendingGeneration != "", err
 	}
@@ -207,18 +207,18 @@ func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config
 	})
 }
 
-func (i *installer) qualifyPredecessorPanes(ctx context.Context, manager *sessions.Manager, writers sessions.LegacyLaunchQualification, expected terminalservice.Source) ([]sessions.LegacyPaneProof, error) {
+func (i *installer) qualifyPredecessorPanes(ctx context.Context, manager *sessions.Manager, writers sessions.LegacyLaunchQualification, expected terminalservice.Source) (sessions.LegacyPaneCensus, error) {
 	panes, err := manager.QualifyLegacyPanes(ctx, writers)
 	if !errors.Is(err, tmux.WorkspaceSourceChanged) {
 		return panes, err
 	}
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return sessions.LegacyPaneCensus{}, ctx.Err()
 	case <-time.After(100 * time.Millisecond):
 	}
 	if err := i.requireTerminalSource(ctx, expected); err != nil {
-		return nil, err
+		return sessions.LegacyPaneCensus{}, err
 	}
 	return manager.QualifyLegacyPanes(ctx, writers)
 }

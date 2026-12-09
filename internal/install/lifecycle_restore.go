@@ -443,5 +443,5 @@ func sampleRestoreRuntime(ctx context.Context, manager *sessions.Manager, checkp
 	if e != nil {
 		return lifecycle.Adoption{}, e
 	}
-	return runtimeAdoption(manifest, writers, panes)
+	return runtimeAdoption(manifest, writers, panes.Panes)
 }
