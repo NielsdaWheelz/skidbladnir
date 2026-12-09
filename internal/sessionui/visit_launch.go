@@ -241,7 +241,7 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 		if !m.launchOriginCurrent(v) {
 			return m.leaveVisitLaunch("session changed", false), true
 		}
-		return m.showVisitDraft(v, m.openSeededDraft(*v.seed, msg.result.CWD)), true
+		return m.showVisitDraft(v, m.openNativeSeededDraft(*v.seed, msg.result)), true
 	case launchKeys:
 		if msg.visit != v || msg.paint != v.paint {
 			return nil, true

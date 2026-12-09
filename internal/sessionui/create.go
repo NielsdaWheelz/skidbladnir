@@ -171,11 +171,20 @@ func (m *model) launchSeed(target api.LiveTarget, drawer bool, origin navBinding
 		seed.target = terminalTarget{}
 		return seed, ""
 	}
+	if t, native := target.BindingTarget(); native {
+		if session.ActivePaneID != t.PaneID {
+			return createForm{}, unavailable
+		}
+		return seed, ""
+	}
+	binding, managed := target.Binding.(api.ManagedBinding)
+	if !managed {
+		return createForm{}, unavailable
+	}
 	profile := session.LaunchProfile
 	if read, ok := origin.(navManaged); ok {
-		binding, managed := target.Binding.(api.ManagedBinding)
 		writer := read.reader.latest.Target
-		if !managed || writer == nil || read.epoch != binding.Epoch || writer.Thread != binding.Conversation ||
+		if writer == nil || read.epoch != binding.Epoch || writer.Thread != binding.Conversation ||
 			writer.Account != binding.Account.Scope() || writer.Session.Machine != target.Address.Host {
 			return createForm{}, unavailable + " · focused writer changed"
 		}
@@ -186,16 +195,8 @@ func (m *model) launchSeed(target api.LiveTarget, drawer bool, origin navBinding
 		}
 		profile = cmp.Or(profile, agent.Profile)
 	}
-	a := agentTarget{profile: profile, mode: api.LaunchNative}
-	if managed, ok := target.Binding.(api.ManagedBinding); ok {
-		a.mode, a.copiedAccount = api.LaunchManaged, managed.Account
-		seed.place = folder{path: session.CWD}
-	} else if t, native := target.BindingTarget(); !native || session.ActivePaneID != t.PaneID {
-		return createForm{}, unavailable
-	} else if profile == "" && session.Agent == nil {
-		seed.target = terminalTarget{}
-		return seed, ""
-	}
+	a := agentTarget{profile: profile, mode: api.LaunchManaged, copiedAccount: binding.Account}
+	seed.place = folder{path: session.CWD}
 	seed.target = a
 	p := seed.profile(m.createWorld())
 	if p.Key == "" || !p.Supports(a.mode) || p.Provider != "" && !api.ValidSHA256(p.AccountScope) ||
@@ -206,6 +207,25 @@ func (m *model) launchSeed(target api.LiveTarget, drawer bool, origin navBinding
 		return createForm{}, "profile account changed · use new session"
 	}
 	return seed, ""
+}
+
+func (m *model) openNativeSeededDraft(seed createForm, setup api.NativeLaunchSetup) tea.Cmd {
+	if setup.Profile == "" {
+		seed.target = terminalTarget{}
+	} else {
+		if _, drawer := seed.target.(terminalTarget); drawer {
+			m.refuse("setup unavailable · drawer is not a shell")
+			return nil
+		}
+		seed.target = agentTarget{profile: setup.Profile, mode: api.LaunchNative}
+		profile := seed.profile(m.createWorld())
+		if profile.Key == "" || !profile.Supports(api.LaunchNative) || profile.Provider != setup.Provider ||
+			profile.Provider != "" && !api.ValidSHA256(profile.AccountScope) {
+			m.refuse("setup unavailable · launch profile unavailable")
+			return nil
+		}
+	}
+	return m.openSeededDraft(seed, setup.CWD)
 }
 
 func (m *model) openSeededDraft(seed createForm, cwd string) tea.Cmd {

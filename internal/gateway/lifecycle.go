@@ -105,12 +105,11 @@ func (g *Gateway) nativeLaunchSetup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	visit, err := g.sessions.AdmitTerminal(ctx, target)
+	setup, err := g.sessions.NativeLaunchSetup(ctx, target)
 	if err != nil {
 		writeError(w, terminalFailure(err))
 		return
 	}
-	setup := api.NativeLaunchSetup{Target: target, CWD: visit.CWD()}
 	if !setup.Valid() {
 		writeError(w, errorTerminalUnavailable)
 		return

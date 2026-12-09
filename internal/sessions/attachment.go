@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -13,14 +15,14 @@ import (
 // TerminalVisit captures the authorized selection before upgrade. It grants
 // no effect until OpenTerminal checks the exact native pane incarnation.
 type TerminalVisit struct {
-	target  TerminalTarget
-	binding terminal.Binding
-	rootPID int
-	cwd     string
+	target         TerminalTarget
+	binding        terminal.Binding
+	rootPID        int
+	cwd            string
+	inactiveRawPID processinfo.PID
+	agent          *agentruntime.Agent
+	foreground     *processinfo.Observation
 }
-
-// CWD is the exact pane's directory sampled during admission.
-func (visit TerminalVisit) CWD() string { return visit.cwd }
 
 func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) (TerminalVisit, error) {
 	bound, ok := live.BindingTarget()
@@ -41,6 +43,7 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) 
 		}
 		visit.binding, visit.cwd = terminal.OwnedBinding(binding.Generation), owner.CWD
 		if row.PaneID != bound.PaneID {
+			visit.inactiveRawPID = processinfo.PID(owner.ShellPID)
 			return visit, nil
 		}
 		owners = []tmuxclient.RawOwner{*owner}
@@ -68,6 +71,7 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) 
 		return TerminalVisit{}, ErrTerminalTargetChanged
 	}
 	visit.rootPID = session.directPID
+	visit.agent, visit.foreground = session.Agent, session.foreground
 	return visit, nil
 }
 
