@@ -254,7 +254,13 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			if failure != nil {
 				return Result{Error: failure}
 			}
-			return client.nativeSend(ctx, selection, text, "")
+			if expected := request.ReviewForeground; request.NativeInputCWD != "" {
+				a := selection.Session.Agent
+				if expected == nil || a == nil || (api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}) != *expected {
+					return Failed("TerminalTargetChanged", "not_sent")
+				}
+			}
+			return client.nativeSend(ctx, selection, text, "", request.NativeInputCWD)
 		}
 		return Failed("managed_send_requires_subject", "not_sent")
 	}
@@ -585,7 +591,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 	return connection, nil
 }
 
-func (client *Client) nativeSend(ctx context.Context, observed ObservedSession, text, initialProfile string) Result {
+func (client *Client) nativeSend(ctx context.Context, observed ObservedSession, text, initialProfile, workspace string) Result {
 	s := observed.Session
 	open := s.Open
 	a := s.Agent
@@ -601,7 +607,8 @@ func (client *Client) nativeSend(ctx context.Context, observed ObservedSession, 
 		Foreground api.PeerForeground `json:"foreground"`
 		Text       string             `json:"text"`
 		Initial    string             `json:"initialProfile,omitempty"`
-	}{ref.IdentityToken, ref.PaneID, open.Generation, ref.Root, api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}, text, initialProfile})
+		Workspace  string             `json:"workspace,omitempty"`
+	}{ref.IdentityToken, ref.PaneID, open.Generation, ref.Root, api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}, text, initialProfile, workspace})
 	if err != nil || len(body) > MaximumInputBytes {
 		return Failed("input_limit", "not_sent")
 	}

@@ -18,13 +18,13 @@ type TerminalInputBlockedError struct{ Reason string }
 
 func (err *TerminalInputBlockedError) Error() string { return "terminal input blocked: " + err.Reason }
 
-func (service *Service) TerminalSend(ctx context.Context, target sessions.TerminalTarget, text, initialProfile string, expected api.PeerForeground) (api.WriteResult, error) {
+func (service *Service) TerminalSend(ctx context.Context, target sessions.TerminalTarget, text, initialProfile, workspace string, expected api.PeerForeground) (api.WriteResult, error) {
 	session, err := service.sessions.ResolveTerminal(ctx, target)
 	if err != nil {
 		return api.WriteResult{}, err
 	}
 	a := session.Agent
-	if !matchesNativeForeground(a, expected) || a.Profile == "" || (a.Provider != agentruntime.ProviderCodex && a.Provider != agentruntime.ProviderClaude) {
+	if workspace != "" && session.CWD != workspace || !matchesNativeForeground(a, expected) || a.Profile == "" || (a.Provider != agentruntime.ProviderCodex && a.Provider != agentruntime.ProviderClaude) {
 		return api.WriteResult{}, sessions.ErrTerminalTargetChanged
 	}
 	frame, err := service.sessions.ObserveNativeScreen(ctx, session)
@@ -42,7 +42,7 @@ func (service *Service) TerminalSend(ctx context.Context, target sessions.Termin
 	case initialProfile != "" && (string(a.Profile) != initialProfile || read.activity != api.ActivityIdle || read.notice != ""):
 		return api.WriteResult{}, &TerminalInputBlockedError{"initial_not_ready"}
 	}
-	return terminalWriteResult(service.sessions.SendToNativeComposer(ctx, target, text, session, frame))
+	return terminalWriteResult(service.sessions.SendToNativeComposer(ctx, target, text, workspace, session, frame))
 }
 
 var ErrReplyUnavailable = errors.New("reply address is unavailable")
