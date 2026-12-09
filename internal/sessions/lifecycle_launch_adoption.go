@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,11 +21,15 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
 
+type LegacyLaunchPhase string
+
+const LegacyLaunchStopped LegacyLaunchPhase = "stopped"
+
 type LegacyLaunchProof struct {
 	Generation, Boot, Socket string
 	PID                      process.PID
 	Start                    process.StartIdentity
-	Phase                    string
+	Phase                    LegacyLaunchPhase
 	Binding                  api.SessionBinding
 	Conversation             api.AgentConversation
 	NativeThread, Evidence   string
@@ -32,9 +37,10 @@ type LegacyLaunchProof struct {
 }
 
 type legacyNativeTerminalHistory struct {
-	target   api.Target
-	provider agentruntime.Provider
-	account  string
+	target     api.Target
+	provider   agentruntime.Provider
+	account    string
+	lostServer bool
 }
 
 type LegacyLaunchQualification struct {
@@ -47,6 +53,17 @@ type LegacyLaunchQualification struct {
 // under the publication gate. This observes the original runtime; no stop,
 // authorization, recovery, provider input or new worker is sent.
 func (m *Manager) QualifyLegacyWriters(ctx context.Context, manifest LegacyLaunchManifest) (LegacyLaunchQualification, error) {
+	return m.qualifyLegacyWriters(ctx, manifest, false)
+}
+
+// QualifyStoppedPredecessorWriters also admits verified dead, detached /3
+// workers as read-only history. The caller must keep the original gateway
+// fenced, archive its unsettled work, and prevent reuse of its old journal.
+func (m *Manager) QualifyStoppedPredecessorWriters(ctx context.Context, manifest LegacyLaunchManifest) (LegacyLaunchQualification, error) {
+	return m.qualifyLegacyWriters(ctx, manifest, true)
+}
+
+func (m *Manager) qualifyLegacyWriters(ctx context.Context, manifest LegacyLaunchManifest, stoppedPredecessor bool) (LegacyLaunchQualification, error) {
 	q := LegacyLaunchQualification{Writers: map[string]LegacyLaunchProof{}, Births: map[string]LegacyLaunchProof{}}
 	boot, err := process.BootIdentity()
 	if err != nil {
@@ -93,7 +110,7 @@ func (m *Manager) QualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 		if binding, ok := m.retainedLegacyCodexPane(ctx, boot, held); ok {
 			proof = LegacyLaunchProof{Phase: "unresolved", Binding: binding, Evidence: "original native process retained; selected conversation unverified"}
 		} else {
-			proof = m.qualifyLegacyWriter(ctx, boot, held)
+			proof = m.observeLegacyWriter(ctx, boot, held, stoppedPredecessor)
 		}
 		q.Writers[record.Generation] = proof
 		if proof.Phase == "unresolved" && proof.Binding == nil {
@@ -111,7 +128,7 @@ func (m *Manager) QualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 		}
 		r := b.Receipt
 		if r.State == "refused" {
-			phase := "refused"
+			phase := LegacyLaunchPhase("refused")
 			if r.Terminal != nil || r.NativeArchiveRestored {
 				phase = "partial"
 				if r.Terminal != nil {
@@ -148,6 +165,14 @@ func (m *Manager) QualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 		}
 		if r.Interface == api.LaunchNative && r.Target != nil && r.Open != nil && r.Open.Kind == "terminal" && r.Open.Generation == b.ID && r.Open.PaneID == r.Target.PaneID && b.Conversation == nil {
 			server, e := parseLifetime(r.Target.TmuxID, r.Target.IdentityToken)
+			provider := agentruntime.Provider(b.Provider)
+			ordinary := r.State == "created" && !b.NativeAssignment && r.Assignment == nil &&
+				r.NativeInput == nil && !r.NativeArchiveRestored && b.NativeThread == "" && api.ValidSHA256(b.Account)
+			if e == nil && stoppedPredecessor && ordinary && legacyServerAbsent(server.PID) &&
+				(provider == agentruntime.ProviderCodex || provider == agentruntime.ProviderClaude || provider == agentruntime.ProviderAntigravity) {
+				q.Births[b.ID] = lostNativeTerminalHistory(*r.Target, provider, b.Account)
+				continue
+			}
 			if e == nil && m.requireManagedLifetime(ctx, server) == nil {
 				if _, e = m.tmux.ReadRawPane(ctx, server, r.Target.TmuxID, r.Target.PaneID, b.ID); e == nil {
 					q.Births[b.ID] = LegacyLaunchProof{Phase: "active", Binding: api.NewOwnedBinding(*r.Target, b.ID), Evidence: "original server, pane and raw generation"}
@@ -156,10 +181,7 @@ func (m *Manager) QualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 				// An ordinary completed launch proves its birth. The original
 				// server can prove that its globally unique pane ID is gone,
 				// even after the pane was linked to a different session.
-				provider := agentruntime.Provider(b.Provider)
-				if r.State == "created" && !b.NativeAssignment && r.Assignment == nil &&
-					r.NativeInput == nil && !r.NativeArchiveRestored && b.NativeThread == "" &&
-					api.ValidSHA256(b.Account) && (provider == agentruntime.ProviderCodex || provider == agentruntime.ProviderClaude) {
+				if ordinary && (provider == agentruntime.ProviderCodex || provider == agentruntime.ProviderClaude) {
 					if present, err := m.tmux.PaneExists(ctx, server, r.Target.PaneID); err == nil && !present {
 						q.Births[b.ID] = LegacyLaunchProof{Phase: "historical",
 							Evidence:      "previous launch created a terminal whose original pane is gone; provider exit unproved",
@@ -176,6 +198,10 @@ func (m *Manager) QualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 }
 
 func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentWriter) LegacyLaunchProof {
+	return m.observeLegacyWriter(ctx, boot, w, false)
+}
+
+func (m *Manager) observeLegacyWriter(ctx context.Context, boot string, w agentWriter, stoppedPredecessor bool) LegacyLaunchProof {
 	unresolved := func(reason string) LegacyLaunchProof { return LegacyLaunchProof{Phase: "unresolved", Evidence: reason} }
 	if w.awaitingRecoveryWriter() && strings.EqualFold(boot, w.Boot) {
 		live, e := m.detachedWriter(ctx, w, w.LaunchID)
@@ -195,11 +221,17 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 	if gone {
 		if w.Socket != "" {
 			a, e := m.readRetirement(w.LaunchID)
-			if e == nil && a.targets(w) {
+			matched := e == nil && a.targets(w)
+			if matched {
 				state, e := m.retirementObservation(a)
 				gen, freed := m.releasedWorkerGeneration(w.Socket)
 				if e == nil && state == "retired" && freed == nil && gen == w.LaunchID {
 					return LegacyLaunchProof{Phase: "ended", Evidence: "confirmed provider retirement " + a.Receipt.ID + " and released writer " + w.LaunchID}
+				}
+			}
+			if stoppedPredecessor && (matched || errors.Is(e, os.ErrNotExist)) {
+				if proof := m.stoppedLegacyWriter(ctx, w); proof.Phase == LegacyLaunchStopped {
+					return proof
 				}
 			}
 			if errors.Is(e, os.ErrNotExist) && w.Conversation.Provider == agentruntime.ProviderClaude.String() {
@@ -207,6 +239,11 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 					return LegacyLaunchProof{Phase: "ended", Conversation: w.Conversation, NativeThread: native,
 						Evidence: "released worker generation and verified Claude conversation outside the live roster"}
 				}
+			}
+		}
+		if stoppedPredecessor && w.NativeGeneration != "" {
+			if proof := m.lostLegacyNativeWriter(w); proof.Phase == "historical" {
+				return proof
 			}
 		}
 		return unresolved("local process ended; provider retirement or released generation unproved")
@@ -307,6 +344,34 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 		}
 	}
 	return LegacyLaunchProof{Phase: "active", Conversation: w.Conversation, Socket: w.Socket, Generation: w.LaunchID, Boot: w.Boot, PID: w.PID, Start: w.Start, Binding: api.ManagedBinding{Conversation: w.Conversation.Thread, Account: account, Epoch: live.Epoch}, NativeThread: native, Evidence: "matching boot, pid/start, peer, journal generation, account, thread and epoch"}
+}
+
+func legacyServerAbsent(pid string) bool {
+	n, err := strconv.Atoi(pid)
+	if err != nil {
+		return false
+	}
+	_, err = process.Observe(process.PID(n))
+	return errors.Is(err, process.ErrProcessAbsent)
+}
+
+func lostNativeTerminalHistory(target api.Target, provider agentruntime.Provider, account string) LegacyLaunchProof {
+	return LegacyLaunchProof{Phase: "historical", Evidence: "original terminal server process is gone; selected conversation and provider exit unproved",
+		nativeHistory: &legacyNativeTerminalHistory{target: target, provider: provider, account: account, lostServer: true}}
+}
+
+func (m *Manager) lostLegacyNativeWriter(w agentWriter) LegacyLaunchProof {
+	server, err := parseLifetime(w.Target.TmuxID, w.Target.IdentityToken)
+	if err != nil || w.NativeGeneration != w.LaunchID || !legacyServerAbsent(server.PID) || !api.ValidUUID(w.NativeThread) {
+		return LegacyLaunchProof{}
+	}
+	b, err := m.readBirth(w.NativeGeneration)
+	if err != nil || !b.matchesConversation(w.Conversation) || b.ResumeThread != w.NativeThread ||
+		b.Receipt.Interface != api.LaunchNative || b.Receipt.State != "created" || b.Receipt.Target == nil || *b.Receipt.Target != *w.Target ||
+		b.Assignment != nil || b.Receipt.NativeInput != nil || b.Receipt.NativeArchiveRestored || !api.ValidSHA256(b.Account) {
+		return LegacyLaunchProof{}
+	}
+	return lostNativeTerminalHistory(*w.Target, agentruntime.Provider(b.Provider), b.Account)
 }
 
 // The predecessor could dispatch Codex without confirming a selected receiver.

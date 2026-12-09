@@ -148,7 +148,7 @@ func (manager *Manager) retirementInventory(ctx context.Context, preservePredece
 	}
 	if present {
 		last, err := manager.tmux.ReadPaneProcesses(ctx, server.Identity)
-		if err != nil || !slices.Equal(panes, last) {
+		if err != nil || !slices.EqualFunc(panes, last, tmux.PaneProcess.SamePlacement) {
 			return nil, errors.New("the terminal workspace changed during retirement inspection")
 		}
 	}

@@ -78,7 +78,7 @@ func (s *Store) StageAdoption(ctx context.Context, adoption Adoption) (map[api.S
 				receipt.Phase, receipt.Target, instance = api.LaunchOpened, &target, target.Address.Instance
 			case "ended":
 				receipt.Phase, receipt.Reason = api.LaunchEnded, proof.Evidence
-			case "historical":
+			case "historical", sessions.LegacyLaunchStopped:
 				receipt.Phase, receipt.Reason = api.LaunchUnresolved, proof.Evidence
 			case "partial":
 				receipt.Phase, receipt.Reason = api.LaunchPartial, proof.Evidence

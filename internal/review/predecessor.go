@@ -96,14 +96,24 @@ func (s *Store) CheckLifecycleAsideBirths() error {
 // Its receipts had no epoch or mandatory accepted item. Only the original host
 // can finish those actions or acknowledge its differently bound result seals.
 func (s *Store) CheckPredecessorAdmissions() error {
-	return s.checkPredecessorAdmissions(false)
+	_, err := s.checkPredecessorAdmissions(legacyPassage)
+	return err
 }
 
 // /3 retained a zero-length fence after a verified acknowledgement, unlike
 // v0.37. Its terminal receipt shapes also include typed action outcomes.
 func (s *Store) CheckManagedThreeAdmissions() error {
-	return s.checkPredecessorAdmissions(true)
+	_, err := s.checkPredecessorAdmissions(managedThreePassage)
+	return err
 }
+
+type predecessorPassage uint8
+
+const (
+	legacyPassage predecessorPassage = iota
+	managedThreePassage
+	stoppedManagedThreePassage
+)
 
 // ManagedThreeActionSettled recognizes successful /3 action dispositions.
 // The original gateway can apply the native stop while child stop is unconfirmed.
@@ -120,9 +130,10 @@ func ManagedThreeActionSettled(r api.ReviewReceipt) bool {
 	}
 }
 
-func (s *Store) checkPredecessorAdmissions(three bool) error {
-	return s.read(func(d *document) error {
-		settled := func(id, mode, planPath string, receipt *api.ReviewReceipt) error {
+func (s *Store) checkPredecessorAdmissions(policy predecessorPassage) (work FrozenPredecessorWork, err error) {
+	three, stopped := policy != legacyPassage, policy == stoppedManagedThreePassage
+	err = s.read(func(d *document) error {
+		readInput := func(id, mode, planPath string, receipt *api.ReviewReceipt, allowStopped bool) error {
 			if !three {
 				return settledPredecessorInput(id, mode, receipt)
 			}
@@ -131,18 +142,10 @@ func (s *Store) checkPredecessorAdmissions(three bool) error {
 				!validReceipt(mode, *receipt, planPath) {
 				return fmt.Errorf("verify predecessor input %s", id)
 			}
-			switch receipt.State {
-			case "accepted", "steered", "inserted", "refused", "invalid", "conflict", "failed", "interrupted":
-				return nil
-			case "applied":
-				if ManagedThreeActionSettled(*receipt) {
-					return nil
-				}
-			}
-			return fmt.Errorf("settle passage input %s on its original host", id)
+			return settledManagedThree(id, mode, *receipt, stopped && allowStopped)
 		}
 		needsSeal := func(r api.ReviewReceipt, want bool) bool {
-			if !want {
+			if stopped || !want {
 				return false
 			}
 			if !three {
@@ -150,8 +153,20 @@ func (s *Store) checkPredecessorAdmissions(three bool) error {
 			}
 			return r.State != "refused" && r.State != "invalid" && r.State != "conflict"
 		}
+		if stopped {
+			ids, err := d.stoppedInputIDs()
+			if err != nil {
+				return err
+			}
+			work.IDs = ids
+			if _, err := os.Stat(s.path); err == nil {
+				work.Files = append(work.Files, filepath.Base(s.path))
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
 		for id, claim := range d.Inputs {
-			if err := settled(id, claim.Mode, claim.PlanPath, &claim.Receipt); err != nil {
+			if err := readInput(id, claim.Mode, claim.PlanPath, &claim.Receipt, true); err != nil {
 				return err
 			}
 			if needsSeal(claim.Receipt, claim.WantResult) && !api.ValidSHA256(d.Retired[resultRetirementPrefix+id]) {
@@ -163,33 +178,50 @@ func (s *Store) checkPredecessorAdmissions(three bool) error {
 				return err
 			}
 		}
-		for _, collection := range d.Reviews {
+		seenReservations := make(map[string]bool)
+		for handle, collection := range d.Reviews {
 			if collection == nil {
 				return errors.New("invalid predecessor passage collection")
 			}
 			for _, entry := range collection.Deliveries {
 				delivery := entry.Delivery
-				mode := delivery.Input.Mode
+				input := delivery.Input
+				mode := input.Mode
 				if three {
-					mode = receiptMode(delivery.Input)
+					mode = receiptMode(input)
 				}
-				if err := settled(delivery.ID, mode, planSavePath(delivery.Input), delivery.Receipt); err != nil {
+				if stopped {
+					if seenReservations[delivery.ID] {
+						return fmt.Errorf("predecessor input %s has two reservations", delivery.ID)
+					}
+					seenReservations[delivery.ID] = true
+				}
+				if stopped && delivery.Receipt == nil {
+					// The original claim, if any, still has to match this reservation.
+					if !api.ValidUUID(delivery.ID) || !api.ValidSHA256(entry.RequestDigest) || !validTarget(input.Target) ||
+						input.SessionProtocol != "managed-session/3" || !api.ValidUUID(input.Epoch) ||
+						input.Target.Session != collection.Session || input.Home != handle || input.Home != input.Target.Session.Handle() ||
+						input.MessageQuestionID != "" || entry.Delivery.WorkflowSource != (api.ReviewWorkflowSource{}) {
+						return fmt.Errorf("verify reserved predecessor input %s on its original host", delivery.ID)
+					}
+				} else if err := readInput(delivery.ID, mode, planSavePath(input), delivery.Receipt, true); err != nil {
 					return err
 				}
-				if delivery.Receipt.Target != delivery.Input.Target || delivery.Digest != delivery.Receipt.Digest || delivery.Digest != digest(delivery.Input) {
+				if delivery.Digest != digest(input) || delivery.Receipt != nil &&
+					(delivery.Receipt.Target != input.Target || delivery.Digest != delivery.Receipt.Digest) {
 					return fmt.Errorf("disposition of passage %s does not match its reserved input", delivery.ID)
 				}
 				if three {
-					if delivery.Receipt.Epoch != delivery.Input.Epoch {
+					if delivery.Receipt != nil && delivery.Receipt.Epoch != input.Epoch {
 						return fmt.Errorf("passage %s changed its reserved epoch", delivery.ID)
 					}
-					if claim, found := d.Inputs[delivery.ID]; found && (claim.Receipt.Target != delivery.Input.Target ||
-						claim.Receipt.Epoch != delivery.Input.Epoch || claim.Receipt.Digest != delivery.Digest ||
-						claim.Mode != receiptMode(delivery.Input) || claim.WantResult != delivery.Input.WantResult) {
+					if claim, found := d.Inputs[delivery.ID]; found && (claim.Receipt.Target != input.Target ||
+						claim.Receipt.Epoch != input.Epoch || claim.Receipt.Digest != delivery.Digest ||
+						claim.Mode != mode || claim.WantResult != input.WantResult) {
 						return fmt.Errorf("passage %s execution claim does not match its reservation", delivery.ID)
 					}
 				}
-				if three && needsSeal(*delivery.Receipt, delivery.Input.WantResult) && !api.ValidSHA256(d.Retired[resultRetirementPrefix+delivery.ID]) {
+				if three && delivery.Receipt != nil && needsSeal(*delivery.Receipt, input.WantResult) && !api.ValidSHA256(d.Retired[resultRetirementPrefix+delivery.ID]) {
 					return fmt.Errorf("acknowledge passage result %s on its original host", delivery.ID)
 				}
 			}
@@ -207,7 +239,7 @@ func (s *Store) checkPredecessorAdmissions(three bool) error {
 					if aside.Receipt.State == "refused" && turn.Receipt == nil {
 						continue // The original host refused the launch before any input.
 					}
-					if err := settled(turn.ID, "direct", "", turn.Receipt); err != nil {
+					if err := readInput(turn.ID, "direct", "", turn.Receipt, false); err != nil {
 						return err
 					}
 					if turn.Receipt.State != "refused" && (!turn.Acknowledged || !turn.Sealed || turn.Transfer == nil ||
@@ -218,9 +250,9 @@ func (s *Store) checkPredecessorAdmissions(three bool) error {
 				}
 			}
 		}
-		// v0.37 unlinks the seal only after durable acknowledgement. An orphan
-		// or an interrupted unlink needs the old host even if no worker remains.
-		entries, err := os.ReadDir(managedworker.ResultDirectory(filepath.Dir(s.path)))
+		// v0.37 unlinks its acknowledged seal. /3 retains an empty fence.
+		results := managedworker.ResultDirectory(filepath.Dir(s.path))
+		entries, err := os.ReadDir(results)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -239,14 +271,48 @@ func (s *Store) checkPredecessorAdmissions(three bool) error {
 					return err
 				}
 				claim, found := d.Inputs[id]
-				if found && claim.WantResult && info.Mode().IsRegular() && info.Size() == 0 && api.ValidSHA256(d.Retired[resultRetirementPrefix+id]) {
-					continue
+				if found && claim.WantResult && info.Mode().IsRegular() {
+					if stopped {
+						if info.Size() != 0 {
+							if err := verifyStoppedResult(filepath.Join(results, entry.Name()), claim.Receipt); err != nil {
+								return fmt.Errorf("verify stopped passage result %s: %w", id, err)
+							}
+						} else if !api.ValidSHA256(d.Retired[resultRetirementPrefix+id]) {
+							return fmt.Errorf("empty predecessor result %s has no prior acknowledgement", id)
+						}
+						work.Files = append(work.Files, filepath.Join(filepath.Base(results), entry.Name()))
+						continue
+					}
+					if info.Size() == 0 && api.ValidSHA256(d.Retired[resultRetirementPrefix+id]) {
+						continue
+					}
 				}
 			}
 			return fmt.Errorf("passage result seal %s remains; verify the original receipt and complete its acknowledgement", id)
 		}
+		slices.Sort(work.Files)
 		return nil
 	})
+	if err != nil {
+		return FrozenPredecessorWork{}, err
+	}
+	return work, nil
+}
+
+func settledManagedThree(id, mode string, receipt api.ReviewReceipt, stopped bool) error {
+	switch receipt.State {
+	case "accepted", "steered", "inserted", "refused", "invalid", "conflict", "failed", "interrupted":
+		return nil
+	case "applied":
+		if ManagedThreeActionSettled(receipt) {
+			return nil
+		}
+	case "claimed", "queued", "unknown":
+		if stopped && api.ValidUUID(receipt.Epoch) && (mode == "direct" || canQueue(mode)) {
+			return nil // Keep the exact stopped input without deciding whether it ran.
+		}
+	}
+	return fmt.Errorf("settle passage input %s on its original host", id)
 }
 
 func settledPredecessorAside(id string, launch *api.ReviewAsideChild) error {

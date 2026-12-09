@@ -219,7 +219,7 @@ func (d *document) unstartedQuestion(machine, handle string, delivery api.Review
 	_, started := d.Inputs[delivery.ID]
 	_, retired := d.Retired[delivery.ID]
 	input := delivery.Input
-	ok := winner && !started && !retired && delivery.Receipt == nil && q.Decision == "answer" &&
+	ok := winner && !started && !retired && !d.frozen(delivery.ID) && delivery.Receipt == nil && q.Decision == "answer" &&
 		api.ValidUUID(delivery.ID) && q.ActionID == delivery.ID && api.ValidUUID(q.Epoch) &&
 		api.ValidUUID(q.GroupID) && input.MessageQuestionID == q.GroupID && input.Scope == "note" &&
 		q.Handle == handle && input.Home == handle && input.Target.Session.Handle() == handle &&
@@ -270,6 +270,9 @@ func (s *Store) ReserveMessageQuestion(handle, id string, in api.ReviewInteracti
 	}
 	var winner QuestionDecision
 	err = s.editCollection(handle, session, func(d *document, c *collection) error {
+		if d.frozen(id) {
+			return ErrStale
+		}
 		var err error
 		winner, err = d.questionWinner(group, in)
 		if err != nil || winner.ActionID != "" {

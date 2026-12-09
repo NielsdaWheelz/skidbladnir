@@ -312,14 +312,14 @@ func TestManagedThreeWorkerJournalQualification(t *testing.T) {
 	}
 	check := func(wantOK bool) {
 		t.Helper()
-		err := checkPredecessorEditor(path, state, cutoverManagedThree)
+		_, err := checkPredecessorEditor(path, state, cutoverManagedThree, "")
 		if (err == nil) != wantOK {
 			t.Fatalf("journal success = %t, want %t: %v", err == nil, wantOK, err)
 		}
 	}
 	writeJournal()
 	check(true)
-	if err := checkPredecessorEditor(path, state, cutoverLegacy); err == nil {
+	if _, err := checkPredecessorEditor(path, state, cutoverLegacy, ""); err == nil {
 		t.Fatal("old generation accepted /3 journal state")
 	}
 	entry["state"] = "recorded"

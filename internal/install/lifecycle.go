@@ -3,9 +3,9 @@ package install
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -15,13 +15,14 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 // convertSessionLifecycle runs after the old gateway and its request executors
 // have stopped. The boolean marks the point at which reopening it is unsafe.
-func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions.Config, expected terminalservice.Source) (publishing bool, result error) {
+func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions.Config, expected terminalservice.Source, cutover cutoverGeneration) (publishing bool, result error) {
 	return i.withOfflineLifecycle(ctx, func(ctx context.Context) (bool, error) {
-		return i.stagePredecessor(ctx, config, expected)
+		return i.stagePredecessor(ctx, config, expected, cutover)
 	})
 }
 
@@ -49,7 +50,7 @@ func (i *installer) withOfflineLifecycle(ctx context.Context, convert func(conte
 	return convert(ctx)
 }
 
-func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config, expected terminalservice.Source) (publishing bool, result error) {
+func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config, expected terminalservice.Source, cutover cutoverGeneration) (publishing bool, result error) {
 	old, err := fleet.ReadPredecessorAuthority(i.dirs.State, filepath.Join(i.dirs.Config, "machine-handle"))
 	if err != nil {
 		return false, err
@@ -57,7 +58,8 @@ func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config
 	if err := i.requireTerminalSource(ctx, expected); err != nil {
 		return old.PendingGeneration != "", err
 	}
-	if err := review.New(i.dirs.State, old.Local.Machine, "").CheckLifecycleAsideBirths(); err != nil {
+	passage := review.New(i.dirs.State, old.Local.Machine, "")
+	if err := passage.CheckLifecycleAsideBirths(); err != nil {
 		return false, err
 	}
 	if config.Machine.String() != old.Local.Machine {
@@ -74,17 +76,14 @@ func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config
 	if err != nil {
 		return false, err
 	}
-	writers, err := manager.QualifyLegacyWriters(ctx, manifest)
+	writers, err := qualifyPredecessor(ctx, manager, manifest, cutover)
 	if err != nil {
 		return false, err
-	}
-	if len(writers.Blockers) > 0 {
-		return false, errors.New(strings.Join(writers.Blockers, "; "))
 	}
 	if err := manager.CheckRestoreRetirements(writers); err != nil {
 		return false, err
 	}
-	panes, err := manager.QualifyLegacyPanes(ctx, writers)
+	panes, err := i.qualifyPredecessorPanes(ctx, manager, writers, expected)
 	if err != nil {
 		return false, err
 	}
@@ -145,14 +144,14 @@ func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config
 	if err = store.Verify(ctx); err != nil {
 		return false, err
 	}
-	qualified, err := manager.QualifyLegacyWriters(ctx, manifest)
+	qualified, err := qualifyPredecessor(ctx, manager, manifest, cutover)
 	if err != nil || !reflect.DeepEqual(qualified, writers) {
 		return false, errors.Join(err, errors.New("writer evidence changed before publication"))
 	}
 	if err := manager.CheckRestoreRetirements(qualified); err != nil {
 		return false, err
 	}
-	resampled, err := manager.QualifyLegacyPanes(ctx, qualified)
+	resampled, err := i.qualifyPredecessorPanes(ctx, manager, qualified, expected)
 	if err != nil || !reflect.DeepEqual(resampled, panes) {
 		return false, errors.Join(err, errors.New("terminal evidence changed before publication"))
 	}
@@ -174,30 +173,54 @@ func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config
 	if err := store.StagePredecessorSnapshot(ctx, snapshot, family); err != nil {
 		return false, err
 	}
-	if len(snapshot.Roster) == 1 {
-		p, _, err := store.PredecessorPublication(ctx)
-		if err != nil {
-			return false, err
-		}
-		if err = store.CompletePredecessor(ctx, map[string]api.PredecessorPublication{old.Local.Machine: p}); err != nil {
-			return false, err
-		}
-	}
 	if err = store.Verify(ctx); err != nil {
 		return false, err
 	}
 	if err = store.Seal(ctx, i.dirs.State); err != nil {
 		return false, err
 	}
+	var work review.FrozenPredecessorWork
+	var workerIDs []string
+	if cutover == cutoverStoppedManagedThree {
+		work, workerIDs, err = i.archiveStoppedManagedWork(ctx, backup, qualified)
+		if err != nil {
+			return false, err
+		}
+	}
 	if err := i.requireTerminalSource(ctx, expected); err != nil {
 		return old.PendingGeneration != "", err
 	}
 	return true, old.Publish(generation, func() error {
+		if cutover == cutoverStoppedManagedThree {
+			if err := passage.FreezeStoppedManagedThreeWork(work, workerIDs); err != nil {
+				return err
+			}
+			if err := manager.MarkStoppedPredecessorWriters(qualified); err != nil {
+				return err
+			}
+			fmt.Fprintln(i.stdout, "preserved stopped managed work in", filepath.Join(backup, stoppedWorkArchive))
+		}
 		if err := manager.ConvertRecoveryLayout(); err != nil {
 			return err
 		}
 		return i.requireTerminalSource(ctx, expected)
 	})
+}
+
+func (i *installer) qualifyPredecessorPanes(ctx context.Context, manager *sessions.Manager, writers sessions.LegacyLaunchQualification, expected terminalservice.Source) ([]sessions.LegacyPaneProof, error) {
+	panes, err := manager.QualifyLegacyPanes(ctx, writers)
+	if !errors.Is(err, tmux.WorkspaceSourceChanged) {
+		return panes, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := i.requireTerminalSource(ctx, expected); err != nil {
+		return nil, err
+	}
+	return manager.QualifyLegacyPanes(ctx, writers)
 }
 
 func runtimeAdoption(manifest sessions.LegacyLaunchManifest, writers sessions.LegacyLaunchQualification, panes []sessions.LegacyPaneProof) (lifecycle.Adoption, error) {

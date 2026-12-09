@@ -57,17 +57,28 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 				return nil, err
 			}
 			known[w.Binding] = w
-		} else if w.Phase == "ended" && w.NativeThread != "" {
+		} else if (w.Phase == "ended" || w.Phase == LegacyLaunchStopped) && w.NativeThread != "" {
 			alias := w.Conversation
 			alias.Thread = w.NativeThread
 			released[alias] = true
+			if w.Phase == LegacyLaunchStopped {
+				released[w.Conversation] = true
+			}
 		}
 	}
 	for alias := range released {
 		if seenThreads[alias] != nil {
-			return nil, errors.New("the released Claude thread still has a live writer")
+			return nil, errors.New("a historical thread still has a live writer")
 		}
 		seenThreads[alias] = nil // The detached census must check this account and alias too.
+	}
+	for id, proof := range writers.Births {
+		if h := proof.nativeHistory; h != nil && h.lostServer {
+			server, err := parseLifetime(h.target.TmuxID, h.target.IdentityToken)
+			if err != nil || !legacyServerAbsent(server.PID) {
+				return nil, fmt.Errorf("historical terminal %s source is unverified: %w", id, tmux.WorkspaceSourceChanged)
+			}
+		}
 	}
 	server, present, err := m.tmux.InspectServer(ctx)
 	if err != nil {
@@ -75,7 +86,7 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 	}
 	if !present {
 		for _, proof := range writers.Births {
-			if proof.nativeHistory != nil {
+			if h := proof.nativeHistory; h != nil && !h.lostServer {
 				return nil, tmux.WorkspaceSourceChanged
 			}
 		}
@@ -145,8 +156,8 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 		if p.Conversation != nil && p.Blocker == "" {
 			alias := *p.Conversation
 			alias.Thread = p.NativeThread
-			if released[alias] {
-				return nil, errors.New("the released Claude thread still has a live terminal writer")
+			if released[alias] || released[*p.Conversation] {
+				return nil, errors.New("a historical thread still has a live terminal writer")
 			}
 			if err := claim(*p.Conversation, p.NativeThread, p.Binding); err != nil {
 				return nil, err
@@ -162,7 +173,7 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 	// Do not carry a terminal's history if an independently sampled
 	// anchor still owns the generation or the terminal epoch changed.
 	for id, proof := range writers.Births {
-		if h := proof.nativeHistory; h != nil &&
+		if h := proof.nativeHistory; h != nil && !h.lostServer &&
 			(server.Identity.SessionToken(h.target.TmuxID) != h.target.IdentityToken || seen[h.target.PaneID]) {
 			return nil, fmt.Errorf("historical terminal %s changed: %w", id, tmux.WorkspaceSourceChanged)
 		}
@@ -175,7 +186,7 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 		}
 	}
 	after, err := m.tmux.ReadPaneProcesses(ctx, server.Identity)
-	if err != nil || !slices.Equal(panes, after) {
+	if err != nil || !slices.EqualFunc(panes, after, tmux.PaneProcess.SamePlacement) {
 		return nil, fmt.Errorf("terminal census changed: %w", errors.Join(err, tmux.WorkspaceSourceChanged))
 	}
 	last, err := readPaneProcessCensus(ctx)

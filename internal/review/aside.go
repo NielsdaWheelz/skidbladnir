@@ -124,6 +124,9 @@ func (s *Store) ReserveAsideLaunch(operation api.OperationKey, l api.ReviewAside
 	}
 	key := digest(l)
 	err = s.update(func(d *document) error {
+		if d.frozen(id) || l.Context != nil && d.frozen(l.Context.ActionID) {
+			return ErrStale
+		}
 		if d.Questions[id].ActionID != "" || l.Context != nil && d.Questions[l.Context.ActionID].ActionID != "" {
 			return ErrStale
 		}
@@ -232,6 +235,9 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 		return out, err
 	}
 	err = s.editCollection(handle, &manifest.Destination.Supervisor, func(d *document, c *collection) error {
+		if d.frozen(action) {
+			return ErrStale
+		}
 		key := digest(r)
 		a := c.Asides[id]
 		if a == nil && manifest.Destination.Placement.Launch.ID != id {
