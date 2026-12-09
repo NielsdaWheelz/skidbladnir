@@ -73,8 +73,9 @@ type storeFailure struct {
 
 type host struct {
 	machine, route string
-	cancel         context.CancelFunc // non-nil while this roster entry owns its watcher
-	sessions       []seen             // nil during a gap, otherwise the fresh inventory in order
+	cancel         context.CancelFunc  // non-nil while this roster entry owns its watcher
+	revision       api.CurrentRevision // last applied snapshot, retained across a gap
+	sessions       []seen              // nil during a gap, otherwise the fresh inventory in order
 }
 
 func (current *host) stop() {
@@ -237,6 +238,12 @@ func (observer *Observer) commit(current *host, result fleetclient.Result) {
 		return
 	}
 	peer := result.Value.(fleetclient.Peer)
+	if version := peer.Current; version != nil {
+		if version.Epoch == current.revision.Epoch && version.Revision < current.revision.Revision {
+			return
+		}
+		current.revision = *version
+	}
 	file := observer.file
 	file.Revision++
 	before := map[api.SessionRef]record{}
