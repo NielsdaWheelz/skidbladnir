@@ -40,6 +40,7 @@ type side struct {
 
 type sideReport struct {
 	checkout.Report
+	selectedFolder                         string
 	key                                    api.CheckoutKey
 	authority                              api.HostCapabilities
 	detailState, reviewState, sharingState string
@@ -257,7 +258,7 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 			}
 			return nil
 		}
-		r := &sideReport{Report: *observation.Report, shown: msg.shown, authority: msg.authority}
+		r := &sideReport{Report: *observation.Report, selectedFolder: observation.SelectedFolder, shown: msg.shown, authority: msg.authority}
 		s.report, s.reason = r, ""
 		var parts []tea.Cmd
 		if observation.Key == nil || s.key == sideEditor {

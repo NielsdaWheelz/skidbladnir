@@ -78,7 +78,7 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 		}
 	} else {
 		repository := report.Repository
-		where := sideFolder(report.Folder, report.Home, row.Label, current.ref.Machine != m.client.Self())
+		where := sideFolder(report.selectedFolder, report.Home, row.Label, current.ref.Machine != m.client.Self())
 		if repository == nil {
 			title = line{{text: " "}, {text: where, bold: true}}
 			if current.ref.Machine == m.client.Self() && m.client.Editor() != "" {
@@ -132,7 +132,7 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 			case "incomplete", "unavailable":
 				message := "sharing incomplete"
 				if n := len(repository.SharedWith); n > 0 {
-					message = fmt.Sprintf("%d observed · sharing incomplete", n)
+					message = fmt.Sprintf("%d seen · sharing incomplete", n)
 				}
 				shared = sideWords(message, quietRole)
 				if len(sharers) > 0 {

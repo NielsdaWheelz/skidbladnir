@@ -12,16 +12,17 @@ import (
 // Observation names the request that produced a section. A keyed section can
 // only be joined to the core that named that precise Git subject.
 type Observation struct {
-	Incarnation api.StoreIncarnation `json:"incarnation" required:"true"`
-	Target      api.LiveTarget       `json:"target" required:"true"`
-	Part        string               `json:"part" required:"true"`
-	State       string               `json:"state" required:"true"`
-	ObservedAt  time.Time            `json:"observedAt" required:"true"`
-	Key         *api.CheckoutKey     `json:"key,omitempty"`
-	Report      *Report              `json:"report,omitempty"`
-	Rows        []api.SessionRef     `json:"rows,omitempty"`
-	Reason      string               `json:"reason,omitempty"`
-	History     *HistorySubject      `json:"history,omitempty"`
+	Incarnation    api.StoreIncarnation `json:"incarnation" required:"true"`
+	Target         api.LiveTarget       `json:"target" required:"true"`
+	Part           string               `json:"part" required:"true"`
+	State          string               `json:"state" required:"true"`
+	ObservedAt     time.Time            `json:"observedAt" required:"true"`
+	SelectedFolder string               `json:"selectedFolder,omitempty"` // selected runtime cwd for core and detail, even below the worktree
+	Key            *api.CheckoutKey     `json:"key,omitempty"`
+	Report         *Report              `json:"report,omitempty"`
+	Rows           []api.SessionRef     `json:"rows,omitempty"`
+	Reason         string               `json:"reason,omitempty"`
+	History        *HistorySubject      `json:"history,omitempty"`
 }
 
 // HistorySubject keeps a late squash-merge correction on its published heads.
@@ -137,6 +138,13 @@ func (s *Service) Sharing(ctx context.Context, top string, candidates []Standing
 
 func (o Observation) Valid() bool {
 	if !o.Target.Valid() || !api.ValidUUID(string(o.Incarnation)) || o.ObservedAt.IsZero() {
+		return false
+	}
+	if (o.Part == "core" || o.Part == "detail") && o.Report != nil {
+		if !filepath.IsAbs(o.SelectedFolder) || o.Key == nil && o.SelectedFolder != o.Report.Folder {
+			return false
+		}
+	} else if o.SelectedFolder != "" {
 		return false
 	}
 	if o.Part != "sharing" && len(o.Rows) != 0 || o.Part != "detail" && o.Part != "review" && o.History != nil {

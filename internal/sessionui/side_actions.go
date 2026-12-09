@@ -85,7 +85,7 @@ func (m *model) sideShortcut(key sideKey) tea.Cmd {
 
 func (m *model) runSideKey(key sideKey, report *sideReport) tea.Cmd {
 	if key == sideEditor {
-		return m.openEditor(m.client.Editor(), report.Folder)
+		return m.openEditor(m.client.Editor(), report.selectedFolder)
 	}
 	if repository := report.Repository; repository != nil {
 		for _, entry := range []struct {
@@ -194,7 +194,11 @@ func pullRequestLine(sign, label, status string, target pointerTarget) line {
 }
 
 func (r *sideReport) control(kind pointerKind, value string) pointerTarget {
-	return pointerTarget{kind: kind, ref: r.shown.ref, shown: r.shown, folder: r.Folder, branch: sideBranch(r.Repository), value: value, checkoutKey: r.key}
+	folder := r.Folder
+	if kind == pointerEditor {
+		folder = r.selectedFolder
+	}
+	return pointerTarget{kind: kind, ref: r.shown.ref, shown: r.shown, folder: folder, branch: sideBranch(r.Repository), value: value, checkoutKey: r.key}
 }
 
 func sideBranch(repository *checkout.Repository) string {

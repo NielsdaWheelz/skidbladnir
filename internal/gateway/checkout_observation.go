@@ -115,11 +115,12 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 	result.ObservedAt = report.ObservedAt
 	switch req.Kind {
 	case "core":
-		result.State, result.Report = "outside_git", &report
+		result.State, result.Report, result.SelectedFolder = "outside_git", &report, session.CWD
 		if report.Repository != nil {
 			result.State, result.Key = "repository", &key
 		}
 	case "detail":
+		result.SelectedFolder = session.CWD
 		result.State, result.Report, result.History = "ready", &report, g.checkout.HistorySubject(ctx, report)
 		report.ApplyActionOffers(profile, session.Connection != nil || session.ForegroundFailed())
 	case "sharing":
