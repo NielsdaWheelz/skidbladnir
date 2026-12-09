@@ -43,7 +43,7 @@ type launchChoiceRequest struct {
 type launchProgress struct {
 	LaunchID, InputID, State, Reason string
 	Ref                              fleetclient.Reference
-	Inspection                       fleetclient.Ref
+	Inspection                       string `json:",omitempty"`
 	Target                           api.ReviewTarget
 	Epoch                            string
 	Live                             api.LiveTarget `json:",omitzero"`
@@ -175,6 +175,15 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 				return launchDraftSaved{draft: draft, err: err}
 			}
 		}
+		// Publish the draft only after each still-unattempted choice is durable.
+		// A missing progress file cannot distinguish an old draft from a lost put.
+		for i, choice := range draft.Choices {
+			row := launchProgress{LaunchID: choice.LaunchID, InputID: choice.InputID, State: "prepared"}
+			if err := writeLaunchJSON(launchChoicePath(dir, i), row); err != nil {
+				_ = os.RemoveAll(dir)
+				return launchDraftSaved{draft: draft, err: err}
+			}
+		}
 		path := filepath.Join(dir, "draft.json")
 		err := writeLaunchJSON(path, draft)
 		if err != nil {
@@ -196,6 +205,10 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 
 func (d launchDraft) filePath(dir string, i int) string {
 	return filepath.Join(dir, "files", strconv.Itoa(i), d.Files[i].Name)
+}
+
+func launchChoicePath(dir string, i int) string {
+	return filepath.Join(dir, "choice-"+strconv.Itoa(i)+".json")
 }
 
 func (m *model) recoverDraftLaunches() tea.Cmd {
@@ -336,7 +349,8 @@ func (m *model) openLaunchResult(run *desktopLaunch, i int) tea.Cmd {
 func (m *model) settleForegroundLaunch(run *desktopLaunch) tea.Cmd {
 	if run.rows[0].State == "refused" {
 		row := run.rows[0]
-		m.form.submission, m.form.inspection = nil, row.Inspection
+		inspection, _ := fleetclient.DecodeReference(row.Inspection)
+		m.form.submission, m.form.inspection = nil, fleetclient.Ref{Reference: inspection}
 		if field := launchRefusalField("launch_refused", row.Reason); field < formFieldCount {
 			m.focusForm(field)
 			m.form.refusal = displaytext.SingleLine(row.Reason)
@@ -353,7 +367,7 @@ func (m *model) settleForegroundLaunch(run *desktopLaunch) tea.Cmd {
 
 func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraft, i int, retry bool, expected launchProgress) launchUpdated {
 	dir := launchDir(c, d.ID)
-	path := filepath.Join(dir, "choice-"+strconv.Itoa(i)+".json")
+	path := launchChoicePath(dir, i)
 	choice := d.Choices[i]
 	row := launchProgress{LaunchID: choice.LaunchID, InputID: choice.InputID}
 	msg := launchUpdated{id: d.ID, index: i}
@@ -375,12 +389,15 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 		return pending(err.Error())
 	}
 	defer lock.Close()
+	observe := true
 	data, err := privatefile.Read(path, 16<<10)
 	if err == nil {
 		if json.Unmarshal(data, &row) != nil || !api.ValidUUID(row.InputID) {
 			return pending("invalid saved launch progress")
 		}
 		switch row.State {
+		case "prepared":
+			observe = false
 		case "created", "sent":
 			msg.row = row
 			return msg
@@ -398,13 +415,16 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 				}
 				original.ID = newUUID()
 				row.LaunchID = original.String()
+				observe = false
 			}
 			row.InputID = newUUID()
 			// A refused input made no admission. Recheck the writer's
 			// current epoch, requiring the exact original public thread.
 			row.Epoch = ""
-			if saved := save("pending", ""); saved.row.Reason != "" {
-				return saved
+			if observe {
+				if saved := save("pending", ""); saved.row.Reason != "" {
+					return saved
+				}
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -426,9 +446,23 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 			}
 			placement = &a
 		}
-		launch := c.LaunchSelected(ctx, d.Authority, key, choice.Request, placement)
+		var launch fleetclient.Result
+		if observe {
+			launch = c.ObserveSelectedLaunch(ctx, d.Authority, key, choice.Request, placement)
+		} else {
+			// Retain original-key observation authority before crossing the
+			// dispatch boundary, even if the process dies during the request.
+			if saved := save("pending", ""); saved.row.Reason != "" {
+				return saved
+			}
+			launch = c.LaunchSelected(ctx, d.Authority, key, choice.Request, placement)
+		}
 		if !launch.OK {
-			return pending(reviewError(launch.Error))
+			reason := reviewError(launch.Error)
+			if !observe && launch.Error.Dispatch == "not_sent" {
+				return save("prepared", reason)
+			}
+			return pending(reason)
 		}
 		birth := launch.Value.(fleetclient.ManagedLaunch)
 		if birth.AdmissionFailure != nil {
@@ -440,7 +474,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 				row.Ref, row.Live = existing.Session.Ref.Reference, *birth.Live
 				return save("created", birth.Message)
 			}
-			row.Inspection = birth.InspectionRef
+			row.Inspection = birth.InspectionRef.Encode()
 			return save("refused", cmp.Or(birth.Message, birth.Reason))
 		}
 		if birth.State != "created" || birth.Ref.IsZero() || birth.Live == nil {
