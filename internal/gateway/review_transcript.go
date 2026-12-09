@@ -291,13 +291,13 @@ func readTranscript(ctx context.Context, in api.ReviewPageRequest, page api.Revi
 		}
 		for i := len(page.Blocks) - 1; i >= 0; i-- {
 			b := page.Blocks[i]
+			if !historicalText(b) {
+				continue
+			}
 			key, valid := transcriptPosition(b, in)
 			if !valid {
 				reason = "earlier interval has no verified item identity"
 				break
-			}
-			if !historicalText(b) {
-				continue
 			}
 			if b.VisibleText == "" || last && item.oldest.ID == "" && !transcriptAssistant(b, in.WorkID) {
 				continue
