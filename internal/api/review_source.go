@@ -48,6 +48,7 @@ type ReviewPageRequest struct {
 	Turn         string                 `json:"turn,omitempty"`
 	WorkspaceCWD string                 `json:"workspaceCwd,omitempty"`
 	Latest       bool                   `json:"latest,omitempty"`
+	ComposerOnly bool                   `json:"composerOnly,omitempty"`
 	Delta        bool                   `json:"delta,omitempty"`
 	Conversation *ReviewConversation    `json:"conversation,omitempty"`
 	Seek         *ReviewSeek            `json:"seek,omitempty"`
@@ -539,6 +540,7 @@ type ReviewPage struct {
 	Reset               bool                     `json:"reset,omitempty"`
 	Unchanged           bool                     `json:"unchanged,omitempty"`
 	CurrentRoot         string                   `json:"currentRoot,omitempty"`
+	ComposerSequence    uint64                   `json:"composerSequence,omitempty"`
 	Model               string                   `json:"model,omitempty"`
 	Effort              string                   `json:"effort,omitempty"`
 	Activity            string                   `json:"activity,omitempty"`

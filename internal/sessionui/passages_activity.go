@@ -145,6 +145,8 @@ func (p *passageView) waitingKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	switch key.String() {
 	case "esc", "ctrl+c":
 		p.waiting = nil
+	case "tab", "shift+enter", "alt+c":
+		return true, nil
 	case "up":
 		p.waitingRow = max(0, p.waitingRow-1)
 	case "down":
@@ -249,7 +251,7 @@ func (p *passageView) paintActivity(bottom int, stage func(int, string)) int {
 		// Every hidden request remains reachable via the waiting picker.
 		r := rows[n-1]
 		rows = rows[:n]
-		rows[n-1] = passageActivity{kind: "waiting", label: fmt.Sprintf("waiting · %d requests and results", len(p.waitingEntries())), target: r.target, epoch: r.epoch}
+		rows[n-1] = passageActivity{kind: "waiting", label: fmt.Sprintf("waiting · %d requests and results", waitingCount), target: r.target, epoch: r.epoch}
 	}
 	if tasks {
 		rows = append(rows, passageActivity{kind: "tasks", label: "tasks running", target: *p.latest.Target, epoch: p.latest.Epoch})
@@ -292,11 +294,4 @@ func (p *passageView) recordActivity(y int, row passageActivity) {
 		p.panelHits = make(map[int]answerHit)
 	}
 	p.panelHits[y] = answerHit{activity: row}
-}
-
-func (p *passageView) observeRequest() {
-	if p.answer != nil && p.answer.ResponseMode != "message" {
-		p.answerManaged = p.workScope(p.answerTarget, p.answerEpoch) && p.candidatePage() &&
-			slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return reflect.DeepEqual(q, *p.answer) })
-	}
 }

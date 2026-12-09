@@ -28,6 +28,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			// Keep the original editor and effects bound to their visit. The
 			// read-only transcript can still follow the app on its new writer.
 			p.parkedEpoch, p.workCurrent = r.page.Epoch, false
+			p.composerFence++
 			p.fail("provider changed · following read-only · check the original action")
 			if p.canKeepParkedDraft() {
 				p.fail("provider changed · following read-only · /stash keeps your unsent draft")
@@ -120,7 +121,13 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			}
 		}
 		if r.kind == passageLatest {
-			p.workCurrent, p.latestFailure, p.sourceProblem = false, failureState, reason
+			p.sourceProblem = reason
+			if r.composerFence == p.composerFence && r.composerBase == p.latest.ComposerSequence {
+				if p.workCurrent {
+					p.composerFence++
+				}
+				p.workCurrent, p.latestFailure = false, failureState
+			}
 			return p.tick()
 		}
 		p.fail(reason)
@@ -130,13 +137,18 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 	case passageLatest:
 		previous, next := p.latest, &r.page
 		wasCurrent := p.workCurrent
-		p.workCurrent = next.Target != nil && next.Epoch != "" && next.Session == p.ref.SessionRef() &&
-			next.Target.Session == next.Session && next.Target.PaneID == p.ref.PaneID
-		sameLive := p.workCurrent && previous.Target != nil && *next.Target == *previous.Target
+		bound := p.boundWriter(*next)
+		p.workCurrent = bound &&
+			(!slices.Contains(next.Capabilities, api.ManagedSessionProtocol) || next.ComposerSequence > 0 && next.Activity != "unavailable")
+		sameLive := bound && previous.Target != nil && *next.Target == *previous.Target
 		samePane := next.Session == p.ref.SessionRef() && next.Session == previous.Session &&
 			next.Target == nil && previous.Target == nil && next.Activity == "offline" && previous.Activity == "offline"
 		same := (sameLive || samePane) && next.Conversation != nil && previous.Conversation != nil &&
 			*next.Conversation == *previous.Conversation && next.Epoch != "" && next.Epoch == previous.Epoch
+		if sameLive && same && (r.composerFence != p.composerFence || next.ComposerSequence < previous.ComposerSequence) {
+			copyComposerControls(next, previous)
+			p.workCurrent = wasCurrent
+		}
 		previousOffer := previous.ResumeCompaction
 		if !same || !wasCurrent {
 			previousOffer = nil
@@ -145,16 +157,14 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			valid := same && r.req.Since != "" && r.req.Since == previous.Revision
 			switch {
 			case next.Unchanged && valid && next.Revision == previous.Revision && next.RetainBlocks == nil && next.BaseRevision == "":
+				keepEditorObservation(next, previous)
+				p.latest.Capabilities = next.Capabilities
+				copyComposerControls(&p.latest, *next)
+				p.observeEditor(p.latest.Editor)
 				p.receiveWorktreeDraft(next)
-				if p.visible() && p.latest.WorkspaceCWD != next.WorkspaceCWD {
-					p.browser.side.invalidate()
-				}
 				p.latest.Turns, p.latest.Clock = next.Turns, next.Clock
 				p.latest.RecalledNotes = next.RecalledNotes
-				p.latest.PromptSuggestion = next.PromptSuggestion
-				p.latest.ResumeCompaction = next.ResumeCompaction
 				p.observeCompaction(previousOffer)
-				p.latest.Capabilities = next.Capabilities
 				p.latest.WorkspaceCWD = next.WorkspaceCWD
 				p.latest.ReadRevision = next.ReadRevision
 				p.latest.Lifecycle = next.Lifecycle
@@ -169,41 +179,25 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 					p.cwd = next.WorkspaceCWD
 				}
 				return tea.Batch(p.receivedPage(previous), p.tick(), p.flushEditor())
-			case p.workCurrent && !next.Unchanged && valid && r.req.Delta && next.BaseRevision == previous.Revision &&
+			case !next.Unchanged && valid && r.req.Delta && next.BaseRevision == previous.Revision &&
 				next.RetainBlocks != nil && *next.RetainBlocks >= 0 && *next.RetainBlocks <= len(previous.Blocks):
 				next.Blocks = append(slices.Clone(previous.Blocks[:*next.RetainBlocks]), next.Blocks...)
 			default:
-				p.workCurrent = false
+				p.workCurrent = sameLive && same && wasCurrent
 				p.latest.Revision = ""
 				p.latestFailure, p.sourceProblem = "refreshing", "conversation window changed · refreshing"
-				return p.tick()
+				return tea.Batch(p.read(passageLatest, "", nil), p.pollComposer())
 			}
 		}
-		if r.page.Editor != nil && p.latest.Editor != nil && r.page.Epoch == p.latest.Epoch &&
-			r.page.Editor.Revision < p.latest.Editor.Revision {
-			r.page.Editor, r.page.EditorRevision = p.latest.Editor, p.latest.EditorRevision
+		if !same {
+			p.composerFence++
 		}
-		if p.visible() {
-			switch {
-			case p.latest.WorkspaceCWD != r.page.WorkspaceCWD:
-				p.browser.side.invalidate()
-			case p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working":
-				p.browser.side.owe()
-			}
-		}
+		keepEditorObservation(next, previous)
 		p.latest = r.page
 		if p.journal == "" && !p.localUnavailable && p.workCurrent && p.latest.Editor != nil {
 			p.readLocal()
 		}
 		p.rememberRecipient()
-		if p.answer != nil && p.answer.ResponseMode == "message" && p.answerManaged && next.Activity != "offline" {
-			p.answerManaged = p.currentMessageQuestion()
-		}
-		if picker := p.attachmentPicker; picker != nil && picker.cancelCapture != nil &&
-			(!sameLive || next.Epoch != previous.Epoch || picker.question != nil && !p.questionAllowsFiles()) {
-			picker.cancelCapture()
-		}
-		p.pruneQuestions()
 		p.recheckDiff()
 		p.observeEditor(r.page.Editor)
 		p.receiveWorktreeDraft(&r.page)

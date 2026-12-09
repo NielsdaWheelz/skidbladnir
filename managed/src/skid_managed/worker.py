@@ -428,6 +428,7 @@ class Worker:
         self.closed = asyncio.Event()
         self.retiring: str | None = None
         self.view = self.session.review_view
+        self._composer_sequence = 0
         self.compaction_changed = asyncio.Event()
         self.compaction_changed.set()
         self.latest_native_run: tuple[str, str, str] | None = None
@@ -459,6 +460,10 @@ class Worker:
             self.results, self.conversation.environment, scope["profile"], scope["account"]
         )
 
+    def _composer_compaction_available(self) -> bool:
+        operation = "thread.compact" if self.provider.attachment_provider == "Codex" else "compact"
+        return operation in self.qualified_operations
+
     def dismissed_resume_compaction(self) -> bool:
         history = self.conversation.history
         return bool(history and _app_lifecycle.dismissed_resume_compaction(history.db))
@@ -474,8 +479,9 @@ class Worker:
         provider = self.provider
         if not isinstance(provider, ClaudeWorker):
             return None
+        run = self.latest_native_run
         sample = await asyncio.to_thread(provider.history.latest_context, provider.context_request)
-        if provider is not self.provider:
+        if provider is not self.provider or run != self.latest_native_run:
             return None
         self._context_sample = sample
         return sample
@@ -1709,6 +1715,30 @@ class Worker:
             **({"interaction": interaction["kind"]} if interaction else {}),
         }
 
+    def _page_controls(
+        self, controls: dict[str, Any], account: str, state: Literal["page", "ready"]
+    ) -> dict[str, Any]:
+        from ._worker_feedback import feedback_offers
+
+        return {
+            **controls,
+            **feedback_offers(self, account, controls["thread"], controls["epoch"]),
+            "execution_backend": _EXECUTION_BACKEND,
+            "attachment_types": self._attachment_types(),
+            "activity": controls["state"],
+            "state": state,
+        }
+
+    def _stamp_composer(self, response: dict[str, Any]) -> dict[str, Any]:
+        response["composer_sequence"] = self._stamp_editor(response["editor"])
+        return response
+
+    def _stamp_editor(self, editor: dict[str, Any]) -> int:
+        # Custody can change without advancing the content compare-and-swap.
+        self._composer_sequence += 1
+        editor["observation"] = {"epoch": self.editor.epoch, "sequence": self._composer_sequence}
+        return self._composer_sequence
+
     def _journal_request(self, request: dict[str, Any]) -> dict[str, Any]:
         # The gateway can read this journal after the native writer has exited.
         record = dict(request)
@@ -2382,11 +2412,7 @@ class Worker:
             self._record(action, "refused", reason="start_a_conversation_before_compacting")
         elif explicit_compact and self.provider.attachment_provider == "Codex":
             self._record(action, "refused", reason="compaction_instructions_unsupported")
-        elif (
-            explicit_compact is not None
-            and ("thread.compact" if self.provider.attachment_provider == "Codex" else "compact")
-            not in self.qualified_operations
-        ):
+        elif explicit_compact is not None and not self._composer_compaction_available():
             self._record(action, "refused", reason="compaction_unavailable")
         elif (
             explicit_compact is not None
@@ -2848,7 +2874,6 @@ class Worker:
     async def _view_page(self, request: dict[str, Any], account: str) -> dict[str, Any]:
         from ._app_history import PRIOR_NATIVE_COVERAGE_UNVERIFIED
         from ._review_items import in_conversation
-        from ._worker_feedback import feedback_offers
 
         thread = self.provider.thread_id
         if selection := request.get("detail"):
@@ -3027,9 +3052,7 @@ class Worker:
                         return {"state": "changed"}
                     if view.cut_pending:
                         return {"state": "unavailable"}
-                    page.update(controls, activity=controls["state"], state="page")
-                    page.update(feedback_offers(self, account, thread, page["epoch"]))
-                    page["model"] = self.provider.model
+                    page.update(self._page_controls(controls, account, "page"))
                     view.stamp_page(page)
                     # A first visit to a retained root lacks a prior local window.
                     # The current native transcript can still be read and drawn.
@@ -3041,7 +3064,7 @@ class Worker:
                             page["omitted_before"] = True
                     if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT - 256:
                         return {"state": "oversize"}
-                    return view.snapshot(page, since, delta)
+                    return self._stamp_composer(view.snapshot(page, since, delta))
             if seek is not None:
                 head = ""
                 if not seek.get("continuation") and not seek.get("cancel"):
@@ -3437,11 +3460,12 @@ class Worker:
                             fresh_context="review-fresh-context/1",
                             composer_pull_requests="review-pull-requests/2",
                             composer_code_quotes="review-code-quote/1",
-                            composer_compaction="review-composer-compaction/1",
                             composer_goal="review-composer-goal/1",
                             thread=self.provider.thread_id,
                             epoch=self.editor.epoch,
                         )
+                        if self._composer_compaction_available():
+                            response["composer_compaction"] = "review-composer-compaction/1"
                     if (
                         self.input_history is not None
                         and self.can_receive
@@ -3554,6 +3578,20 @@ class Worker:
                         "epoch": self.editor.epoch,
                         "ready": bool(self.provider.connected and not self.retiring and not self.closed.is_set()),
                     }
+                case {
+                    "op": "review-composer", "session_protocol": protocol,
+                    "thread": str(thread), "epoch": str(epoch), "account": str(account),
+                } if (
+                    request.keys() == {"op", "session_protocol", "thread", "epoch", "account"}
+                    and protocol == _SESSION_PROTOCOL
+                    and _valid_uuid(thread) and _valid_uuid(epoch) and _valid_digest(account)
+                ):
+                    if thread != native or epoch != self.editor.epoch or account != self.input_account:
+                        response = {"state": "changed"}
+                    elif self.parked or self.retiring or self.closed.is_set() or self.view.cut_pending or not self.can_receive:
+                        response = {"state": "unavailable"}
+                    else:
+                        response = self._stamp_composer(self._page_controls(self._review_controls(), account, "ready"))
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
                         self._wake_queue()
@@ -3600,6 +3638,8 @@ class Worker:
                             response = {"state": "oversize"}
                         except ValueError:
                             response = {"state": "invalid"}
+                    if editor := response.get("editor"):
+                        self._stamp_editor(editor)
                 case {
                     "op": "managed-pending",
                     "action_id": str(action),

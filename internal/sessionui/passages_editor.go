@@ -254,6 +254,16 @@ func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadR
 	return passageEditRange{start, end, passageJoin(right[start:afterEnd])}
 }
 
+func (p *passageView) conflictEditor(reason string) {
+	p.local.Conflict = true
+	p.sendAfterEdit = nil
+	p.fail(reason)
+}
+
+func (p *passageView) canReapplyEditor() bool {
+	return p.workCurrent && p.parkedEpoch == "" && p.local.Conflict && p.latest.Editor != nil
+}
+
 func (p *passageView) reapplyEditor() tea.Cmd {
 	current := p.latest.Editor
 	local := &p.local
@@ -438,9 +448,18 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		return
 	}
 	if p.local.Dirty {
-		if editor.ID != p.local.ID || editor.Revision != p.local.Revision {
-			p.local.Conflict = true
-			p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+		// The reader can save keystrokes before it has an editor revision.
+		// Only an empty, unoccupied first editor can supply their base.
+		unbound := p.local.ID == "" && p.local.Revision == 0 && len(p.local.Base) == 0
+		if unbound && (!p.workCurrent || !p.candidatePage()) {
+			return
+		}
+		if unbound && !p.local.Conflict &&
+			api.ValidUUID(editor.ID) && editor.Revision > 0 && len(editor.Segments)+len(editor.ThreadReferences)+len(editor.RestoredFiles) == 0 &&
+			editor.Pending == "" && !editor.PendingClaimed && editor.UnknownAction == "" && editor.RecalledInput == nil {
+			p.local.ID, p.local.Revision = editor.ID, editor.Revision
+		} else if editor.ID != p.local.ID || editor.Revision != p.local.Revision {
+			p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 		}
 		return
 	}
@@ -556,6 +575,10 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 	return edit
 }
 
+func (p *passageView) editorTransferPending() bool {
+	return p.local.Edit != nil && p.local.Edit.Request.RequireIdle
+}
+
 func (p *passageView) flushEditor() tea.Cmd {
 	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
 		return nil
@@ -576,8 +599,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 			return nil
 		}
 		if page.Editor.ID != local.ID || page.Editor.Revision != local.Revision {
-			local.Conflict = true
-			p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+			p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 			return nil
 		}
 		local.Edit = p.newLocalEdit(false)
@@ -599,8 +621,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 			p.stopStashEdit(edit, *page.Editor)
 			return nil
 		}
-		local.Conflict = true
-		p.fail("conversation changed · draft saved here")
+		p.conflictEditor("conversation changed · draft saved here")
 		p.persist()
 		return nil
 	}
@@ -713,12 +734,16 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		p.fail("no editor receipt yet · edit this draft in a second reader to settle it")
 		return nil
 	}
+	// The receipt settles this edit. Only the newest exact observation
+	// owns custody, which can change at the same draft revision.
+	editor := &result.Editor
+	epoch := msg.edit.Request.Epoch
+	current := p.latest.Target != nil && *p.latest.Target == msg.edit.Request.Target && p.latest.Epoch == epoch &&
+		editor.Observation.Epoch == epoch && editor.Observation.Sequence != 0
+	if latest := p.latest.Editor; current && editorObservedAfter(latest, editor, epoch) {
+		editor = latest
+	}
 	if msg.edit.StashID != "" && (result.State == "applied" || result.State == "same") {
-		// The receipt settles this transfer even if someone edited the draft
-		// afterwards. Use its current attachment projection when opening the draft.
-		if latest := p.latest.Editor; latest != nil && latest.ID == result.Editor.ID && latest.Revision > result.Editor.Revision {
-			result.Editor = *latest
-		}
 		if result.AppliedRevision <= 0 {
 			p.fail("stash receipt has no applied revision · source kept")
 			return nil
@@ -727,8 +752,10 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		p.local.StashReceipt = &passageStashReceipt{StashID: msg.edit.StashID, EditID: msg.edit.ID, AppliedRevision: result.AppliedRevision}
 		p.local.Edit, p.local.Dirty, p.local.Conflict = nil, false, false
 		p.sendAfterEdit = nil
-		p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
-		p.observeEditor(&result.Editor)
+		if current {
+			p.latest.Editor, p.latest.EditorRevision = editor, editor.Revision
+			p.observeEditor(editor)
+		}
 		if !p.persist() {
 			p.local = old
 			return nil
@@ -743,33 +770,31 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) &&
 			slices.EqualFunc(result.Editor.Segments, msg.edit.Draft, passageSameSegment)
 		if !accepted {
-			p.stopStashEdit(msg.edit, result.Editor)
+			if !current {
+				editor = &api.ReviewEditor{}
+			}
+			p.stopStashEdit(msg.edit, *editor)
 			return nil
 		}
 	}
 	switch result.State {
 	case "applied", "same":
-		if latest := p.latest.Editor; latest != nil && latest.ID == result.Editor.ID && latest.Revision > result.Editor.Revision {
-			result.Editor = *latest
-		}
-		if (result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
-			!slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) {
-			p.local.Conflict = true
-			p.sendAfterEdit = nil
-			p.fail("thread references did not match the saved draft · review the local draft")
+		if (result.AppliedRevision == 0 || result.AppliedRevision == editor.Revision) &&
+			!slices.Equal(editor.ThreadReferences, msg.edit.Threads) {
+			p.conflictEditor("thread references did not match the saved draft · review the local draft")
 			break
 		}
 		p.local.Dirty = !slices.EqualFunc(p.local.Draft, msg.edit.Draft, passageSameSegment)
-		p.local.ID, p.local.Revision = result.Editor.ID, result.Editor.Revision
-		p.local.Base = slices.Clone(result.Editor.Segments)
+		p.local.ID, p.local.Revision = editor.ID, editor.Revision
+		p.local.Base = slices.Clone(editor.Segments)
 
 		if !p.local.Dirty {
-			p.local.Draft = slices.Clone(result.Editor.Segments)
-			p.local.MainThreads = slices.Clone(result.Editor.ThreadReferences)
-		} else if result.AppliedRevision != 0 && result.Editor.Revision != result.AppliedRevision {
+			p.local.Draft = slices.Clone(editor.Segments)
+			p.local.MainThreads = slices.Clone(editor.ThreadReferences)
+		} else if editor.ID != result.Editor.ID || editor.Observation.Epoch != result.Editor.Observation.Epoch ||
+			result.AppliedRevision != 0 && editor.Revision != result.AppliedRevision {
 			p.local.Base = msg.edit.Draft
-			p.local.Conflict = true
-			p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+			p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 		}
 	case "pending":
 		if !fileEdit {
@@ -777,24 +802,23 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		}
 		p.fail("send in progress · draft file change stopped")
 	case "conflict", "absent":
-		p.local.Conflict = true
-		p.sendAfterEdit = nil
-		p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+		p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 	default:
-		p.fail("draft edit refused · words saved here")
-		p.sendAfterEdit = nil
-		p.local.Conflict = true
+		p.conflictEditor("draft edit refused · words saved here")
 	}
 	if fileEdit && result.State != "applied" && result.State != "same" {
 		p.local.MainAttachments = append(p.local.MainAttachments, msg.edit.Files...)
 	}
-	p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
+	if current {
+		p.latest.Editor, p.latest.EditorRevision = editor, editor.Revision
+	}
 	p.local.Edit = nil
 	if !p.persist() || p.local.Conflict {
+		p.sendAfterEdit = nil
 		return nil
 	}
 	if fileEdit {
-		p.observeRestoredFiles(&result.Editor)
+		p.observeRestoredFiles(editor)
 		p.pruneAttachmentCache()
 	}
 	if p.local.Dirty {
@@ -874,23 +898,29 @@ func modeUnavailableLabel(reason string) string {
 	}
 }
 
-func (p *passageView) submit(mode string) tea.Cmd {
-	switch c := p.composerContract().(type) {
-	case contractChild:
-		if mode == "direct" {
+func (p *passageView) submit(key composerKey) tea.Cmd {
+	contract := p.composerContract()
+	if _, child := contract.(contractChild); child {
+		if key == composerEnter {
 			p.browser.status.begin()
 			return p.submitChild()
 		}
+		return nil
+	}
+	if p.fitAddress(contract, true, p.width).keys&key == 0 {
+		return nil
+	}
+	switch c := contract.(type) {
 	case contractEmpty:
-		if mode == "queue" && c.suggestion != nil {
-			cmd, _ := p.takePrompt(false)
-			return cmd
-		}
+		cmd, _ := p.takePrompt(false)
+		return cmd
 	case contractReady:
-		if chosen := c.keyEffect(mode); chosen != effectNone {
-			p.browser.status.begin()
-			return p.dispatchComposer(c, chosen, mode)
+		mode := "direct"
+		if key == composerTab {
+			mode = "queue"
 		}
+		p.browser.status.begin()
+		return p.dispatchComposer(c, c.keyEffect(mode), mode)
 	}
 	return nil
 }
@@ -1159,9 +1189,9 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	case "shift+enter":
 		return p.insertText("\n")
 	case "enter":
-		return p.submit("direct")
+		return p.submit(composerEnter)
 	case "tab":
-		return p.submit("queue")
+		return p.submit(composerTab)
 	case "up", "down":
 		if p.child == nil && !p.note {
 			if key.String() == "up" {
@@ -1186,13 +1216,14 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+func (p *passageView) canStartFreshDraft() bool {
+	editor, local := p.latest.Editor, &p.local
+	return p.workCurrent && !p.note && local.WaitUnknown && local.WaitRevision != 0 && local.Delivery == nil &&
+		editor != nil && !editor.PendingClaimed && editor.Revision == local.WaitRevision && editor.ID == local.ID
+}
+
 func (p *passageView) freshDraft() tea.Cmd {
-	editor := p.latest.Editor
-	local := &p.local
-	if p.note || !local.WaitUnknown || local.WaitRevision == 0 || local.Delivery != nil ||
-		editor == nil || editor.PendingClaimed || editor.Revision != local.WaitRevision || editor.ID != local.ID {
-		return nil
-	}
+	editor, local := p.latest.Editor, &p.local
 	local.WaitUnknown, local.WaitRevision = false, 0
 	local.Base, local.Revision = slices.Clone(editor.Segments), editor.Revision
 	local.MainThreads = nil

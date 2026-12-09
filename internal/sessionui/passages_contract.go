@@ -189,15 +189,29 @@ func (p *passageView) composerContract() sendContract {
 		scope = scopeNote
 	}
 	switch {
-	case p.sending || p.local.Switch != nil:
+	case p.sending || p.local.Switch != nil || p.editorTransferPending():
 		return contractInFlight{scope: scope}
 	case p.local.Delivery != nil:
 		return contractReady{scope: scope, enter: effectCheckDelivery}
 	}
 	if !p.note {
-		claimed := p.latest.Editor != nil && p.latest.Editor.PendingClaimed
-		if p.local.Conflict || p.local.WaitRevision != 0 || claimed {
-			return contractInFlight{scope: scope, claimed: claimed}
+		switch {
+		case p.local.WaitUnknown:
+			c := contractBlocked{scope: scope, reason: "delivery outcome unknown"}
+			if p.canStartFreshDraft() {
+				c.recover = "option+u fresh draft"
+			}
+			return c
+		case p.local.Conflict:
+			c := contractBlocked{scope: scope, reason: "draft changed elsewhere"}
+			if p.canReapplyEditor() {
+				c.reason += " · choose restore-edit in commands"
+			}
+			return c
+		case p.latest.Editor != nil && p.latest.Editor.PendingClaimed:
+			return contractInFlight{scope: scope, claimed: true}
+		case p.local.WaitRevision != 0 || p.sendAfterEdit != nil:
+			return contractInFlight{scope: scope}
 		}
 	}
 	if !p.workCurrent {
@@ -225,7 +239,7 @@ func (p *passageView) composerContract() sendContract {
 
 func (p *passageView) deliveryContract(scope draftScope, draft composerDraft) sendContract {
 	command, arg := p.draftCommand(draft)
-	fresh := p.freshArm().id != "" && command == commandNone
+	fresh := p.freshDelivery(command)
 	recovery := toggleNone
 	if fresh {
 		recovery = toggleCancelFresh

@@ -18,7 +18,9 @@ func (p *passageView) returnCompaction(command draftCommand) (api.ReviewThreadRe
 
 func (p *passageView) keepsHistory(thread api.ReviewThreadRef, item string) bool {
 	answer := p.browser.compactionAnswers[thread]
-	return answer.item == item && answer.keep
+	// An exact keyed compact overrides the local latch, but does not erase it.
+	// Once another view replaces that choice, the original draft stays guarded.
+	return answer.item != item || answer.keep || !answer.chosen && p.keepCompactionItem == item
 }
 
 func (p *passageView) observeCompaction(previous *api.ReviewResumeCompaction) {
@@ -28,20 +30,30 @@ func (p *passageView) observeCompaction(previous *api.ReviewResumeCompaction) {
 		return
 	}
 	thread := api.ReviewThreadRef{EnvironmentID: p.latest.EnvironmentID, ThreadID: p.latest.Conversation.Thread}
-	if answer := p.browser.compactionAnswers[thread]; answer.item == offer.Item && answer.chosen {
-		return
-	}
 	begun := len(p.local.Draft)+len(p.local.FollowUp)+len(p.local.Note)+len(p.local.MainAttachments)+len(p.local.NoteAttachments) != 0 ||
+		p.local.Edit != nil && len(p.local.Edit.Files) != 0 ||
 		p.historyCycle != nil && len(p.historyCycle.draft) != 0
 	if editor := p.latest.Editor; editor != nil {
 		begun = begun || len(editor.Segments)+len(editor.RestoredFiles) != 0
 	}
-	p.recordCompaction(thread, compactionAnswer{item: offer.Item, keep: begun})
+	keep := begun || p.keepCompactionItem == offer.Item
+	p.keepCompactionItem = ""
+	if keep {
+		p.keepCompactionItem = offer.Item
+	}
+	answer := p.browser.compactionAnswers[thread]
+	if answer.item != offer.Item || !answer.chosen && !answer.keep && keep {
+		p.recordCompaction(thread, compactionAnswer{item: offer.Item, keep: keep})
+	}
 }
 
 func (p *passageView) answerCompaction(keep bool) {
 	thread := api.ReviewThreadRef{EnvironmentID: p.latest.EnvironmentID, ThreadID: p.latest.Conversation.Thread}
-	p.recordCompaction(thread, compactionAnswer{item: p.latest.ResumeCompaction.Item, keep: keep, chosen: true})
+	item := p.latest.ResumeCompaction.Item
+	if keep {
+		p.keepCompactionItem = item
+	}
+	p.recordCompaction(thread, compactionAnswer{item: item, keep: keep, chosen: true})
 }
 
 func (p *passageView) recordCompaction(thread api.ReviewThreadRef, answer compactionAnswer) {

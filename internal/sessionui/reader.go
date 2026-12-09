@@ -81,6 +81,8 @@ func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 			p.live = &target
 			p.tabWriter = writer
 			p.latestReading, p.workCurrent = false, false
+			p.latest.ComposerSequence = 0
+			p.composerFence++
 			p.windowGeneration++
 		}
 	} else {
@@ -625,6 +627,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case passageQueueReceipts:
 		owner = event.view
 	case passageClock:
+		owner = event.view
+	case passageComposerRead:
 		owner = event.view
 	case passageTick:
 		if event.view == p {

@@ -88,14 +88,14 @@ type toggle int     // none, keepFullHistory, compactFirst, cancelFresh
 type draftScope int // main, note
 ```
 
-first match wins. the order is `submit`'s today. typed commands are classified before any mode gate, as they are now.
+first match wins. typed commands are classified before any mode gate. the fitted address is the final admission gate for a fresh enter or tab. a send already admitted before an editor settlement rechecks the semantic contract and its exact context, not the dimensions of a later frame.
 
 | # | condition | variant |
 |---|---|---|
 | 1 | child scope | child. enter calls `submitChild`, which the child form names. tab does nothing |
-| 2 | `sending`, or a provider switch | inFlight |
+| 2 | `sending`, a provider switch, or a frozen editor transfer | inFlight |
 | 3 | a delivery is recorded locally | ready, enter checkDelivery |
-| 4 | in main scope an editor conflict, wait revision or claimed pending edit | inFlight |
+| 4 | in main scope an editor conflict, unknown revision, wait revision or claimed pending edit | conflicts and unknown outcomes are blocked, with the verified recovery when available. a known settlement or a send waiting for the editor is inFlight |
 | 5 | the page is not current | detached |
 | 6 | no text and no files | empty. `next` is rows 7–17 read with command none and no files; blocked reads as none |
 | 7 | not a candidate page | blocked |
@@ -119,7 +119,7 @@ first match wins. the order is `submit`'s today. typed commands are classified b
 | value | default words |
 |---|---|
 | send, sendFresh, steer, queueFresh, compactSend | `enter send`, `enter send fresh`, `enter steer`, `enter queue fresh turn`, `enter compact and send` |
-| runGoal, runCompact, openAside, clearNext, openUsage, openFeedback | `enter set goal`, `enter compact`, `enter ask aside`, `enter clear for next message`, `enter show usage limits`, `enter send feedback` |
+| runGoal, runCompact, openAside, clearNext, openUsage, openFeedback | `enter run goal command`, `enter compact`, `enter ask aside`, `enter clear for next message`, `enter show usage limits`, `enter send feedback` |
 | checkDelivery | `enter check delivery` |
 | queue | `tab queue` |
 | toggles | `option+c keep full history`, `option+c compact first`, `option+c cancel fresh` |
@@ -133,16 +133,16 @@ claude can hold a steer for its next turn. the designer states that in the steer
 
 **compaction answer.** offers come from claude, only while idle. `keepFullHistory` becomes `map[api.ReviewThreadRef]compactionAnswer{item string; keep, chosen bool}`.
 
-- **kept** means the answer's item is the offer's item and `keep` is set. `compactBeforeSend` returns the item unless kept.
-- **appearance.** at the one accept site (`passage_region.go:186`), after `readLocal`: the new page carries an offer, and this view's previous page carried none or another item. a reconnect and a return to the conversation both count. if the answer has that item and `chosen`, leave it. otherwise record `{item, keep: a main or note draft holds text or files, chosen: false}`.
-- **option+c** records `{item, keep: !kept, chosen: true}`.
+- **kept.** a shared keyed answer applies only to its exact item. without one, either the shared answer or the view's own exact-item latch can keep history. when the shared item has advanced beyond the view's offer, keep history.
+- **appearance.** after the accepted page and the editor's draft have both been adopted, note if the new offer differs from this view's previous offer. a reconnect and a return both count. the view latches whether a main or note draft holds text or files, including files in a pending transfer. leave a keyed answer for this item alone. an automatic answer for the same item can only move from compact to keep.
+- **option+c** records `{item, keep: !kept, chosen: true}`. an explicit keep also sets the local latch. an exact keyed compact overrides that latch without clearing it. if the shared authorization is replaced, the view can still keep a draft that needed protection.
 
 the appearance test reads the page's `ResumeCompaction`, never `returnCompaction`, whose result varies with the draft.
 
 ## selection on the page
 
 - **already sent.** the worker's page carries `effort` beside `model` (`_review_controls`, from `qualification_settings`). schedules read the same value. no python changes.
-- **wire.** add `Effort string \`json:"effort"\`` to `managedworker.View` beside `Model`, map it beside `Model` in `gateway/review_pages.go`, and add `Effort string \`json:"effort,omitempty"\`` to `api.ReviewPage`. a host that predates this omits it. android and jarvis ignore it.
+- **wire.** add `Effort string \`json:"effort"\`` to `managedworker.View` beside `Model`, map it beside `Model` in `gateway/review_pages.go`, and add `Effort string \`json:"effort,omitempty"\`` to `api.ReviewPage`. a host that predates this omits it. android and jarvis ignore it. the current-effort list and its picker are a joined cut. an older worker's missing list is unavailable, not an instruction to reconstruct its order.
 - **paint.** `fitSelection(sessionselection.New(page.Model, page.Effort), room)` from `layout.go`, unchanged: effort stays whole, the model shortens, then `effort high`, then nothing. spelling is the provider's. four states by member presence, as in the [session list](browser-session-model-effort.md). child scope paints no selection: the recipient is the child.
 - **freshness.** as the model's today.
 
@@ -161,15 +161,16 @@ paint, direction and seed change. the picker's state, `refreshModel`, `observeMo
 - **model row.** a strip; gold bold chevrons mark the pick. when it does not fit, start at the pick, as `create_paint.go` does. after claude's model step the row is the applied model alone.
 - **effort row.** one bar per offered level. level `i` of `n` takes glyph `⌈8i/n⌉` of `▁▂▃▄▅▆▇█`. bars up to the pick are gold, the rest quiet. the pick's label follows in bold. `was <effort>` sits right while the pick differs from the page. when effort cannot be chosen yet the row says so in quiet words.
 - **keys.** up moves one level toward the last offered, down toward the first. both clamp; neither wraps.
+- **no reported pick.** all bars stay quiet until the user picks. with no selected level, up starts at the highest offered and down at the lowest.
 - **seed.** codex opens on the page's effort when the chosen model offers it. the provider publishes the current model's ordered levels separately, because the settings action omits the already-effective pair from its choices. claude keeps the offer's `Current`. enter applies only a pick that differs from the page.
 - **order.** the bars trust the order the provider lists. nothing sorts.
 
 ## layout and floor
 
 - stage minimum stays 6 rows by 12 columns. lip from 24 rows. draft rows are at most `max(1, rows/3 − lip − 1 − attachment rows)`. `movePrompt` uses the same constant measure.
-- address fit, in order: drop phrases after enter's from the end; shorten the selection through `fitSelection` within `min(32, width/2)` cells; drop the selection; cut enter's phrase with `…`.
+- address fit, in order: drop phrases after enter's from the end; shorten the selection through `fitSelection` within `min(32, width/2)` cells; drop the selection; cut enter's phrase with `…`. a dropped tab binding does nothing. at six rows the temporary pasted-file invitation yields to the heading and draft when the picker is open. no contents are discarded.
 - plain path: no fill; rail and lip take role pigments. `NO_COLOR`: glyphs and words.
-- floor: `shift+enter newline · ctrl+g commands · ctrl+f find · ctrl+↑ messages`, then today's leave hint, rank-dropped from the end. note scope leads with `esc main draft`. other focuses keep today's `footerHint` words. the triage `ctrl+z` prefix and the figure title target stay. the right slot keeps one reading: `draft kept · n lines` while an answer panel covers the composer.
+- floor: `shift+enter newline · ctrl+g commands · ctrl+f find · ctrl+↑ messages`, then today's leave hint, rank-dropped from the end. note scope leads with `esc main draft`. other focuses keep today's `footerHint` words. the triage `ctrl+z` prefix and the figure title target stay. if the narrow floor cannot keep both its first complete key and `f2 issues`, keep the key. the issue binding still works. the right slot keeps one reading: `draft kept · n lines` while an answer panel covers the composer.
 - the model label and its pointer target, and the use-suggestion target, move to the address row.
 
 ## work
@@ -183,11 +184,11 @@ one small pr per lane, in this order: 2 and 5 at any time; 1, then 3, then 4, th
 | 3 · paint and cursor | `passages_paint.go`, `ground.go`, `prompt_suggestions.go`, `passages_history_cycle.go` (measure), `view.go` (the `paint` call) | frames at 12, 40, 60, 95, 160 columns and 6, 23, 24, 60 rows on full, plain and `NO_COLOR`; lip strength on a physical panel | J5–J7 |
 | 4 · picker | `passages_model.go`, `passages_panel.go`. one call in `paintComposer` | strip and bar examples for 1–6 levels; status words per state | J8 |
 | 5 · request row | `passages_activity.go` | request row examples | J9 |
-| 6 · integration | the three amended docs, `terminal-passages.md` §3, [footer readings](issues/conversation-footer-readings.md), [typed command verbs](issues/typed-command-verbs.md), evidence, probe removal | — | all, joined |
+| 6 · integration | the three amended docs, `terminal-passages.md` §3, [footer readings](issues/conversation-footer-readings.md), typed command verbs, evidence, probe removal | — | all, joined |
 
 **deleted in the same cut.** `deliveryHints`; `composerFrame` and its tag; the editor branch of `footerHint`; the model fitting in `keysLine` and `passageKeys.clickable`; the placeholder; painted carets; forge and both half-block lips in the composer; `modelPanel`; the boolean keep map; `submitSideChat`'s `mode`; the three separate `/goal` and `/compact` classifications.
 
-**size.** report added and deleted lines and branches per lane. the fivefold aim applies to decision logic that exists twice today: `deliveryHints`, `submit`'s gates, the frame tag, the footer branch. the whole cut should be net negative in `internal/sessionui`.
+**size.** report added and deleted lines and branches per lane. the fivefold aim applies to decision logic that exists twice today: `deliveryHints`, `submit`'s gates, the frame tag, the footer branch. the whole cut should be net negative in `internal/sessionui`. [size remains a target, not a completion gate](issues/managed-composer-size.md).
 
 ## acceptance
 
@@ -197,13 +198,29 @@ red, green, refactor per lane, with dev-server's `scripts/rehearse-worktree` on 
 2. **J2 answer.** claude. hold a session idle past its compaction window. an empty draft reads `next send compacts first`; its first character reads `enter compact and send`. with text already in the draft the offer reads `enter send · option+c compact first`, and enter sends uncompacted. option+c holds across a page that drops and restores the same offer.
 3. **J3 no rewrap.** type three wrapped rows, start a turn from a second client. every draft glyph keeps its cell. only rail, lip and verb change.
 4. **J4 selection.** change effort on each signed provider. the address row equals provider truth and the session list after the next page. cover model only and neither.
-5. **J5 cursor.** the pane's cursor equals the caret cell after typing, newline, a wrap at the last column, left, history recall, selection, a draft scrolled past its rows and a shown suggestion. it hides while parked. the terminal's style returns after detach. the owner dictates one sentence in ghostty and it lands at the caret.
+5. **J5 cursor.** the pane's cursor equals the caret cell after typing, newline, a wrap at the last column, left, history recall, selection, a draft scrolled past its rows and a shown suggestion. it hides while parked. the terminal's style returns after detach. the owner waived the physical ghostty dictation check on 2026-12-08.
 6. **J6 frames.** the designer's table at each size and path. compare stripped words. cross 23/24 rows and 109/110/161/162 columns.
 7. **J7 floor.** at every width the keys row has no enter or tab verb and no model, and the address row has no floor binding.
 8. **J8 picker.** the draft stays visible, over an answer panel too. it opens on the current effort on both providers. up raises and clamps, and the last bar is the provider's highest level. zero actions before enter and on an unchanged pick. claude's two steps, a lost receipt checked by `r`, esc returning the cursor to the same caret.
 9. **J9 approval.** one arrives while typing. the row shows `?`. the draft keeps the keys, the cursor and its bytes.
 10. **latency.** ten samples each for a typed character, enter, tab, opening the picker, up, left, and a page-driven verb change, in a 2,000-row chat at 200×60. every maximum under 400 ms including probe uncertainty. publish all.
 11. **cut.** `scripts/check` on the joined revision. refactor, rerun. keep named evidence outside scratch, reopen and hash it, record fixture teardown separately, then delete the probes and every journey. the evidence and the model are what remain. an adversarial opus review of the joined revision covers focus, dispatch and the answer.
+
+## live verification
+
+the joined runtime and previous signed journeys ran on macbook. the recorded manifest covered 1,246 files, with sha-256 `028efdbb74faa5725a41fa26db8fc758d674731323ce8d2bc1b2dfa6072fea72`. the owner directed disposal of the raw evidence and temporary artifacts after merge. the first repaired series had a maximum of 96.054 ms from native turn to frame, including capture, against the preceding 1,357.83 ms miss. a separate test held the transcript route for four seconds and checked that a delivery admitted during the hold ran on the same native writer. the composer samples only current controls while visible, about ten times per second. transcript reconciliation stays on its own cadence and only the transcript path acknowledges reading.
+
+the blocked attachment run saved the original 3.5 mb png in the exact editor, reached a real queue-only approval and checked both keys independently. neither sent anything or changed the draft or caret. the seeded `/btw` run reached its exact native fork, sent one child input, answered from inherited history and left the same parent approval pending. stock signed codex 0.171.0 offered feedback, opened the consent screen and canceled with the original draft and caret intact. no feedback was sent. the same stock build executed an explicit `/compact` once and returned the native compaction receipt. see `attachment-3`, `aside-2`, `feedback-2` and `compact-stock-3`.
+
+the earlier `commands-2` and `commands-claude-final` journeys verified `/clear` and `/usage-limits` on both providers. `typed-native-codex-3` and `typed-native-claude-3` witnessed the native goal receipts. `/side` and `/btw` share one parser and dispatch. `contract-extra-1` includes the signed note delivery. the follow-up `compact-claude` and `compact-final` journeys each verified a signed explicit compaction receipt.
+
+post-review checks on `cad5554b` compared the real reader with `2e88c96a`. holding repeated controls reads past their deadline made the old build lose the ready verb in 58 captured frames. the new build lost it in none. releasing an older edit reply after a second client claimed the same draft used to erase the reader's claim and route the next key into the original draft. the repaired reader kept custody and saved that key in the follow-up. the original message still ran on the signed provider. see `timeout-red`, `timeout-green`, `editor-race-red` and `editor-race-green`.
+
+the cut requires worker pages with matching control and editor observations. the two reads share the same exact writer check, and an edit receipt can update the current draft only in its own writer visit. pre-cut workers must be drained and reopened on the new package. nothing was rolled out by these rehearsals.
+
+the final `b4166e89` rehearsal passed all seventy ordinary timing samples. the maximum was 125.983 ms from native turn to frame, and the held-transcript case took 44.952 ms. each of the eleven queue presses had its own exact native receipt. `check-cut`, `review-cut` and `latency-approved` name the final checks. the independent opus review found no further concrete regression in the last cut.
+
+[size](issues/managed-composer-size.md) remains a non-blocking target. [recovery after a first side-chat input that definitely did not send](issues/side-chat-first-input-recovery.md) and [cli send preflight during a slow archive read](issues/managed-send-preflight-history.md) are separate follow-ups.
 
 ## formal check
 
@@ -220,6 +237,12 @@ red, green, refactor per lane, with dev-server's `scripts/rehearse-worktree` on 
 from `docs/models` run `java -cp tla2tools.jar tlc2.TLC -config ComposerContract.cfg ComposerContract.tla`.
 
 the model abstracts typing during a delivery, note and child scopes, attachments, typed commands and the picker. real bytes, cursor placement, provider truth and timing are live obligations.
+
+[two-view model](models/ComposerCompactionViews.tla) · [config](models/ComposerCompactionViews.cfg). tlc exhausted **5,568 states** at depth 15 on macbook. [shared answer alone](models/ComposerCompactionViewsSharedOnly.cfg) violates `Consent`. [no local latch for a keyed keep](models/ComposerCompactionViewsLostKey.cfg) violates `KeyedKeep`. a second view can advance and then restore an item while the first still holds the original draft. the view retains one exact item, with no history of offers.
+
+[live projection model](models/ComposerProjection.tla) · [config](models/ComposerProjection.cfg). tlc exhausted **4,319,318 states** at depth 21 on macbook. `ExactAuthority` pins a usable reply to the writer and the current reader fence. `NoRewind` orders control samples independently of the archive. `EditorOrder`, `EditorFloor` and `EditorCustody` protect the newest editor observation, including a claim made without a draft revision change. five weaker configurations provide counterexamples. the model checks bounded ordering rules, not execution time.
+
+[settlement model](models/ComposerSettlement.tla) · [config](models/ComposerSettlement.cfg). tlc exhausted **46 states** at depth 9 on macbook. [retaining intent on conflict](models/ComposerSettlementRetainIntent.cfg) violates `FreshConsent` in five states. enter authorizes a send, the editor conflicts, and reapplying the draft releases an old send without enter. the conflict drops the intent, not the draft.
 
 ## changes accepted
 
@@ -240,9 +263,12 @@ the owner accepted each on 2026-12-08.
 - the page and the session list read effort through two worker paths. J4 checks they agree at rest.
 - the answer is decided when the page is accepted. a key typed in the same frame as an appearing offer can begin a draft under a verb not yet painted. the verb is on screen from that frame on.
 - a begun draft sends the full history under an offer the person never answered: a larger turn, nothing lost. this includes a draft begun under `enter compact and send` when a reconnect drops and restores the offer: the verb becomes `enter send`.
-- two views of one conversation share one answer.
+- two views of one conversation share a keyed answer. a view can keep automatically if another view has moved the shared answer on. this may retain extra history, but cannot compact a begun draft.
+- a detached or unsettled editor does not let option+c change an armed fresh context. the key returns when the composer can name the change again.
 - skid overrides the terminal's cursor shape and colour while the composer has the keys. other text fields keep a painted caret. see [painted carets](issues/painted-carets.md).
 - the open picker takes two more rows from the transcript.
+- a narrow address can drop tab. widen the pane to use it when enter takes the available room. the same fit decides what tab can do.
+- a foreground composer reads pages on the existing 100 ms active cadence, including when the transcript is scrolled. this trades extra reads for faster verb feedback. background readers retain the existing cadence.
 - after the cut nothing guards the contract's seventeen rows against regression but review and the model. the model covers the answer and the single projection, not the rows.
 - a provider that lists efforts out of order inverts the bars. J8 is the gate; the fix would belong to that provider's adapter.
 
