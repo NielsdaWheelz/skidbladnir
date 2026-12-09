@@ -2828,7 +2828,7 @@ class CodexWorker:
                     title += "\n" + ("folders" if family == "file" else "sandbox working directory")
                     title += "\n" + boundary.boundary
                     if family == "command":
-                        title += "\nsandbox policy\n" + display_json(self.effective["sandbox"])
+                        title += "\nsandbox policy\n" + _show_operation(self.effective["sandbox"])
                         title += "\nfile and network permissions\n" + boundary.permission
                     decisions[boundary.label] = "accept"
                     grants[boundary.label] = operation + ".standing"
@@ -3137,14 +3137,29 @@ def _answer_family(request: CodexServerRequest) -> str:
 
 
 def _show_operation(params: dict[str, object], **details: object) -> str:
-    operation = {
-        name: value
-        for name, value in (params | details).items()
-        if name
-        not in ("threadId", "turnId", "itemId", "approvalId", "environmentId", "startedAtMs")
-        and value is not None
-    }
-    return json.dumps(operation, indent=2, ensure_ascii=False)
+    rows: list[str] = []
+
+    def add(name: str, value: object, indent: str) -> None:
+        label = indent + visible_text(name).replace("\n", "\\n")
+        match value:
+            case dict() | list():
+                if not value:
+                    rows.append(label + (" empty object" if isinstance(value, dict) else " empty list"))
+                    return
+                rows.append(label)
+                children = value.items() if isinstance(value, dict) else enumerate(value, 1)
+                for key, child in children:
+                    add(str(key), child, indent + "  ")
+            case _:
+                text = value if isinstance(value, str) else display_json(value)
+                first, *rest = visible_text(text).split("\n")
+                rows.append(label + " " + (first if text else '""'))
+                rows.extend(indent + "  " + line for line in rest)
+
+    for name, value in (params | details).items():
+        if name not in ("threadId", "turnId", "itemId", "approvalId", "environmentId", "startedAtMs") and value is not None:
+            add(name, value, "")
+    return "\n".join(rows)
 
 
 def _native_input(prompt: Input, *, inline_images: bool = False) -> list[dict[str, str]]:
