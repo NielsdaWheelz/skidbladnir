@@ -165,7 +165,17 @@ func (s *Store) checkPredecessorAdmissions(policy predecessorPassage) (work Froz
 				return err
 			}
 		}
+		historicalClaims := make(map[string]api.ReviewReceipt)
 		for id, claim := range d.Inputs {
+			r := &claim.Receipt
+			// A /3 host can still hold a completed pre-protocol reservation.
+			// Keep it only with its matching terminal home receipt, for no replay.
+			if stopped && !claim.WantResult && claim.Mode == "direct" && r.State == "accepted" && r.Epoch == "" &&
+				r.DispatchEpoch == "" && r.AcceptedItem == "" && r.NativeID == "" && r.SavedForkRoot == "" &&
+				len(r.ActualRoot) <= 256 && len(r.Reason) <= 256 && settledPredecessorInput(id, claim.Mode, r) == nil {
+				historicalClaims[id] = *r
+				continue
+			}
 			if err := readInput(id, claim.Mode, claim.PlanPath, &claim.Receipt, true); err != nil {
 				return err
 			}
@@ -196,7 +206,15 @@ func (s *Store) checkPredecessorAdmissions(policy predecessorPassage) (work Froz
 					}
 					seenReservations[delivery.ID] = true
 				}
-				if stopped && delivery.Receipt == nil {
+				prior, historical := historicalClaims[delivery.ID]
+				if historical {
+					if delivery.Receipt == nil || *delivery.Receipt != prior || input.WantResult ||
+						input.SessionProtocol != "" || !api.ValidUUID(input.Epoch) || !api.ValidSHA256(entry.RequestDigest) ||
+						input.Target.Session != collection.Session || input.Home != handle || input.Home != input.Target.Session.Handle() {
+						return fmt.Errorf("verify completed historical reservation for predecessor input %s", delivery.ID)
+					}
+					delete(historicalClaims, delivery.ID)
+				} else if stopped && delivery.Receipt == nil {
 					// The original claim, if any, still has to match this reservation.
 					if !api.ValidUUID(delivery.ID) || !api.ValidSHA256(entry.RequestDigest) || !validTarget(input.Target) ||
 						input.SessionProtocol != "managed-session/3" || !api.ValidUUID(input.Epoch) ||
@@ -212,11 +230,11 @@ func (s *Store) checkPredecessorAdmissions(policy predecessorPassage) (work Froz
 					return fmt.Errorf("disposition of passage %s does not match its reserved input", delivery.ID)
 				}
 				if three {
-					if delivery.Receipt != nil && delivery.Receipt.Epoch != input.Epoch {
+					if !historical && delivery.Receipt != nil && delivery.Receipt.Epoch != input.Epoch {
 						return fmt.Errorf("passage %s changed its reserved epoch", delivery.ID)
 					}
 					if claim, found := d.Inputs[delivery.ID]; found && (claim.Receipt.Target != input.Target ||
-						claim.Receipt.Epoch != input.Epoch || claim.Receipt.Digest != delivery.Digest ||
+						!historical && claim.Receipt.Epoch != input.Epoch || claim.Receipt.Digest != delivery.Digest ||
 						claim.Mode != mode || claim.WantResult != input.WantResult) {
 						return fmt.Errorf("passage %s execution claim does not match its reservation", delivery.ID)
 					}
@@ -249,6 +267,9 @@ func (s *Store) checkPredecessorAdmissions(policy predecessorPassage) (work Froz
 					}
 				}
 			}
+		}
+		for id := range historicalClaims {
+			return fmt.Errorf("historical predecessor input %s has no matching completed reservation", id)
 		}
 		// v0.37 unlinks its acknowledged seal. /3 retains an empty fence.
 		results := managedworker.ResultDirectory(filepath.Dir(s.path))

@@ -167,10 +167,11 @@ func (m *Manager) qualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 		if r.Interface == api.LaunchNative && r.Target != nil && r.Open != nil && r.Open.Kind == "terminal" && r.Open.Generation == b.ID && r.Open.PaneID == r.Target.PaneID && b.Conversation == nil {
 			server, e := parseLifetime(r.Target.TmuxID, r.Target.IdentityToken)
 			provider := agentruntime.Provider(b.Provider)
-			ordinary := r.State == "created" && !b.NativeAssignment && r.Assignment == nil &&
-				r.NativeInput == nil && !r.NativeArchiveRestored && b.NativeThread == "" && api.ValidSHA256(b.Account)
-			if e == nil && stoppedPredecessor && ordinary && legacyServerAbsent(server.PID) &&
-				(provider == agentruntime.ProviderCodex || provider == agentruntime.ProviderClaude || provider == agentruntime.ProviderAntigravity) {
+			ordinary := r.State == "created" && !b.NativeAssignment && r.Assignment == nil && r.FirstInputID == "" &&
+				r.NativeInput == nil && !r.NativeArchiveRestored && b.NativeThread == "" && api.ValidSHA256(b.Account) &&
+				(provider == agentruntime.ProviderCodex || provider == agentruntime.ProviderClaude ||
+					stoppedPredecessor && provider == agentruntime.ProviderAntigravity)
+			if e == nil && stoppedPredecessor && ordinary && legacyServerAbsent(server.PID) {
 				q.Births[b.ID] = lostNativeTerminalHistory(*r.Target, provider, b.Account)
 				continue
 			}
@@ -182,7 +183,7 @@ func (m *Manager) qualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 				// An ordinary completed launch proves its birth. The original
 				// server can prove that its globally unique pane ID is gone,
 				// even after the pane was linked to a different session.
-				if ordinary && (provider == agentruntime.ProviderCodex || provider == agentruntime.ProviderClaude) {
+				if ordinary {
 					if present, err := m.tmux.PaneExists(ctx, server, r.Target.PaneID); err == nil && !present {
 						q.Births[b.ID] = LegacyLaunchProof{Phase: "historical",
 							Evidence:      "previous launch created a terminal whose original pane is gone; provider exit unproved",
