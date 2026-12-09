@@ -679,7 +679,6 @@ type wireRoute struct {
 }
 
 var routes = map[string]wireRoute{
-	"list":                 {http.MethodGet, "/v1/sessions", false, http.StatusOK},
 	"quota_redeem":         {http.MethodPost, api.QuotaProfilesPath + "/{id}/redeem", true, http.StatusOK},
 	"terminal_context":     {http.MethodGet, "/v1/terminal-contexts/{id}", false, http.StatusOK},
 	"directory_search":     {http.MethodPost, "/v1/directory-searches", false, http.StatusOK},
@@ -716,7 +715,7 @@ func (client *Client) call(ctx context.Context, target peer, operation, id strin
 	}
 	route.path = strings.Replace(route.path, "{id}", id, 1)
 	limit := MaximumControlBytes
-	if operation == "list" || operation == "branch_capability" {
+	if operation == "branch_capability" {
 		limit = MaximumInventoryBytes
 	}
 	encoded, failure := client.exchange(ctx, target, operation, route, body, limit)
@@ -726,15 +725,9 @@ func (client *Client) call(ctx context.Context, target peer, operation, id strin
 	if route.status == http.StatusNoContent {
 		return success(nil)
 	}
-	receivedAt := time.Now()
 	value, ok := decodeResponse(operation, encoded, target)
 	if !ok {
 		return Failed("protocol_error", route.dispatch())
-	}
-	if operation == "list" {
-		observed := value.(Peer)
-		observed.ReceivedAt = receivedAt
-		value = observed
 	}
 	return success(value)
 }

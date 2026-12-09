@@ -25,27 +25,9 @@ type Machine struct {
 	BranchProtocol int    `json:"branchProtocol"`
 }
 
-// Inventory answers GET /v1/sessions. Profiles and Sessions are never null; Sessions are
-// ordered by numeric tmux id.
-type Inventory struct {
-	TerminalUnavailable bool              `json:"terminalUnavailable,omitempty"`
-	Machine             Machine           `json:"machine"`
-	ObservedAt          time.Time         `json:"observedAt"`
-	Recovery            InventoryRecovery `json:"recovery"`
-	Profiles            []Profile         `json:"profiles"`
-	Sessions            []Session         `json:"sessions"`
-}
-
 // Clients opt into independent activity, interaction and notice on stock screens.
 const StatusProtocolHeader = "Skidbladnir-Status-Protocol"
 const ScreenStatusProtocol = "screen/1"
-
-// InventoryRecovery is the host's recovery fact with its wording of it, Recovery.Notice, for
-// the phone; go clients word the fact themselves.
-type InventoryRecovery struct {
-	Recovery
-	HostNotice *RecoveryNotice `json:"notice,omitempty"`
-}
 
 type LaunchMode string
 

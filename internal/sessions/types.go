@@ -144,15 +144,6 @@ func (session Session) Open() api.SessionOpen {
 // foreground process. Agent and Connection are then unknown, not absent.
 func (session Session) ForegroundFailed() bool { return session.foregroundFailed }
 
-type Inventory struct {
-	TerminalUnavailable bool
-	ObservedAt          time.Time
-	Sessions            []Session
-	Profiles            []agentruntime.Profile // the one settings snapshot every LaunchProfile and Agent.Profile names
-	Recovery            api.Recovery
-	Server              tmuxclient.ServerIdentity // the one admitted lifetime, including an empty managed server
-}
-
 type ObservedSession struct {
 	ObservedAt time.Time
 	Session    Session

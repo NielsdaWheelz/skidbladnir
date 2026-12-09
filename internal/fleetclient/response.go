@@ -228,44 +228,6 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return nil, false
 	}
 	switch operation {
-	case "list":
-		var value api.Inventory
-		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || !value.Recovery.Known() {
-			return nil, false
-		}
-		profiles := make(map[string]bool, len(value.Profiles))
-		for i, profile := range value.Profiles {
-			if !profileKeyPattern.MatchString(profile.Key) || strings.TrimSpace(profile.Label) == "" || profiles[profile.Key] {
-				return nil, false
-			}
-			profiles[profile.Key] = true
-			// A reader may keep an unknown profile visible without offering a launch.
-			modes := make([]api.LaunchMode, 0, len(profile.Interfaces))
-			if knownProfileProvider(profile.Provider) {
-				for _, mode := range profile.Interfaces {
-					if mode.Valid() && (mode == api.LaunchNative || profile.Provider != "") && !slices.Contains(modes, mode) {
-						modes = append(modes, mode)
-					}
-				}
-			}
-			value.Profiles[i].Interfaces = modes
-		}
-		if value.Profiles == nil {
-			value.Profiles = []api.Profile{}
-		}
-		observed := Peer{Label: target.Label, Machine: target.Machine, OK: true, TerminalUnavailable: value.TerminalUnavailable, ObservedAt: value.ObservedAt, Profiles: value.Profiles, Sessions: make([]Session, len(value.Sessions)), Recovery: &value.Recovery.Recovery}
-		ids := make(map[string]bool, len(value.Sessions))
-		for index, wire := range value.Sessions {
-			row, ok := clientSession(wire, target.Machine)
-			address := row.Ref.SessionRef().Address()
-			if !ok || ids[address] {
-				return nil, false
-			}
-			ids[address] = true
-			observed.Sessions[index] = row
-		}
-		slices.SortStableFunc(observed.Sessions, CompareSessions)
-		return observed, true
 	case "start", "shell":
 		var value api.ObservedSession
 		if json.Unmarshal(encoded, &value) != nil {
