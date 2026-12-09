@@ -20,6 +20,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
@@ -481,9 +482,18 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 }
 
 func (manager *Manager) writerPanes(ctx context.Context) (tmux.ServerIdentity, []tmux.PaneProcess, error) {
+	return manager.writerPanesFrom(ctx, nil)
+}
+
+func (manager *Manager) writerPanesFrom(ctx context.Context, source *terminalservice.Source) (tmux.ServerIdentity, []tmux.PaneProcess, error) {
 	observed, present, err := manager.tmux.InspectServer(ctx)
 	if err != nil {
 		return tmux.ServerIdentity{}, nil, err
+	}
+	if source != nil {
+		if err := source.Require(observed.Identity); err != nil {
+			return observed.Identity, nil, err
+		}
 	}
 	if !present {
 		return tmux.ServerIdentity{}, nil, nil

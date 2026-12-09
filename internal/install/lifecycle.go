@@ -167,7 +167,7 @@ func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config
 	if err != nil || finalFamily.SHA256 != family.SHA256 {
 		return false, errors.Join(err, errors.New("family evidence changed before publication"))
 	}
-	if err := store.StageRecoveryCensus(ctx, manager); err != nil {
+	if err := store.StageRecoveryCensus(ctx, manager, nil); err != nil {
 		return false, err
 	}
 	if len(snapshot.Roster) == 1 {

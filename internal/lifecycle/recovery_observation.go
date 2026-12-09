@@ -17,6 +17,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
 )
 
 type RecoveryObservation struct {
@@ -27,8 +28,15 @@ type RecoveryObservation struct {
 func (o RecoveryObservation) Ref() api.RecoverySlotRef { return o.slot.RecoverySlotRef }
 
 // Only the offline installer may populate a gated, unpublished generation.
-func (s *Store) StageRecoveryCensus(ctx context.Context, manager *sessions.Manager) error {
-	_, work, err := s.observeRecovery(ctx, manager.ObserveRecoverySelections, true)
+func (s *Store) StageRecoveryCensus(ctx context.Context, manager *sessions.Manager, expected *terminalservice.Source) error {
+	collect := manager.ObserveRecoverySelections
+	if expected != nil {
+		source := *expected
+		collect = func(ctx context.Context) (sessions.RecoverySelectionBatch, error) {
+			return manager.ObserveRecoverySelectionsFrom(ctx, source)
+		}
+	}
+	_, work, err := s.observeRecovery(ctx, collect, true)
 	if err != nil {
 		return err
 	}

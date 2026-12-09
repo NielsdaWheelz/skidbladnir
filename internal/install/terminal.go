@@ -62,35 +62,35 @@ func terminalClient() (tmux.Client, error) {
 	return tmux.New(path, "")
 }
 
-func (i *installer) inspectTerminal(ctx context.Context, drain bool) (tmux.ServerObservation, bool, error) {
+func (i *installer) inspectTerminal(ctx context.Context, drain bool) (tmux.ServerObservation, terminalservice.Source, error) {
 	client, err := terminalClient()
 	if err != nil {
-		return tmux.ServerObservation{}, false, err
+		return tmux.ServerObservation{}, terminalservice.Source{}, err
 	}
 	observed, present, err := client.InspectServer(ctx)
 	if err != nil {
-		return observed, present, fmt.Errorf("the terminal server cannot be inspected: %w", err)
+		return observed, terminalservice.Source{}, fmt.Errorf("the terminal server cannot be inspected: %w", err)
 	}
 	state, err := terminalservice.Inspect(ctx, observed, present)
 	if err != nil {
-		return observed, present, fmt.Errorf("the terminal service cannot be inspected: %w", err)
+		return observed, terminalservice.Source{}, fmt.Errorf("the terminal service cannot be inspected: %w", err)
 	}
 	switch state.State {
 	case terminalservice.Unmanaged:
-		return observed, present, &ActionRequired{errors.New(conflictInstructions)}
+		return observed, terminalservice.Source{}, &ActionRequired{errors.New(conflictInstructions)}
 	case terminalservice.Unavailable:
-		return observed, present, &ActionRequired{errors.New("the terminal service is unavailable on this machine; repair terminal-service setup before rerunning this operation")}
+		return observed, terminalservice.Source{}, &ActionRequired{errors.New("the terminal service is unavailable on this machine; repair terminal-service setup before rerunning this operation")}
 	case terminalservice.Managed, terminalservice.Absent:
 	}
 	if drain && observed.SessionCount != 0 {
-		return observed, present, &ActionRequired{errors.New("tmux sessions are still running; " + drainInstructions)}
+		return observed, terminalservice.Source{}, &ActionRequired{errors.New("tmux sessions are still running; " + drainInstructions)}
 	}
 	if drain {
 		if err = i.checkCheckpoint(observed, present); err != nil {
-			return observed, present, err
+			return observed, terminalservice.Source{}, err
 		}
 	}
-	return observed, present, nil
+	return observed, state.Source(observed), nil
 }
 
 func (i *installer) checkCheckpoint(observed tmux.ServerObservation, present bool) error {
@@ -114,12 +114,12 @@ func (i *installer) checkCheckpoint(observed tmux.ServerObservation, present boo
 	return nil
 }
 
-func (i *installer) waitTerminal(ctx context.Context) error {
+func (i *installer) waitTerminal(ctx context.Context) (terminalservice.Source, error) {
 	ready, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	client, err := terminalClient()
 	if err != nil {
-		return err
+		return terminalservice.Source{}, err
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -133,19 +133,22 @@ func (i *installer) waitTerminal(ctx context.Context) error {
 				if optionErr == nil {
 					version, flags, valid := strings.Cut(options, "|")
 					if !valid || version != tmux.PinnedVersion {
-						return errors.New("the terminal service is running the outgoing tmux. finish the quiet-window activation")
+						return terminalservice.Source{}, errors.New("the terminal service is running the outgoing tmux. finish the quiet-window activation")
 					}
 					if flags != "0|0" {
-						return errors.New("the terminal service requires exit-empty off and exit-unattached off; correct those settings in your tmux configuration, then rerun the installer")
+						return terminalservice.Source{}, errors.New("the terminal service requires exit-empty off and exit-unattached off; correct those settings in your tmux configuration, then rerun the installer")
 					}
 					after, ok, afterErr := client.InspectServer(ready)
 					if afterErr == nil && ok && after.Identity == observed.Identity {
-						return client.ProbePaneClient(ready, after.Identity)
+						if err := client.ProbePaneClient(ready, after.Identity); err != nil {
+							return terminalservice.Source{}, err
+						}
+						return state.Source(observed), nil
 					}
 				}
 				last = optionErr
 			} else if state.State == terminalservice.Unmanaged {
-				return errors.New(conflictInstructions)
+				return terminalservice.Source{}, errors.New(conflictInstructions)
 			} else {
 				last = stateErr
 			}
@@ -154,7 +157,7 @@ func (i *installer) waitTerminal(ctx context.Context) error {
 		}
 		select {
 		case <-ready.Done():
-			return fmt.Errorf("the terminal service did not become ready within 5 s; check tmux configuration and set exit-empty off and exit-unattached off: %w", errors.Join(ready.Err(), last))
+			return terminalservice.Source{}, fmt.Errorf("the terminal service did not become ready within 5 s; check tmux configuration and set exit-empty off and exit-unattached off: %w", errors.Join(ready.Err(), last))
 		case <-ticker.C:
 		}
 	}
@@ -267,5 +270,6 @@ func (i *installer) retireEmptyTerminals(ctx context.Context, outgoing string) e
 	if err != nil {
 		return err
 	}
-	return i.waitTerminal(ctx)
+	_, err = i.waitTerminal(ctx)
+	return err
 }

@@ -33,6 +33,38 @@ type Observation struct {
 	Unstable    error
 }
 
+// Source is the observed terminal lifetime, even with no panes. The zero
+// value is an observed absence, not permission to select any source.
+type Source struct {
+	server tmux.ServerIdentity
+	start  process.StartIdentity
+}
+
+func (s Source) Present() bool { return s != (Source{}) }
+
+func (o Observation) Source(observed tmux.ServerObservation) Source {
+	return Source{server: observed.Identity, start: o.Server.StartIdentity}
+}
+
+// Require compares the source of the actual census before it reads panes.
+func (s Source) Require(observed tmux.ServerIdentity) error {
+	if s.server != observed {
+		return tmux.WorkspaceSourceChanged
+	}
+	if !s.Present() {
+		return nil
+	}
+	pid, err := strconv.Atoi(observed.PID)
+	if err != nil {
+		return err
+	}
+	current, err := process.Observe(process.PID(pid))
+	if err != nil || current.StartIdentity != s.start {
+		return errors.Join(tmux.WorkspaceSourceChanged, err)
+	}
+	return nil
+}
+
 // Inspect brackets the native job sample with the observed tmux process. It
 // neither starts a service nor proves a previously known server is gone.
 func Inspect(ctx context.Context, observed tmux.ServerObservation, present bool) (Observation, error) {

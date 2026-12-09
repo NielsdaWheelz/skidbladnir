@@ -16,6 +16,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
@@ -82,8 +83,18 @@ func (m *Manager) ObserveRecoverySelections(ctx context.Context) (RecoverySelect
 	return m.observeRecoverySelections(ctx, "")
 }
 
+// ObserveRecoverySelectionsFrom binds the offline census to the installer’s
+// observed source, including a managed empty server or observed absence.
+func (m *Manager) ObserveRecoverySelectionsFrom(ctx context.Context, source terminalservice.Source) (RecoverySelectionBatch, error) {
+	return m.collectRecoverySelections(ctx, "", &source)
+}
+
 func (m *Manager) observeRecoverySelections(ctx context.Context, wantPane string) (RecoverySelectionBatch, error) {
-	server, panes, err := m.writerPanes(ctx)
+	return m.collectRecoverySelections(ctx, wantPane, nil)
+}
+
+func (m *Manager) collectRecoverySelections(ctx context.Context, wantPane string, expected *terminalservice.Source) (RecoverySelectionBatch, error) {
+	server, panes, err := m.writerPanesFrom(ctx, expected)
 	if err != nil || len(panes) == 0 {
 		return RecoverySelectionBatch{}, err
 	}

@@ -9,9 +9,11 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
-func (i *installer) convertRecoverySessions(ctx context.Context, releaseRouter string) (bool, error) {
+func (i *installer) convertRecoverySessions(ctx context.Context, releaseRouter string, expected terminalservice.Source) (bool, error) {
 	return i.withOfflineLifecycle(ctx, func(ctx context.Context) (bool, error) {
 		old, err := fleet.ReadRecoveryAuthority(i.dirs.State, filepath.Join(i.dirs.Config, "machine-handle"))
 		if err != nil {
@@ -48,12 +50,32 @@ func (i *installer) convertRecoverySessions(ctx context.Context, releaseRouter s
 		}
 		next := api.NewUUID()
 		if err := lifecycle.StageRecoveryUpgrade(ctx, i.dirs.State, old.Local.Machine, old.Local.DeviceID,
-			old.Local.LifecycleGeneration, next, func(s *lifecycle.Store) error { return s.StageRecoveryCensus(ctx, manager) }); err != nil {
+			old.Local.LifecycleGeneration, next, func(s *lifecycle.Store) error {
+				return s.StageRecoveryCensus(ctx, manager, &expected)
+			}); err != nil {
 			return old.Fenced, err
 		}
 		if err := old.BackupForRecovery(filepath.Join(i.dirs.State, "lifecycle-before-"+next)); err != nil {
 			return old.Fenced, err
 		}
-		return true, old.Publish(next, manager.ConvertRecoveryLayout)
+		return publishStagedRecovery(old, next, manager.ConvertRecoveryLayout, func() error {
+			_, observed, err := i.inspectTerminal(ctx, false)
+			if err == nil && observed != expected {
+				return tmux.WorkspaceSourceChanged
+			}
+			return err
+		})
+	})
+}
+
+func publishStagedRecovery(old fleet.RecoveryAuthority, generation string, convertLayout, requireSource func() error) (bool, error) {
+	if err := requireSource(); err != nil {
+		return old.Fenced, err
+	}
+	return true, old.Publish(generation, func() error {
+		if err := convertLayout(); err != nil {
+			return err
+		}
+		return requireSource()
 	})
 }
