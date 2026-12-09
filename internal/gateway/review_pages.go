@@ -447,6 +447,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		}
 		out.Commands = view.Commands
 	}
+	if view.ScrollProtocol == api.ReviewScrollProtocol && in.Kind == "conversation" && in.Detail == nil && !in.ComposerOnly && !in.UsageLimits && out.QueuedMessage == nil && out.WorkInspection == nil {
+		out.Capabilities = append(out.Capabilities, api.ReviewScrollProtocol)
+	}
 	if in.UsageLimits {
 		out.UsageLimits = g.conversationLimits(ctx, actor)
 		if out.UsageLimits == nil {
