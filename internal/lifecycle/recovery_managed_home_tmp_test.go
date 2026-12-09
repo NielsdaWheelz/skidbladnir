@@ -152,6 +152,11 @@ func TestManagedOwnerHomeRecovery(t *testing.T) {
 			if err := admit(&changed); err == nil {
 				t.Fatal("retired a different worker generation")
 			}
+			changed = *loss
+			changed.Exit.Writer.Binding.Epoch = api.NewUUID()
+			if err := admit(&changed); err == nil {
+				t.Fatal("retired a worker from a different epoch")
+			}
 			receipt, err := service.ReopenRecovery(ctx, loss.Slot, loss)
 			must(err)
 			if receipt.Phase != api.LaunchOpened || receipt.Target == nil || receipt.Target.Binding != nextBinding {
