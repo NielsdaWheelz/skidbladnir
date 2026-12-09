@@ -81,9 +81,10 @@ mkdir -m 0700 "$assets"
 
 for platform in linux-amd64 darwin-arm64; do
   receiver_pin="$source_dir/deployment/providers/codex-receiver-$platform.sha256"
-  [[ -f "$receiver_pin" && ! -L "$receiver_pin" && "$(wc -c <"$receiver_pin")" -eq 65 ]] &&
-    IFS= read -r receiver_digest <"$receiver_pin" && [[ "$receiver_digest" =~ ^[a-f0-9]{64}$ ]] ||
+  if ! { [[ -f "$receiver_pin" && ! -L "$receiver_pin" && "$(wc -c <"$receiver_pin")" -eq 65 ]] &&
+    IFS= read -r receiver_digest <"$receiver_pin" && [[ "$receiver_digest" =~ ^[a-f0-9]{64}$ ]]; }; then
     refuse "Release requires the qualified Codex receiver digest for $platform"
+  fi
 done
 for platform in linux-amd64 darwin-arm64; do
   root="$staging/$platform"
