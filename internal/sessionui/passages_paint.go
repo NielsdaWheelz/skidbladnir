@@ -403,7 +403,11 @@ func (p *passageView) footerHint() string {
 		return "pgup/pgdn read · r latest work output · esc back"
 	}
 	if p.focus == passageConversation {
-		return "↑↓ row · space fold · i inspect · 1–4 depth · esc draft"
+		depth := "1–4 depth"
+		if p.book.depth != 0 {
+			depth += fmt.Sprintf(" (%d)", p.book.depth)
+		}
+		return "↑↓ row · space fold · i inspect · " + depth + " · esc draft"
 	}
 	return ""
 }

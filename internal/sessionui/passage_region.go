@@ -1261,6 +1261,9 @@ func (p *passageView) reflowLedger(at transcriptPos, chooseNearest bool) {
 	}
 	i := regionIndex(area, at)
 	if chooseNearest {
+		if b.depth == depthOutline && at.block >= 0 && at.block < len(b.page.Blocks) && reply(b.page.Blocks[at.block]) {
+			i = regionIndex(area, transcriptPos{b.entries[at.block].turn.header, foldPlace, 0})
+		}
 		at = area[i].at
 	}
 	b.anchor, b.caret, b.top, b.verified = at, at, area[max(0, i-y)].at, nil
