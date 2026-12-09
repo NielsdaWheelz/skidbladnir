@@ -210,6 +210,7 @@ type ReviewPeerOrigin struct {
 }
 
 type ReviewDeliveryRequest struct {
+	ExpectedWorkspace     string               `json:"expectedWorkspace,omitempty"`
 	LaunchFirst           OperationKey         `json:"-"` // set only by the owner of the frozen launch
 	OrchestrationCaller   *OrchestrationCaller `json:"orchestrationCaller,omitempty"`
 	OrchestrationClaimant string               `json:"-"`                    // stamped by the authenticated gateway
@@ -243,6 +244,7 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
+	ExpectedWorkspace string                    `json:"expectedWorkspace,omitempty"`
 	OrchestrationStop string                    `json:"orchestrationStop,omitempty"`
 	Orchestration     *ReviewOrchestration      `json:"orchestration,omitempty"`
 	Author            *ReviewActor              `json:"author,omitempty"`

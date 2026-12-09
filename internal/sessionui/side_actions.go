@@ -297,7 +297,7 @@ func (m *model) admitSideResolve(ready sideResolveReady) tea.Cmd {
 		m.side.owe()
 		return nil
 	}
-	command := p.resolveCheckoutConflicts(ready.action.operation)
+	command := p.resolveCheckoutConflicts(ready.action.operation, ready.workspace)
 	if command == nil {
 		m.side.action = nil
 		m.side.owe()

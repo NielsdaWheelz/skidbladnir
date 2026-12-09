@@ -1298,9 +1298,9 @@ func explicitResolve(segments []api.ReviewSegment) bool {
 	return len(segments) == 1 && segments[0].Text != nil && *segments[0].Text == resolveCheckoutMessage
 }
 
-func (p *passageView) resolveCheckoutConflicts(operation statusOperation) tea.Cmd {
+func (p *passageView) resolveCheckoutConflicts(operation statusOperation, workspace string) tea.Cmd {
 	if !p.visible() || p.latest.Target == nil || !p.workScope(*p.latest.Target, p.latest.Epoch) || !p.candidatePage() ||
-		p.latest.WorkspaceCWD == "" {
+		workspace == "" || p.latest.WorkspaceCWD != workspace {
 		p.fail("message controls unavailable")
 		return nil
 	}
@@ -1313,7 +1313,7 @@ func (p *passageView) resolveCheckoutConflicts(operation statusOperation) tea.Cm
 		return nil
 	}
 	return p.sendExplicit(resolveCheckoutMessage,
-		api.ReviewDeliveryRequest{Interactive: p.latest.Target.Foreground.Provider == "Antigravity"}, operation)
+		api.ReviewDeliveryRequest{ExpectedWorkspace: workspace, Interactive: p.latest.Target.Foreground.Provider == "Antigravity"}, operation)
 }
 
 // A command has its own literal input and owns neither composer.
