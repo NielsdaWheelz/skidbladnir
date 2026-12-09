@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 
 @Composable
 internal fun ForgeConversationScreen(
@@ -241,7 +242,13 @@ internal fun RecoverySelection(
         }
     }
     AlertDialog(onDismissRequest = dismiss,
-        title = { Text(if (discard) "Discard this recovery slot?" else "Choose a conversation") },
+        title = {
+            val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+            SideEffect {
+                if (window != null && window.attributes.windowAnimations != 0) window.setWindowAnimations(0)
+            }
+            Text(if (discard) "Discard this recovery slot?" else "Choose a conversation")
+        },
         text = {
             Column {
                 Text(current.name)

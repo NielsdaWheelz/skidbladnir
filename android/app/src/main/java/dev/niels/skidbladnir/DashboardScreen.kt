@@ -55,8 +55,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import android.view.WindowManager
@@ -260,7 +264,16 @@ private fun DwarfCollection(
     var recovery by remember { mutableStateOf<Pair<LifecycleAuthority, LifecycleCurrentRow>?>(null) }
     var discard by remember { mutableStateOf(false) }
     recovery?.let { (host, row) ->
-        RecoverySelection(host, row, discard, controller) { recovery = null }
+        var showDialog by remember(host, row.slot, discard) { mutableStateOf(false) }
+        if (showDialog) {
+            RecoverySelection(host, row, discard, controller) { recovery = null }
+        } else {
+            BackHandler { recovery = null }
+            LaunchedEffect(host, row.slot, discard) {
+                withFrameNanos { }
+                showDialog = true
+            }
+        }
     }
     if (entry.restorationPending) {
         SideEffect { controller.restoreDashboardOnce(items, recoveryNotices.size + pending.size + if (entry.view == DashboardViewKey.All && entry.branch == null && machines.any { it.inventory is InventoryState.Fresh }) 1 else 0) }
@@ -341,12 +354,16 @@ private fun DwarfCollection(
                     val authority = machine.inventory.lastSnapshot()?.lifecycleAuthority
                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
                         Text(row.name)
-                        Text(row.state.label + " · " + machine.machine.label.text, color = Muted)
+                        val opening = recovery?.let { (host, selected) -> host == authority && selected.slot == row.slot } == true
+                        val status = if (opening) {
+                            if (discard) "Discard this recovery slot?" else "Opening conversations…"
+                        } else row.state.label + " · " + machine.machine.label.text
+                        Text(status, color = Muted, modifier = if (opening) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier)
                         if (row.state is RecoveryState.Choose || row.state is RecoveryState.Blocked) Row {
                             if (row.state is RecoveryState.Choose && row.scope != null) TextButton(enabled = machine.canMutate && authority != null,
-                                onClick = { authority?.let { discard = false; recovery = it to row } }) { Text("Choose conversation") }
+                                onClick = { if (recovery == null && authority != null) { discard = false; recovery = authority to row } }) { Text("Choose conversation") }
                             TextButton(enabled = machine.canMutate && authority != null,
-                                onClick = { authority?.let { discard = true; recovery = it to row } }) { Text("Discard…") }
+                                onClick = { if (recovery == null && authority != null) { discard = true; recovery = authority to row } }) { Text("Discard…") }
                         }
                     }
                 }

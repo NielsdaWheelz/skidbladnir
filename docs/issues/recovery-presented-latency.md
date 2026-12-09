@@ -1,24 +1,30 @@
-# recovery gestures exceed 400 ms on android
+# recovery presentation and warm terminal latency
 
-on the private android dashboard, selecting a pending recovery slot can leave the previous screen visible for more than 400 ms. the catalog can be stalled independently of the enrolled host that publishes the row. the session recovery acceptance test requires ten consecutive presented acknowledgments per changed path.
+the android recovery chooser and discard controls now meet the 400 ms gate on the private emulator. the warm terminal paths remain open. an attached terminal must show an input-capable frame. a closed terminal must have an exact confirmed receipt and its row must disappear.
 
-the macbook ran the unchanged android tree `100cce69045ae628a522cdeca101954dac9dc2a8` in an isolated api-35 emulator on the apple m5 pro metal renderer. the real dashboard received a strict pending row over its ordinary transport, with the other peer and the catalog stalled. the observer calibrated visible text from device compositor pixels and independently read accessibility bounds. each run recorded tap, action, composition, first legible text and settled text on the same guest clock.
+## recovery controls
 
-| feedback visible within 400 ms | stock | scoped dialog animation disabled | acknowledgment on the selected row | both changes |
-| --- | ---: | ---: | ---: | ---: |
-| choose a conversation | 2/10 | 6/10 | 10/10 | 10/10 |
-| back from chooser | 10/10 | 9/10 | 7/10 | 10/10 |
-| review discard | 4/10 | 6/10 | 10/10 | 10/10 |
-| back from discard | 9/10 | 10/10 | 9/10 | 9/10 |
+a private api-35 arm64 emulator ran on the macbook's apple m5 pro metal renderer with a stalled peer and catalog. android's real input service delivered each tap. screenrecord's winscope timestamps aligned the independently decoded display frames with the app's monotonic touch clock to within 0.12 ms. scoring recognized device-rendered glyphs and registered each raster against the independent session name when the dashboard's status banner changed its position.
 
-the stock chooser reached a meaningful heading or loading text in a median 434 ms. four trials still lacked the expected glyphs in a capture begun after 400 ms. the selected-row experiment acknowledged opening in at most 255 ms and displayed the discard question in at most 262 ms. three chooser dismissals missed the proven upper bound, with a maximum of 725 ms.
+| visible feedback | stock within 400 ms | selected-row acknowledgment and scoped dialog animation within 400 ms | candidate maximum |
+| --- | ---: | ---: | ---: |
+| choose a conversation | 7/10 | 10/10 | 62 ms |
+| back from chooser | 8/10 | 10/10 | 262 ms |
+| review discard | 6/10 | 10/10 | 38 ms |
+| back from discard | 9/10 | 10/10 | 216 ms |
 
-the combined candidate passed 39/40. trial six of returning from discard reached the app’s dismiss callback at 419.4 ms. the expected dashboard control was still absent from a capture begun at 449.5 ms and present by 477.2 ms. the other three paths had maxima of 366, 172 and 194 ms. the candidates remain in the named evidence.
+the first candidate only changed the two recovery dialogs and their initiating row. stock maxima were 501, 942, 1,535 and 490 ms. earlier trials repeatedly requested full-frame android screenshots. one late discard dismissal delivered touch-up at 522 ms. the passive runs preserve the original gesture, callback and frame clocks without interposing a screenshot request on input delivery.
 
-the same four desktop gestures passed 10/10 each on the macbook binary and pinned tmux with a real xterm in an isolated display. maxima were 114, 112, 33 and 82 ms respectively. the pty bridge must forward the terminal's actual pixel dimensions as well as its rows and columns. forcing zero pixel dimensions caused a half-second escape delay in this fixture.
+macbook evidence under `~/.local/state/dev-server/evidence/` includes `skid-recovery-presented-android-compositor-15` and `skid-recovery-presented-android-video-16`. reopened check hashes are `713b8b9be76f4846538a9dc5ccb10b3caef73cbd09a533628e522045e3ab1009` and `5d56319d868e4959e4da1df3ed3f64c2d76979d95371a6732dd86d6435680962`. both private guests, adb servers, user-data directories and detached checkouts were removed. the final code scopes announcements to the selected row and retains keyboard focus on the original button. its independent macbook rerun, `skid-recovery-presented-android-video-17`, passed 10/10 on each gesture with maxima of 189, 364, 73 and 158 ms. the reproduced score has sha256 `8ce7239092a59c49eaa9a44026ac4e1449d3d5dfe34b0d117bb1199c51313bec`. the guest, private adb server, data directory and checkout were removed. the same two source files passed the uninstrumented android build and unit tests in `skid-recovery-android-qualified-controls-2`. `skid-recovery-presented-android-focus-3` checked editable search, keyboard focus after dismissal, and cancellation without a write. both instrumented rehearsals used the same product patch, sha256 `8a12e5de1be58ca9d4a2ca85cf4f29b059c62bcc667144e88f7dac95ef375d78`.
 
-reproduce with the named sources under `~/.local/state/dev-server/evidence/skid-macbook-reboot-20261208/recovery-presented-r1/`. use the macbook's `rehearse-worktree`. android runs `skid-recovery-presented-android-{9,10,11,12}` and desktop run `skid-recovery-presented-desktop-8` retain their original receipts, raw bounds and calibration captures. the final android result has sha256 `0cd7b6d3a7689ac01cee3472aeba670ecdd18393826a1f71e8a0b772ab766825`. its receipt `d97e65a82c0a16e32ac0ad637cfc6bf985e453c0875de959e7357d727cee6c6e` records exit 1 and checkout removal. the desktop receipt records exit 0 and checkout removal. its reopened result has sha256 `03ec870dbf54634212179f6cd109d2cef69b855e028139b6081e9741d1f949e3`.
+the same four desktop controls passed 10/10 on the macbook binary with pinned tmux and a private xterm display. maxima were 114, 112, 33 and 82 ms. the pty bridge must forward the terminal's pixel dimensions as well as its rows and columns. reopened `skid-recovery-presented-desktop-8/desktop.json` has sha256 `03ec870dbf54634212179f6cd109d2cef69b855e028139b6081e9741d1f949e3`. the private display and checkout were removed.
 
-for the isolated discard miss, capture actual touch down and up dispatch, main-thread scheduling, and the frame presented after the dismiss callback. all three belong on the same monotonic timeline.
+## real terminal behavior
 
-close this issue after all four mobile controls meet the bound on the same renderer and the remaining public paths have their own measurements. those include fresh entry, an exact or stale saved choice, an openable warm receipt, an input-ready attach and a confirmed close against a private real gateway. the display peer in this trial refused writes. physical handset and foreground mac windows were untouched.
+`skid-recovery-presented-gateway-5` enrolled the private emulator against an awake real mac gateway and paused a second isolated peer. in each trial the phone opened a fresh real shell, sent a slash through the accessory keyboard, detached, then submitted a confirmed leaf close. trial 9 showed “closure unconfirmed · check the original close”. that state requires reading the same operation. the private host verified actual delivery in nine distinct shells and canonical closed receipts for the first eight.
+
+after the initial calibration, the first seven measured attach input-ready callbacks occurred at 8,075, 1,459, 739, 603, 933, 3,133 and 3,836 ms from touch-down. each already missed the presentation deadline. their close callbacks occurred at 159, 149, 104, 328, 119, 183 and 639 ms. these are callback measurements. only a compositor frame paired with the receipt can establish a presented success. concurrent host work affected this diagnostic. it does not establish the source of the delay.
+
+the reopened `verified-operations.json` hash is `ae90a716e3b267af453a65638cb9063d72e50e1838a8ed6c9d2a5d96b1d78b63`. the outer receipt `685909b0336de014d62e8464af9d17b714c0be460d544d0f5225b48a8b492df4` records exit 1 and checkout removal. private gateway jobs, runtime processes, emulator, adb server and data directories were removed.
+
+repeat each changed path from the first genuine input event through meaningful presented feedback on the qualified tree. establish ten consecutive warm samples for an openable create, an input-ready attach, and confirmed leaf close with row removal. check exact and stale saved selection against real authority separately and verify the resulting native writer. the fixtures live in `~/.local/state/dev-server/evidence/skid-macbook-reboot-20261208/recovery-presented-r{1,2}/`. the macbook emulator trials use a private display. physical handset presentation remains unmeasured.
