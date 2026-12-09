@@ -2223,10 +2223,7 @@ class ClaudeWorker:
                 and row["step"]["id"] == callback["step"]["id"]
                 and row["visibleText"] == callback["visibleText"]
             ):
-                # _blocks keeps the selected native record as a private
-                # attribute. Use the observed SDK envelope for this slot.
-                setattr(row, "raw", raw)
-                located.append((row, "native", None))
+                located.append((row, "native", raw))
         owner = self.pending.get(echoes[0]) if len(echoes) == 1 and isinstance(echoes[0], str) else None
         if owner is not None and owner.bound and isinstance(begun, list):
             # A result names its exact model requests. With one known user root,

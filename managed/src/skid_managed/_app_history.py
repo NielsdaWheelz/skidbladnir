@@ -373,6 +373,8 @@ class AppHistory:
         if source["thread"] != self.native or source["provider"] != self.provider or source.get("originThread"):
             return
         address = [source.get("nativeThread"), source["turn"], source["item"], source["itemKind"]]
+        if not self._root(row):
+            address.append(row.get("workId"))
         item = "raw:" + hashlib.sha256(_json(address).encode()).hexdigest()
         revision = hashlib.sha256(raw).hexdigest()
         step = row.get("step") or {"id": row["id"], "state": "unknown"}
@@ -1247,22 +1249,30 @@ class AppHistory:
             return json.loads(row[0])
 
     def display(self, row: dict[str, Any]) -> dict[str, Any]:
-        if raw := getattr(row, "raw", None):
-            self.retain_record(row, raw)
-        if self._root(row) and (step := row.get("step")):
+        raw = getattr(row, "raw", None)
+        agrees = True
+        if (address := self._native_address(row)) is not None and (step := row.get("step")):
             source = row["source"]
             found = self.db.execute(
-                """SELECT json_extract(source,'$.step.raw'),json_extract(source,'$.displayOnly') FROM messages
+                """SELECT body,source FROM messages
                    WHERE session=? AND turn=? AND item=? AND kind=?""",
-                (self.session, source["turn"], source["item"], source["itemKind"]),
+                (self.session, *address[1:]),
             ).fetchone()
             if found:
-                if found[0] and not step.get("raw"):
-                    row["step"] = {**step, "raw": json.loads(found[0])}
-                if found[1]:
+                retained = _observed_row(*found)
+                agrees = (
+                    row["visibleText"] == retained["visibleText"]
+                    and item_position(row) == item_position(retained)
+                )
+                # Archive readback may verify a projection, not replace its observed frame.
+                if agrees and not step.get("raw") and (selected := retained.get("step", {}).get("raw")):
+                    row["step"] = {**step, "raw": selected}
+                if retained["source"].get("displayOnly"):
                     row["source"] = {**source, "displayOnly": True}
+        if agrees and raw and not (row.get("step") or {}).get("raw"):
+            self.retain_record(row, raw)
         if (
-            (isinstance(row, ProposedPlan | _reply_figures.ReplyMarkdown | _published_html.PublishedCall)
+            agrees and (isinstance(row, ProposedPlan | _reply_figures.ReplyMarkdown | _published_html.PublishedCall)
              or getattr(row, "images", None))
             and "detail" not in row and not getattr(row, "completed_here", False)
         ):
