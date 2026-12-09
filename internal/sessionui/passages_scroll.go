@@ -390,7 +390,6 @@ func (p *passageView) settleScroll(reply scrollReply) tea.Cmd {
 	if !installed {
 		return p.scrollFailure(debt.dir, "original position unavailable")
 	}
-	p.proveLiveEdge()
 	if debt.dir == earlier && !hadRows {
 		rows := p.regionRows()
 		if len(rows) != 0 {
@@ -398,6 +397,11 @@ func (p *passageView) settleScroll(reply scrollReply) tea.Cmd {
 			fill = debt.rows
 		}
 	}
+	return p.continueScroll(debt, fill)
+}
+
+func (p *passageView) continueScroll(debt scrollDebt, fill int) tea.Cmd {
+	p.proveLiveEdge()
 	cmd := p.advance(debt.dir, max(0, debt.rows-fill), debt, !debt.bridged)
 	p.trimScroll(debt.dir)
 	return cmd
@@ -468,15 +472,20 @@ func (p *passageView) installBridge(debt scrollDebt, match api.ReviewPage, newer
 	if newer != nil {
 		chunks = append(chunks, scrollChunk{page: *newer})
 	}
-	if _, ok := p.installScrollChunks(chunks, false); !ok {
+	fill, ok := p.installScrollChunks(chunks, false)
+	if !ok {
 		return p.scrollFailure(later, "original position unavailable")
 	}
 	debt.cycle = transcriptCursorCycle{}
-	p.proveLiveEdge()
-	cmd := p.advance(later, debt.rows, debt, false)
-	p.trimScroll(later)
-	return cmd
+	return p.continueScroll(debt, fill)
 }
+
+type transcriptItem struct {
+	source api.ReviewSource
+	id     string
+}
+
+func itemOf(block api.ReviewBlock) transcriptItem { return transcriptItem{block.Source, block.ID} }
 
 // Overlap is evidence for independently obtained snapshots. A witnessed cursor
 // reply is already adjacent, including at a boundary between different items.
@@ -506,19 +515,15 @@ func scrollOverlap(before, after api.ReviewPage) ([]api.ReviewBlock, bool) {
 	}
 	// Check each shared interval once, in source order. A page can divide
 	// one item at different byte offsets from its independent observation.
-	type item struct {
-		source api.ReviewSource
-		id     string
-	}
-	indices := make(map[item][]int)
+	indices := make(map[transcriptItem][]int)
 	for i, block := range after.Blocks[:found+1] {
-		key := item{block.Source, block.ID}
+		key := itemOf(block)
 		indices[key] = append(indices[key], i)
 	}
 	at, boundary := found+1, 0
 	for i := len(before.Blocks) - 1; i >= 0; i-- {
 		prev := before.Blocks[i]
-		for _, j := range slices.Backward(indices[item{prev.Source, prev.ID}]) {
+		for _, j := range slices.Backward(indices[itemOf(prev)]) {
 			next := after.Blocks[j]
 			a := max(prev.StartByte, next.StartByte)
 			z := min(prev.StartByte+len(prev.VisibleText), next.StartByte+len(next.VisibleText))
@@ -587,9 +592,10 @@ func (p *passageView) installScrollChunks(chunks []scrollChunk, prepending bool)
 	}
 	anchor := p.reading.top
 	y := 0
+	rows := p.regionRows()
+	top := p.viewportTop(rows, p.transcriptHeight)
+	visible := min(len(rows)-top, p.transcriptHeight)
 	if prepending {
-		rows := p.regionRows()
-		top := p.viewportTop(rows, p.transcriptHeight)
 		for i := top; i < min(len(rows), top+p.transcriptHeight); i++ {
 			if rows[i].at.place == bytesPlace {
 				at := p.book.anchorRow(rows, i)
@@ -600,8 +606,8 @@ func (p *passageView) installScrollChunks(chunks []scrollChunk, prepending bool)
 	}
 	old, window := p.book, p.window
 	p.showPage(page)
+	rows = p.regionRows()
 	if anchor != nil {
-		rows := p.regionRows()
 		i, ok := p.book.resolveRow(rows, *anchor)
 		if !ok {
 			p.book, p.window = old, window
@@ -611,6 +617,10 @@ func (p *passageView) installScrollChunks(chunks []scrollChunk, prepending bool)
 		if prepending {
 			fill = max(0, i-y-max(0, len(rows)-p.transcriptHeight))
 		}
+	}
+	if !prepending {
+		top := p.viewportTop(rows, p.transcriptHeight)
+		fill = max(0, min(len(rows)-top, p.transcriptHeight)-visible)
 	}
 	p.reading.chunks = chunks
 	p.book.restoreSelection(old)

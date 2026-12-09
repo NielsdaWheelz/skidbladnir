@@ -1426,7 +1426,7 @@ func (p *passageView) toggleEntry(pos transcriptPos) bool {
 		if b.turnDepth(e.turn) >= depthWork {
 			depth = depthTalk
 		}
-		b.folds[e.turn.key] = depth
+		p.reflowLedger(pos, false, func() { b.folds[e.turn.key] = depth })
 	case linePlace:
 		f := e.step
 		if f == nil || !f.hasBody {
@@ -1437,19 +1437,24 @@ func (p *passageView) toggleEntry(pos transcriptPos) bool {
 			open = e.turn.live && (f.Verb == "edit" || f.Verb == "write") || b.turnDepth(e.turn) == depthAll ||
 				f.Verb == "run" && e.state() == "running" || e.state() == "failed" && (f.Verb == "run" || f.Verb == "call" || f.Verb == "sys")
 		}
-		b.bodies[f.key] = !open
+		p.reflowLedger(pos, false, func() { b.bodies[f.key] = !open })
 	default:
 		return false
 	}
-	p.reflowLedger(pos, false)
 	return true
 }
 
-func (p *passageView) reflowLedger(at transcriptPos, chooseNearest bool) {
+func (p *passageView) reflowLedger(at transcriptPos, chooseNearest bool, change func()) {
 	b := &p.book
 	// The old paint is still the geometry of the key the person pressed.
 	y := regionIndex(p.rows, at)
-	at = p.reopenScrollFold(at)
+	reopened, ok := p.reopenScrollFold(at)
+	if !ok {
+		p.fail("cannot reopen fold across this history boundary")
+		return
+	}
+	at = reopened
+	change()
 	b.laid = nil
 	area := p.regionRows()
 	if len(area) == 0 {
@@ -1465,7 +1470,7 @@ func (p *passageView) reflowLedger(at transcriptPos, chooseNearest bool) {
 			}
 		}
 	}
-	b.anchor, b.caret, b.verified = at, at, nil
+	b.anchor, b.caret, b.verified, b.detached = at, at, nil, nil
 	p.cancelScroll()
 	p.holdTop(area, i-y)
 	p.copy = ""

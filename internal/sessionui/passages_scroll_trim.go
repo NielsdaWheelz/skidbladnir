@@ -7,8 +7,8 @@ import (
 )
 
 // trimScrollRange returns the contiguous interval that can still paint this
-// screen. Scan the same source fragments as the projection: one visible item
-// may have arrived in many pages, and a bridge can repeat a page prefix.
+// screen. Keep all fragments of visible items, including any bridge prefix
+// they share. The same source bytes can take several pages to reflow.
 func trimScrollRange(chunks []scrollChunk, book *transcriptBook, visible []transcriptRow, edge scrollDirection) (int, int) {
 	count := len(chunks)
 	if count <= 3 || len(visible) == 0 {
@@ -29,37 +29,19 @@ func trimScrollRange(chunks []scrollChunk, book *transcriptBook, visible []trans
 			}
 		}
 	}
-	lo, hi := count, 0
-	index := -1
-	var prior api.ReviewBlock
-	witness := chunks[0].page
-	for k, chunk := range chunks {
-		parts := chunk.page.Blocks
-		if k > 0 && chunk.overlaps {
-			var ok bool
-			parts, ok = scrollOverlap(witness, chunk.page)
-			if !ok {
-				return 0, count
-			}
-		}
-		for _, part := range parts {
-			if index < 0 || !continuesCaptured(part, prior) {
-				index++
-			}
-			if index >= len(book.entries) {
-				return 0, count
-			}
-			e := book.entries[index]
-			if first <= index && index <= last || turns[e.turn] || steps[e.step] {
-				lo, hi = min(lo, k), k+1
-			}
-			prior = part
-		}
-		if len(parts) > 0 {
-			witness.Blocks = parts[len(parts)-1:]
+	needed := make(map[transcriptItem]bool)
+	for i, e := range book.entries {
+		if first <= i && i <= last || turns[e.turn] || steps[e.step] {
+			needed[itemOf(book.page.Blocks[i])] = true
 		}
 	}
-	if lo >= hi || index+1 != len(book.entries) {
+	lo, hi := count, 0
+	for i, chunk := range chunks {
+		if slices.ContainsFunc(chunk.page.Blocks, func(block api.ReviewBlock) bool { return needed[itemOf(block)] }) {
+			lo, hi = min(lo, i), i+1
+		}
+	}
+	if lo >= hi {
 		return 0, count
 	}
 	lo = max(0, lo-1)
@@ -123,10 +105,10 @@ func compactFolded(chunks []scrollChunk, book *transcriptBook) []scrollChunk {
 
 // Opening a fold needs real source blocks. Keep the raw run at the heading
 // and expose its witnessed edges so normal scrolling can replay hidden pages.
-func (p *passageView) reopenScrollFold(pos transcriptPos) transcriptPos {
+func (p *passageView) reopenScrollFold(pos transcriptPos) (transcriptPos, bool) {
 	if p.reading == nil || pos.block < 0 || pos.block >= len(p.book.page.Blocks) ||
 		!slices.ContainsFunc(p.reading.chunks, func(c scrollChunk) bool { return c.folded }) {
-		return pos
+		return pos, true
 	}
 	block := p.book.page.Blocks[pos.block]
 	chunks := p.reading.chunks
@@ -136,7 +118,7 @@ func (p *passageView) reopenScrollFold(pos transcriptPos) transcriptPos {
 		})
 	})
 	if index < 0 {
-		return pos
+		return pos, false
 	}
 	lo, hi := index, index+1
 	for lo > 0 && !chunks[lo-1].folded {
@@ -145,10 +127,17 @@ func (p *passageView) reopenScrollFold(pos transcriptPos) transcriptPos {
 	for hi < len(chunks) && !chunks[hi].folded {
 		hi++
 	}
+	// A cursor can replay its own chain. Keep both sides of every
+	// independent splice, since its interval may have no reverse cursor.
+	for i, chunk := range chunks {
+		if chunk.overlaps && (i <= lo || i >= hi) {
+			return pos, false
+		}
+	}
 	raw := slices.Clone(chunks[lo:hi])
 	page, ok := scrollProjection(raw)
 	if !ok {
-		return pos
+		return pos, false
 	}
 	old, window := p.book, p.window
 	p.showPage(page)
@@ -156,8 +145,8 @@ func (p *passageView) reopenScrollFold(pos transcriptPos) transcriptPos {
 	if at, ok := p.book.remapPosition(old, pos); ok {
 		p.reading.chunks = raw
 		p.reading.top = nil
-		return at
+		return at, true
 	}
 	p.book, p.window = old, window
-	return pos
+	return pos, false
 }

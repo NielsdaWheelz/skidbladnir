@@ -289,16 +289,12 @@ func (b reading) selectedText() string {
 	return strings.Join(pieces, "\n")
 }
 
-func continuesCaptured(block, prior api.ReviewBlock) bool {
-	return block.Continues(prior) ||
-		block.Source.Kind != "item" && block.Source.Kind != "pane-output" && block.StartByte > 0 &&
-			block.Source == prior.Source && block.StartByte == prior.StartByte+len(prior.VisibleText)
-}
-
 func capturedPage(page api.ReviewPage) reading {
 	blocks := make([]api.ReviewBlock, 0, len(page.Blocks))
 	for _, block := range page.Blocks {
-		if n := len(blocks); n > 0 && continuesCaptured(block, blocks[n-1]) {
+		if n := len(blocks); n > 0 && (block.Continues(blocks[n-1]) ||
+			block.Source.Kind != "item" && block.Source.Kind != "pane-output" && block.StartByte > 0 && block.Source == blocks[n-1].Source &&
+				block.StartByte == blocks[n-1].StartByte+len(blocks[n-1].VisibleText)) {
 			previous := &blocks[n-1]
 			previous.VisibleText += block.VisibleText
 			previous.MoreInItem = block.MoreInItem

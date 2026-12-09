@@ -239,10 +239,11 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 		b.prefix = key[0]
 		return true, nil
 	case "1", "2", "3", "4":
-		b.depth = ledgerDepth(key[0] - '0')
-		clear(b.folds)
-		clear(b.bodies)
-		p.reflowLedger(b.caret, true)
+		p.reflowLedger(b.caret, true, func() {
+			b.depth = ledgerDepth(key[0] - '0')
+			clear(b.folds)
+			clear(b.bodies)
+		})
 		return true, nil
 	case "up", "down", "left", "right", "shift+up", "shift+down", "shift+left", "shift+right":
 		p.moveCaret(key)

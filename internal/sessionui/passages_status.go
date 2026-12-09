@@ -42,6 +42,14 @@ func (p *passageView) statusForeground() statusForeground {
 	if p.diff != nil {
 		return p.diff.statusForeground()
 	}
+	if p.reading != nil {
+		switch seam := p.reading.seam.(type) {
+		case scrollWaiting:
+			return statusProgress{"loading " + seam.pending().dir.label() + " messages…"}
+		case failedScroll:
+			return statusProgress{seam.label()}
+		}
+	}
 	if p.workBusy && p.workOperation == p.browser.status.operation && p.workNotice != "" {
 		return statusWorking{p.workNotice}
 	}
@@ -51,14 +59,7 @@ func (p *passageView) statusForeground() statusForeground {
 	if p.sendAfterEdit != nil {
 		return statusWorking{"saving draft before send…"}
 	}
-	if p.reading != nil {
-		switch seam := p.reading.seam.(type) {
-		case scrollWaiting:
-			return statusProgress{"loading " + seam.pending().dir.label() + " messages…"}
-		case failedScroll:
-			return statusProgress{seam.label()}
-		}
-	}
+
 	return nil
 }
 
