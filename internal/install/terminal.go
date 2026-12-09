@@ -176,7 +176,7 @@ func checkTerminalReadiness(version string, source terminalservice.Source, retai
 	if retained != nil && source != retained.source {
 		return tmux.WorkspaceSourceChanged
 	}
-	// Only the offline format conversion can keep this observed process.
+	// Only a verified conversion can keep its observed outgoing process.
 	// New terminal services must always start the current pinned executable.
 	if version != tmux.PinnedVersion && (retained == nil || version != retained.version) {
 		return errors.New("the terminal service is running the outgoing tmux. finish the quiet-window activation")

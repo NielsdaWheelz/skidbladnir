@@ -387,7 +387,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 				return &ActionRequired{err}
 			}
 			recoveryUpgrade, recoveryFenced = authority.Upgrade, authority.Fenced
-			if recoveryFenced && !recoveryUpgrade {
+			if !recoveryUpgrade && terminalSource.Present() && !runtimeChange && !*restartTerminals {
+				// An already published conversion can still have its original
+				// terminal lifetime. A gateway-only update must keep it too.
 				backup := filepath.Join(i.dirs.State, "lifecycle-before-"+authority.Local.LifecycleGeneration)
 				if _, err := os.Stat(filepath.Join(backup, stoppedWorkArchive, "manifest.json")); err == nil {
 					if err := verifyStoppedManagedArchive(i.dirs.State, backup); err != nil {
