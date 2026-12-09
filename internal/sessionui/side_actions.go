@@ -27,7 +27,7 @@ type sideAction struct {
 	authority  api.HostCapabilities
 	ref        fleetclient.Reference
 	folder     string
-	worktree   string
+	key        api.CheckoutKey
 	verb       string
 	delivery   string // the persisted chat command's action id
 	retryDelay time.Duration
@@ -115,6 +115,9 @@ func (m *model) sideForeground() statusForeground {
 		return statusWorking{"checking checkout…"}
 	}
 	if a.id != "" {
+		if m.side.report == nil || a.key != m.side.report.key {
+			return nil
+		}
 		if a.retryDelay > 0 {
 			return statusWorking{"checking pull request result…"}
 		}
@@ -162,9 +165,9 @@ func (m *model) sideReview(report *sideReport) line {
 	switch {
 	case report.PullRequest != nil:
 		return pullRequestLink(report, m.side.copyReview)
-	case a != nil && a.id != "":
+	case a != nil && a.id != "" && a.key == report.key:
 		return line{{text: " creating pull request…", role: quietRole}}
-	case m.side.unknownReview != nil:
+	case m.side.unknownReview != nil && m.side.unknownReview.key == report.key:
 		return pullRequestLine("→", "check pull request", "", report.control(pointerCheckoutSteps, "check-pr"))
 	case report.PullRequestOutcomeUnknown:
 		return line{{text: " pull request outcome unknown", role: quietRole}}
@@ -223,14 +226,14 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 		target.checkoutKey != s.report.key {
 		return nil
 	}
-	if target.value == "check-pr" && s.unknownReview != nil && s.unknownReview.worktree == target.checkoutKey.Worktree {
+	if target.value == "check-pr" && s.unknownReview != nil && s.unknownReview.key == target.checkoutKey {
 		a := s.unknownReview
 		a.operation = m.status.begin()
-		s.action = a
+		s.action, s.polling = a, true
 		return m.readSideRun(a, true)
 	}
 	action := &sideAction{
-		ref: target.ref, folder: target.folder, worktree: target.checkoutKey.Worktree, verb: target.value, pending: true,
+		ref: target.ref, folder: target.folder, key: target.checkoutKey, verb: target.value, pending: true,
 		shown: target.shown, authority: s.report.authority,
 	}
 
@@ -370,7 +373,7 @@ func (m *model) readSideRun(a *sideAction, reconcile bool) tea.Cmd {
 	}
 	client, ctx := m.client, m.ctx
 	return func() tea.Msg {
-		return sideRunMsg{a, client.CheckoutRun(ctx, a.authority, a.shown.live, api.CheckoutRunRequest{Kind: "run", ID: a.id, Worktree: a.worktree, Reconcile: reconcile})}
+		return sideRunMsg{a, client.CheckoutRun(ctx, a.authority, a.shown.live, api.CheckoutRunRequest{Kind: "run", ID: a.id, Worktree: a.key.Worktree, Reconcile: reconcile})}
 	}
 }
 

@@ -367,7 +367,7 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 		s.unknownReview = nil
 	}
 	if run := r.Run; s.action == nil && run != nil && run.Matches(r.authority.StoreIncarnation, r.shown.live, r.key.Worktree, run.ID) {
-		action := &sideAction{id: run.ID, ref: r.shown.ref, shown: r.shown, worktree: run.Worktree, authority: r.authority}
+		action := &sideAction{id: run.ID, ref: r.shown.ref, shown: r.shown, key: r.key, authority: r.authority}
 		switch run.Phase {
 		case api.CheckoutRunning:
 			s.action = action
@@ -402,7 +402,7 @@ func (m *model) sideError() string {
 	if _, reason := m.sideCheckout(m.rowForReference(s.shown.ref)); reason != "" {
 		return ""
 	}
-	if s.reason == "" && (s.unknownReview != nil || s.report != nil && s.report.PullRequestOutcomeUnknown) {
+	if s.reason == "" && (s.report != nil && (s.report.PullRequestOutcomeUnknown || s.unknownReview != nil && s.unknownReview.key == s.report.key)) {
 		return "pull request outcome unknown"
 	}
 	if s.reason == "" && s.report != nil && s.report.UnavailableAction != "" {
