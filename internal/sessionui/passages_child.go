@@ -56,6 +56,7 @@ const (
 )
 
 type passageChild struct {
+	modelNotice string
 	modelRead   int
 	resumeReady bool
 	knownChild  bool
@@ -324,9 +325,9 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	child := p.child
 	if response.modelProfile.Machine != "" {
 		if response.modelRead == child.modelRead && response.modelProfile.same(child.Profile) {
-			child.models = response.models
+			child.models, child.modelNotice = response.models, ""
 			if response.err != nil {
-				p.fail(reviewError(response.err))
+				child.modelNotice = reviewError(response.err)
 			}
 		}
 		return nil
@@ -727,11 +728,15 @@ func (p *passageView) childLines() []string {
 			mode += " · shorter range"
 		}
 	}
+	modelLabel := defaultLabel(c.Model, "profile default")
+	if c.modelNotice != "" {
+		modelLabel += " · " + c.modelNotice
+	}
 	var fields []string
 	for field, pair := range [][2]string{
 		{"machine", c.Profile.Host},
 		{"launch", c.Profile.Profile.Label},
-		{"model", defaultLabel(c.Model, "profile default")},
+		{"model", modelLabel},
 		{"directory", c.CWD},
 		{"include chat through this reply", mode},
 		{"question", ""},
@@ -773,6 +778,7 @@ func defaultLabel(text, fallback string) string {
 
 func (p *passageView) readChildModels(child *passageChild) tea.Cmd {
 	child.modelRead++
+	child.modelNotice = "reading suggestions…"
 	read, profile := child.modelRead, child.Profile
 	return func() tea.Msg {
 		models, err := p.client.AsideModels(p.ctx, profile.Machine, profile.Profile.Key, profile.Profile.AccountScope)

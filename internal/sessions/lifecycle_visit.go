@@ -27,7 +27,10 @@ func (m *Manager) ResolveLifecycleManaged(ctx context.Context, conversation api.
 }
 
 // ErrOtherWriterProfile means a proved birth belongs to another profile.
-var ErrOtherWriterProfile = errors.New("writer belongs to another profile")
+var (
+	ErrOtherWriterProfile = errors.New("writer belongs to another profile")
+	ErrModelWriterExited  = errors.New("the recorded model writer exited")
+)
 
 // ResolveProfileWriter checks the exact birth profile before inspecting liveness.
 func (m *Manager) ResolveProfileWriter(ctx context.Context, conversation api.ReviewConversation, expected agentruntime.ProfileKey) (Session, error) {
@@ -48,7 +51,22 @@ func (m *Manager) ResolveProfileWriter(ctx context.Context, conversation api.Rev
 		return Session{}, ErrOtherWriterProfile
 	}
 	boot, err := process.BootIdentity()
-	if err != nil || held.Boot != boot {
+	if err != nil {
+		return Session{}, errWriterUnavailable
+	}
+	if expected != "" {
+		if held.Boot != boot {
+			return Session{}, ErrModelWriterExited
+		}
+		live, e := process.Observe(held.PID)
+		if errors.Is(e, process.ErrProcessAbsent) || e == nil && live.StartIdentity != held.Start {
+			return Session{}, ErrModelWriterExited
+		}
+		if e != nil {
+			return Session{}, errWriterUnavailable
+		}
+	}
+	if held.Boot != boot {
 		return Session{}, errWriterUnavailable
 	}
 	marker, err := privatefile.Read(m.workerLockPath(held.Socket), 37)

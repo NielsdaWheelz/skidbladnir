@@ -28,7 +28,7 @@ func (g *Gateway) modelProfile(key agentruntime.ProfileKey, account string) (age
 		actual.Home = actual.AuthHome // re-resolve the configured symlink at observation time
 	}
 	enrollment, err := agentruntime.AccountScope(actual)
-	if err != nil {
+	if err != nil || p.AuthHome != "" && enrollment != agentruntime.ConfiguredAccountScope(p) {
 		return p, false
 	}
 	if account == enrollment {
@@ -68,10 +68,14 @@ func (g *Gateway) reviewModels(w http.ResponseWriter, r *http.Request) {
 	out := api.ReviewModels{Profile: key, Account: account, Models: []string{}}
 	unverified := false
 	for _, target := range targets {
-		binding := target.Binding.(api.ManagedBinding)
+		binding, ok := target.Binding.(api.ManagedBinding)
+		if !ok {
+			unverified = true
+			continue
+		}
 		conversation := api.ReviewConversation{Provider: profile.Provider.String(), Account: account, Thread: binding.Conversation}
 		row, err := g.sessions.ResolveProfileWriter(ctx, conversation, profile.Key)
-		if errors.Is(err, sessions.ErrOtherWriterProfile) {
+		if errors.Is(err, sessions.ErrOtherWriterProfile) || errors.Is(err, sessions.ErrModelWriterExited) {
 			continue
 		}
 		unverified = true
