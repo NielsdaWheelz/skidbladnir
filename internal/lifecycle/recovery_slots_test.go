@@ -143,7 +143,7 @@ func TestRecoverySlotFences(t *testing.T) {
 	must(restoreRefusedRecoveryMember(ctx, tx, get().RecoverySlotRef, who))
 	discard := func(want bool) {
 		t.Helper()
-		allowed, e := canDiscardRecoverySession(ctx, tx, get().RecoverySlotRef)
+		allowed, e := recoverySessionAllows(ctx, tx, get().RecoverySlotRef, discardRecoveryGuard)
 		must(e)
 		if allowed != want {
 			t.Fatalf("canDiscard=%t, want %t", allowed, want)

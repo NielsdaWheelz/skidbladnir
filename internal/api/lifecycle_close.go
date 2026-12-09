@@ -125,6 +125,8 @@ type ChildAdmission struct {
 }
 
 type ChildDisposition struct {
+	// The birth host observed the terminal logical close for this ended child.
+	CanRetire  bool           `json:"canRetire,omitempty"`
 	Historical bool           `json:"historical,omitempty"`
 	Admission  ChildAdmission `json:"admission"`
 	Phase      string         `json:"phase"`

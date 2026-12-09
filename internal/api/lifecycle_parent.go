@@ -70,6 +70,7 @@ type ReparentAck struct {
 // The child publishes its exact ended binding and current incoming edge. An
 // older writer's exit or a former parent cannot retire this registration.
 type MovedExit struct {
+	CanRetire bool          `json:"canRetire,omitempty"`
 	Binding   ParentBinding `json:"binding" required:"true"`
 	ExitProof string        `json:"exitProof" required:"true"`
 }

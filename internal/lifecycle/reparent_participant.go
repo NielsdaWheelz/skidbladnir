@@ -133,6 +133,9 @@ func prepareParent(ctx context.Context, tx *sql.Tx, s *Store, r api.ReparentRece
 		}
 		return nil
 	}
+	if err := checkEarlierFamily(ctx, tx, id); err != nil {
+		return err
+	}
 	child, err := api.EncodeJSON(e.Child.Target)
 	if err != nil {
 		return err

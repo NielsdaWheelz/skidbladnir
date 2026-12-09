@@ -31,6 +31,28 @@ CREATE TABLE IF NOT EXISTS moved_parent(
 `
 
 func readParent(ctx context.Context, tx *sql.Tx, child api.ParentEndpoint) (api.ParentBinding, error) {
+	if err := checkEarlierFamily(ctx, tx, child.Target.Address.Instance); err != nil {
+		return api.ParentBinding{}, err
+	}
+	b, err := registeredParent(ctx, tx, child)
+	if err != nil || b.Parent == nil {
+		return b, err
+	}
+	local, parent := child.Target.Address, b.Parent.Target.Address
+	if parent.Host != local.Host || parent.Enrollment != local.Enrollment {
+		return b, nil
+	}
+	var changed bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance i JOIN recovery_session r ON r.id=i.recovery_slot
+	    WHERE i.id=? AND (r.instance IS NOT i.id OR (r.close_id IS NULL AND i.phase='ended')))`, parent.Instance).Scan(&changed)
+	if err == nil && changed {
+		return b, ErrFamilyPending
+	}
+	return b, err
+}
+
+// Admission, predecessor and move receipts retain the exact original target.
+func registeredParent(ctx context.Context, tx *sql.Tx, child api.ParentEndpoint) (api.ParentBinding, error) {
 	b := api.ParentBinding{Child: child, Revision: api.BaseParentRevision}
 	var raw []byte
 	err := tx.QueryRowContext(ctx, "SELECT parent, revision FROM moved_parent WHERE child=?", child.Target.Address.Instance).Scan(&raw, &b.Revision)

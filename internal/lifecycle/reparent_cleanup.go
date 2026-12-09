@@ -30,10 +30,11 @@ func (s *Store) MovedExit(ctx context.Context, c api.ParentEndpoint) (api.MovedE
 	}
 	var p []byte
 	err = s.db.QueryRowContext(ctx, `SELECT m.parent,m.revision,i.exit_proof FROM moved_parent m JOIN instance i ON i.id=m.child
-		WHERE i.id=? AND i.binding=? AND m.child_endpoint=? AND (SELECT gated=0 AND incarnation=? AND NOT EXISTS(SELECT 1 FROM workspace_restore) FROM meta) AND i.phase='ended' AND length(i.exit_proof)>0 AND m.parent IS NOT NULL`, c.Target.Address.Instance, want, origin, c.Incarnation).Scan(&p, &out.Binding.Revision, &out.ExitProof)
+		WHERE i.id=? AND i.binding=? AND m.child_endpoint=? AND (SELECT gated=0 AND incarnation=? AND NOT EXISTS(SELECT 1 FROM workspace_restore) FROM meta) AND i.phase='ended' AND length(i.exit_proof)>0 AND m.parent IS NOT NULL AND i.id IN (SELECT instance FROM family_closed_instance)`, c.Target.Address.Instance, want, origin, c.Incarnation).Scan(&p, &out.Binding.Revision, &out.ExitProof)
 	out.Binding.Child = c
 	if err == nil {
 		err = json.Unmarshal(p, &out.Binding.Parent)
+		out.CanRetire = err == nil
 	}
 	return out, err
 }
@@ -53,7 +54,7 @@ func (s *Store) SettleMovedExit(ctx context.Context, b api.ParentBinding, peers 
 	if err != nil {
 		return proof, err
 	}
-	if proof.ExitProof == "" || !sameParentValue(proof.Binding, b) {
+	if !proof.CanRetire || proof.ExitProof == "" || !sameParentValue(proof.Binding, b) {
 		return proof, ErrFamilyChanged
 	}
 	err = closeTx(ctx, s.db, func(tx *sql.Tx) error {
@@ -94,12 +95,15 @@ func (s *Store) SettleMovedExit(ctx context.Context, b api.ParentBinding, peers 
 		_, err = tx.ExecContext(ctx, "UPDATE instance SET family_revision=family_revision+1 WHERE id=?", b.Parent.Target.Address.Instance)
 		return err
 	})
+	if err == nil {
+		s.publishCurrent(ctx)
+	}
 	return proof, err
 }
 
 func (s *Store) ReconcileMoved(ctx context.Context, peers MovedParentPeers) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT m.child_endpoint,m.parent,m.revision FROM moved_parent m JOIN instance i ON i.id=m.child
-		WHERE i.phase='ended' AND m.parent IS NOT NULL AND m.cleaned=0`)
+		WHERE i.id IN (SELECT instance FROM family_closed_instance) AND m.parent IS NOT NULL AND m.cleaned=0`)
 	if err != nil {
 		return err
 	}
@@ -131,7 +135,7 @@ func (s *Store) ReconcileMoved(ctx context.Context, peers MovedParentPeers) erro
 			proof, err = peers.SettleMovedExit(ctx, b)
 		}
 		if err == nil {
-			if proof.ExitProof == "" || !sameParentValue(proof.Binding, b) {
+			if !proof.CanRetire || proof.ExitProof == "" || !sameParentValue(proof.Binding, b) {
 				err = ErrFamilyChanged
 			} else {
 				err = closeTx(ctx, s.db, func(tx *sql.Tx) error {

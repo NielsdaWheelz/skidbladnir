@@ -57,6 +57,37 @@ const recoverySessionSchema = `CREATE TABLE recovery_session (
          kind='native' AND lower(provider)='codex' AND evidence='codex_receiver' OR
          kind='native' AND lower(provider)='claude' AND evidence='claude_registry')))))
 ) STRICT;
+ALTER TABLE instance ADD COLUMN recovery_slot TEXT REFERENCES recovery_session(id);
+CREATE INDEX instance_recovery_slot ON instance(recovery_slot) WHERE recovery_slot IS NOT NULL;
+CREATE TRIGGER recovery_family_revision AFTER UPDATE OF family_revision ON instance
+ WHEN NEW.family_revision!=OLD.family_revision AND EXISTS(SELECT 1 FROM recovery_session r
+   WHERE r.id=NEW.recovery_slot AND r.close_id IS NULL AND r.instance!=NEW.id)
+ BEGIN UPDATE meta SET view_revision=view_revision+1; END;
+CREATE TRIGGER recovery_family_participant AFTER UPDATE OF phase ON participant
+ WHEN OLD.phase IN ('prepared','dispatching','unresolved') AND NEW.phase NOT IN ('prepared','dispatching','unresolved')
+ AND EXISTS(SELECT 1 FROM instance i JOIN recovery_session r ON r.id=i.recovery_slot
+            WHERE i.id=NEW.instance AND r.close_id IS NULL AND r.instance!=i.id)
+ BEGIN UPDATE meta SET view_revision=view_revision+1; END;
+CREATE VIEW recovery_family_custody AS
+ SELECT i.recovery_slot AS slot,i.id AS instance FROM instance i WHERE i.recovery_slot IS NOT NULL AND (
+ EXISTS(SELECT 1 FROM participant p WHERE p.instance=i.id AND p.phase IN ('prepared','dispatching','unresolved')) OR
+ EXISTS(SELECT 1 FROM parent_participant p WHERE p.instance=i.id AND p.phase IN ('prepared','applied')) OR
+ EXISTS(SELECT 1 FROM edge e WHERE e.parent=i.id AND e.state IN ('reserved','linked')) OR
+ EXISTS(SELECT 1 FROM birth_admission b WHERE b.child_instance=i.id AND b.phase IN ('opened','ended') AND b.parent_settled=0) OR
+ EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=i.id AND m.parent IS NOT NULL AND m.cleaned=0) OR
+ EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child=i.id AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=i.id)
+        AND NOT EXISTS(SELECT 1 FROM edge e WHERE e.admission=p.edge_key AND e.state='retired')));
+-- A physical exit can precede a successor. Only the slot's closed operation
+-- or closed branch participant establishes that its family edge may retire.
+-- An instance outside the slot census needs its own completed close.
+CREATE VIEW family_closed_instance AS
+ SELECT i.id AS instance FROM instance i LEFT JOIN recovery_session r ON r.id=i.recovery_slot
+ WHERE i.phase='ended' AND length(i.exit_proof)>0 AND (
+ EXISTS(SELECT 1 FROM operation o WHERE o.kind='close' AND o.phase='closed' AND
+   ((r.id IS NULL AND o.instance=i.id) OR (r.member_root IS NULL AND o.incarnation=r.close_incarnation AND o.id=r.close_id))) OR
+ EXISTS(SELECT 1 FROM participant p WHERE p.phase IN ('closed','observed_ended') AND
+   ((r.id IS NULL AND p.instance=i.id) OR (p.instance=r.instance AND p.root=r.member_root AND p.plan_incarnation=r.close_incarnation
+     AND p.plan=r.close_id AND p.attempt=r.member_attempt))));
 CREATE UNIQUE INDEX recovery_placement ON recovery_session(server,pane) WHERE server<>'';
 CREATE TRIGGER recovery_insert AFTER INSERT ON recovery_session BEGIN UPDATE meta SET view_revision=view_revision+1; END;
 CREATE TRIGGER recovery_update AFTER UPDATE ON recovery_session BEGIN UPDATE meta SET view_revision=view_revision+1; END;
@@ -157,7 +188,19 @@ func insertRecoverySession(ctx context.Context, tx *sql.Tx, id api.RecoverySessi
 	}
 	args := append([]any{id, instance, at, origin}, intent.values()...)
 	_, err := tx.ExecContext(ctx, `INSERT INTO recovery_session(id,instance,revision,observation_revision,observed_at,origin,`+recoveryIntentColumns+`) VALUES (?,NULLIF(?,''),1,1,?,?, ?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
-	return err
+	if err != nil {
+		return err
+	}
+	return recordRecoveryInstance(ctx, tx, id, instance)
+}
+
+// The current slot pointer can move. Each physical instance belongs to its
+// original slot forever, including after another instance takes its place.
+func recordRecoveryInstance(ctx context.Context, tx *sql.Tx, slot api.RecoverySessionID, instance api.InstanceID) error {
+	if instance == "" {
+		return nil
+	}
+	return changedRecoverySession(tx.ExecContext(ctx, "UPDATE instance SET recovery_slot=? WHERE id=? AND (recovery_slot IS NULL OR recovery_slot=?)", slot, instance, slot))
 }
 
 const selectRecoverySession = `SELECT id,revision,coalesce(instance,''),observation_revision,observed_at,origin,live_executor,live_surface,pane_missing,subject,producer_revision,host_boot,native_pid,native_start,wait_key,destination,` + recoveryIntentColumns + `,coalesce(close_incarnation,''),coalesce(close_id,''),coalesce(member_root,''),coalesce(member_attempt,'') FROM recovery_session`
@@ -265,18 +308,20 @@ const noRecoveryParticipants = ` AND NOT EXISTS(SELECT 1 FROM participant p WHER
 
 const noOtherRecoveryEffect = ` AND NOT EXISTS(SELECT 1 FROM operation busy WHERE busy.instance=recovery_session.instance AND (busy.incarnation!=? OR busy.id!=?) AND ` + busyRecoveryOperation + `)` + noRecoveryParticipants
 
-// Project and admit pending discard using exactly the same custody predicate.
-// The pending discard operation has no instance and cannot fence a live pane.
-const discardRecoveryGuard = ` AND (recovery_session.instance IS NULL OR EXISTS(SELECT 1 FROM instance i WHERE i.id=recovery_session.instance AND i.phase='ended'))
+// Both choices and discards require a released physical instance and no
+// competing effects. A choice preserves the slot's existing family custody.
+const chooseRecoveryGuard = ` AND (recovery_session.instance IS NULL OR EXISTS(SELECT 1 FROM instance i WHERE i.id=recovery_session.instance AND i.phase='ended'))
  AND NOT EXISTS(SELECT 1 FROM operation busy WHERE busy.instance=recovery_session.instance AND ` + busyRecoveryOperation + `)
  AND NOT EXISTS(SELECT 1 FROM writer_claim w WHERE w.instance=recovery_session.instance)` + noRecoveryParticipants
 
-func canDiscardRecoverySession(ctx context.Context, tx *sql.Tx, ref api.RecoverySlotRef) (bool, error) {
+const discardRecoveryGuard = chooseRecoveryGuard + ` AND NOT EXISTS(SELECT 1 FROM recovery_family_custody f WHERE f.slot=recovery_session.id)`
+
+func recoverySessionAllows(ctx context.Context, tx *sql.Tx, ref api.RecoverySlotRef, guard string) (bool, error) {
 	if !ref.Valid() {
 		return false, ErrBinding
 	}
 	var allowed bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM recovery_session WHERE id=? AND revision=? AND close_id IS NULL`+discardRecoveryGuard+`)`, ref.SessionID, ref.Revision).Scan(&allowed)
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM recovery_session WHERE id=? AND revision=? AND close_id IS NULL`+guard+`)`, ref.SessionID, ref.Revision).Scan(&allowed)
 	return allowed, err
 }
 
@@ -286,7 +331,10 @@ func bindRecoveryInstance(ctx context.Context, tx *sql.Tx, old recoverySession, 
 	if next != "" && !api.ValidUUID(string(next)) || next == old.Instance {
 		return ErrBinding
 	}
-	return changedRecoverySession(tx.ExecContext(ctx, `UPDATE recovery_session SET instance=NULLIF(?,''),revision=revision+1,observation_revision=observation_revision+1,live_executor='',managed_writer=''`+matchRecoveryObservation, next, old.SessionID, old.Revision, old.ObservationRevision, old.Instance))
+	if err := changedRecoverySession(tx.ExecContext(ctx, `UPDATE recovery_session SET instance=NULLIF(?,''),revision=revision+1,observation_revision=observation_revision+1,live_executor='',managed_writer=''`+matchRecoveryObservation, next, old.SessionID, old.Revision, old.ObservationRevision, old.Instance)); err != nil {
+		return err
+	}
+	return recordRecoveryInstance(ctx, tx, old.SessionID, next)
 }
 
 // Only a matching close operation can fence this slot. A pending-slot discard

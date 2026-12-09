@@ -72,6 +72,9 @@ func (s *CloseService) ReserveChild(ctx context.Context, a api.ChildAdmission) (
 		if err != nil {
 			return err
 		}
+		if err := checkEarlierFamily(ctx, tx, a.Parent.Address.Instance); err != nil {
+			return err
+		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO edge(parent,admission,request,state) VALUES(?,?,?,'reserved')", a.Parent.Address.Instance, a.ID, request); err != nil {
 			return err
 		}
@@ -100,6 +103,9 @@ func (s *CloseService) BirthStatus(ctx context.Context, a api.ChildAdmission) (a
 	d, err := readDisposition(s.Store.db.QueryRowContext(ctx, "SELECT request,phase,child FROM birth_admission WHERE id=?", a.ID), a)
 	if err == nil {
 		d.Historical, err = s.historical(ctx, a.Launch.Incarnation)
+	}
+	if err == nil && !d.Historical && (d.Phase == "opened" || d.Phase == "ended") && d.Child != nil {
+		err = s.Store.db.QueryRowContext(ctx, canRetireFamilyInstance, d.Child.Address.Instance).Scan(&d.CanRetire)
 	}
 	return d, err
 }
@@ -230,18 +236,20 @@ func (s *CloseService) FinishChild(ctx context.Context, a api.ChildAdmission) (d
 	}
 	var state string
 	switch proof.Phase {
-	case "opened":
+	case "opened", "ended":
 		if proof.Child == nil || !proof.Child.Valid() || proof.Child.Address.Host != a.DestinationHost || proof.Child.Address.Enrollment != a.DestinationEnrollment {
 			return d, ErrFamilyChanged
 		}
-		state = "linked"
+		switch {
+		case proof.CanRetire:
+			state = "retired"
+		case proof.Phase == "ended":
+			return d, ErrFamilyPending
+		default:
+			state = "linked"
+		}
 	case "canceled", "refused", "released":
 		state = "canceled"
-	case "ended":
-		if proof.Child == nil || !proof.Child.Valid() {
-			return d, ErrFamilyChanged
-		}
-		state = "retired"
 	default:
 		return d, ErrFamilyPending
 	}
@@ -280,8 +288,13 @@ func (s *CloseService) FinishChild(ctx context.Context, a api.ChildAdmission) (d
 		_, err = tx.ExecContext(ctx, "UPDATE instance SET family_revision=family_revision+1 WHERE id=?", a.Parent.Address.Instance)
 		return err
 	})
+	if err == nil {
+		s.Store.publishCurrent(ctx)
+	}
 	return
 }
+
+const canRetireFamilyInstance = "SELECT EXISTS(SELECT 1 FROM family_closed_instance WHERE instance=?)"
 
 func settleLocalParent(ctx context.Context, tx *sql.Tx, child api.InstanceID) (bool, error) {
 	// Moved edges have their own immutable disposition at the child. Background
@@ -307,6 +320,10 @@ func settleLocalParent(ctx context.Context, tx *sql.Tx, child api.InstanceID) (b
 	if err := checkUnfenced(ctx, tx, api.InstanceID(parent)); errors.Is(err, ErrFamilyPending) {
 		return false, nil
 	} else if err != nil {
+		return false, err
+	}
+	var closed bool
+	if err := tx.QueryRowContext(ctx, canRetireFamilyInstance, child).Scan(&closed); err != nil || !closed {
 		return false, err
 	}
 	res, err := tx.ExecContext(ctx, "UPDATE edge SET state='retired' WHERE admission=? AND state IN ('linked','reserved')", key)
@@ -374,7 +391,7 @@ func (s *CloseService) Reconcile(ctx context.Context) error {
 		result = errors.Join(result, err)
 	}
 	var pending []api.ChildAdmission
-	rows, err = s.Store.db.QueryContext(ctx, "SELECT request FROM birth_admission WHERE phase='ended' AND parent_settled=0")
+	rows, err = s.Store.db.QueryContext(ctx, "SELECT request FROM birth_admission WHERE phase IN ('opened','ended') AND parent_settled=0 AND child_instance IN (SELECT instance FROM family_closed_instance)")
 	if err != nil {
 		return errors.Join(result, err)
 	}
@@ -414,7 +431,7 @@ func (s *CloseService) Reconcile(ctx context.Context) error {
 				if err := s.Store.checkMutation(ctx, tx, a.Launch.Incarnation); err != nil {
 					return err
 				}
-				_, err := tx.ExecContext(ctx, "UPDATE birth_admission SET parent_settled=1 WHERE id=? AND phase='ended'", a.ID)
+				_, err := tx.ExecContext(ctx, "UPDATE birth_admission SET phase='ended',parent_settled=1 WHERE id=? AND phase IN ('opened','ended')", a.ID)
 				return err
 			})
 		}
@@ -425,7 +442,7 @@ func (s *CloseService) Reconcile(ctx context.Context) error {
 		if err := s.Store.checkMutation(ctx, tx, s.Store.Incarnation()); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT p.child FROM predecessor_parent p JOIN instance i ON i.id=p.child JOIN edge e ON e.admission=p.edge_key WHERE i.phase='ended' AND e.state='linked'`)
+		rows, err := tx.QueryContext(ctx, `SELECT p.child FROM predecessor_parent p JOIN instance i ON i.id=p.child JOIN edge e ON e.admission=p.edge_key WHERE i.id IN (SELECT instance FROM family_closed_instance) AND e.state='linked'`)
 		if err != nil {
 			return err
 		}
@@ -448,5 +465,8 @@ func (s *CloseService) Reconcile(ctx context.Context) error {
 		}
 		return nil
 	})
+	if err == nil {
+		s.Store.publishCurrent(ctx)
+	}
 	return errors.Join(result, err)
 }

@@ -79,7 +79,7 @@ func (s *CloseService) family(ctx context.Context, tx *sql.Tx, t api.LiveTarget)
 		return api.CloseMember{}, ErrFamilyChanged
 	}
 	var moving bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM parent_participant WHERE instance=? AND phase IN ('prepared','applied'))", t.Address.Instance).Scan(&moving); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM parent_participant WHERE instance=? AND phase IN ('prepared','applied')) OR "+earlierFamilyCustody, t.Address.Instance, t.Address.Instance).Scan(&moving); err != nil {
 		return api.CloseMember{}, err
 	}
 	if moving {
@@ -162,6 +162,20 @@ func (s *CloseService) preview(ctx context.Context, key api.OperationKey, root a
 	}
 	plan.Digest = closeDigest(b)
 	return plan, nil
+}
+
+// A successor does not inherit authority to change an unsettled historical
+// family. The slot association keeps that check local to this family.
+const earlierFamilyCustody = `EXISTS(SELECT 1 FROM recovery_session r JOIN recovery_family_custody f ON f.slot=r.id
+ WHERE r.instance=? AND f.instance!=r.instance)`
+
+func checkEarlierFamily(ctx context.Context, tx *sql.Tx, id api.InstanceID) error {
+	var unsettled bool
+	err := tx.QueryRowContext(ctx, "SELECT "+earlierFamilyCustody, id).Scan(&unsettled)
+	if err == nil && unsettled {
+		return ErrFamilyPending
+	}
+	return err
 }
 
 func checkUnfenced(ctx context.Context, tx *sql.Tx, id api.InstanceID) error {

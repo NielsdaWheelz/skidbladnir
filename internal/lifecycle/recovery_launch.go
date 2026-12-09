@@ -129,7 +129,7 @@ func (s *Store) admitRecoveryLaunch(ctx context.Context, tx *sql.Tx, key api.Ope
 		}
 		return bindRecoveryInstance(ctx, tx, old, successor)
 	}
-	allowed, err := canDiscardRecoverySession(ctx, tx, old.RecoverySlotRef)
+	allowed, err := recoverySessionAllows(ctx, tx, old.RecoverySlotRef, chooseRecoveryGuard)
 	if err != nil {
 		return err
 	}
