@@ -148,6 +148,20 @@ func (p *passageView) visitShell(choice shellChoice) tea.Cmd {
 		p.fail("selected shell has no live pane binding · reopen host terminal")
 		return nil
 	}
+	if v := p.visit; v != nil {
+		address := choice.target.Live.Address
+		if p.closedVisit() || address.Host != v.Target.Address.Host || address.Enrollment != v.Target.Address.Enrollment || choice.target.Store != "" && choice.target.Store != v.Store {
+			p.fail("selected shell changed · reopen host terminal")
+			return nil
+		}
+		if !v.IsCurrent() {
+			if p.browser.retainedAuthority(address.Host) == nil {
+				p.fail("waiting for a fresh session list")
+				return nil
+			}
+			choice.target.Store = v.Store
+		}
+	}
 	d := p.terminalDrawer
 	width, height := p.shellDimensions()
 	stage, err := compositor.OpenShellDrawer(d.ctx, p.stateDir, choice.target.Encode(), width, height)
