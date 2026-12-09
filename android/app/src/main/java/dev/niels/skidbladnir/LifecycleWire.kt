@@ -216,6 +216,7 @@ internal fun decodeLifecycleReference(encoded: String): LifecycleReference? = tr
 @Serializable internal data class LifecycleAuthority(
     val protocol: String, val host: MachineHandle, val enrollment: String, val storeIncarnation: String,
     val launchProfiles: Map<String, String> = emptyMap(),
+    val checkout: String? = null,
 ) {
     init { require(protocol == LIFECYCLE_PROTOCOL && enrollmentID.matches(enrollment) && hostID.matches(host.encoded) && uuid.matches(storeIncarnation)) }
 }

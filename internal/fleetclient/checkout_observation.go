@@ -1,0 +1,42 @@
+package fleetclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+)
+
+func (c *Client) CheckoutObservation(ctx context.Context, authority api.HostCapabilities, target api.LiveTarget, part string, key *api.CheckoutKey) Result {
+	request := api.CheckoutReadRequest{Kind: part, Key: key}
+	if authority.Checkout != api.CheckoutProtocol {
+		return Result{Error: &Failure{Code: "CheckoutProtocolMismatch", Message: "checkout update required", Dispatch: "not_sent"}}
+	}
+	if !request.Valid() || !target.Valid() || authority.Host != target.Address.Host || authority.Enrollment != target.Address.Enrollment || !api.ValidUUID(string(authority.StoreIncarnation)) {
+		return Failed("protocol_error", "not_sent")
+	}
+	data, err := api.EncodeJSON(request)
+	if err != nil {
+		return Failed("protocol_error", "not_sent")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	body, err := lifecycleJSON[json.RawMessage](ctx, c, authority.Host, authority.Enrollment, http.MethodPost, "/v2/instances/"+string(target.Address.Instance)+"/checkout/read", api.CheckoutEnvelope{Incarnation: authority.StoreIncarnation, Target: target, Request: data})
+	if err != nil {
+		var failure *Failure
+		if errors.As(err, &failure) {
+			return Result{Error: failure}
+		}
+		return Failed("protocol_error", "not_sent")
+	}
+	var o checkout.Observation
+	if strictjson.Decode(body, &o) != nil || o.Incarnation != authority.StoreIncarnation || o.Target != target || o.Part != part || o.ObservedAt.IsZero() || key != nil && (o.Key == nil || *key != *o.Key) || !o.Valid() {
+		return Failed("protocol_error", "not_sent")
+	}
+	return success(o)
+}

@@ -64,7 +64,7 @@ func (r *retainedReview) matches(report *Report) bool {
 
 // During a write the checkout can still link to the review observed at
 // admission. Its checks, unlike its identity, require another forge read.
-func (actions *Actions) readReview(ctx context.Context, service *Service, report *Report, profile agentruntime.Profile, current run, stale bool) {
+func (actions *Actions) readReview(ctx context.Context, service *Service, report *Report, profile agentruntime.Profile, current run, stale bool) bool {
 	repo := report.Repository
 	if current.running != nil || stale {
 		report.reviewTarget, _ = service.forgeTarget(ctx, *report)
@@ -77,11 +77,11 @@ func (actions *Actions) readReview(ctx context.Context, service *Service, report
 			pr.Checks = ""
 			report.PullRequest, report.reviewHead = &pr, link.headOID
 		}
-		return
+		return report.PullRequest != nil || report.reviewTarget.origin == ""
 	}
 	targetKnown, listed := service.readPullRequest(ctx, report, supportsMessage(profile))
 	if !targetKnown {
-		return
+		return false
 	}
 	created := current.created
 	if created != nil {
@@ -102,7 +102,7 @@ func (actions *Actions) readReview(ctx context.Context, service *Service, report
 	defer actions.mu.Unlock()
 	latest := actions.runs[repo.gitDir]
 	if latest.running != nil || latest.last != current.last || !report.ObservedAt.After(latest.observedAt) {
-		return
+		return listed || report.reviewTarget.origin == ""
 	}
 	if latest.created == current.created {
 		latest.created = created
@@ -118,6 +118,7 @@ func (actions *Actions) readReview(ctx context.Context, service *Service, report
 		actions.runs = make(map[string]run)
 	}
 	actions.runs[repo.gitDir] = latest
+	return listed || report.reviewTarget.origin == "" || report.PullRequest != nil || report.PullRequestOutcomeUnknown
 }
 
 // Resolve the Git target separately from whether GitHub answered. A timeout

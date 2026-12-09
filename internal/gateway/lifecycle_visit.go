@@ -178,6 +178,7 @@ func (g *Gateway) readLifecycleCurrent(w http.ResponseWriter, r *http.Request) {
 	default:
 		if len(cursor) == 0 {
 			capabilities := g.lifecycle.Capabilities()
+			capabilities.Checkout = api.CheckoutProtocol
 			page.Authority = &capabilities
 			profiles, levels := g.sessions.LaunchProfiles()
 			for _, profile := range profiles {

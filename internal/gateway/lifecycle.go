@@ -30,6 +30,7 @@ func (g *Gateway) registerLifecycleRoutes() {
 	} {
 		g.routes.Handle(route, retired)
 	}
+	g.routes.HandleFunc("POST /v2/instances/{instance}/checkout/read", g.readCheckoutObservation)
 	g.routes.HandleFunc("GET /v2/capabilities", g.lifecycleCapabilities)
 	g.routes.HandleFunc("GET /v2/handoffs/{id}", g.observeHandoff)
 	g.routes.Handle("GET /v2/instances/{instance}", endpoint{HandlerFunc: g.lifecycleInstance, query: true})
@@ -63,6 +64,7 @@ func (g *Gateway) lifecycleCapabilities(w http.ResponseWriter, _ *http.Request) 
 		return
 	}
 	caps := api.LaunchHostCapabilities{HostCapabilities: g.lifecycle.Capabilities()}
+	caps.Checkout = api.CheckoutProtocol
 	caps.ManagedOrchestration = api.ManagedOrchestrationProtocol
 	caps.LaunchProfiles = make(map[string]api.EnrollmentScope)
 	for _, profile := range g.sessions.Profiles() {

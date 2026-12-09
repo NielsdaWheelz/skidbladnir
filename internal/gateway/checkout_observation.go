@@ -1,0 +1,139 @@
+package gateway
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+)
+
+func (g *Gateway) checkoutSession(ctx context.Context, incarnation api.StoreIncarnation, target api.LiveTarget) (sessions.Session, error) {
+	if g.lifecycle == nil || !target.Valid() || incarnation != g.lifecycle.Incarnation() {
+		return sessions.Session{}, checkout.ErrChanged
+	}
+	current, err := g.lifecycle.Target(ctx, target.Address.Instance)
+	if err != nil {
+		return sessions.Session{}, err
+	}
+	if current != target {
+		return sessions.Session{}, checkout.ErrChanged
+	}
+	binding, managed := target.Binding.(api.ManagedBinding)
+	if !managed {
+		return g.sessions.CheckoutTerminal(ctx, target)
+	}
+	c, err := g.lifecycle.Writer(ctx, target.Address.Instance)
+	if err != nil {
+		return sessions.Session{}, err
+	}
+	if c.Thread != binding.Conversation || c.Account != binding.Account.Scope() {
+		return sessions.Session{}, checkout.ErrChanged
+	}
+	session, err := g.sessions.ResolveLifecycleManaged(ctx, c)
+	if err != nil {
+		return sessions.Session{}, sessions.ErrTerminalUnavailable
+	}
+	session, ok := g.agents.ObserveManaged(ctx, session, binding)
+	if !ok {
+		return sessions.Session{}, sessions.ErrTerminalUnavailable
+	}
+	return session, nil
+}
+
+func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request) {
+	if g.lifecycle == nil {
+		writeError(w, errorLifecycleVersion)
+		return
+	}
+	in, ok := decodeJSON[api.CheckoutEnvelope](w, r)
+	if !ok {
+		return
+	}
+	var req api.CheckoutReadRequest
+	if r.PathValue("instance") != string(in.Target.Address.Instance) || !api.ValidUUID(string(in.Incarnation)) || strictjson.Decode(in.Request, &req) != nil || !req.Valid() {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	session, err := g.checkoutSession(ctx, in.Incarnation, in.Target)
+	if err != nil {
+		writeError(w, checkoutFailure(err))
+		return
+	}
+	result := checkout.Observation{Incarnation: in.Incarnation, Target: in.Target, Part: req.Kind, Key: req.Key, ObservedAt: time.Now().UTC()}
+	profile := g.checkoutProfile(session)
+	var report checkout.Report
+	if req.Kind == "detail" {
+		report, err = g.checkout.Read(ctx, session.CWD, nil)
+	} else {
+		report, err = g.checkout.Core(ctx, session.CWD)
+	}
+	if err != nil {
+		result.State, result.Reason = "unavailable", checkoutFailure(err).Message
+		writeJSON(w, http.StatusOK, result, nil)
+		return
+	}
+	key := report.Key()
+	if req.Key != nil && key != *req.Key {
+		writeError(w, checkoutFailure(checkout.ErrChanged))
+		return
+	}
+	result.ObservedAt = report.ObservedAt
+	switch req.Kind {
+	case "core":
+		result.State, result.Report = "outside_git", &report
+		if report.Repository != nil {
+			result.State, result.Key = "repository", &key
+		}
+	case "detail":
+		result.State, result.Report, result.History = "ready", &report, g.checkout.HistorySubject(ctx, report)
+		if report.Repository.Conflicts > 0 && profile.Key != "" {
+			report.Next = []string{"resolve"}
+		}
+	case "sharing":
+		result.State = "complete"
+		candidates, incomplete, err := g.lifecycle.CheckoutLocations(ctx, in.Target)
+		if err != nil {
+			incomplete = true
+		} else {
+			result.Rows, incomplete = g.checkout.Sharing(ctx, key.Worktree, candidates, incomplete)
+		}
+		if incomplete {
+			result.State, result.Reason = "incomplete", "sharing incomplete"
+		}
+	case "review":
+		ready, err := g.checkoutActions.Review(ctx, g.checkout, &report, profile)
+		result.State, result.Report, result.History = "ready", &report, g.checkout.HistorySubject(ctx, report)
+		if !ready || err != nil {
+			result.State, result.Reason = "unavailable", "pull request status unavailable"
+		}
+	}
+	// Independent reads can finish after a shell changes directory or a
+	// worktree switches branches. Never publish those facts under the old key.
+	after, err := g.checkoutSession(ctx, in.Incarnation, in.Target)
+	if err != nil {
+		writeError(w, checkoutFailure(err))
+		return
+	}
+	if after.CWD != session.CWD {
+		writeError(w, checkoutFailure(checkout.ErrChanged))
+		return
+	}
+	if req.Key != nil {
+		fresh, err := g.checkout.Core(ctx, after.CWD)
+		if err != nil {
+			writeError(w, checkoutFailure(err))
+			return
+		}
+		if fresh.Key() != key {
+			writeError(w, checkoutFailure(checkout.ErrChanged))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, result, nil)
+}
