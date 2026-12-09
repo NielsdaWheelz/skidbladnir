@@ -113,10 +113,6 @@ func (m *model) openDraft(form createDraft, seeded bool) tea.Cmd {
 }
 
 func (m *model) openNewDraft() tea.Cmd {
-	if refusal := m.foldRoom(fold{kind: foldDraft}); refusal != "" {
-		m.refuse(refusal)
-		return nil
-	}
 	draft := m.parkedLaunch
 	m.parkedLaunch = nil
 	if draft == nil {
@@ -233,10 +229,6 @@ func (m *model) openSeededDraft(seed createForm, cwd string) tea.Cmd {
 		m.refuse("setup unavailable · directory not proved")
 		return nil
 	}
-	if refusal := m.foldRoom(fold{kind: foldDraft, seeded: true}); refusal != "" {
-		m.refuse(refusal)
-		return nil
-	}
 	m.createRecall = readCreateRecall(m.createRecallPath())
 	seed.place = folder{path: cwd}
 	return m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, true)
@@ -283,7 +275,12 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 		}
 		return fleetclient.Request{}, "choose managed to edit or send the initial message", field
 	}
-	refusal := m.foldRoom(m.fold)
+	var refusal string
+	if m.launchVisit == nil {
+		refusal = m.foldRoom(m.fold)
+	} else if !launchFormFits(m.windowSize()) {
+		refusal = "enlarge for session draft"
+	}
 	if refusal == "" && !m.standalone {
 		refusal = m.attachRefusal()
 	}

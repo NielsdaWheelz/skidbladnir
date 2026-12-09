@@ -149,11 +149,11 @@ func (m *model) previewClose(d *branchDialog) tea.Cmd {
 		origin = m.currentPaneBinding()
 	}
 	done := make(chan closeReviewFinished, 1)
-	m.navOutput.preserveCloseFocus.Store(true)
+	m.navOutput.preserveFocus.Store(true)
 	tty.done.Go(func() {
 		defer cancel()
 		err := tty.program.ReleaseTerminal()
-		m.navOutput.preserveCloseFocus.Store(false)
+		m.navOutput.preserveFocus.Store(false)
 		result := CloseReviewResult{Err: err}
 		if err == nil {
 			result = reviewTerminalClose(ctx, client, target, key, name, hosts, tty.input, tty.output, input, func(plan *api.ClosePlan, effect api.OperationKey) bool {

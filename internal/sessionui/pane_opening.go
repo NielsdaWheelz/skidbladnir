@@ -306,11 +306,11 @@ const paneFrameTitle = "skid-private-pane-frame:"
 // the terminal bytes, then admit keys only once the write has succeeded.
 type paneOutput struct {
 	*os.File
-	written            atomic.Uint64
-	failed             atomic.Uint64
-	statusFrame        atomic.Uint64
-	preserveCloseFocus atomic.Bool
-	launchPaint        atomic.Pointer[launchPaint]
+	written       atomic.Uint64
+	failed        atomic.Uint64
+	statusFrame   atomic.Uint64
+	preserveFocus atomic.Bool
+	launchPaint   atomic.Pointer[launchPaint]
 }
 
 type launchPaint struct {
@@ -320,8 +320,8 @@ type launchPaint struct {
 
 func (output *paneOutput) Write(data []byte) (int, error) {
 	length := len(data)
-	if output.preserveCloseFocus.Load() && bytes.Contains(data, []byte(ansi.ResetModeFocusEvent)) {
-		// Keep focus-out observable while the close review takes over the tty.
+	if output.preserveFocus.Load() && bytes.Contains(data, []byte(ansi.ResetModeFocusEvent)) {
+		// Keep focus-out observable while another reader takes over the tty.
 		data = bytes.ReplaceAll(data, []byte(ansi.ResetModeFocusEvent), nil)
 	}
 	head, frame, marked := bytes.Cut(data, []byte("\x1b]2;"+paneFrameTitle))

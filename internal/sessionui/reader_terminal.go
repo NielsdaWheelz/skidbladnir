@@ -15,6 +15,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 )
@@ -245,5 +246,10 @@ func runDirect(ctx context.Context, client *fleetclient.Client, input, output *o
 	if m.directNotice != "" {
 		_, noticeErr = fmt.Fprintln(output, m.directNotice)
 	}
-	return m.directNext, errors.Join(err, m.rail.err, tty.err, tty.Close(), noticeErr)
+	err = errors.Join(err, m.rail.err, tty.err, tty.Close(), noticeErr)
+	if err != nil && m.navOutput.preserveFocus.Load() {
+		_, resetErr := io.WriteString(output, ansi.ResetModeFocusEvent)
+		err = errors.Join(err, resetErr)
+	}
+	return m.directNext, err
 }

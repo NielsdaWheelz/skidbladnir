@@ -311,12 +311,17 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, m.status.wake(m.statusForeground())
 	}
 	previousFold := m.fold.kind
+	previousLaunch := m.launchVisit
+	launchFit := launchFormFits(m.windowSize())
 	placeBrowser := false
 	defer func() {
 		if v := m.launchVisit; v != nil {
-			if key := m.formLaunchKey(); key != v.key && m.fold.kind == foldDraft {
-				v.key = key
-				next = tea.Batch(next, m.paintLaunchKeys(v))
+			if m.fold.kind == foldDraft {
+				key := m.formLaunchKey()
+				if key != v.key || v == previousLaunch && !launchFit && launchFormFits(m.windowSize()) {
+					v.key = key
+					next = tea.Batch(next, m.paintLaunchKeys(v))
+				}
 			}
 			if previousFold == foldDraft && m.fold.kind == foldNone && !v.key.Valid() {
 				key, _ := message.(tea.KeyPressMsg)

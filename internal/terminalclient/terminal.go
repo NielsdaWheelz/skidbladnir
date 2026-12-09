@@ -40,6 +40,9 @@ func (err clientEnded) Unwrap() error { return ErrClientEnded }
 // ErrCloseRequested gives the direct caller the tty for a local confirmation.
 var ErrCloseRequested = errors.New("close requested")
 
+// ErrOpeningRevoked leaves the exact destination unopened after a focus loss.
+var ErrOpeningRevoked = errors.New("terminal opening lost focus")
+
 // DraftRequested gives the direct caller the tty for a fresh or seeded form.
 type DraftRequested struct {
 	Clone   bool
@@ -69,6 +72,11 @@ func RunAfterReview(ctx context.Context, client *fleetclient.Client, target flee
 	return run(ctx, client, target, input, output, stageOptions{reservePrefix: true, review: prior})
 }
 
+// RunOpening accepts a direct launch handoff whose terminal still reports focus.
+func RunOpening(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, prior *ReviewInput) Result {
+	return run(ctx, client, target, input, output, stageOptions{opening: true, reservePrefix: true, review: prior})
+}
+
 // RunStage reports stage presentation and a rejected resize to the compositor.
 func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, navigation *compositor.NavWire, opening bool, onPresent func() error, onResizeRejected func(bool) error) Result {
 	return run(ctx, client, target, input, output, stageOptions{navigation: navigation, opening: opening, onPresent: onPresent, onResizeRejected: onResizeRejected, reservePrefix: true})
@@ -85,6 +93,7 @@ type stageOptions struct {
 	reservePrefix    bool
 	review           *ReviewInput
 	park             func([]byte, bool) (compositor.NavKey, bool, error)
+	firstPaint       func(func() error) error
 	onReady          func() error
 	onPresent        func() error
 	onResizeRejected func(bool) error
@@ -100,6 +109,7 @@ type inputRead struct {
 type inputGate struct {
 	mu      sync.Mutex
 	resume  func([]byte) ([]byte, bool)
+	onBlur  func()
 	ignored bool
 	keys    visitKeys
 }
@@ -114,6 +124,9 @@ func (g *inputGate) read(body []byte) []byte {
 	}
 	g.keys.scanOwned(body, func(token inputToken) bool {
 		g.ignored = g.ignored || token.typeahead()
+		if token.kind == focusOut && g.onBlur != nil {
+			g.onBlur()
+		}
 		return false
 	})
 	return nil
@@ -140,6 +153,18 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		stage.review.resetWorkCounts()
 		defer func() { result.ReviewInput = stage.review }()
 	}
+	directOpening := stage.opening && stage.navigation == nil
+	var original *term.State
+	if directOpening {
+		defer func() {
+			// Even failure before entering raw mode returns the transferred focus mode.
+			if original == nil {
+				if _, err := io.WriteString(output, ansi.ResetModeFocusEvent); err != nil {
+					result.RestoreErr = errors.Join(result.RestoreErr, err)
+				}
+			}
+		}()
+	}
 	resized := make(chan os.Signal, 1)
 	signal.Notify(resized, syscall.SIGWINCH)
 	defer signal.Stop(resized)
@@ -151,6 +176,21 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		return Result{Err: errDimensions}
 	}
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	var revokeOpening func()
+	if directOpening {
+		opening, revoke := context.WithCancelCause(ctx)
+		ctx = opening
+		defer revoke(nil)
+		defer func() {
+			if context.Cause(opening) == ErrOpeningRevoked {
+				result.Err = ErrOpeningRevoked
+			}
+		}()
+		revokeOpening = func() { revoke(ErrOpeningRevoked) }
+		if stage.review.blurred {
+			revokeOpening()
+		}
+	}
 	presented := make(chan struct{})
 	acknowledged := make(chan error, 1)
 	go func(visit context.Context) {
@@ -167,7 +207,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		default:
 		}
 	}()
-	original, err := term.MakeRaw(int(input.Fd()))
+	original, err = term.MakeRaw(int(input.Fd()))
 	if err != nil {
 		return Result{Err: errors.New("cannot enter raw terminal mode")}
 	}
@@ -179,10 +219,10 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 			ansi.ResetModifyOtherKeys+ansi.ResetModeLeftRightMargin+ansi.SetTopBottomMargins(0, 0)+ansi.ResetModeAltScreenSaveCursor)
 		restoreErr := term.Restore(int(input.Fd()), original)
 		if writeErr != nil || restoreErr != nil {
-			result.RestoreErr = errors.New("terminal restoration failed")
+			result.RestoreErr = errors.Join(result.RestoreErr, errors.New("terminal restoration failed"))
 		}
 	}()
-	gate := inputGate{keys: stage.review.takeFraming()}
+	gate := inputGate{keys: stage.review.takeFraming(), onBlur: revokeOpening}
 	reads := make(chan inputRead)
 	var join func() []byte
 	startReading := func() error {
@@ -249,6 +289,27 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	}()
 	if err := startReading(); err != nil {
 		return Result{Err: err}
+	}
+	if directOpening {
+		stage.firstPaint = func(paint func() error) error {
+			join()
+			// Classify kernel typeahead on either side of the exact write,
+			// with no live reader or destination grant during the drain.
+			drain := func() error {
+				return drainTTY(ctx, int(input.Fd()), func(b []byte) { gate.read(b) })
+			}
+			if err := drain(); err != nil {
+				return err
+			}
+			if err := paint(); err != nil {
+				return err
+			}
+			if err := drain(); err != nil {
+				return err
+			}
+			gate.presented()
+			return startReading()
+		}
 	}
 	// The browser moves physical focus before requesting a park. Its new
 	// reader must wait for this boundary before it can acquire a lease.
@@ -439,17 +500,34 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 		return errors.Join(err, forward(route.releaseHeld()), write(ctx, connection, websocket.MessageText, terminal.EncodeDetach()))
 	}
 	present := func(body []byte) error {
-		// The grant and first write share this turn. The reader drops input
-		// until the write succeeds, and a failed write ends the route.
 		if ctx.Err() != nil {
 			return errDetached
 		}
-		if _, err := output.Write(body); err != nil {
-			return errors.New("terminal output unavailable")
+		if stage.firstPaint != nil {
+			// Relinquish the temporary focus mode in the first admitted write.
+			// The exact renderer's own mode changes take precedence.
+			body = append([]byte(ansi.ResetModeFocusEvent), body...)
 		}
-		if gate.presented() && route.wire != nil {
-			if err := route.ignored(); err != nil {
+		paint := func() error {
+			if n, err := output.Write(body); err != nil || n != len(body) {
+				return errors.New("terminal output unavailable")
+			}
+			return nil
+		}
+		if stage.firstPaint != nil {
+			if err := stage.firstPaint(paint); err != nil {
 				return err
+			}
+			stage.firstPaint = nil
+		} else {
+			// A failed write never admits the browser or ordinary visit.
+			if err := paint(); err != nil {
+				return err
+			}
+			if gate.presented() && route.wire != nil {
+				if err := route.ignored(); err != nil {
+					return err
+				}
 			}
 		}
 		if stage.onPresent != nil {

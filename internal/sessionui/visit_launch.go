@@ -372,15 +372,38 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 	if !m.standalone && peer < 0 {
 		return m.leaveCreatedLaunch("session created · host unavailable")
 	}
-	if m.standalone && (len(value.Session.LiveTargets) != 1 || !value.Session.LiveTargets[0].Valid()) {
-		return m.leaveCreatedLaunch("session created · exact target unavailable")
+	if m.standalone {
+		if len(value.Session.LiveTargets) != 1 || !value.Session.LiveTargets[0].Valid() {
+			return m.leaveCreatedLaunch("session created · exact target unavailable")
+		}
+		next := value.Session.LiveTargets[0]
+		if _, raw := fleetclient.RawTerminalForLive(next); raw {
+			t := m.inputTTY
+			if err := t.Close(); err != nil {
+				t.err = err
+				return tea.Quit
+			}
+			parked, err := t.reviewInput.Park(t.ctx, t.input, nil)
+			if err != nil {
+				t.err = err
+				return tea.Quit
+			}
+			if parked.Blurred {
+				if m.chat() != nil {
+					return m.leaveCreatedLaunch("session created · open it from sessions")
+				}
+				m.directNotice = "session created · open it from sessions"
+				return tea.Quit
+			}
+			m.navOutput.preserveFocus.Store(true)
+		}
+		m.directNext = next
 	}
 	m.launchVisit = nil
 	if v.cancelPaint != nil {
 		v.cancelPaint()
 	}
 	if m.standalone {
-		m.directNext = value.Session.LiveTargets[0]
 		return tea.Quit
 	}
 	m.nav = &paneSelection{origin: v.origin}

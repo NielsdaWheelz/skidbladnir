@@ -35,7 +35,14 @@ func lifecycleCLIshell(ctx context.Context, client *fleetclient.Client, command 
 	return lifecycleCLIreply(command, stdout, stderr, receipt.Phase == api.LaunchOpened, receipt, operation, err)
 }
 
-func enterNative(ctx context.Context, client *fleetclient.Client, command command, raw fleetclient.RawTerminalTarget, prior *terminalclient.ReviewInput, input, output *os.File, stderr io.Writer) (api.LiveTarget, int) {
+// A created direct visit may take the tty only until its first paint. Keep
+// the exact preceding selection so a revoked opening can return to it.
+type directVisit struct {
+	target api.LiveTarget
+	origin api.LiveTarget
+}
+
+func enterNative(ctx context.Context, client *fleetclient.Client, command command, raw fleetclient.RawTerminalTarget, origin api.LiveTarget, prior *terminalclient.ReviewInput, input, output *os.File, stderr io.Writer) (directVisit, int) {
 	// Capture the host authority with the initial selection, before the close chord.
 	observation, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
 	selected := client.CurrentPeer(observation, command.live.Address.Host)
@@ -56,11 +63,20 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 	}
 	hosts[command.live.Address.Host] = host
 	for {
-		result := terminalclient.RunAfterReview(ctx, client, raw, input, output, prior)
+		run := terminalclient.RunAfterReview
+		if origin.Valid() {
+			run = terminalclient.RunOpening
+		}
+		result := run(ctx, client, raw, input, output, prior)
 		prior = result.ReviewInput
 		if result.NotificationErr != nil {
 			fmt.Fprintln(stderr, "notifications unavailable")
 		}
+		if origin.Valid() && result.RestoreErr == nil && errors.Is(result.Err, terminalclient.ErrOpeningRevoked) {
+			fmt.Fprintln(stderr, "session created · open it from sessions")
+			return directVisit{target: origin}, 0
+		}
+		origin = api.LiveTarget{}
 		if draft, requested := errors.AsType[terminalclient.DraftRequested](result.Err); requested && result.RestoreErr == nil {
 			var peer fleetclient.Peer
 			if selected.OK {
@@ -69,10 +85,10 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 			next, err := sessionui.RunNativeLaunch(ctx, client, *command.live, draft.Clone, peer, prior, input, output)
 			if err != nil {
 				fmt.Fprintln(stderr, err)
-				return api.LiveTarget{}, 1
+				return directVisit{}, 1
 			}
 			if next.Valid() {
-				return next, 0
+				return directVisit{target: next, origin: *command.live}, 0
 			}
 			continue
 		}
@@ -88,13 +104,13 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 			}
 			if !review.Effect.Valid() {
 				if review.RestoreErr != nil {
-					return api.LiveTarget{}, 1
+					return directVisit{}, 1
 				}
 				if review.Err != nil && ctx.Err() == nil {
 					fmt.Fprintln(stderr, review.Err)
 				}
 				if ctx.Err() != nil {
-					return api.LiveTarget{}, 1
+					return directVisit{}, 1
 				}
 				continue
 			}
@@ -120,16 +136,16 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 			}
 			if review.Receipt.Result().Historical {
 				fmt.Fprintln(output, "historical close · current session unchanged")
-				return api.LiveTarget{}, 1
+				return directVisit{}, 1
 			}
 			proved := review.Receipt.Closed()
 			if proved {
 				fmt.Fprintln(output, "closed "+displaytext.SingleLine(name))
 				if review.Receipt.Result().ParentCleanup == "" {
 					if review.RestoreErr != nil {
-						return api.LiveTarget{}, 1
+						return directVisit{}, 1
 					}
-					return api.LiveTarget{}, 0
+					return directVisit{}, 0
 				}
 			}
 			if review.Err != nil {
@@ -153,13 +169,13 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 				message = "parent link cleanup pending"
 			}
 			fmt.Fprintf(output, "%s · skid close %s --id %s --observe\n", message, reference, review.Effect)
-			return api.LiveTarget{}, 1
+			return directVisit{}, 1
 		}
 		if err := errors.Join(result.Err, result.RestoreErr); err != nil {
 			fmt.Fprintln(stderr, err)
-			return api.LiveTarget{}, 1
+			return directVisit{}, 1
 		}
-		return api.LiveTarget{}, 0
+		return directVisit{}, 0
 	}
 }
 
@@ -316,32 +332,31 @@ func lifecycleCLIreply(command command, stdout, stderr io.Writer, ok bool, value
 
 func enterView(ctx context.Context, client *fleetclient.Client, command command, input, output *os.File, stderr io.Writer) int {
 	prior := new(terminalclient.ReviewInput)
-	handoff := false
+	origin := api.LiveTarget{}
 	for {
-		var next api.LiveTarget
+		var next directVisit
 		if raw, ok := fleetclient.RawTerminalForLive(*command.live); ok {
 			fmt.Fprintln(stderr, "connecting to terminal · ctrl+] n new · ctrl+] c another like this · ctrl+] d leaves")
 			var status int
-			next, status = enterNative(ctx, client, command, raw, prior, input, output, stderr)
+			next, status = enterNative(ctx, client, command, raw, origin, prior, input, output, stderr)
 			if status != 0 {
 				return status
 			}
 		} else if _, ok := command.live.Binding.(api.ManagedBinding); ok {
 			row := fleetclient.ObservedLifecycleLaunch(*command.live, "", "", "").Session
-			var err error
-			next, err = sessionui.RunManaged(ctx, client, row, prior, handoff, input, output)
+			target, err := sessionui.RunManaged(ctx, client, row, prior, origin.Valid(), input, output)
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
 			}
+			next = directVisit{target: target, origin: *command.live}
 		} else {
 			fmt.Fprintln(stderr, "select the exact pane from the browser")
 			return 1
 		}
-		if !next.Valid() {
+		if !next.target.Valid() {
 			return 0
 		}
-		command.live = &next
-		handoff = true
+		command.live, origin = &next.target, next.origin
 	}
 }
