@@ -28,8 +28,32 @@ intent. the reopened `skid-conversation-recovery-native-claude-r3-20261208/claud
 has sha256 `594420e75b0b22bf5d1231cbcba57227295fe1f50714e86041e0784c41a1b21e`.
 fixture teardown passed and the detached checkout was removed separately.
 
+an isolated cold successor first returned to the original zsh without a wait
+record (`b96949fdb89dfed96e108b3f5a37d03313fead868e3d0dc24ada02ebfc875b93`).
+adding the wait record alone still left its original writer claim held
+(`084f71b883ea8f81e6aa19dff78fa4ea012158f7e00acad0291d3f8a6e0488e2`).
+the final `skid-conversation-recovery-native-claude-switched-quit-20261208/claude-selection.json`
+reopened with sha256 `eef172a468b1adfbb8946501a5568bf0d53e0c7eb62c36eb06e7628ddfd41b6e`.
+it reopened the exact chat after private tmux loss, switched chats in the same
+claude process, then kept the same slot and root shell, changing its intent to
+shell and its original claim count from one to zero. fixture teardown passed
+and the detached checkout was removed separately. this proof requires the new
+dev-server zsh hook and the matching skid build.
+
+the [normal return model](../models/RecoveryNormalReturn.tla) exhausted 18
+states. removing the birth match lets an unrelated child release the original
+writer four states into the trace. the checked model abstracts process and
+receipt reads, which the macbook journey and focused store cases exercise.
+
 repeat with an interrupted real process and verify that no normal return is
 recorded. the plain claude alias bypasses the profile forwarder. bash, other
 shells and unsupported command shapes have no wait proof here.
+
+adversarial review found a remaining back-to-back case. a generated claude
+can exit normally and a new manual provider can overwrite the root shell's
+latest receipt before census. the new provider does not authorize retiring the
+old launch's claim. resolve by preserving the original exact return independently
+of later foreground observations. prove it with exit and immediately launching
+again in the same shell, including when a close or reparent is unsettled.
 
 macbook evidence: `~/.local/state/dev-server/evidence/skid-shell-wait-zsh-r3-20261208`.

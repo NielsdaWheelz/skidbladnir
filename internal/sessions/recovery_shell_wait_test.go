@@ -46,12 +46,12 @@ func TestNativeWaitBindsTheShellAndExitedChild(t *testing.T) {
 	env := map[string]string{"SKID_NATIVE_RECEIVER_PID": pid, "SKID_NATIVE_WAIT_PARENT": parent, "SKID_NATIVE_WAIT_NONCE": nonce}
 	files := map[string]os.FileInfo{}
 	save("running")
-	key := nativeShellWaitKey(server, pane, root, &child, env, files)
-	if !api.ValidSHA256(key) {
+	key, launch := nativeShellWaitKey(server, pane, root, &child, env, files)
+	if !api.ValidSHA256(key) || launch != "" {
 		t.Fatal("qualified running witness was rejected")
 	}
 	save("0")
-	if nativeShellWaitKey(server, pane, root, nil, nil, files) != "" {
+	if key, launch := nativeShellWaitKey(server, pane, root, nil, nil, files); key != "" || launch != "" {
 		t.Fatal("live child accepted as exited")
 	}
 	if e := input.Close(); e != nil {
@@ -61,15 +61,20 @@ func TestNativeWaitBindsTheShellAndExitedChild(t *testing.T) {
 		t.Fatal(e)
 	}
 	save("130")
-	if nativeShellWaitKey(server, pane, root, nil, nil, files) != "" {
+	if key, launch := nativeShellWaitKey(server, pane, root, nil, nil, files); key != "" || launch != "" {
 		t.Fatal("interrupted child accepted as successful")
 	}
 	save("0")
-	if nativeShellWaitKey(server, pane, root, nil, nil, files) != key {
+	if got, launch := nativeShellWaitKey(server, pane, root, nil, nil, files); got != key || launch != "" {
 		t.Fatal("same shell return lost")
 	}
 	root.StartIdentity = "522"
-	if nativeShellWaitKey(server, pane, root, nil, nil, files) == key {
+	if got, _ := nativeShellWaitKey(server, pane, root, nil, nil, files); got == key {
 		t.Fatal("new shell inherited previous wait")
+	}
+	nonce = pane.Generation
+	save("0")
+	if got, launch := nativeShellWaitKey(server, pane, root, nil, nil, files); !api.ValidSHA256(got) || launch != pane.Generation {
+		t.Fatal("generated return did not identify its launch")
 	}
 }

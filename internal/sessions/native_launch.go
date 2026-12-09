@@ -300,6 +300,9 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	if profile.Provider == agentruntime.ProviderClaude && sessionNamePattern.MatchString(profile.Command) {
 		command = "SKID_NATIVE_RECEIVER_BIRTH=1 " + command
 	}
+	if permit != nil && permit.RecoverySettings != nil && profile.Provider == agentruntime.ProviderClaude {
+		command = "_devbox_profile_foreground " + quoteLaunchArgument(id) + " " + quoteLaunchArgument(command)
+	}
 	b.Receipt.FirstInputID = r.FirstInputID
 	if err := m.writeBirth(b); err != nil {
 		return b.Receipt, err

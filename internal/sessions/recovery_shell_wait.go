@@ -19,44 +19,47 @@ import (
 // Compare these digests only across a previously observed direct foreground
 // provider and its same root shell's successful wait. A single report cannot
 // establish either the stopped process's identity or an intentional UI action.
-func nativeShellWaitKey(server tmux.ServerIdentity, pane tmux.PaneProcess, root process.Observation, fg *process.Observation, env map[string]string, files map[string]os.FileInfo) string {
+func nativeShellWaitKey(server tmux.ServerIdentity, pane tmux.PaneProcess, root process.Observation, fg *process.Observation, env map[string]string, files map[string]os.FileInfo) (key, returnedLaunch string) {
 	if root.ExecutableBase() != "zsh" || root.PID <= 0 || root.StartIdentity == "" {
-		return ""
+		return "", ""
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	rootID := strconv.Itoa(int(root.PID))
 	path := filepath.Join(home, ".local/state/dev-server/native-waits", rootID)
 	files[path], _ = os.Lstat(path)
 	data, err := privatefile.Read(path, 160)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	line, ok := strings.CutSuffix(string(data), "\n")
 	fields := strings.Split(line, " ")
 	if !ok || len(fields) != 3 || !api.ValidUUID(fields[0]) {
-		return ""
+		return "", ""
 	}
 	pid, err := strconv.Atoi(fields[1])
 	if err != nil || pid <= 0 || strconv.Itoa(pid) != fields[1] || process.PID(pid) == root.PID {
-		return ""
+		return "", ""
 	}
 	if fg != nil {
 		if fields[2] != "running" || env["SKID_NATIVE_WAIT_NONCE"] != fields[0] || env["SKID_NATIVE_WAIT_PARENT"] != rootID ||
 			env["SKID_NATIVE_RECEIVER_PID"] != fields[1] || fg.ParentPID != root.PID || fg.PID != process.PID(pid) {
-			return ""
+			return "", ""
 		}
 	} else {
 		if fields[2] != "0" {
-			return ""
+			return "", ""
 		}
 		if _, err := process.Observe(process.PID(pid)); !errors.Is(err, process.ErrProcessAbsent) {
-			return ""
+			return "", ""
+		}
+		if fields[0] == pane.Generation {
+			returnedLaunch = pane.Generation
 		}
 	}
 	value, _ := json.Marshal([]any{server, pane.PaneID, pane.Generation, root.PID, root.StartIdentity, pid, fields[0]})
 	digest := sha256.Sum256(value)
-	return hex.EncodeToString(digest[:])
+	return hex.EncodeToString(digest[:]), returnedLaunch
 }

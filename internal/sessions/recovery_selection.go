@@ -23,6 +23,7 @@ import (
 // pane. Thread is provider-native. A selection alone never authorizes replay.
 type RecoverySelection struct {
 	WaitKey, ReturnedWaitKey string
+	ReturnedWaitLaunch       string // a successful generated wait names its exact pane birth
 	Pane                     string
 	Server                   tmux.ServerIdentity
 	CWD                      string
@@ -147,7 +148,7 @@ func (m *Manager) observeRecoverySelections(ctx context.Context, wantPane string
 		}
 		if s.Reason == "pane_changed" || s.Reason == "pane_unavailable" {
 			s.Mode, s.Thread, s.SettingsLaunch, s.ManualCWD = "", "", "", ""
-			s.WaitKey, s.ReturnedWaitKey = "", ""
+			s.WaitKey, s.ReturnedWaitKey, s.ReturnedWaitLaunch = "", "", ""
 		}
 	}
 	return batch, ctx.Err()
@@ -162,7 +163,7 @@ func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSet
 	if fg == nil {
 		if process.InteractiveRootShell(root.PID, root, settings.shellPath) {
 			s.Mode, s.Foreground, s.Observed = "shell", root, true
-			s.ReturnedWaitKey = nativeShellWaitKey(server, pane, root, nil, nil, files)
+			s.ReturnedWaitKey, s.ReturnedWaitLaunch = nativeShellWaitKey(server, pane, root, nil, nil, files)
 		} else {
 			if current, err := process.ObserveForeground(root.PID); err == nil && current.TerminalDevice == root.TerminalDevice && current.SessionID == root.SessionID {
 				s.Foreground, s.Reason, s.Observed = current, "foreground_unclassified", true
@@ -272,7 +273,7 @@ func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSet
 	}
 	s.SettingsLaunch, s.ManualCWD = m.recoveryNativeSettings(server, pane, profile, s, env, born)
 	if s.SettingsLaunch != "" || s.ManualCWD != "" {
-		s.WaitKey = nativeShellWaitKey(server, pane, root, fg, env, files)
+		s.WaitKey, _ = nativeShellWaitKey(server, pane, root, fg, env, files)
 	}
 
 	return

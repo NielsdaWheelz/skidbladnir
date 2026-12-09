@@ -186,6 +186,11 @@ func (s *Store) observeRecovery(ctx context.Context, collect func(context.Contex
 			}
 			next := observedPaneIntent(old.Intent, server, sample)
 			if old.Intent.Kind == "native" && sample.Mode == "shell" && api.ValidSHA256(old.WaitKey) && sample.ReturnedWaitKey == old.WaitKey {
+				if api.ValidUUID(sample.ReturnedWaitLaunch) {
+					if err := releaseReturnedClaudeWriter(ctx, tx, old, sample.ReturnedWaitLaunch); err != nil {
+						return err
+					}
+				}
 				var held bool
 				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM writer_claim WHERE instance=?)`, old.Instance).Scan(&held); err != nil {
 					return err
@@ -281,6 +286,25 @@ func (s *Store) observeRecovery(ctx context.Context, collect func(context.Contex
 		return batch, work, ErrCurrentChanged
 	}
 	return batch, work, nil
+}
+
+// The shell waited for the child started by this exact recovery launch.
+// A later /resume can change the selected chat. The permit identifies the
+// exited child's original claim. Its terminal and birth receipt stay live.
+func releaseReturnedClaudeWriter(ctx context.Context, tx *sql.Tx, slot recoverySession, launch string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM writer_claim WHERE instance=? AND provider='claude' AND EXISTS(
+		SELECT 1 FROM recovery_session JOIN instance i ON i.id=recovery_session.instance JOIN operation o ON o.instance=i.id
+		WHERE recovery_session.id=? AND i.id=writer_claim.instance AND i.kind='owned' AND i.phase='active' AND i.runtime_birth=?
+		  AND json_extract(CAST(i.binding AS TEXT),'$.value.generation')=i.runtime_birth
+		  AND o.kind='launch' AND o.phase='opened' AND json_extract(CAST(o.request AS TEXT),'$.kind')='resolve_recovery'
+		  AND json_extract(CAST(o.request AS TEXT),'$.value.sessionId')=recovery_session.id
+		  AND json_extract(CAST(o.permit AS TEXT),'$.generation')=i.runtime_birth
+		  AND lower(json_extract(CAST(o.permit AS TEXT),'$.conversation.provider'))=writer_claim.provider
+		  AND json_extract(CAST(o.permit AS TEXT),'$.conversation.account')=writer_claim.account
+		  AND json_extract(CAST(o.permit AS TEXT),'$.conversation.thread')=writer_claim.conversation
+		  AND json_extract(CAST(o.permit AS TEXT),'$.nativeThread')=writer_claim.native_thread
+		  AND NOT EXISTS(SELECT 1 FROM operation busy WHERE busy.instance=i.id AND `+busyRecoveryOperation+`)`+noRecoveryParticipants+`)`, slot.Instance, slot.SessionID, launch)
+	return err
 }
 
 func observedPaneIntent(previous recoveryIntent, server string, sample sessions.RecoverySelection) recoveryIntent {
