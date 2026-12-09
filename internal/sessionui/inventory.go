@@ -156,8 +156,7 @@ func (m *model) acceptCurrentWatch(message currentWatchMsg) tea.Cmd {
 	var refresh tea.Cmd
 	if !peer.OK || peer.Current == nil || peer.Current.Epoch != message.revision.Epoch || peer.Current.Revision < message.revision.Revision {
 		if peer.OK && peer.Current != nil && peer.Current.Epoch != message.revision.Epoch {
-			peer.OK = false
-			m.cancelContext(index)
+			m.checkInventory(index)
 			m.rebuildFromPeers()
 		}
 		if previousHint.Epoch != message.revision.Epoch || !m.now.Before(owner.retryAt) {

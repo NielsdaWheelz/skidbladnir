@@ -433,13 +433,15 @@ internal class Machines(
         poll.read = if (awaited) InventoryRead.Awaited else InventoryRead.Periodic
         poll.scope.launch {
             listener.inventoryReadStarting()
+            val subscription = poll.currentSubscription
             val prior = states[poll.credential.machine.handle]?.inventory?.lastSnapshot()?.lifecycleRevision
             val result = readInLane(poll)
             poll.retry?.cancel()
             val version = (result as? GatewayResult.Success)?.value?.lifecycleRevision
             val pending = poll.currentRevision
             val behind = pending != null && version != null && version.epoch == pending.epoch && version.revision < pending.revision
-            val retryLater = pending != null && (result is GatewayResult.Failure || behind && version == prior)
+            val replaced = pending != null && subscription != poll.currentSubscription
+            val retryLater = pending != null && !replaced && (result is GatewayResult.Failure || behind && version == prior)
             if (retryLater) {
                 val wait = poll.backoff
                 poll.backoff = (wait * 2).coerceAtMost(30_000L)
@@ -450,7 +452,7 @@ internal class Machines(
             } else if (result is GatewayResult.Success) poll.backoff = CADENCE_MILLIS
             val finished = poll.read
             poll.read = InventoryRead.Idle
-            if (finished == InventoryRead.Queued || !retryLater && (finished == InventoryRead.QueuedPassive || behind))
+            if (finished == InventoryRead.Queued || !retryLater && (finished == InventoryRead.QueuedPassive || behind || replaced))
                 requestRead(poll, awaited = finished.awaited)
             listener.changed()
         }

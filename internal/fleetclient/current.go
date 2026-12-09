@@ -190,7 +190,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 		if page.Next == "" {
 			break
 		}
-		if len(page.Rows) == 0 || page.Next == cursor || time.Now().After(page.ExpiresAt) {
+		if len(page.Rows) == 0 || page.Next == cursor {
 			return Peer{}, Failed("CurrentSnapshotExpired", "not_sent").Error
 		}
 		cursor = page.Next

@@ -456,10 +456,12 @@ func (observer *Observer) watch(ctx context.Context, current *host) {
 		result := observer.client.InventoryMachine(request, current.machine)
 		cancel()
 		observer.mutex.Lock()
-		currentRead := revision == seen
-		if result.OK && seen.Epoch != "" {
+		currentRead := revision.Epoch == seen.Epoch
+		if currentRead && result.OK && seen.Epoch != "" {
+			// A newer same-epoch hint owes the next read. This page still
+			// observes a real transition if it covers the hint that started it.
 			page := result.Value.(fleetclient.Peer).Current
-			currentRead = page != nil && page.Epoch == seen.Epoch && page.Revision >= seen.Revision
+			currentRead = page != nil && page.Epoch == seen.Epoch && page.Revision >= revision.Revision
 		}
 		if currentRead && started == subscription && ctx.Err() == nil && observer.client.CurrentRoute(current.machine) == current.route {
 			observer.commit(current, result)

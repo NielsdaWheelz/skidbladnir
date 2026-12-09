@@ -1,7 +1,6 @@
 package dev.niels.skidbladnir
 
 import java.io.IOException
-import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -67,7 +66,7 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
             MachineSummary(host, branchProtocol = 2), initial.observedAt, null, initial.profiles, sessions.values.toList(),
             lifecycleRevision = initial.version, lifecycleAuthority = authority,
         ))
-        if (page.rows.isEmpty() || page.next == cursor || Instant.now().isAfter(page.expiresAt)) {
+        if (page.rows.isEmpty() || page.next == cursor) {
             return GatewayResult.Failure(gatewayApiFailure("CurrentSnapshotExpired", "The session list changed. Reload this host."))
         }
         cursor = page.next
