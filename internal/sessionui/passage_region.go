@@ -136,8 +136,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 	case passageLatest:
 		previous, next := p.latest, &r.page
 		wasCurrent := p.workCurrent
-		bound := next.Target != nil && next.Epoch != "" && next.Session == p.ref.SessionRef() &&
-			next.Target.Session == next.Session && next.Target.PaneID == p.ref.PaneID
+		bound := p.boundWriter(*next)
 		p.workCurrent = bound &&
 			(!slices.Contains(next.Capabilities, api.ManagedSessionProtocol) || next.ComposerSequence > 0 && next.Activity != "unavailable")
 		sameLive := bound && previous.Target != nil && *next.Target == *previous.Target

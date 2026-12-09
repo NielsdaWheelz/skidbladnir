@@ -22,7 +22,7 @@ type passageComposerRead struct {
 
 func (p *passageView) pollComposer() tea.Cmd {
 	if p.composerPolling || !p.visible() || p.blurred || !p.candidatePage() ||
-		p.latest.ComposerSequence == 0 || p.latest.Target == nil || p.latest.Conversation == nil || !api.ValidUUID(p.latest.Epoch) {
+		p.latest.ComposerSequence == 0 || p.latest.Conversation == nil || !p.boundWriter(p.latest) {
 		return nil
 	}
 	p.composerPolling = true
@@ -50,6 +50,11 @@ func (p *passageView) pollComposer() tea.Cmd {
 		}
 		return result
 	}
+}
+
+func (p *passageView) boundWriter(page api.ReviewPage) bool {
+	return page.Target != nil && api.ValidUUID(page.Epoch) && page.Session == p.ref.SessionRef() &&
+		page.Target.Session == page.Session && page.Target.PaneID == p.ref.PaneID
 }
 
 func (p *passageView) acceptComposer(r passageComposerRead) tea.Cmd {
