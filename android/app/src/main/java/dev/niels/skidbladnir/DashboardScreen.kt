@@ -94,7 +94,7 @@ internal fun DashboardScreen(
     val openNotificationSettings = { context.startActivity(context.notificationOwner().settingsIntent()) }
     val machineChoice = remember { NavigationSelection<DashboardMachineSelection?>(null, controller::claimNavigation) }
     var machineSelection by machineChoice
-    val sessionChoice = remember { NavigationSelection<SessionTarget?>(null, controller::claimNavigation) }
+    val sessionChoice = remember { NavigationSelection<SessionLifetime?>(null, controller::claimNavigation) }
     var inspecting by sessionChoice
     val machines = state.machines
     val view = entry.view
@@ -121,12 +121,14 @@ internal fun DashboardScreen(
                 entry.selectView(selected)
             })
             if (branch != null) {
-                val name = tree.sessions.firstOrNull { it.target.lifetime == branch.lifetime }?.target?.session?.tmuxName ?: branch.label
-                TextButton(onClick = backFromChildren) { Text("‹  children of $name") }
+                val name = tree.sessions.firstOrNull { it.target.lifetime == branch.lifetime }?.target?.session?.tmuxName
+                TextButton(onClick = backFromChildren) { Text(if (name == null) "‹  back to sessions" else "‹  children of $name") }
             }
             machines.forEach { machine ->
                 key(machine.machine.handle) {
-                    machineNotice(machine)?.let { MachineNoticeText(it, Modifier.padding(horizontal = 28.dp, vertical = 2.dp)) }
+                    val restriction = machineRestriction(machine)
+                    if (restriction == null || items.isNotEmpty() && restriction != MachineRestriction.Refreshing && restriction != MachineRestriction.Reading)
+                        machineNotice(machine)?.let { MachineNoticeText(it, Modifier.padding(horizontal = 28.dp, vertical = 2.dp)) }
                 }
             }
             if (notifications.health !in setOf(NotificationHealth.Ready, NotificationHealth.Disabled)) NoticePanel(
@@ -172,7 +174,7 @@ internal fun DashboardScreen(
                 )
             }
 
-            DwarfCollection(state, entry, items, controller, onInspect = { inspecting = it })
+            DwarfCollection(state, entry, items, controller, onInspect = { inspecting = it.lifetime })
         }
 
         // The margin is the wrapper's, so the seal's semantics bounds stay the 56dp the grid's clearance measures.
@@ -193,28 +195,30 @@ internal fun DashboardScreen(
         )
     }
     inspecting?.let { captured ->
-        val row = tree.sessions.find { it.target.sameLifetime(captured) }
+        val row = tree.sessions.find { it.target.lifetime == captured }
+        if (row == null) {
+            SideEffect { inspecting = null }
+            return@let
+        }
         AlertDialog(
             onDismissRequest = { inspecting = null },
-            title = { Text(row?.target?.session?.tmuxName ?: captured.session.tmuxName) },
+            title = { Text(row.target.session.tmuxName) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (row == null) Text("session unavailable") else {
-                        Text(row.owner.machine.label.text)
-                        Text(listOfNotNull(row.status.label, row.status.detail, row.status.evidence).joinToString(" · "))
-                        val session = row.target.session
-                        session.openNotice?.let { Text(it) }
-                        session.nativeStatus?.details()?.forEach { Text(it) }
-                        tree.parentDescription(row.target)?.let { Text(it) }
-                        val count = tree.sessions.count { tree.parentOf(it.target)?.target?.lifetime == captured.lifetime }
-                        if (tree.hasUnresolvedParents) Text("observed children: $count")
-                        else Text(if (count == 1) "1 child" else "$count children")
-                    }
+                    Text(row.owner.machine.label.text)
+                    Text(listOfNotNull(row.status.label, row.status.detail, row.status.evidence).joinToString(" · "))
+                    val session = row.target.session
+                    session.openNotice?.let { Text(it) }
+                    session.nativeStatus?.details()?.forEach { Text(it) }
+                    tree.parentDescription(row.target)?.let { Text(it) }
+                    val count = tree.sessions.count { tree.parentOf(it.target)?.target?.lifetime == captured }
+                    if (tree.hasUnresolvedParents) Text("observed children: $count")
+                    else Text(if (count == 1) "1 child" else "$count children")
                 }
             },
             confirmButton = { TextButton(onClick = { inspecting = null }) { Text("dismiss") } },
             dismissButton = {
-                if (row != null && row.target.lifecycleTarget() != null) TextButton(
+                if (row.target.lifecycleTarget() != null) TextButton(
                     enabled = row.owner.canMutate,
                     onClick = { inspecting = null; controller.editParent(row.target) },
                 ) { Text("change parent") }
@@ -249,14 +253,11 @@ private fun DwarfCollection(
 ) {
     val machines = state.machines
     val needsInputView = entry.view == DashboardViewKey.NeedsInput
-    val hostNotices = machines.mapNotNull { machine ->
-        val notice = if (items.isNotEmpty() && (machine.inventory is InventoryState.Stale || machine.inventory is InventoryState.Unreachable))
-            machineNotice(machine)
-            else workspaceRecoveryNotice(machine)
-        notice?.let { machine.machine.handle to it }
+    val recoveryNotices = machines.mapNotNull { machine ->
+        workspaceRecoveryNotice(machine)?.let { machine.machine.handle to it }
     }
     if (entry.restorationPending) {
-        SideEffect { controller.restoreDashboardOnce(items, hostNotices.size) }
+        SideEffect { controller.restoreDashboardOnce(items, recoveryNotices.size) }
     }
     if (entry.restorationPending || needsInputView && items.isEmpty() && !state.needsInputSettled) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -306,7 +307,7 @@ private fun DwarfCollection(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 items(
-                    items = hostNotices,
+                    items = recoveryNotices,
                     key = { "recovery:${it.first.encoded}" },
                     span = { GridItemSpan(maxLineSpan) },
                 ) { (_, notice) ->
@@ -385,7 +386,7 @@ private fun DwarfCollection(
                                                 machine.canMutate && state.stop == null, controller, dismiss)
                                         }
                                     },
-                                    onOpen = { if (target.session.openNotice == null) controller.openTerminal(target) else onInspect(target) },
+                                    onOpen = { if (machine.canMutate && target.session.openNotice == null) controller.openTerminal(target) else onInspect(target) },
                                 )
                             }
                         }

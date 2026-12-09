@@ -58,7 +58,6 @@ internal fun SessionCard(
                     .clickable(
                         interactionSource = null,
                         indication = AngularIndication(NidavellirShapes.Card),
-                        enabled = machine.canMutate,
                         onClick = onOpen,
                     )
                     .padding(horizontal = 8.dp, vertical = CardVerticalPadding),
