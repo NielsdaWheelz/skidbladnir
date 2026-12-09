@@ -126,6 +126,7 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 	case "sharing":
 		result.State = "complete"
 		candidates, incomplete, err := g.lifecycle.CheckoutLocations(ctx, in.Target)
+		result.ObservedAt = time.Now().UTC() // the location snapshot used for this section
 		if err != nil {
 			incomplete = true
 		} else {

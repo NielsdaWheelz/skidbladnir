@@ -97,6 +97,9 @@ func (s *Service) Sharing(ctx context.Context, top string, candidates []Standing
 	var rows []api.SessionRef
 	inspected := 0
 	for _, candidate := range candidates {
+		if ctx.Err() != nil {
+			return rows, true
+		}
 		if !filepath.IsAbs(candidate.Folder) {
 			incomplete = true
 			continue

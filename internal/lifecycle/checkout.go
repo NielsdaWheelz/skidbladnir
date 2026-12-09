@@ -40,7 +40,8 @@ func (s *Store) CheckoutLocations(ctx context.Context, self api.LiveTarget) ([]c
 		}
 		binding, err := api.DecodeSessionBinding(raw)
 		if err != nil {
-			return nil, true, err
+			incomplete = true
+			continue
 		}
 		var ref api.SessionRef
 		var pane string
