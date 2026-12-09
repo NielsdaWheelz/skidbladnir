@@ -49,12 +49,32 @@ func familySurvey(ctx context.Context, tx *sql.Tx) (digest, blocker string, err 
 	if reviewed {
 		tables = append(tables, "reviewed_shell")
 	}
+	type source struct{ name, query string }
+	var sources []source
 	for _, t := range tables {
-		rows, e := tx.QueryContext(ctx, "SELECT * FROM "+t+" ORDER BY rowid")
+		sources = append(sources, source{t, "SELECT * FROM " + t + " ORDER BY rowid"})
+	}
+	// The original receipt, the slot it belongs to, and the slot's current
+	// incoming link are distinct facts. Execution changes do not edit membership.
+	// Tag each new row so a store with no family slots retains its prior digest.
+	sources = append(sources, source{"", `SELECT 'family_link',id,family_edge,family_parent
+		FROM recovery_session WHERE family_edge<>'' ORDER BY id`},
+		source{"", `WITH originals(id) AS (
+		SELECT parent FROM edge UNION SELECT child_instance FROM birth_admission
+		UNION SELECT child FROM predecessor_parent UNION SELECT child FROM moved_parent
+		UNION SELECT instance FROM participant UNION SELECT instance FROM parent_participant)
+		SELECT 'family_origin',i.id,r.id,r.close_incarnation,r.close_id,r.member_root,r.member_attempt,
+		       CASE WHEN r.member_root IS NOT NULL THEN r.instance END
+		FROM originals o JOIN instance i ON i.id=o.id JOIN recovery_session r ON r.id=i.recovery_slot
+		ORDER BY i.id`})
+	for _, s := range sources {
+		rows, e := tx.QueryContext(ctx, s.query)
 		if e != nil {
 			return "", "", e
 		}
-		fmt.Fprintln(hash, t)
+		if s.name != "" {
+			fmt.Fprintln(hash, s.name)
+		}
 		cols, e := rows.Columns()
 		if e != nil {
 			rows.Close()
