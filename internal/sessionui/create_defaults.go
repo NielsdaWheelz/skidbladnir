@@ -168,6 +168,8 @@ func (m *model) openNewThreadEditor() tea.Cmd {
 func (m *model) seedDefaultEditor() {
 	v := m.form.defaults
 	e := v.editor
+	e.modelRead++
+	v.problem = ""
 	prefs := v.page.Effective
 	switch e.scope {
 	case 1:
@@ -242,6 +244,8 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 				options = append(options, p.Key)
 			}
 		}
+		e.modelRead++
+		v.problem = ""
 		e.profile = cycleChoice(options, e.profile, dir)
 		e.account = ""
 		for _, p := range peer.Profiles {

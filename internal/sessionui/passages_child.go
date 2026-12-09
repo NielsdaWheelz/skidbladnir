@@ -56,6 +56,7 @@ const (
 )
 
 type passageChild struct {
+	modelRead   int
 	resumeReady bool
 	knownChild  bool
 	trustOffset int
@@ -71,6 +72,7 @@ type passageChild struct {
 }
 
 type passageChildResponse struct {
+	modelRead    int
 	view         *passageView
 	child        *passageChild
 	profiles     []passageChildProfile
@@ -321,7 +323,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	child := p.child
 	if response.modelProfile.Machine != "" {
-		if response.modelProfile.same(child.Profile) {
+		if response.modelRead == child.modelRead && response.modelProfile.same(child.Profile) {
 			child.models = response.models
 			if response.err != nil {
 				p.fail(reviewError(response.err))
@@ -770,10 +772,11 @@ func defaultLabel(text, fallback string) string {
 }
 
 func (p *passageView) readChildModels(child *passageChild) tea.Cmd {
-	profile := child.Profile
+	child.modelRead++
+	read, profile := child.modelRead, child.Profile
 	return func() tea.Msg {
 		models, err := p.client.AsideModels(p.ctx, profile.Machine, profile.Profile.Key, profile.Profile.AccountScope)
-		return passageChildResponse{view: p, child: child, modelProfile: profile, models: models, err: err}
+		return passageChildResponse{view: p, child: child, modelProfile: profile, modelRead: read, models: models, err: err}
 	}
 }
 

@@ -134,7 +134,7 @@ func (client *Client) AsideModels(ctx context.Context, machine, profile, account
 	if err := client.Review(ctx, machine, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
-	if out.Profile != profile || out.Account != account {
+	if out.Profile != profile || out.Account != account || out.Models == nil {
 		return nil, Failed("protocol_error", "not_sent").Error
 	}
 	return out.Models, nil

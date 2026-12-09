@@ -23,13 +23,17 @@ func (g *Gateway) modelScope(key agentruntime.ProfileKey, account string) (agent
 	if !ok || !p.Supports(api.LaunchManaged) {
 		return p, "", false
 	}
-	enrollment, err := agentruntime.AccountScope(p)
+	actual := p
+	if actual.AuthHome != "" {
+		actual.Home = actual.AuthHome // re-resolve the configured symlink at observation time
+	}
+	enrollment, err := agentruntime.AccountScope(actual)
 	if err != nil {
 		return p, "", false
 	}
 	writer := enrollment
 	if p.Provider == agentruntime.ProviderAntigravity {
-		writer, err = agentruntime.ActiveAntigravityScope(p)
+		writer, err = agentruntime.ActiveAntigravityScope(actual)
 	}
 	return p, writer, err == nil && (account == writer || account == enrollment)
 }

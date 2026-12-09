@@ -364,7 +364,9 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 		}
 		result = errors.Join(result, err)
 	}
-	return errors.Join(result, g.sessions.MaintainNativeNames(ctx, sample.native))
+	names, cancelNames := context.WithTimeout(parent, time.Second)
+	defer cancelNames()
+	return errors.Join(result, g.sessions.MaintainNativeNames(names, sample.native))
 }
 
 func (g *Gateway) currentManagedAgent(ctx context.Context, instance api.InstanceID, binding api.ManagedBinding) *api.Agent {
