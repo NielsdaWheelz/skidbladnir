@@ -20,9 +20,10 @@ import (
 var errRecoverySettings = errors.New("original launch settings are unverified")
 
 type recoveryAdmission struct {
-	slot    recoverySession
-	auto    bool
-	managed *ManagedRecoveryLoss
+	slot     recoverySession
+	auto     bool
+	managed  *ManagedRecoveryLoss
+	released *releasedCodexWriter
 }
 
 func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.OperationKey, generation string, command api.ResolveRecoveryCreate, auto bool, managed *ManagedRecoveryLoss) (recoverySession, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, error) {
@@ -108,6 +109,23 @@ func (s LaunchService) ReopenRecovery(ctx context.Context, ref api.RecoverySlotR
 	return s.put(ctx, backgroundLaunchOwner, "", key, cmd, nil, nil, nil, managed)
 }
 
+// The original pane may have held a different thread from the owner's choice.
+// Prove release against its own journal, then compare that exact claim at dispatch.
+func (s LaunchService) releasedRecoveryCodexWriter(ctx context.Context, slot recoverySession) (*releasedCodexWriter, error) {
+	c := api.AgentConversation{Provider: "Codex", Account: slot.Intent.Account}
+	var native string
+	err := s.Store.db.QueryRowContext(ctx, `SELECT w.conversation,w.native_thread FROM writer_claim w
+        JOIN instance i ON i.id=w.instance WHERE i.id=? AND i.phase='ended' AND coalesce(i.exit_proof,'')<>''
+        AND w.provider='codex' AND w.account=? AND w.native_thread IS NOT NULL`, slot.Instance, c.Account).Scan(&c.Thread, &native)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.releasedCodexWriter(ctx, slot.Instance, c, native)
+}
+
 func (s *Store) admitRecoveryLaunch(ctx context.Context, tx *sql.Tx, key api.OperationKey, a recoveryAdmission, successor api.InstanceID, permit sessions.LifecycleLaunchPermit) error {
 	old := a.slot
 	if a.auto {
@@ -136,6 +154,11 @@ func (s *Store) admitRecoveryLaunch(ctx context.Context, tx *sql.Tx, key api.Ope
 			}
 		}
 		return bindRecoveryInstance(ctx, tx, old, successor)
+	}
+	if a.released != nil {
+		if err := a.released.retire(ctx, tx); err != nil {
+			return err
+		}
 	}
 	allowed, err := recoverySessionAllows(ctx, tx, old.RecoverySlotRef, chooseRecoveryGuard)
 	if err != nil {

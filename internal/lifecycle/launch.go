@@ -389,6 +389,9 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 		auto := owner == backgroundLaunchOwner
 		slot, permit, selected.options, err = s.prepareRecoveryChoice(ctx, key, record.generation.String, *selected.choice, auto, managed)
 		choice = &recoveryAdmission{slot: slot, auto: auto, managed: managed}
+		if err == nil && !auto && slot.Intent.Kind == "native" && strings.EqualFold(slot.Intent.Provider, "Codex") {
+			choice.released, err = s.releasedRecoveryCodexWriter(ctx, slot)
+		}
 	} else if selected.shell != nil {
 		permit, err = s.Runtime.PrepareLifecycleTerminal(ctx, key.Incarnation, record.generation.String)
 		permit.Background = owner == backgroundLaunchOwner
@@ -616,7 +619,7 @@ func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.Ins
 			return err
 		}
 		if released != nil {
-			if err := released.retire(ctx, tx, *permit.Conversation, permit.NativeThread); err != nil {
+			if err := released.retire(ctx, tx); err != nil {
 				return err
 			}
 			// An ordinary exact reopen only moves an existing slot when it

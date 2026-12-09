@@ -10,9 +10,11 @@ import (
 )
 
 type releasedCodexWriter struct {
-	instance api.InstanceID
-	binding  []byte
-	exit     string
+	instance     api.InstanceID
+	binding      []byte
+	exit         string
+	conversation api.AgentConversation
+	native       string
 }
 
 func (s LaunchService) releasedCodexWriter(ctx context.Context, id api.InstanceID, conversation api.AgentConversation, native string) (*releasedCodexWriter, error) {
@@ -34,12 +36,12 @@ func (s LaunchService) releasedCodexWriter(ctx context.Context, id api.InstanceI
 	if !s.Runtime.ReleasedCodexWriter(ctx, owned, conversation, native) {
 		return nil, nil
 	}
-	return &releasedCodexWriter{id, raw, sessions.NativeOwnerWriterExitProof(owned)}, nil
+	return &releasedCodexWriter{instance: id, binding: raw, exit: sessions.NativeOwnerWriterExitProof(owned), conversation: conversation, native: native}, nil
 }
 
 // Transfer only the exact claim we proved dead. The caller inserts the
 // successor claim in this same transaction, before any runtime dispatch.
-func (r releasedCodexWriter) retire(ctx context.Context, tx *sql.Tx, conversation api.AgentConversation, native string) error {
+func (r releasedCodexWriter) retire(ctx context.Context, tx *sql.Tx) error {
 	if err := checkUnfenced(ctx, tx, r.instance); err != nil {
 		return err
 	}
@@ -47,7 +49,7 @@ func (r releasedCodexWriter) retire(ctx context.Context, tx *sql.Tx, conversatio
 		WHERE instance=? AND provider='codex' AND account=? AND conversation=? AND native_thread=?
 		  AND EXISTS(SELECT 1 FROM instance WHERE id=writer_claim.instance AND binding=? AND phase IN ('active','ended'))
 		  AND NOT EXISTS(SELECT 1 FROM operation WHERE instance=writer_claim.instance AND kind='close' AND phase IN ('closing','unresolved','partial'))`,
-		r.instance, conversation.Account, conversation.Thread, native, r.binding)
+		r.instance, r.conversation.Account, r.conversation.Thread, r.native, r.binding)
 	if err != nil {
 		return err
 	}
