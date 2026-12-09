@@ -93,6 +93,13 @@ internal sealed interface ForgeRecovery {
         val workspaceTrust: WorkspaceTrustDecision? = null,
     ) : ForgeRecovery
 }
+/** A native attachment or managed reader belongs to the credential that opened it. */
+internal fun SkidbladnirUiState.visitsAuthority(changed: Set<MachineHandle>): Boolean = when (this) {
+    is SkidbladnirUiState.Terminal -> target.machineHandle in changed
+    is SkidbladnirUiState.Conversation -> target.machineHandle in changed
+    else -> false
+}
+
 /** One stop admission. A callback can release only its own button. */
 internal class TerminalStop(val machine: MachineHandle)
 
@@ -660,11 +667,15 @@ internal class SkidbladnirController(
         }
         val changed = authorityChanges(prior, next)
         invalidateQuotaRoutes(changed)
-        val current = state
-        val leave = current is SkidbladnirUiState.Terminal && current.target.machineHandle in changed
-        if (leave) attachment?.detach()
+        readers.keys.removeAll { it.lifetime.machine in changed }
+        if (state.visitsAuthority(changed)) {
+            attachment?.detach()
+            claimNavigation()
+            dashboardEntry.resetViewportAfterAccessLoss()
+            publishDashboard()
+        }
         // Retire approvals before install publishes the new roster to the open screen.
-        state = when (current) {
+        state = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> {
                 val carry = ForgeCarry(current.forge, current.forgeRecovery).retaining(changed)
                 current.copy(
@@ -680,10 +691,7 @@ internal class SkidbladnirController(
         }
         machines.install(next, changed)
         notifications.fleetChanged()
-        when {
-            next.isEmpty() -> state = SkidbladnirUiState.FleetConnect(FleetConnectMode.Install, FleetConnectPhase.Ready)
-            leave -> publishDashboard()
-        }
+        if (next.isEmpty()) state = SkidbladnirUiState.FleetConnect(FleetConnectMode.Install, FleetConnectPhase.Ready)
     }
 
     fun verifyVisibleInventory() {
@@ -2110,7 +2118,8 @@ internal class SkidbladnirController(
     }
 
     fun observedVisitFailed(target: SessionTarget, failure: ReviewCallFailure) {
-        if ((state as? SkidbladnirUiState.Conversation)?.target != target || target.visitStore == null) return
+        // Referential identity fences an old visit even across a → b → a re-enrollment.
+        if ((state as? SkidbladnirUiState.Conversation)?.target !== target || target.visitStore == null) return
         val code = failure.wireCode ?: return
         machines.accessFailure(target.machineHandle, gatewayApiFailure(code, failure.message.orEmpty(), status = failure.status))
     }
@@ -2644,6 +2653,7 @@ internal class SkidbladnirController(
     /** The machine is already downgraded and unpolled; this routes the ui away from it. */
     private fun machineAccessLost(handle: MachineHandle, failure: GatewayFailure.Api) {
         val machine = machines[handle] ?: return
+        readers.keys.removeAll { it.lifetime.machine == handle }
         val message = if (failure.wireCode == "SessionStoreChanged") "${machine.machine.label.text} · ${failure.message}" else machineAccessMessage(machine)
         invalidateQuotaRoutes(setOf(handle))
         when (val current = state) {
