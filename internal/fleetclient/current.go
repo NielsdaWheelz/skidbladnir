@@ -149,7 +149,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			if peer.Profiles == nil {
 				peer.Profiles = []api.Profile{}
 			}
-		} else if page.CurrentRevision != revision || !peer.ObservedAt.Equal(page.ObservedAt) {
+		} else if page.Authority != nil || page.CurrentRevision != revision || !peer.ObservedAt.Equal(page.ObservedAt) {
 			return Peer{}, Failed("protocol_error", "not_sent").Error
 		}
 		for _, row := range page.Rows {

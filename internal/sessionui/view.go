@@ -867,7 +867,14 @@ func (m *model) emptyTable() string {
 // read: its host is unobserved or being re-read after a metadata change.
 func (m *model) hostChecking(row fleetclient.Row) bool {
 	index := m.peerIndex(row.Machine)
-	return !row.Available && index >= 0 && checking(m.peers[index])
+	if row.Available || index < 0 || !checking(m.peers[index]) {
+		return false
+	}
+	// A metadata write may leave the same attached row in place. A newer
+	// watch revision always needs its own snapshot before another visit.
+	peer := m.peers[index]
+	watch := m.inventoryLanes[index].watch
+	return watch != nil && peer.Current != nil && *peer.Current == watch.seen
 }
 
 func groupDraftDisplay(draft string) string {

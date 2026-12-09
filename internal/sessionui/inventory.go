@@ -155,7 +155,11 @@ func (m *model) acceptCurrentWatch(message currentWatchMsg) tea.Cmd {
 	watch.stream, watch.seen = message.stream, message.revision
 	var refresh tea.Cmd
 	if !peer.OK || peer.Current == nil || peer.Current.Epoch != message.revision.Epoch || peer.Current.Revision < message.revision.Revision {
-		peer.OK = false
+		if peer.OK {
+			peer.OK = false
+			m.cancelContext(index)
+			m.rebuildFromPeers()
+		}
 		refresh = m.refreshInventory(index, true)
 	}
 	return tea.Batch(refresh, readCurrentWatch(m.client, peer.Machine, owner))

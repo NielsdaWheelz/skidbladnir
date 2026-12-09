@@ -88,6 +88,8 @@ func (m *model) statusConditions() []statusCondition {
 		case !peer.OK && peer.Error != nil:
 			text := host + " · " + fleetview.InventoryProblem(peer, m.now)
 			conditions = append(conditions, statusIssue{"inventory", peer.Machine, "inventory", subject, text})
+		case !peer.OK && peer.Current != nil:
+			conditions = append(conditions, statusFirstLoad{text: host + " · refreshing sessions…"})
 		case peer.OK && peer.TerminalUnavailable:
 			conditions = append(conditions, statusIssue{"terminal", peer.Machine, "inventory", subject, host + " terminal list unavailable"})
 		}

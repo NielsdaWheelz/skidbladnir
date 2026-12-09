@@ -41,7 +41,7 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
         if (authority.host != host) return GatewayResult.Failure(
             gatewayApiFailure("MachineIdentityMismatch", "machine identity changed"),
         )
-        if (initial.version != page.version || initial.observedAt != page.observedAt) {
+        if (cursor != null && page.authority != null || initial.version != page.version || initial.observedAt != page.observedAt) {
             return GatewayResult.Failure(GatewayFailure.Transport)
         }
         for (row in page.rows) {
