@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
@@ -109,7 +110,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			}
 		}
 	}
-	if m.standalone && m.chat() == nil {
+	if m.standalone && m.chat() == nil && m.launchVisit == nil {
 		return tea.Quit, true
 	}
 	switch message.(type) {
@@ -128,6 +129,13 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 	}
 	switch input := message.(type) {
 	case movementResult:
+		if v := m.launchVisit; v != nil && v.park != nil {
+			cmd := m.finishMovement(input)
+			if input.err != nil {
+				return tea.Batch(cmd, m.leaveVisitLaunch("could not park terminal", false)), true
+			}
+			return tea.Batch(cmd, m.settleNativeLaunch(v)), true
+		}
 		if park := m.parkClose; park != nil {
 			cmd := m.finishMovement(input)
 			if input.err != nil {
@@ -172,7 +180,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		if m.navOpening != nil || m.rail.moving {
 			return nil, false
 		}
-		if m.nav == nil && m.chat() != nil && m.keysOwner() == keysTenant && m.fold.kind == foldNone && !m.side.popup && m.status.inspection == nil && input.String() == "ctrl+]" {
+		if m.nav == nil && m.launchVisit == nil && m.chat() != nil && m.keysOwner() == keysTenant && m.fold.kind == foldNone && !m.side.popup && m.status.inspection == nil && input.String() == "ctrl+]" {
 			if !input.IsRepeat {
 				m.shortcutOrigin = m.currentPaneBinding()
 				m.beginPaneNavigation(m.shortcutOrigin)
@@ -210,6 +218,18 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 func (m *model) readerSuffix(origin navManaged, key string) tea.Cmd {
 	p, drawer := origin.reader, origin.drawer
 	switch key {
+	case "n", "c":
+		if p.paneModal() {
+			return nil
+		}
+		var target api.LiveTarget
+		if drawer != nil && drawer.choice.target.Live != nil {
+			target = *drawer.choice.target.Live
+		} else if drawer == nil && origin.live != nil {
+			target = *origin.live
+		}
+		m.nav = nil
+		return m.requestLaunch(origin, target, key == "c", drawer != nil, nil)
 	case "d":
 		m.nav = nil
 		if drawer == nil {
@@ -249,7 +269,24 @@ func (m *model) readerSuffix(origin navManaged, key string) tea.Cmd {
 }
 
 func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
+	if v := m.launchVisit; v != nil && v.park != nil && event.SameWire(*v.park) && event.Key == compositor.NavLost {
+		v.parkAck = compositor.NavLost
+		return m.settleNativeLaunch(v)
+	}
+	if v := m.launchVisit; v != nil && v.park != nil && event.SameWire(*v.park) &&
+		event.Anchor == v.park.Anchor && event.Stroke == v.park.Stroke {
+		switch event.Key {
+		case compositor.NavIgnored:
+			v.ignored = true
+			return nil
+		case compositor.NavParked, compositor.NavParkUncertain, compositor.NavParkEarlyConfirm:
+			v.parkAck = event.Key
+			return m.settleNativeLaunch(v)
+		}
+	}
 	switch event.Key {
+	case compositor.NavFreshKey, compositor.NavCloneKey:
+		return m.nativeLaunchSuffix(event)
 	case compositor.NavReady:
 		if m.rail.moving {
 			m.readyPaneNative(event)
@@ -356,25 +393,36 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 	return m.movePaneSelection(m.nav.gesture(paneStageKey(event.Key)))
 }
 
-func (m *model) parkNative(event compositor.NavEvent) tea.Cmd {
+func (m *model) takeNativePrefix(event compositor.NavEvent) *visit {
 	v := m.nativeVisit()
 	origin, begin := m.shortcutOrigin, m.nativePrefix
 	m.shortcutOrigin = nil
 	if v != nil && origin == (navNative{v}) && m.currentPaneBinding() == origin && event.SameWire(begin) && event.Anchor == begin.Anchor &&
-		m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() {
+		event.Stroke == begin.Stroke+1 && m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() {
+		return v
+	}
+	return nil
+}
+
+func (m *model) parkStage(event compositor.NavEvent, verdict compositor.NavVerdict) tea.Cmd {
+	m.nav, m.navRoute = nil, nil
+	client := m.rail.client
+	return m.moveKeys(func() movementResult {
+		if err := client.ParkStage(event.Anchor.Visit); err != nil {
+			_ = event.Reply(compositor.NavResume)
+			return movementResult{err: err}
+		}
+		return movementResult{err: event.Reply(verdict)}
+	})
+}
+
+func (m *model) parkNative(event compositor.NavEvent) tea.Cmd {
+	if v := m.takeNativePrefix(event); v != nil {
 		raw := &fleetclient.RawTerminalTarget{Reference: v.ref, Generation: v.generation, Live: v.live}
 		if d := m.openCloseTarget(v.ref, v.name, v.host, raw, nil); d != nil {
-			m.nav, m.navRoute = nil, nil
 			m.parkClose = &paneClosePark{event: event, dialog: d}
 			d.native, d.onCancel = v, func() tea.Cmd { return m.resumeCloseVisit(d) }
-			client := m.rail.client
-			return m.moveKeys(func() movementResult {
-				if err := client.ParkClose(v.id); err != nil {
-					_ = event.Reply(compositor.NavResume)
-					return movementResult{err: err}
-				}
-				return movementResult{err: event.Reply(compositor.NavParkClose)}
-			})
+			return m.parkStage(event, compositor.NavParkClose)
 		}
 	}
 	if m.navRoute != nil && event.Key == compositor.NavCloseKey {

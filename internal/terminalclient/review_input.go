@@ -27,13 +27,13 @@ type ReviewStroke struct {
 // ReviewInput follows a single tty across its handoff. Its methods require
 // exclusive ownership: join the departing reader before starting Read.
 type ReviewInput struct {
-	keys               visitKeys
-	fragment, question uint64
-	blurred            bool
-	earlyY             bool
-	workY              atomic.Uint64 // acquired by the physical work reader
-	lastPlainY         uint64
-	handledY           uint64 // advanced by the working UI, in delivery order
+	keys                  visitKeys
+	fragment, question    uint64
+	blurred               bool
+	earlyY                bool
+	workY, workBlur       atomic.Uint64 // acquired by the physical work reader
+	lastPlainY            uint64
+	handledY, handledBlur uint64 // advanced by the working UI, in delivery order
 }
 
 // takeFraming transfers only the unfinished event. Grants end with their reader.
@@ -52,14 +52,10 @@ func (r *ReviewInput) takeFraming() visitKeys {
 func (r *ReviewInput) ReturnToWork() func([]byte) []byte {
 	r.earlyY = false
 	r.resetWorkCounts()
-	discard := r.keys.incomplete()
+	resume := r.keys.resume()
 	return func(data []byte) []byte {
-		if !discard {
-			return data
-		}
-		tail := r.keys.scanOwned(data, func(inputToken) bool { return !r.keys.pasting })
-		discard = r.keys.incomplete()
-		return tail
+		work, _ := resume(data)
+		return work
 	}
 }
 
@@ -67,11 +63,27 @@ func (r *ReviewInput) ReturnToWork() func([]byte) []byte {
 // can already be queued in the decoder when an earlier x opens a review.
 func (r *ReviewInput) Track(data []byte) { r.acquire(data, 0, true, nil) }
 
+// EscapeHandled retires a bare Escape the old UI already dispatched. Keep
+// recognizing a late paste opener without eating the next ordinary key.
+func (r *ReviewInput) EscapeHandled() {
+	if bytes.Equal(r.keys.framing, []byte{0x1b}) {
+		_ = r.keys.expired()
+		r.keys.suppressedEscape = true
+	}
+}
+
 // WorkYHandled accounts for one unmodified y press dispatched to the working
 // UI, including a raw tty's indistinguishable repeat. Skip reported repeats.
 func (r *ReviewInput) WorkYHandled() {
 	if r.handledY < r.workY.Load() {
 		r.handledY++
+	}
+}
+
+// WorkBlurHandled acknowledges one focus loss dispatched under the active lease.
+func (r *ReviewInput) WorkBlurHandled() {
+	if r.handledBlur < r.workBlur.Load() {
+		r.handledBlur++
 	}
 }
 
@@ -91,13 +103,36 @@ func (r *ReviewInput) LeaveWork() {
 // before Read takes ownership. A positive result cancels this proposal.
 func (r *ReviewInput) EarlyConfirmation() bool { return r.earlyY }
 
-func (r *ReviewInput) discard(data []byte) { r.scan(data, 0, nil) }
+type ParkedInput struct {
+	Ignored bool
+	Blurred bool
+}
+
+// Park drains input after the physical reader joins. The same ReviewInput
+// must pass unfinished framing to the next reader through ReturnToWork.
+func (r *ReviewInput) Park(ctx context.Context, tty *os.File, queued []byte) (ParkedInput, error) {
+	parked := r.acquire(queued, 0, false, nil)
+	err := drainTTY(ctx, int(tty.Fd()), func(data []byte) {
+		got := r.acquire(data, 0, false, nil)
+		parked.Blurred = parked.Blurred || got.Blurred
+		parked.Ignored = parked.Ignored || got.Ignored
+	})
+	// A refocus cannot erase a blur the departing reader acquired but never
+	// delivered. Dispatched focus changes already belonged to that UI.
+	parked.Blurred = parked.Blurred || r.blurred || r.handledBlur < r.workBlur.Load()
+	r.workBlur.Store(0)
+	r.handledBlur = 0
+	return parked, err
+}
+
+func (r *ReviewInput) discard(data []byte) bool { return r.acquire(data, 0, false, nil).Ignored }
 
 func (r *ReviewInput) scan(data []byte, grant uint64, emit func(ReviewStroke)) {
 	r.acquire(data, grant, false, emit)
 }
 
-func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(ReviewStroke)) {
+func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(ReviewStroke)) ParkedInput {
+	var acquired ParkedInput
 	wasPartial := len(r.keys.framing) != 0
 	first := true
 	r.keys.scanOwned(data, func(t inputToken) bool {
@@ -106,10 +141,15 @@ func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(Re
 			q = r.fragment
 		}
 		first = false
+		acquired.Ignored = acquired.Ignored || t.typeahead()
 		key := ""
 		legacyY := false
 		switch t.kind {
 		case focusOut:
+			acquired.Blurred = true
+			if work {
+				r.workBlur.Add(1)
+			}
 			r.blurred, r.question, grant = true, 0, 0
 			key = "blur"
 		case focusIn:
@@ -142,6 +182,7 @@ func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(Re
 	if !wasPartial || !first {
 		r.fragment = grant
 	}
+	return acquired
 }
 
 func explicitPress(wire []byte) bool {
@@ -236,7 +277,8 @@ func (r *ReviewInput) Read(ctx context.Context, tty *os.File, painted <-chan uin
 	readHere := false
 	fd := int(tty.Fd())
 	defer func() {
-		err = errors.Join(err, drainTTY(context.WithoutCancel(ctx), fd, r.discard))
+		_, drainErr := r.Park(context.WithoutCancel(ctx), tty, nil)
+		err = errors.Join(err, drainErr)
 		r.earlyY = false
 	}()
 	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
@@ -287,7 +329,7 @@ func (r *ReviewInput) Read(ctx context.Context, tty *os.File, painted <-chan uin
 		if n == 0 {
 			// A lone escape inherited from work may still begin a paste.
 			if readHere && !r.blurred && r.fragment == r.question && bytes.Equal(r.keys.framing, []byte{0x1b}) && !time.Now().Before(r.keys.deadline) {
-				r.keys.expired()
+				r.EscapeHandled()
 				emit(ReviewStroke{Question: r.fragment, Key: "esc"})
 			}
 			continue

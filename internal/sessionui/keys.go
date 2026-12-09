@@ -82,7 +82,7 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 			return m.pasteInitialPrompt(text)
 		}
 		return m.editInitialPrompt(change)
-	case m.fold.kind == foldDraft && m.form.agentLaunch == "" && m.form.trust == nil:
+	case m.fold.kind == foldDraft && m.form.submission == nil && m.form.trust == nil:
 		return m.editForm(change, erase)
 	}
 	return nil
@@ -194,6 +194,9 @@ func (k key) refusal(m *model) string {
 }
 
 func (m *model) keys() []key {
+	if m.fold.kind == foldDraft && m.form.submission != nil {
+		return m.draftKeys()
+	}
 	if m.busy {
 		// The submitted request retains the writer. Its vanished draft can
 		// still be edited, parked, inspected, copied, or discarded locally.
@@ -210,7 +213,7 @@ func (m *model) keys() []key {
 	}
 	var entries []key
 	switch {
-	case m.chat() != nil:
+	case m.chat() != nil && m.fold.kind == foldNone:
 		// The chat yields the browser's window-level option keys.
 		entries = m.tableKeys()
 	case m.fold.lost != nil:
@@ -348,20 +351,7 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,
 			can: func(m *model) string { return m.foldRoom(fold{kind: foldDraft}) },
-			act: func(m *model) tea.Cmd {
-				if saved := m.parkedLaunch; saved != nil {
-					m.parkedLaunch = nil
-					return m.openDraft(*saved, false)
-				}
-				m.createRecall = readCreateRecall(m.createRecallPath())
-				seed := createForm{machine: defaultMachine}
-				if r := m.createRecall; r.Profile != "" {
-					seed.machine = fleetclient.Machine{Handle: r.Machine.Handle, Label: r.Machine.Label}
-					seed.target = agentTarget{profile: r.Profile, mode: r.Interface}
-				}
-				form := openCreateForm(m.createWorld(), seed)
-				return m.openDraft(createDraft{createForm: form}, false)
-			}},
+			act: func(m *model) tea.Cmd { return m.requestLaunch(nil, api.LiveTarget{}, false, false, nil) }},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,
 			can: func(m *model) string { return m.foldRoom(fold{kind: foldDraft}) },
 			act: func(m *model) tea.Cmd {
@@ -371,7 +361,7 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
 			can: func(m *model) string {
-				if m.parkedLaunch != nil {
+				if m.parkedLaunch != nil || m.recoverableShell() != nil {
 					return "a launch is parked · N checks its receipt"
 				}
 				if refusal := localRowGuard("create")(m); refusal != "" {
@@ -379,7 +369,7 @@ func (m *model) tableKeys() []key {
 				}
 				return m.foldRoom(fold{kind: foldDraft, seeded: true})
 			},
-			act: (*model).seededDraft},
+			act: func(m *model) tea.Cmd { return m.requestRowLaunch(*m.selectedRow()) }},
 		{keys: []string{"x"}, show: "x", label: "close session…", group: "session", rank: 5,
 			can: rowGuard("close"), act: (*model).openClose},
 		{keys: []string{"s"}, show: "s", label: "interrupt…", group: "session", rank: 9,

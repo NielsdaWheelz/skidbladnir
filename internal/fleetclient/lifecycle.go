@@ -329,6 +329,19 @@ func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, 
 	return c.presentLifecycleLaunch(ctx, caps, key, in, reply, err)
 }
 
+// ObserveSelectedLaunch never dispatches the launch. A parent's existing
+// reservation is settled only once the destination proves a known outcome.
+func (c *Client) ObserveSelectedLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, placement *api.ChildAdmission) Result {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	reply, err := c.GetLifecycleLaunch(ctx, caps, key)
+	if err == nil && ((reply.Placement == nil) != (placement == nil) ||
+		placement != nil && *reply.Placement != *placement) {
+		return Failed("SessionIdentityMismatch", "not_sent")
+	}
+	return c.presentLifecycleLaunch(ctx, caps, key, in, reply, err)
+}
+
 func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, reply api.LifecycleLaunchReceipt, err error) Result {
 	if err != nil {
 		failure := reviewFailure(err)

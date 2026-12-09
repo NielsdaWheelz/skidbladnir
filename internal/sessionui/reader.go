@@ -475,9 +475,15 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			source.work, source.workNotice = nil, ""
 		}
 		if source.visible() {
-			next := m.reader(event.ref, event.name, event.cwd, event.profile)
-			if row := m.rowForReference(event.ref); row != nil && row.Session.Ref.Reference == event.ref && managedSession(row.Session) && row.Session.Agent.Profile == event.profile {
+			var next *passageView
+			if event.live != nil {
+				result := fleetclient.ObservedLifecycleLaunch(*event.live, event.name, event.cwd, "")
+				next = m.readerForSession(&fleetclient.Row{Session: result.Session})
+				next.profile = event.profile
+			} else if row := m.rowForReference(event.ref); row != nil && row.Session.Ref.Reference == event.ref && managedSession(row.Session) && row.Session.Agent.Profile == event.profile {
 				next = m.readerForSession(row)
+			} else {
+				next = m.reader(event.ref, event.name, event.cwd, event.profile)
 			}
 			if next.latest.Conversation == nil {
 				next.latest.Conversation = event.conversation

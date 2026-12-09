@@ -1713,17 +1713,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return lifecycleCLIshell(ctx, client, parsed, stdout, stderr)
 		}
 		if parsed.request.Operation == "enter" {
-			if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok && parsed.shellPane == "" {
-				fmt.Fprintln(stderr, "connecting to terminal · ctrl+] then d leaves · ctrl+] then x reviews close")
-				return enterNative(ctx, client, parsed, raw, stdin.(*os.File), stdout.(*os.File), stderr)
-			}
-			if _, managed := parsed.live.Binding.(api.ManagedBinding); managed && parsed.shellPane == "" {
-				view := fleetclient.ObservedLifecycleLaunch(*parsed.live, "", "", "")
-				if err := sessionui.RunManaged(ctx, client, view.Session, stdin.(*os.File), stdout.(*os.File)); err != nil {
-					fmt.Fprintln(stderr, err)
-					return 1
-				}
-				return 0
+			if parsed.shellPane == "" {
+				return enterView(ctx, client, parsed, stdin.(*os.File), stdout.(*os.File), stderr)
 			}
 			fmt.Fprintln(stderr, "select the exact pane from the browser")
 			return 1

@@ -324,6 +324,9 @@ func (m *model) paintFooter(painted *paintedBrowser) {
 }
 
 func (m *model) View() tea.View {
+	if m.launchVisit != nil && m.launchVisit.park == nil {
+		return m.visitLaunchView()
+	}
 	var scope reviewFocusTarget
 	if r := m.recapFocus; r != nil {
 		if m.rail.client != nil {

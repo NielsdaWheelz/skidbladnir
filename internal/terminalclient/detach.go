@@ -48,6 +48,10 @@ type inputToken struct {
 	wire []byte
 }
 
+func (t inputToken) typeahead() bool {
+	return t.kind == keyPress || t.kind == keyRepeat || t.kind == bracketedPaste || t.kind == mousePress
+}
+
 type visitKeys struct {
 	framing          []byte
 	deadline         time.Time
@@ -90,6 +94,38 @@ func (k *visitKeys) scanOwned(data []byte, stop func(inputToken) bool) []byte {
 		k.deadline = now.Add(framingTime)
 	}
 	return k.scan(data, now, stop)
+}
+
+// resume discards a frame inherited at the input grant. If a tentative paste
+// opener is disproved, only literal bytes acquired after the grant are replayed.
+func (k *visitKeys) resume() func([]byte) ([]byte, bool) {
+	discard := k.incomplete()
+	inherited := max(0, k.pasteStartMatch-1)
+	return func(data []byte) ([]byte, bool) {
+		if !discard {
+			return data, false
+		}
+		lateOpener := k.suppressedEscape
+		var literal []byte
+		ignored := false
+		tail := k.scanOwned(data, func(token inputToken) bool {
+			ignored = ignored || token.typeahead()
+			if lateOpener && k.pasteStartMatch != 0 {
+				return false
+			}
+			if lateOpener && token.kind == terminalData {
+				skip := min(inherited, len(token.wire))
+				ignored = ignored || skip != 0
+				literal = token.wire[skip:]
+			}
+			return !k.pasting
+		})
+		discard = k.incomplete()
+		if len(literal) != 0 {
+			tail = append(literal, tail...)
+		}
+		return tail, ignored
+	}
 }
 
 // scan yields whole tokens, leaving the unread part of a read with its owner.
@@ -190,24 +226,11 @@ func framingDeadline(input []byte, now, pending time.Time) time.Time {
 
 func nextInput(input []byte) inputToken {
 	if input[0] != ansi.ESC {
-		code := otherKey
-		switch input[0] {
-		case ctrlBracket:
-			code = escapePrefix
-		case 'x':
-			code = compositor.NavCloseKey
-		case 'd':
-			code = detachSuffix
-		case '\t':
-			code = compositor.NavTab
-		case '\r':
-			code = compositor.NavEnter
-		}
 		if !utf8.FullRune(input) {
 			return inputToken{}
 		}
 		_, width := utf8.DecodeRune(input)
-		return inputToken{keyPress, code, input[:width]}
+		return inputToken{keyPress, classifyKey(int(input[0]), 1), input[:width]}
 	}
 	if len(input) < 2 {
 		return inputToken{}
@@ -365,10 +388,16 @@ func classifyKey(code, mods int) key {
 		return otherKey
 	}
 	switch code {
+	case ctrlBracket:
+		return escapePrefix
 	case 'd':
 		return detachSuffix
 	case 'x':
 		return compositor.NavCloseKey
+	case 'n':
+		return compositor.NavFreshKey
+	case 'c':
+		return compositor.NavCloneKey
 	case 9:
 		return compositor.NavTab
 	case 13:

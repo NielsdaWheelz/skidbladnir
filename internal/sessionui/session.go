@@ -62,6 +62,10 @@ type model struct {
 	discardMouse          bool
 	triage                triageNotice
 	launches              []*desktopLaunch
+	shellReceipts         []*shellFlight
+	launchVisit           *visitLaunch
+	directNext            api.LiveTarget
+	directNotice          string
 	recapFocus            *desktopReviewFocus
 	ground                ground
 	ctx                   context.Context
@@ -164,7 +168,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 		return err
 	}
 	browserContext, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
-	tty := &readerTerminal{input: input, output: output, fd: input.Fd(), reviewInput: new(terminalclient.ReviewInput)}
+	tty := &readerTerminal{ctx: browserContext, input: input, output: output, reviewInput: new(terminalclient.ReviewInput)}
 	if err := tty.acquireInput(); err != nil {
 		cancel()
 		return err
@@ -192,7 +196,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()
 	m.navOutput = &paneOutput{File: output}
-	tty.program = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(tty), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile))
+	tty.program = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(readerModes{tty.input}), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile))
 	_, err = tty.program.Run()
 	m.recapFocus.close()
 	cancel()
@@ -200,7 +204,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m.rail.mutations.Wait()
 	tty.done.Wait()
 	m.closeReaders()
-	return errors.Join(err, m.rail.err, tty.Close())
+	return errors.Join(err, m.rail.err, tty.err, tty.Close())
 }
 func (m *model) initRoster() {
 	for _, machine := range m.client.Machines() {
@@ -210,8 +214,24 @@ func (m *model) initRoster() {
 }
 
 func (m *model) Init() tea.Cmd {
+	var opening tea.Cmd
+	if m.navOpening != nil {
+		opening = m.holdOpeningInput(m.navOpening)
+	} else if m.inputTTY != nil {
+		m.inputTTY.startInput()
+	}
 	if m.standalone {
-		return tea.Batch(m.ground.probe(), m.chat().Init(), m.refresh(false), tick())
+		var reader tea.Cmd
+		if p := m.chat(); p != nil {
+			reader = p.Init()
+		} else if v := m.launchVisit; v != nil {
+			if v.status == "" {
+				reader = m.openVisitDraft(v)
+			} else {
+				reader = m.paintLaunchKeys(v)
+			}
+		}
+		return tea.Batch(opening, m.ground.probe(), reader, m.recoverDraftLaunches(), m.refresh(false), tick())
 	}
 	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(),
 		m.waitForCompositor(), m.waitForPaneInput(), m.waitForNotificationHint(), m.checkBrowserRelease(), m.checkOutstandingCloses(false))
@@ -252,6 +272,19 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	if input, ok := message.(acquiredInput); ok {
+		if input.lease != m.inputTTY.lease {
+			return m, nil
+		}
+		if err, failed := input.msg.(error); failed {
+			m.inputTTY.err = err
+			return m, tea.Quit
+		}
+		if _, blurred := input.msg.(tea.BlurMsg); blurred {
+			m.inputTTY.reviewInput.WorkBlurHandled()
+		}
+		message = input.msg
+	}
 	switch review := message.(type) {
 	case closeReviewAccepted:
 		m.acceptCloseReview(review)
@@ -281,8 +314,23 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, m.status.wake(m.statusForeground())
 	}
 	previousFold := m.fold.kind
+	previousLaunch := m.launchVisit
+	launchFit := launchFormFits(m.windowSize())
 	placeBrowser := false
 	defer func() {
+		if v := m.launchVisit; v != nil {
+			if m.fold.kind == foldDraft {
+				key := m.formLaunchKey()
+				if key != v.key || v == previousLaunch && !launchFit && launchFormFits(m.windowSize()) {
+					v.key = key
+					next = tea.Batch(next, m.paintLaunchKeys(v))
+				}
+			}
+			if previousFold == foldDraft && m.fold.kind == foldNone && !v.key.Valid() {
+				key, _ := message.(tea.KeyPressMsg)
+				next = tea.Batch(next, m.leaveVisitLaunch("", key.String() == "esc"))
+			}
+		}
 		m.reconcileShelfRoom()
 		if placeBrowser {
 			m.reconcileQuotaProfile()
@@ -308,6 +356,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 				next = tea.Batch(next, m.restorePaneStage())
 			}
 		}()
+	}
+	if command, handled := m.updateVisitLaunch(message); handled {
+		return m, command
 	}
 	if command, handled := m.updatePaneInput(message); handled {
 		return m, command
@@ -400,12 +451,15 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, m.acceptDraftPrompt(r)
 	}
 	if cmd, handled := m.updateDraftLaunch(message); handled {
+		if v := m.launchVisit; v != nil && v.recall && m.shellReceipts != nil {
+			cmd = tea.Batch(cmd, m.openVisitDraft(v))
+		}
 		return m, cmd
 	}
 	if command, handled := m.updateReader(message); handled {
 		return m, tea.Batch(command, m.followSide())
 	}
-	if m.standalone {
+	if m.standalone && m.launchVisit == nil {
 		switch message.(type) {
 		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg,
 			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
@@ -429,7 +483,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 	case tea.WindowSizeMsg:
 		// The browser's pane is the window, so readRail sees the resize and ends the touch.
-		if !m.rail.moving {
+		if m.standalone {
+			m.width, m.height = message.Width, message.Height
+		} else if !m.rail.moving {
 			command = m.readRail(nil)
 		}
 	case compositorWake:
@@ -537,7 +593,10 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	// Keys that left while a write was in flight close nothing: read the
 	// compositor before the write's result releases the browser.
 	case actionMsg:
-		command = tea.Batch(m.readRail(nil), m.onAction(message))
+		if m.rail.client != nil {
+			command = m.readRail(nil)
+		}
+		command = tea.Batch(command, m.onAction(message))
 	case parentReadMsg:
 		command = m.onParentRead(message)
 	case parentWriteMsg:

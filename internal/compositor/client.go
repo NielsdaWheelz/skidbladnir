@@ -172,9 +172,8 @@ func PresentStage(outcome string, number int) error {
 	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; skid-wake")
 }
 
-// ParkClose gives the review the whole display while the floating guest keeps
-// its connection and geometry. Returning stage keys restores that geometry.
-func (client *Client) ParkClose(visit string) error {
+// ParkStage gives the rail the whole display without resizing or stopping the guest.
+func (client *Client) ParkStage(visit string) error {
 	// A visit with physical stage keys is unzoomed. Use one guarded tmux
 	// command sequence; the event loop verifies the observed zoom afterwards.
 	err := client.whileLive(visit, "select-pane -t %0 ; resize-pane -Z -t %0")

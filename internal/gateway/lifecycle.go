@@ -32,7 +32,7 @@ func (g *Gateway) registerLifecycleRoutes() {
 	}
 	g.routes.HandleFunc("GET /v2/capabilities", g.lifecycleCapabilities)
 	g.routes.HandleFunc("GET /v2/handoffs/{id}", g.observeHandoff)
-	g.routes.HandleFunc("GET /v2/instances/{instance}", g.lifecycleInstance)
+	g.routes.Handle("GET /v2/instances/{instance}", endpoint{HandlerFunc: g.lifecycleInstance, query: true})
 	g.routes.HandleFunc("GET /v2/instances/{instance}/terminal", g.openLifecycleTerminal)
 	g.routes.HandleFunc("POST /v2/instances/{instance}/review-pages", g.openLifecycleManagedView)
 	g.routes.HandleFunc("PUT /v2/instances/{instance}/native-first-inputs/{op}", g.nativeFirstInput)
@@ -63,6 +63,15 @@ func (g *Gateway) lifecycleCapabilities(w http.ResponseWriter, _ *http.Request) 
 }
 
 func (g *Gateway) lifecycleInstance(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.RawQuery {
+	case "":
+	case api.NativeLaunchSetupQuery:
+		g.nativeLaunchSetup(w, r)
+		return
+	default:
+		writeError(w, errorInvalidRequest)
+		return
+	}
 	id := r.PathValue("instance")
 	if !api.ValidUUID(id) {
 		writeError(w, errorInvalidRequest)
@@ -83,6 +92,29 @@ func (g *Gateway) lifecycleInstance(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, target, nil)
 	}
+}
+
+func (g *Gateway) nativeLaunchSetup(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength != 0 {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), terminalStartupTimeout)
+	defer cancel()
+	target, ok := g.admitLifecycleVisit(w, r.WithContext(ctx))
+	if !ok {
+		return
+	}
+	setup, err := g.sessions.NativeLaunchSetup(ctx, target)
+	if err != nil {
+		writeError(w, terminalFailure(err))
+		return
+	}
+	if !setup.Valid() {
+		writeError(w, errorTerminalUnavailable)
+		return
+	}
+	writeJSONWithin(w, http.StatusOK, setup, api.RequestBodyLimit, &errorRequestTooLarge)
 }
 
 func (g *Gateway) lifecycleOwner(r *http.Request) string {

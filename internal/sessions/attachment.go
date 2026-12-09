@@ -2,9 +2,12 @@ package sessions
 
 import (
 	"context"
+	"errors"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -12,42 +15,52 @@ import (
 // TerminalVisit captures the authorized selection before upgrade. It grants
 // no effect until OpenTerminal checks the exact native pane incarnation.
 type TerminalVisit struct {
-	target  TerminalTarget
-	binding terminal.Binding
-	rootPID int
+	target      TerminalTarget
+	binding     terminal.Binding
+	rootPID     int
+	cwd         string
+	panePID     processinfo.PID
+	inactiveRaw bool
+	agent       *agentruntime.Agent
+	foreground  *processinfo.Observation
 }
 
-func (manager *Manager) AdmitTerminal(ctx context.Context, id, identity, pane string, binding terminal.Binding) (TerminalVisit, error) {
-	server, row, err := manager.resolve(ctx, id, identity)
+func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) (TerminalVisit, error) {
+	bound, ok := live.BindingTarget()
+	if !ok {
+		return TerminalVisit{}, ErrTerminalTargetChanged
+	}
+	server, row, err := manager.resolve(ctx, bound.TmuxID, bound.IdentityToken)
 	if err != nil {
 		return TerminalVisit{}, err
 	}
-	target := TerminalTarget{TmuxID: id, IdentityToken: identity, PaneID: pane}
+	visit := TerminalVisit{target: TerminalTargetFrom(bound), panePID: processinfo.PID(row.PanePID)}
 	var owners []tmuxclient.RawOwner
-	switch selected := binding.(type) {
-	case terminal.OwnedBinding:
-		owner, err := manager.tmux.ReadRawPane(ctx, server, id, pane, string(selected))
+	switch binding := live.Binding.(type) {
+	case api.OwnedBinding:
+		owner, err := manager.tmux.ReadRawPane(ctx, server, bound.TmuxID, bound.PaneID, binding.Generation)
 		if err != nil {
-			return TerminalVisit{}, err
+			return TerminalVisit{}, terminalAdmissionError(err)
 		}
-		if row.PaneID != pane {
-			return TerminalVisit{target: target, binding: selected}, nil
+		visit.binding, visit.cwd = terminal.OwnedBinding(binding.Generation), owner.CWD
+		visit.panePID = processinfo.PID(owner.ShellPID)
+		if row.PaneID != bound.PaneID {
+			visit.inactiveRaw = true
+			return visit, nil
 		}
 		owners = []tmuxclient.RawOwner{*owner}
-	case terminal.ImportedBinding:
-		if row.PaneID != pane {
+	case api.ImportedBinding:
+		if row.PaneID != bound.PaneID {
 			return TerminalVisit{}, ErrTerminalTargetChanged
 		}
-		owned, err := manager.tmux.HasRawAnchor(ctx, server, id)
+		owned, err := manager.tmux.HasRawAnchor(ctx, server, bound.TmuxID)
 		if err != nil {
-			return TerminalVisit{}, err
+			return TerminalVisit{}, terminalAdmissionError(err)
 		}
 		if owned {
 			return TerminalVisit{}, ErrTerminalTargetChanged
 		}
-		target.Root = string(selected)
-	default:
-		return TerminalVisit{}, ErrTerminalTargetChanged
+		visit.binding, visit.cwd = terminal.ImportedBinding(binding.Birth), row.CWD
 	}
 	session := enrichOwnedSession(server, row, manager.settings.Load(), owners)
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
@@ -56,10 +69,19 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, id, identity, pane st
 	if session.ForegroundFailed() {
 		return TerminalVisit{}, ErrTerminalUnavailable
 	}
-	if target.Root != "" && (session.Open().Kind != "direct" || session.directRoot != target.Root) {
+	if bound.Root != "" && (session.Open().Kind != "direct" || session.directRoot != bound.Root) {
 		return TerminalVisit{}, ErrTerminalTargetChanged
 	}
-	return TerminalVisit{target: target, binding: binding, rootPID: session.directPID}, nil
+	visit.rootPID = session.directPID
+	visit.agent, visit.foreground = session.Agent, session.foreground
+	return visit, nil
+}
+
+func terminalAdmissionError(err error) error {
+	if errors.Is(err, tmuxclient.WorkspaceSourceChanged) {
+		return ErrTerminalTargetChanged
+	}
+	return err
 }
 
 // OpenTerminal uses the admitted pane even if the active pane changed after
@@ -70,8 +92,13 @@ func (manager *Manager) OpenTerminal(lifetime, startup context.Context, visit Te
 	target.ProcessID = visit.rootPID
 	switch selected := visit.binding.(type) {
 	case terminal.OwnedBinding:
-		current, err := manager.rawOwner(startup, visit.target, string(selected))
+		// The exact outer pane read already proves the server lifetime.
+		// Reuse that observation for native service admission.
+		current, err := manager.tmux.ReadRawPane(startup, target.Server, target.SessionID, target.PaneID, string(selected))
 		if err != nil {
+			return nil, terminalAdmissionError(err)
+		}
+		if err := manager.requireManaged(startup, tmuxclient.ServerObservation{Identity: target.Server, SessionCount: 1}, true); err != nil {
 			return nil, err
 		}
 		owner = current

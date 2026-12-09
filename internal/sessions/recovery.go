@@ -371,32 +371,38 @@ func (manager *Manager) reconcileRecovery(parent context.Context, expected *tmux
 		return
 	}
 	observations := manager.observeRecoveryAgents(ctx, saved.workspace(), settings)
-	manager.release()
-	locked = false
-	discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
-	results := discoverRecoveryConversations(discovery, observations)
-	cancel()
-	if manager.acquire(ctx) != nil {
-		return
+	fresh := saved
+	var results map[string]workerResume
+	var current map[string]recoveryAgentObservation
+	// Only provider reads cross an unlocked window and need a fresh bracket.
+	if len(observations) != 0 {
+		manager.release()
+		locked = false
+		discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
+		results = discoverRecoveryConversations(discovery, observations)
+		cancel()
+		if manager.acquire(ctx) != nil {
+			return
+		}
+		locked = true
+		if manager.recovery.recipe != recipe || manager.recovery.fact.State == api.RecoveryBroken || manager.recovery.owner.Err() != nil {
+			return
+		}
+		if manager.settings.Load() != settings {
+			manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseChanged, operation: "capture"}, api.RecoveryDelayed)
+			return
+		}
+		fresh, failure = manager.captureCheckpoint(ctx, saved.Source.Server, ids)
+		if failure != nil {
+			manager.failRecovery(failure, api.RecoveryDelayed)
+			return
+		}
+		if fresh.Source != saved.Source || !saved.workspace().SameTopology(fresh.workspace()) {
+			manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseChanged, operation: "capture"}, api.RecoveryDelayed)
+			return
+		}
+		current = manager.observeRecoveryAgents(ctx, fresh.workspace(), settings)
 	}
-	locked = true
-	if manager.recovery.recipe != recipe || manager.recovery.fact.State == api.RecoveryBroken || manager.recovery.owner.Err() != nil {
-		return
-	}
-	if manager.settings.Load() != settings {
-		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseChanged, operation: "capture"}, api.RecoveryDelayed)
-		return
-	}
-	fresh, failure := manager.captureCheckpoint(ctx, saved.Source.Server, ids)
-	if failure != nil {
-		manager.failRecovery(failure, api.RecoveryDelayed)
-		return
-	}
-	if fresh.Source != saved.Source || !saved.workspace().SameTopology(fresh.workspace()) {
-		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseChanged, operation: "capture"}, api.RecoveryDelayed)
-		return
-	}
-	current := manager.observeRecoveryAgents(ctx, fresh.workspace(), settings)
 	for key, observation := range observations {
 		agent := checkpointAgent{Provider: observation.provider, Managed: true, Reason: observation.reason}
 		after, found := current[key]

@@ -35,6 +35,8 @@ const (
 	NavParked
 	NavParkUncertain
 	NavParkEarlyConfirm
+	NavFreshKey
+	NavCloneKey
 )
 
 type NavVerdict uint8
@@ -47,6 +49,7 @@ const (
 	NavYield
 	NavDetach
 	NavParkClose
+	NavParkDraft
 )
 
 type NavAnchor struct {

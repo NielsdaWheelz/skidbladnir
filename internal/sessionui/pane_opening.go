@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -41,6 +43,7 @@ type paneOpening struct {
 	readerActor api.PeerForeground
 	readerGrant *navManaged
 	start       func() tea.Cmd
+	input       context.CancelFunc
 }
 
 func (m *model) beginPaneOpening(destination paneDestination) bool {
@@ -133,6 +136,13 @@ func (m *model) exactPaneTab(target navPointer) bool {
 
 func (m *model) finishPaneOpening(o *paneOpening) {
 	m.navOpening = nil
+	if o.input != nil {
+		o.input()
+		o.input = nil
+		if err := m.inputTTY.resumeParkedInput(false); err != nil {
+			m.inputTTY.err, m.rail.err = err, err
+		}
+	}
 	if o.ready != nil {
 		m.replyPane(*o.ready, compositor.NavYield)
 	}
@@ -209,14 +219,65 @@ func (m *model) paneReaderReady(o *paneOpening) bool {
 		!p.fitsStage() || p.window.Conversation == nil || p.ctx.Err() != nil || !m.paneTabCurrent(o) {
 		return false
 	}
+	if o.input != nil {
+		if p.live == nil || p.latest.Target == nil {
+			return false
+		}
+		binding, exact := p.live.Binding.(api.ManagedBinding)
+		if !exact || p.latest.Epoch != binding.Epoch || p.latest.Target.Thread != binding.Conversation ||
+			p.latest.Target.Account != binding.Account.Scope() {
+			return false
+		}
+	}
 	return (o.readerActor == (api.PeerForeground{}) || p.latest.Target != nil && !o.readerChanged(p)) &&
 		(o.readerGrant == nil || m.samePaneReader(*o.readerGrant))
+}
+
+func (m *model) holdOpeningInput(o *paneOpening) tea.Cmd {
+	if err := m.inputTTY.Close(); err != nil {
+		m.inputTTY.err = err
+		return tea.Quit
+	}
+	ctx, cancel := context.WithCancel(m.ctx)
+	o.input = cancel
+	return m.awaitLaunchFrame(ctx, launchKeys{open: o, paint: o.sequence})
+}
+
+func (m *model) acceptOpeningInput(keys launchKeys) tea.Cmd {
+	o := keys.open
+	if m.navOpening != o || o.input == nil {
+		return nil
+	}
+	if keys.err != nil {
+		m.inputTTY.err = keys.err
+		return tea.Quit
+	}
+	if keys.input.Blurred && m.standalone {
+		m.rail.err = terminalclient.ErrOpeningRevoked
+		return tea.Quit
+	}
+	if keys.input.Blurred || !m.paneReaderReady(o) {
+		m.failPaneReader(o.destination.(paneManagedOpening).request, "opening canceled · input changed")
+		return nil
+	}
+	if err := m.inputTTY.resumeInput(); err != nil {
+		m.inputTTY.err = err
+		return tea.Quit
+	}
+	o.ignored = o.ignored || keys.input.Ignored
+	o.input()
+	o.input = nil
+	m.admitPaneOpening()
+	return nil
 }
 
 func (m *model) admitPaneOpening() bool {
 	o := m.navOpening
 	if o == nil {
 		return true
+	}
+	if o.input != nil {
+		return false
 	}
 	if m.navOutput != nil && m.paneReaderReady(o) && m.navOutput.written.Load() == o.sequence {
 		m.finishPaneOpening(o)
@@ -250,16 +311,22 @@ const paneFrameTitle = "skid-private-pane-frame:"
 // the terminal bytes, then admit keys only once the write has succeeded.
 type paneOutput struct {
 	*os.File
-	written            atomic.Uint64
-	failed             atomic.Uint64
-	statusFrame        atomic.Uint64
-	preserveCloseFocus atomic.Bool
+	written       atomic.Uint64
+	failed        atomic.Uint64
+	statusFrame   atomic.Uint64
+	preserveFocus atomic.Bool
+	launchPaint   atomic.Pointer[launchPaint]
+}
+
+type launchPaint struct {
+	id   uint64
+	done chan struct{}
 }
 
 func (output *paneOutput) Write(data []byte) (int, error) {
 	length := len(data)
-	if output.preserveCloseFocus.Load() && bytes.Contains(data, []byte(ansi.ResetModeFocusEvent)) {
-		// Keep focus-out observable while the close review takes over the tty.
+	if output.preserveFocus.Load() && bytes.Contains(data, []byte(ansi.ResetModeFocusEvent)) {
+		// Keep focus-out observable while another reader takes over the tty.
 		data = bytes.ReplaceAll(data, []byte(ansi.ResetModeFocusEvent), nil)
 	}
 	head, frame, marked := bytes.Cut(data, []byte("\x1b]2;"+paneFrameTitle))
@@ -301,6 +368,9 @@ func (output *paneOutput) Write(data []byte) (int, error) {
 			output.written.Store(id)
 		} else {
 			output.failed.Store(id)
+		}
+		if wait := output.launchPaint.Load(); wait != nil && wait.id == id && output.launchPaint.CompareAndSwap(wait, nil) {
+			close(wait.done)
 		}
 	}
 	if err != nil {

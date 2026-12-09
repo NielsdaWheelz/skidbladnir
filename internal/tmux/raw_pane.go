@@ -91,8 +91,12 @@ func OwnRawTerminal(args []string) error {
 	}
 	directory := filepath.Dir(outer[:first])
 	config := filepath.Join(directory, args[1]+".conf")
-	if err := privatefile.WriteFile(config, rawPaneConfig); err != nil {
-		return err
+	// The embedded config is not a birth receipt. An unchanged private
+	// copy serves future starts without a new sync on every shell birth.
+	if saved, err := privatefile.Read(config, len(rawPaneConfig)); err != nil || !bytes.Equal(saved, rawPaneConfig) {
+		if err := privatefile.WriteFile(config, rawPaneConfig); err != nil {
+			return err
+		}
 	}
 	exe, err := os.Executable()
 	if err != nil {

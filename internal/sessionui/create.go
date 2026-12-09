@@ -21,12 +21,33 @@ type createDraft struct {
 	options      *reviewedLaunchOptions
 	send         *createPrompt
 	retained     *retainedSelection
-	agentLaunch  string
+	submission   formSubmission
 	parentTarget *api.LiveTarget
 	trust        *createTrust
 	trustOffset  int
 	inspection   fleetclient.Ref
 	refusal      string
+}
+
+type formSubmission interface{ operationKey() api.OperationKey }
+
+type agentFlight struct {
+	draft string
+	key   api.OperationKey
+}
+
+func (a agentFlight) operationKey() api.OperationKey { return a.key }
+
+func (m *model) formLaunchKey() api.OperationKey {
+	if m.form.submission != nil && m.fold.kind == foldDraft {
+		return m.form.submission.operationKey()
+	}
+	return api.OperationKey{}
+}
+
+func (f createDraft) isAgentFlight(id string) bool {
+	a, ok := f.submission.(agentFlight)
+	return ok && a.draft == id
 }
 
 type directoryDraftList struct {
@@ -91,27 +112,124 @@ func (m *model) openDraft(form createDraft, seeded bool) tea.Cmd {
 	return nil
 }
 
-func (m *model) seededDraft() tea.Cmd {
-	m.createRecall = readCreateRecall(m.createRecallPath())
-	row := m.selectedRow()
-	session := row.Session
-	form := createForm{machine: fleetclient.Machine{Label: row.Label, Handle: row.Machine},
-		place: folder{path: cmp.Or(session.CWD, "~")}, group: session.Group, groupAccepted: true}
-	switch {
-	case session.LaunchProfile != "":
-		mode := api.LaunchNative
-		if session.Open.Kind == "managed" {
-			mode = api.LaunchManaged
+func (m *model) openNewDraft() tea.Cmd {
+	draft := m.parkedLaunch
+	m.parkedLaunch = nil
+	if draft == nil {
+		if saved := m.recoverableShell(); saved != nil {
+			draft = &createDraft{createForm: openCreateForm(m.createWorld(), saved.receipt.form(m)), submission: saved}
 		}
-		form.target = agentTarget{profile: session.LaunchProfile, mode: mode}
-	case session.Agent == nil:
-		form.target = terminalTarget{}
 	}
-	form = openCreateForm(m.createWorld(), form)
-	if session.LaunchProfile == "" && session.Agent != nil {
-		form.focus = formProfile
+	if draft != nil {
+		m.openDraft(*draft, false)
+		if flight, shell := draft.submission.(*shellFlight); shell {
+			flight.result = nil
+			return m.checkShell(flight)
+		}
+		return nil
 	}
-	return m.openDraft(createDraft{createForm: form}, true)
+	if m.shellReceipts == nil {
+		m.receipt("checking saved launches…")
+		return nil
+	}
+	m.createRecall = readCreateRecall(m.createRecallPath())
+	seed := createForm{machine: m.client.DefaultMachine()}
+	if r := m.createRecall; r.Profile != "" {
+		seed.machine = fleetclient.Machine{Handle: r.Machine.Handle, Label: r.Machine.Label}
+		seed.target = agentTarget{profile: r.Profile, mode: r.Interface}
+	}
+	return m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, false)
+}
+
+func (m *model) launchSeed(target api.LiveTarget, drawer bool, origin navBinding) (createForm, string) {
+	const unavailable = "setup unavailable"
+	if !target.Valid() {
+		return createForm{}, unavailable
+	}
+	peer := m.createWorld().peer(target.Address.Host)
+	if peer == nil || !peer.OK || peer.LifecycleAuthority == nil || peer.LifecycleAuthority.Enrollment != target.Address.Enrollment {
+		return createForm{}, unavailable + " · machine observation unavailable"
+	}
+	index := slices.IndexFunc(peer.Sessions, func(s fleetclient.Session) bool { return slices.Contains(s.LiveTargets, target) })
+	if index < 0 {
+		return createForm{}, unavailable + " · session not listed at its exact binding"
+	}
+	session := peer.Sessions[index]
+	if session.Connection != nil {
+		return createForm{}, unavailable
+	}
+	seed := createForm{machine: fleetclient.Machine{Handle: peer.Machine, Label: peer.Label},
+		group: session.Group, groupAccepted: true}
+	if drawer {
+		if _, native := target.BindingTarget(); !native {
+			return createForm{}, unavailable
+		}
+		seed.target = terminalTarget{}
+		return seed, ""
+	}
+	if t, native := target.BindingTarget(); native {
+		if session.ActivePaneID != t.PaneID {
+			return createForm{}, unavailable
+		}
+		return seed, ""
+	}
+	binding, managed := target.Binding.(api.ManagedBinding)
+	if !managed {
+		return createForm{}, unavailable
+	}
+	profile := session.LaunchProfile
+	if read, ok := origin.(navManaged); ok {
+		writer := read.reader.latest.Target
+		if writer == nil || read.epoch != binding.Epoch || writer.Thread != binding.Conversation ||
+			writer.Account != binding.Account.Scope() || writer.Session.Machine != target.Address.Host {
+			return createForm{}, unavailable + " · focused writer changed"
+		}
+		profile = writer.Profile
+	} else if agent := session.Agent; agent != nil {
+		if profile != "" && agent.Profile != "" && profile != agent.Profile {
+			return createForm{}, unavailable
+		}
+		profile = cmp.Or(profile, agent.Profile)
+	}
+	a := agentTarget{profile: profile, mode: api.LaunchManaged, copiedAccount: binding.Account}
+	seed.place = folder{path: session.CWD}
+	seed.target = a
+	p := seed.profile(m.createWorld())
+	if p.Key == "" || !p.Supports(a.mode) || p.Provider != "" && !api.ValidSHA256(p.AccountScope) ||
+		session.Agent != nil && session.Agent.Provider != p.Provider {
+		return createForm{}, unavailable + " · launch profile unavailable"
+	}
+	if !a.matchesCopiedAccount(p) {
+		return createForm{}, "profile account changed · use new session"
+	}
+	return seed, ""
+}
+
+func (m *model) openNativeSeededDraft(seed createForm, setup api.NativeLaunchSetup) string {
+	if setup.Profile == "" {
+		seed.target = terminalTarget{}
+	} else {
+		if _, drawer := seed.target.(terminalTarget); drawer {
+			return "setup unavailable · drawer is not a shell"
+		}
+		seed.target = agentTarget{profile: setup.Profile, mode: api.LaunchNative}
+		profile := seed.profile(m.createWorld())
+		if profile.Key == "" || !profile.Supports(api.LaunchNative) || profile.Provider != setup.Provider ||
+			profile.Provider != "" && !api.ValidSHA256(profile.AccountScope) {
+			return "setup unavailable · launch profile unavailable"
+		}
+	}
+	return m.openSeededDraft(seed, setup.CWD)
+}
+
+func (m *model) openSeededDraft(seed createForm, cwd string) string {
+	if path, _, _ := parseDirectoryDraft(cwd); path != cwd || !strings.HasPrefix(path, "/") {
+		return "setup unavailable · directory not proved"
+	}
+	m.createRecall = readCreateRecall(m.createRecallPath())
+	seed.place = folder{path: cwd}
+	m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, true)
+	return ""
 }
 
 func (m *model) parentChoices(query string, excluded *api.SessionRef) []api.SessionRef {
@@ -155,7 +273,16 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 		}
 		return fleetclient.Request{}, "choose managed to edit or send the initial message", field
 	}
-	if refusal := cmp.Or(m.foldRoom(m.fold), m.attachRefusal()); refusal != "" {
+	var refusal string
+	if m.launchVisit == nil {
+		refusal = m.foldRoom(m.fold)
+	} else if !launchFormFits(m.windowSize()) {
+		refusal = "enlarge for session draft"
+	}
+	if refusal == "" && !m.standalone {
+		refusal = m.attachRefusal()
+	}
+	if refusal != "" {
 		return fleetclient.Request{}, refusal, m.form.focus
 	}
 	if options := m.form.options; request.Interface == api.LaunchManaged && m.form.retained == nil && options != nil {
@@ -265,7 +392,7 @@ func (m *model) submitForm() tea.Cmd {
 	}
 	m.form.defaults = nil
 	if request.Kind != fleetclient.LaunchAgent {
-		return m.execute(request, m.form.machine.Label)
+		return m.submitShell(request)
 	}
 	if request.Interface == api.LaunchManaged && m.draftProfile().Provider == "Claude" {
 		if !api.ValidSHA256(request.ExpectedAccount) {
@@ -354,14 +481,19 @@ func (m *model) draftKeys() []key {
 	if p := m.form.send; p != nil && p.open {
 		return m.initialPromptKeys()
 	}
-	if retained := m.form.agentLaunch; retained != "" {
+	if flight := m.form.submission; flight != nil {
 		return []key{
 			{keys: []string{"enter"}, show: "enter", label: "check launch", rank: 1,
 				act: func(m *model) tea.Cmd {
-					for _, run := range m.launches {
-						if run.draft.ID == retained {
-							return m.settleForegroundLaunch(run)
+					switch submitted := flight.(type) {
+					case agentFlight:
+						for _, run := range m.launches {
+							if run.draft.ID == submitted.draft {
+								return m.settleForegroundLaunch(run)
+							}
 						}
+					case *shellFlight:
+						return m.checkShell(submitted)
 					}
 					return nil
 				}},

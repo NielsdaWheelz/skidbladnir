@@ -21,7 +21,7 @@ func SealAuthority(path string) error {
 	if err := barrierPath(path); err != nil {
 		return err
 	}
-	if err := syncDirectory(filepath.Dir(path)); err != nil {
+	if err := SyncDirectory(filepath.Dir(path)); err != nil {
 		return err
 	}
 	return barrierPath(path)

@@ -13,6 +13,7 @@ type stageMode uint8
 
 const (
 	stageWork stageMode = iota
+	stagePrefix
 	stageNavigate
 )
 
@@ -31,8 +32,7 @@ type stageNavigation struct {
 	pending  *sentStroke
 	tail     []byte
 	held     map[string][]byte
-	prefix   bool
-	park     func([]byte) (compositor.NavKey, error)
+	park     func([]byte, bool) (compositor.NavKey, bool, error)
 }
 
 func (s *stageNavigation) request(key compositor.NavKey, token inputToken) error {
@@ -53,7 +53,7 @@ func (s *stageNavigation) ignored() error {
 func (s *stageNavigation) paired(token inputToken, send bool) bool {
 	id, release := reportedRelease(token)
 	if id == "" {
-		return send || token.kind == mouseRelease && s.mode == stageWork
+		return send || token.kind == mouseRelease && s.mode != stageNavigate
 	}
 	if token.kind == keyRelease || token.kind == mouseRelease {
 		_, held := s.held[id]
@@ -111,7 +111,7 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 	var err error
 	accept := func(token inputToken) bool {
 		var command compositor.NavKey
-		send := s.mode == stageWork
+		send := s.mode != stageNavigate
 		switch token.kind {
 		case terminalData, focusIn:
 			send = true
@@ -120,10 +120,13 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 		case keyRepeat:
 			if id, _ := reportedRelease(token); id != "" {
 				_, held := s.held[id]
-				send = send && !s.prefix && held
+				send = s.mode == stageWork && held
 			}
 		case focusOut:
-			s.prefix, send = false, true
+			send = true
+			if s.mode == stagePrefix {
+				s.mode = stageWork
+			}
 			if s.mode == stageNavigate {
 				command = compositor.NavBlur
 			}
@@ -136,8 +139,8 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 				case keyPress, mousePress, bracketedPaste:
 					command = token.key
 				}
-			case s.prefix:
-				s.prefix = false
+			case s.mode == stagePrefix:
+				s.mode = stageWork
 				if token.kind == keyPress {
 					send = false
 					switch token.key {
@@ -149,6 +152,12 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 						} else {
 							command = compositor.NavClose
 						}
+					case compositor.NavFreshKey, compositor.NavCloneKey:
+						if s.wire == nil {
+							err = DraftRequested{Clone: token.key == compositor.NavCloneKey}
+						} else {
+							command = token.key
+						}
 					case escapePrefix:
 						send = true
 					}
@@ -156,7 +165,7 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 			case token.kind == keyPress && token.key == escapePrefix:
 				send = false
 				if s.wire == nil {
-					s.prefix = true
+					s.mode = stagePrefix
 				} else {
 					command = compositor.NavBegin
 				}
@@ -186,8 +195,29 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 	return detach, err
 }
 
+func (s *stageNavigation) parkStroke(stroke *sentStroke, acknowledge bool) error {
+	closeReview := stroke.token.key == compositor.NavCloseKey
+	key, ignored, err := s.park(s.tail, closeReview)
+	s.tail = nil
+	if err != nil {
+		return err
+	}
+	ack := compositor.NavStroke{Lifetime: s.lifetime, Stroke: stroke.sequence, Key: key}
+	if ignored && !closeReview {
+		notice := ack
+		notice.Key = compositor.NavIgnored
+		if err := s.wire.Send(notice); err != nil {
+			return err
+		}
+	}
+	if acknowledge {
+		return s.wire.Send(ack)
+	}
+	return nil
+}
+
 func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecision, forward func([]byte) error) (bool, error) {
-	if decision.Lifetime != s.lifetime || s.mode == stageWork && s.pending == nil {
+	if decision.Lifetime != s.lifetime || s.mode != stageNavigate && s.pending == nil {
 		return false, nil
 	}
 	pending := s.pending
@@ -201,16 +231,17 @@ func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecisio
 	s.pending = nil
 	switch decision.Verdict {
 	case compositor.NavPrefix:
-		s.prefix = true
+		s.mode = stagePrefix
 	case compositor.NavStay:
 		s.mode = stageNavigate
 	case compositor.NavResume, compositor.NavLiteral:
 		s.mode = stageWork
-		if decision.Verdict == compositor.NavResume && pending != nil && pending.token.key == compositor.NavCloseKey {
-			// A refused proposal still owned the remainder of the close read.
-			_, err := s.park(s.tail)
-			s.tail = nil
-			return false, err
+		if decision.Verdict == compositor.NavResume && pending != nil {
+			// A refused modal request still owns the remainder of its read.
+			switch pending.token.key {
+			case compositor.NavCloseKey, compositor.NavFreshKey, compositor.NavCloneKey:
+				return false, s.parkStroke(pending, false)
+			}
 		}
 		if !decision.Final && (decision.Verdict == compositor.NavLiteral || pending.token.kind == mousePress) {
 			s.paired(pending.token, true)
@@ -218,20 +249,20 @@ func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecisio
 				return false, err
 			}
 		}
-	case compositor.NavParkClose:
-		if pending == nil || pending.token.key != compositor.NavCloseKey {
+	case compositor.NavParkClose, compositor.NavParkDraft:
+		if pending == nil {
 			return false, nil
 		}
-		s.mode, s.prefix = stageWork, false
+		key := pending.token.key
+		if decision.Verdict == compositor.NavParkClose && key != compositor.NavCloseKey ||
+			decision.Verdict == compositor.NavParkDraft && key != compositor.NavFreshKey && key != compositor.NavCloneKey {
+			return false, nil
+		}
+		s.mode = stageWork
 		if err := forward(s.releaseHeld()); err != nil {
 			return false, err
 		}
-		key, err := s.park(s.tail)
-		s.tail = nil
-		if err != nil {
-			return false, err
-		}
-		return false, s.wire.Send(compositor.NavStroke{Lifetime: s.lifetime, Stroke: pending.sequence, Key: key})
+		return false, s.parkStroke(pending, true)
 	case compositor.NavYield, compositor.NavDetach:
 		if err := forward(s.releaseHeld()); err != nil {
 			return true, err
@@ -239,7 +270,7 @@ func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecisio
 		if decision.Verdict == compositor.NavYield {
 			var ignored bool
 			keys.scan(s.tail, time.Now(), func(token inputToken) bool {
-				ignored = token.kind == keyPress || token.kind == bracketedPaste || token.kind == mousePress
+				ignored = token.typeahead()
 				return ignored
 			})
 			if ignored {
