@@ -152,7 +152,7 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 			return nil, err
 		}
 		scopes[pane.PID] = scope
-		p := m.qualifyLegacyPane(ctx, server.Identity, pane, owners[pane.SessionID], scope, observed, known)
+		p := m.qualifyLegacyPane(ctx, server.Identity, pane, owners[pane.SessionID], scope, observed, known, writers.stoppedPredecessor)
 		if p.Conversation != nil && p.Blocker == "" {
 			alias := *p.Conversation
 			alias.Thread = p.NativeThread
@@ -208,7 +208,7 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 	return rows, m.checkDetachedClaims(ctx, last, writers, seenThreads)
 }
 
-func (m *Manager) qualifyLegacyPane(ctx context.Context, server tmux.ServerIdentity, pane tmux.PaneProcess, owners []tmux.RawOwner, scope map[process.PID]processLink, observed map[process.PID]process.Observation, known map[api.SessionBinding]LegacyLaunchProof) (p LegacyPaneProof) {
+func (m *Manager) qualifyLegacyPane(ctx context.Context, server tmux.ServerIdentity, pane tmux.PaneProcess, owners []tmux.RawOwner, scope map[process.PID]processLink, observed map[process.PID]process.Observation, known map[api.SessionBinding]LegacyLaunchProof, stoppedPredecessor bool) (p LegacyPaneProof) {
 	root, e := process.Observe(process.PID(pane.PID))
 	if e != nil || root.TerminalDevice == 0 {
 		p.Blocker = "pane root unavailable"
@@ -237,6 +237,7 @@ func (m *Manager) qualifyLegacyPane(ctx context.Context, server tmux.ServerIdent
 	}
 	// A reparented background job can keep the pane's tty. A detached
 	// descendant can lose it. The census includes both.
+	foreground, native := agentruntime.Classify(fg)
 	for pid, link := range scope {
 		child, e := process.Observe(pid)
 		if e != nil || child.ParentPID != link.parent || (child.TerminalDevice == root.TerminalDevice) != (link.tty == scope[root.PID].tty) {
@@ -253,6 +254,19 @@ func (m *Manager) qualifyLegacyPane(ctx context.Context, server tmux.ServerIdent
 			continue
 		}
 		if a, ok := agentruntime.Classify(child); ok {
+			if stoppedPredecessor && native && foreground.Provider == agentruntime.ProviderCodex &&
+				a.Provider == foreground.Provider && child.TerminalDevice == 0 && known[p.Binding].Binding == nil {
+				fromForeground := false
+				for ancestor := child.ParentPID; ancestor > 1; ancestor = scope[ancestor].parent {
+					if ancestor == fg.PID {
+						fromForeground = true
+						break
+					}
+				}
+				if fromForeground && m.retainedStockCodexWriter(ctx, child) {
+					continue // Retain the exact pane but do not grant either process a writer.
+				}
+			}
 			p.Blocker = fmt.Sprintf("%s provider outside foreground at pid %d", a.Provider, pid)
 			return
 		}
@@ -533,6 +547,11 @@ func (m *Manager) checkDetachedClaims(ctx context.Context, c paneProcessCensus, 
 		if localSocket == nil || birth || writer {
 			return fmt.Errorf("detached %s pid %d carries an unattributed skid launch or journal", base, pid)
 		}
+		if q.stoppedPredecessor && stock && agent.Provider == agentruntime.ProviderCodex &&
+			!slices.ContainsFunc(claims, func(key api.AgentConversation) bool { return threads[key] != nil }) &&
+			m.retainedStockCodexWriter(ctx, ob) {
+			continue
+		}
 		if historicalAccount && stock && agent.Provider == provider {
 			return fmt.Errorf("detached %s pid %d may hold an unqualified historical terminal account", base, pid)
 		}
@@ -546,4 +565,24 @@ func (m *Manager) checkDetachedClaims(ctx context.Context, c paneProcessCensus, 
 		}
 	}
 	return nil
+}
+
+// An unmarked Codex writer can stay in its own custody. A known image must
+// enforce the native thread lock; it gains no authority from this migration.
+func (m *Manager) retainedStockCodexWriter(ctx context.Context, ob process.Observation) bool {
+	env, err := process.ObserveEnvironment(ob)
+	if err != nil || env["SKID_LAUNCH_ID"] != "" || env["SKID_MANAGED_SOCKET"] != "" || env["SKID_MANAGED_PROVIDER"] != "" || env["SKID_RESUME_THREAD"] != "" {
+		return false
+	}
+	account, err := agentruntime.ObservedAccountScope(agentruntime.ProviderCodex, env)
+	if err != nil {
+		return false
+	}
+	for _, p := range m.settings.Load().profiles {
+		if p.Provider == agentruntime.ProviderCodex && agentruntime.ConfiguredAccountScope(p) == account && m.codexWriterDigest(ctx, ob.Executable, ob.PID, p.Home) != "" {
+			after, err := process.Observe(ob.PID)
+			return err == nil && after == ob
+		}
+	}
+	return false
 }

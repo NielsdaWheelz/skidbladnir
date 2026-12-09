@@ -44,9 +44,10 @@ type legacyNativeTerminalHistory struct {
 }
 
 type LegacyLaunchQualification struct {
-	Writers  map[string]LegacyLaunchProof
-	Births   map[string]LegacyLaunchProof
-	Blockers []string
+	Writers            map[string]LegacyLaunchProof
+	Births             map[string]LegacyLaunchProof
+	Blockers           []string
+	stoppedPredecessor bool
 }
 
 // Run with legacy launch, close, and checkpoint writers fenced. Revalidate
@@ -64,7 +65,7 @@ func (m *Manager) QualifyStoppedPredecessorWriters(ctx context.Context, manifest
 }
 
 func (m *Manager) qualifyLegacyWriters(ctx context.Context, manifest LegacyLaunchManifest, stoppedPredecessor bool) (LegacyLaunchQualification, error) {
-	q := LegacyLaunchQualification{Writers: map[string]LegacyLaunchProof{}, Births: map[string]LegacyLaunchProof{}}
+	q := LegacyLaunchQualification{Writers: map[string]LegacyLaunchProof{}, Births: map[string]LegacyLaunchProof{}, stoppedPredecessor: stoppedPredecessor}
 	boot, err := process.BootIdentity()
 	if err != nil {
 		return q, err
