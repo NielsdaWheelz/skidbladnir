@@ -45,9 +45,16 @@ states. removing the birth match lets an unrelated child release the original
 writer four states into the trace. the checked model abstracts process and
 receipt reads, which the macbook journey and focused store cases exercise.
 
-repeat with an interrupted real process and verify that no normal return is
-recorded. the plain claude alias bypasses the profile forwarder. bash, other
-shells and unsupported command shapes have no wait proof here.
+the separate real interruption rehearsal killed only the verified replacement
+claude process in a private tmux server. the same zsh reported 137. skid kept the
+slot attachable as a terminal with a recovery choice and retained the writer
+claim. no model request ran. the reopened result
+`skid-conversation-recovery-native-claude-interrupted-20261208/claude-selection.json`
+has sha256 `77dbdd5409a1ff5115f0ec1701e1b9669b8e70b00de4f3df70c58b103d42d16d`.
+fixture teardown passed and the detached checkout was removed separately.
+
+the plain claude alias bypasses the profile forwarder. bash, other shells and
+unsupported command shapes have no wait proof here.
 
 adversarial review found a remaining back-to-back case. a generated claude
 can exit normally and a new manual provider can overwrite the root shell's
