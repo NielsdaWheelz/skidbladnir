@@ -4,6 +4,7 @@
 package fleetview
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -12,6 +13,30 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 )
+
+// InventoryProblem describes the read, including any snapshot the caller still displays.
+func InventoryProblem(peer fleetclient.Peer, now time.Time) string {
+	switch peer.Error.Code {
+	case "Unauthenticated":
+		return "pairing required"
+	case "MachineIdentityMismatch":
+		return "machine identity changed"
+	case "LifecycleProtocolMismatch":
+		return "update required"
+	}
+	message := "could not load sessions"
+	if !peer.ReceivedAt.IsZero() {
+		message = "could not refresh sessions"
+	}
+	if peer.Error.Code == "read_timeout" {
+		message = "session list timed out"
+	}
+	if !peer.ReceivedAt.IsZero() {
+		seconds := max(0, int(now.Sub(peer.ReceivedAt)/time.Second))
+		message += fmt.Sprintf(" · last updated %d s ago", seconds)
+	}
+	return message
+}
 
 // QueueRank orders the needs-input collection. A negative rank excludes the sign.
 func QueueRank(sign api.StatusSign) int {

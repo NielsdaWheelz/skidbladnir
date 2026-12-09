@@ -86,13 +86,7 @@ func (m *model) statusConditions() []statusCondition {
 		subject := cmp.Or(peer.Machine, host)
 		switch {
 		case !peer.OK && peer.Error != nil:
-			text := host + " unavailable"
-			switch peer.Error.Code {
-			case "Unauthenticated":
-				text += " · check pairing"
-			case "MachineIdentityMismatch":
-				text += " · machine identity changed"
-			}
+			text := host + " · " + fleetview.InventoryProblem(peer, m.now)
 			conditions = append(conditions, statusIssue{"inventory", peer.Machine, "inventory", subject, text})
 		case peer.OK && peer.TerminalUnavailable:
 			conditions = append(conditions, statusIssue{"terminal", peer.Machine, "inventory", subject, host + " terminal list unavailable"})

@@ -3,6 +3,8 @@ package fleetclient
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -26,7 +28,9 @@ func (client *Client) CurrentRoute(handle string) string {
 	if !ok {
 		return ""
 	}
-	return client.quotaLocal.Computer(handle) + "\x00" + client.peers[index].Origin
+	target := client.peers[index]
+	credential := sha256.Sum256([]byte(target.Bearer))
+	return client.quotaLocal.Computer(handle) + "\x00" + target.Origin + "\x00" + hex.EncodeToString(credential[:])
 }
 
 type CurrentWatch struct {
@@ -139,7 +143,13 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			return Peer{}, Failed("protocol_error", "not_sent").Error
 		}
 		if cursor == "" {
-			if page.Authority == nil || page.Authority.Protocol != api.LifecycleProtocol || page.Authority.Host != target.Machine ||
+			if page.Authority == nil {
+				return Peer{}, Failed("protocol_error", "not_sent").Error
+			}
+			if page.Authority.Protocol != api.LifecycleProtocol {
+				return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
+			}
+			if page.Authority.Host != target.Machine ||
 				!api.ValidEnrollment(page.Authority.Enrollment) || enrollment != "" && page.Authority.Enrollment != enrollment ||
 				!api.ValidUUID(string(page.Authority.StoreIncarnation)) || !api.ValidUUID(page.Epoch) {
 				return Peer{}, Failed("MachineIdentityMismatch", "not_sent").Error

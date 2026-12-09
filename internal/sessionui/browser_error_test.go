@@ -26,7 +26,7 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 		t.Fatal("status moved the browser body")
 	}
 	m.status.begin()
-	if got := m.render(m.paint().lines[row : row+1]); !strings.Contains(got, "error · macbook unavailable") {
+	if got := m.render(m.paint().lines[row : row+1]); !strings.Contains(got, "error · macbook · could not load sessions") {
 		t.Fatalf("outage did not reappear: %q", got)
 	}
 	m.peers[0].OK, m.peers[0].Error = true, nil

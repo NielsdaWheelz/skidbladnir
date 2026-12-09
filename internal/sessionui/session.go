@@ -23,6 +23,7 @@ import (
 )
 
 type inventoryMsg struct {
+	seen       api.CurrentRevision
 	owner      *inventoryLane
 	generation uint64
 	result     fleetclient.Result
@@ -668,12 +669,9 @@ func (m *model) onFleet() tea.Cmd {
 		m.usageLane.fence()
 		m.usageLane.trailing = true
 	}
-	if !rosterChanged {
-		return nil
-	}
 	var commands []tea.Cmd
 	for index, lane := range m.inventoryLanes {
-		if !lane.settled {
+		if rosterChanged && !lane.settled || lane.route != m.client.CurrentRoute(m.peers[index].Machine) {
 			commands = append(commands, m.refreshInventory(index, false))
 		}
 	}
@@ -898,10 +896,14 @@ func (m *model) invalidateAccess(machine string, failure *fleetclient.Failure) {
 		return
 	}
 	m.fenceInventory(index)
-	m.forgetContext(index)
-	m.inventoryLanes[index].trailing = true
-	m.inventoryLanes[index].ready = nil
-	m.peers[index].OK, m.peers[index].Error = false, failure
+	owner := m.inventoryLanes[index]
+	if owner.watch != nil {
+		owner.watch.cancel()
+		owner.watch = nil
+	}
+	owner.trailing, owner.ready = false, nil
+	peer := &m.peers[index]
+	*peer = fleetclient.Peer{Machine: peer.Machine, Label: peer.Label, Error: failure}
 	m.retireSavedMachine(machine)
 	m.rebuildFromPeers()
 }

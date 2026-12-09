@@ -229,14 +229,22 @@ internal sealed class MachineRestriction(
         "READING", "reading sessions.",
         "is reading sessions. Draft fields and Create are disabled until the inventory is fresh.",
     )
-    data class Stale(val cause: GatewayFailure) : MachineRestriction(
-        "STALE", "showing its last inventory; it is STALE and actions are disabled.",
+    data class Stale(val cause: GatewayFailure, val receivedAt: Instant?) : MachineRestriction(
+        "STALE", inventoryReadProblem(cause, true) + (receivedAt?.let {
+            " · last updated ${Duration.between(it, Instant.now()).seconds.coerceAtLeast(0)} s ago"
+        } ?: ""),
         "inventory is STALE. Draft fields and Create are disabled until a fresh read succeeds.",
     )
     data class Unavailable(val cause: GatewayFailure) : MachineRestriction(
-        "UNAVAILABLE", "unavailable; its sessions cannot be read.",
-        "is unavailable. Draft fields and Create are disabled until it reconnects.",
+        "SESSION LIST", inventoryReadProblem(cause, false),
+        "session list could not load. Create requires a fresh session list.",
     )
+}
+
+private fun inventoryReadProblem(cause: GatewayFailure, retained: Boolean): String = when ((cause as? GatewayFailure.Api)?.wireCode) {
+    "read_timeout" -> "session list timed out"
+    "LifecycleProtocolMismatch" -> "update required"
+    else -> if (retained) "could not refresh sessions" else "could not load sessions"
 }
 
 internal fun machineRestriction(machine: MachineState): MachineRestriction? = when (machine.access) {
@@ -246,23 +254,12 @@ internal fun machineRestriction(machine: MachineState): MachineRestriction? = wh
         InventoryState.Reading -> MachineRestriction.Reading
         is InventoryState.Fresh -> null
         is InventoryState.Superseded -> MachineRestriction.Refreshing
-        is InventoryState.Stale -> MachineRestriction.Stale(inventory.cause)
+        is InventoryState.Stale -> MachineRestriction.Stale(inventory.cause, machine.receivedAt)
         is InventoryState.Unreachable -> MachineRestriction.Unavailable(inventory.cause)
     }
 }
 
 internal data class MachineNotice(val message: String, val tone: NoticeTone)
-
-/**
- * Single owner of the retained-card availability marker. A card can remain visible while actions
- * are fenced, but the marker must name the actual reason instead of collapsing every fence into
- * staleness. Reading and unavailable inventories have no retained card to annotate.
- */
-internal fun sessionAvailabilityContent(machine: MachineState): MachineNotice? {
-    val restriction = machineRestriction(machine) ?: return null
-    if (restriction == MachineRestriction.Reading || restriction is MachineRestriction.Unavailable) return null
-    return MachineNotice("${restriction.word} · actions disabled", restriction.tone)
-}
 
 /**
  * Single owner of availability/pressure prose and severity: one `when` over [MachineRestriction] yields
@@ -280,13 +277,8 @@ internal fun machineNotice(machine: MachineState): MachineNotice? {
         MachineRestriction.Refreshing ->
             MachineNotice("$label: confirming the latest session inventory. Actions disabled.", tone)
         MachineRestriction.Reading -> MachineNotice("$label: reading sessions.", tone)
-        is MachineRestriction.Stale -> MachineNotice(
-            "$label: ${gatewayFailureMessage(availability.cause)} Prior sessions are STALE; actions disabled. " +
-                "Pull down to check again.",
-            tone,
-        )
-        is MachineRestriction.Unavailable ->
-            MachineNotice("$label: ${gatewayFailureMessage(availability.cause)} Pull down to check again.", tone)
+        is MachineRestriction.Stale, is MachineRestriction.Unavailable ->
+            MachineNotice("$label · ${availability.inventoryWait}", tone)
         null -> when {
             !machine.pressure.failed -> null
             machine.pressure.response != null ->

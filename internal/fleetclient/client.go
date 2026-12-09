@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -759,7 +760,7 @@ func (client *Client) exchangeBound(ctx context.Context, target peer, operation 
 	dispatch := route.dispatch()
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, int64(limit+1)))
 	if err != nil {
-		return nil, Failed("unavailable", dispatch).Error
+		return nil, readFailure(operation, dispatch, err)
 	}
 	if len(encoded) > limit {
 		return nil, Failed("output_limit", dispatch).Error
@@ -791,7 +792,7 @@ func (client *Client) openResponse(ctx context.Context, target peer, operation s
 func (client *Client) openBoundResponse(ctx context.Context, target peer, operation string, route wireRoute, body []byte, accept, binding string) (*http.Response, *Failure) {
 	dispatch := "not_sent"
 	if target.Origin == "" || ctx.Err() != nil {
-		return nil, Failed("unavailable", dispatch).Error
+		return nil, readFailure(operation, dispatch, ctx.Err())
 	}
 	var reader io.Reader
 	if body != nil {
@@ -826,9 +827,16 @@ func (client *Client) openBoundResponse(ctx context.Context, target peer, operat
 	}
 	response, err := httpClient.Do(request)
 	if err != nil {
-		return nil, Failed("unavailable", dispatch).Error
+		return nil, readFailure(operation, dispatch, err)
 	}
 	return response, nil
+}
+
+func readFailure(operation, dispatch string, err error) *Failure {
+	if (operation == "current" || operation == "current-watch") && errors.Is(err, context.DeadlineExceeded) {
+		return Failed("read_timeout", dispatch).Error
+	}
+	return Failed("unavailable", dispatch).Error
 }
 
 // decodeFailure reads one gateway error envelope. dispatch is the call's default: the body's own

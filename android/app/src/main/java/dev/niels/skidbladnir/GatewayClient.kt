@@ -512,6 +512,10 @@ internal object GatewayClient {
         lifecycleTarget: LifecycleLiveTarget? = null,
         alternateResponse: Pair<Int, (String) -> Value>? = null,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
+        fun lostRead(error: IOException): GatewayFailure =
+            if (segments == listOf("v2", "current") && error is java.net.SocketTimeoutException)
+                gatewayApiFailure("read_timeout", "session list timed out")
+            else GatewayFailure.Transport
         val request = authorizedRequest(credential, segments, query)
             .apply { lifecycleTarget?.let { header(LIFECYCLE_TARGET_HEADER, it.encodeLifecycleReference()) } }
             .method(method, body?.oneShotJsonBody()).build()
@@ -520,7 +524,7 @@ internal object GatewayClient {
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                continuation.resume(GatewayResult.Failure(GatewayFailure.Transport))
+                continuation.resume(GatewayResult.Failure(lostRead(e)))
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -539,8 +543,8 @@ internal object GatewayClient {
                             else GatewayResult.Failure(failure)
                         }
                     }
-                } catch (_: IOException) { // includes CharacterCodingException
-                    GatewayResult.Failure(GatewayFailure.Transport)
+                } catch (e: IOException) { // includes CharacterCodingException
+                    GatewayResult.Failure(lostRead(e))
                 } catch (_: IllegalArgumentException) { // includes SerializationException
                     GatewayResult.Failure(GatewayFailure.Transport)
                 }

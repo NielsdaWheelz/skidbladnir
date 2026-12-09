@@ -38,7 +38,10 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
         }
         val initial = first ?: page.also { first = it }
         val authority = initial.authority ?: return GatewayResult.Failure(GatewayFailure.Transport)
-        if (authority.host != host || initial.version != page.version || initial.observedAt != page.observedAt) {
+        if (authority.host != host) return GatewayResult.Failure(
+            gatewayApiFailure("MachineIdentityMismatch", "machine identity changed"),
+        )
+        if (initial.version != page.version || initial.observedAt != page.observedAt) {
             return GatewayResult.Failure(GatewayFailure.Transport)
         }
         for (row in page.rows) {
@@ -102,6 +105,8 @@ internal fun currentDisplay(row: LifecycleCurrentRow): TmuxSession? {
     })
 }
 
+internal class WatchFailure(val failure: GatewayFailure) : IOException()
+
 internal fun GatewayClient.watchLifecycleCurrent(credential: MachineCredential) =
     watchGatewayEvents(credential, listOf("v2", "current", "watch"), 45) { event, lines ->
         if (event != "event: revision") throw IOException("invalid current watch event")
@@ -126,7 +131,8 @@ internal fun <T> GatewayClient.watchGatewayEvents(
                 response.use {
                     val body = it.body ?: throw IOException("event stream has no body")
                     val content = body.contentType()
-                    if (!it.isSuccessful || content?.type != "text" || content?.subtype != "event-stream") {
+                    if (!it.isSuccessful) throw WatchFailure(decodeGatewayHttpFailure(it.code, it.readGatewayBody(64 * 1024)))
+                    if (content?.type != "text" || content.subtype != "event-stream") {
                         throw IOException("event stream unavailable")
                     }
                     val lines = body.source()

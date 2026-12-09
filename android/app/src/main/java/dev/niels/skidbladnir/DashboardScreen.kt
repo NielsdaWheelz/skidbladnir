@@ -249,11 +249,13 @@ private fun DwarfCollection(
 ) {
     val machines = state.machines
     val needsInputView = entry.view == DashboardViewKey.NeedsInput
-    val recoveryNotices = machines.mapNotNull { machine ->
-        workspaceRecoveryNotice(machine)?.let { machine.machine.handle to it }
+    val hostNotices = machines.mapNotNull { machine ->
+        val notice = if (items.isNotEmpty() && machineRestriction(machine) != null) machineNotice(machine)
+            else workspaceRecoveryNotice(machine)
+        notice?.let { machine.machine.handle to it }
     }
     if (entry.restorationPending) {
-        SideEffect { controller.restoreDashboardOnce(items, recoveryNotices.size) }
+        SideEffect { controller.restoreDashboardOnce(items, hostNotices.size) }
     }
     if (entry.restorationPending || needsInputView && items.isEmpty() && !state.needsInputSettled) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -303,7 +305,7 @@ private fun DwarfCollection(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 items(
-                    items = recoveryNotices,
+                    items = hostNotices,
                     key = { "recovery:${it.first.encoded}" },
                     span = { GridItemSpan(maxLineSpan) },
                 ) { (_, notice) ->
