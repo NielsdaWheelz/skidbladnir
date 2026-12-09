@@ -787,6 +787,9 @@ func (client *Client) openResponse(ctx context.Context, target peer, operation s
 
 func (client *Client) openBoundResponse(ctx context.Context, target peer, operation string, route wireRoute, body []byte, accept, binding string) (*http.Response, *Failure) {
 	dispatch := "not_sent"
+	if visit, ok := ctx.Value(managedVisitKey{}).(*ManagedVisit); ok && !visit.admits(client, target, operation, route, binding) {
+		return nil, Failed("SessionObservationRequired", dispatch).Error
+	}
 	if target.Origin == "" || ctx.Err() != nil {
 		return nil, readFailure(operation, dispatch, ctx.Err())
 	}

@@ -205,6 +205,7 @@ type passageView struct {
 	window                           api.ReviewPage
 	live                             *api.LiveTarget
 	visitStore                       api.StoreIncarnation
+	visit                            *fleetclient.ManagedVisit
 	latest                           api.ReviewPage
 	shelf                            []api.ReviewCitation
 	row                              int
@@ -296,7 +297,7 @@ type appReadReply struct {
 func (p *passageView) acknowledgeDisplayed() tea.Cmd {
 	revision := p.readPainted
 	page := p.window
-	if !p.visible() || p.blurred || page.Conversation == nil {
+	if !p.legacyActionsAllowed() || !p.visible() || p.blurred || page.Conversation == nil {
 		return nil
 	}
 	appRead := p.acknowledgeApp(page)

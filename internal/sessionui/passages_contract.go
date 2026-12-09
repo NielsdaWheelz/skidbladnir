@@ -188,6 +188,9 @@ func (p *passageView) composerContract() sendContract {
 	if p.note {
 		scope = scopeNote
 	}
+	if !p.legacyActionsAllowed() {
+		return contractBlocked{scope: scope, reason: "waiting for a fresh session list"}
+	}
 	switch {
 	case p.sending || p.local.Switch != nil || p.editorTransferPending():
 		return contractInFlight{scope: scope}

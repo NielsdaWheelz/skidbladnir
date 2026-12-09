@@ -283,6 +283,7 @@ func (m *model) rebuildFromPeers() {
 }
 
 func (m *model) afterInventory(machine string) {
+	m.syncReaderVisits(machine)
 	m.retireSavedMachine(machine)
 	m.rebuildFromPeers()
 	observed := fleetclient.ObservedGroups(m.peers)
@@ -357,6 +358,7 @@ func (m *model) checkInventory(index int) {
 		}
 		m.inventoryLanes[index].ready = ready
 		peer.OK = false
+		m.syncReaderVisits(peer.Machine)
 	}
 	m.fenceInventory(index)
 }
@@ -424,6 +426,7 @@ func (m *model) reconcileFleet() bool {
 	m.peers, m.inventoryLanes = peers, inventories
 	m.uncertainInterrupts = slices.DeleteFunc(m.uncertainInterrupts, func(issue statusIssue) bool { return m.peerIndex(issue.machine) < 0 })
 	for _, peer := range previous {
+		m.syncReaderVisits(peer.Machine)
 		m.retireSavedMachine(peer.Machine)
 	}
 	m.rebuildFromPeers()

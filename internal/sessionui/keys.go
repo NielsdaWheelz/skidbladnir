@@ -900,13 +900,13 @@ func (m *model) rowVisitAllowed(row fleetclient.Row) bool {
 	if caps == nil {
 		return false
 	}
+	if row.Session.Open.Kind == "managed" {
+		t, ok := row.Session.ManagedLiveTarget()
+		return ok && t.Valid() && t.Address.Host == caps.Host && t.Address.Enrollment == caps.Enrollment
+	}
 	for _, t := range row.Session.LiveTargets {
 		if !t.Valid() || t.Address.Host != caps.Host || t.Address.Enrollment != caps.Enrollment {
 			continue
-		}
-		if row.Session.Open.Kind == "managed" {
-			live, ok := row.Session.ManagedLiveTarget()
-			return ok && live == t
 		}
 		if _, native := fleetclient.RawTerminalForLive(t); native {
 			return true

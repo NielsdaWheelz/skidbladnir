@@ -60,6 +60,9 @@ type passageLocalEdit struct {
 }
 
 type passageEditorState struct {
+	Store          api.StoreIncarnation `json:"storeIncarnation,omitempty"`
+	VisitReference string               `json:"visitReference,omitempty"`
+
 	Recipient      *passageRecipient               `json:"recipient,omitempty"`
 	StashReceipt   *passageStashReceipt            `json:"stashReceipt,omitempty"`
 	ReceivedSwitch string                          `json:"receivedSwitch,omitempty"`
@@ -339,13 +342,17 @@ func (p *passageView) readLocal() {
 		if err == nil {
 			err = json.Unmarshal(data, &saved)
 		}
+		if saved.Store != "" && (p.visit == nil || p.visit.Store != saved.Store || p.visit.Reference() != saved.VisitReference) {
+			lock.Close()
+			continue
+		}
 		if saved.Recipient != nil && !saved.Recipient.valid(p.ref) {
 			lock.Close()
 			continue
 		}
 		// Older journals were indexed by session alone. The worker's durable
 		// editor id proves which conversation owns an established draft.
-		if err == nil && saved.Recipient == nil && (saved.ID != "" || len(saved.Draft)+len(saved.Note)+len(saved.MainAttachments)+len(saved.NoteAttachments) > 0) {
+		if err == nil && saved.Store == "" && saved.Recipient == nil && (saved.ID != "" || len(saved.Draft)+len(saved.Note)+len(saved.MainAttachments)+len(saved.NoteAttachments) > 0) {
 			if p.latest.Editor == nil {
 				waitForEditor = true
 			}
@@ -407,6 +414,9 @@ func (p *passageView) persist() bool {
 	if p.localUnavailable {
 		p.fail("local draft is unavailable")
 		return false
+	}
+	if p.visit != nil {
+		p.local.Store, p.local.VisitReference = p.visit.Store, p.visit.Reference()
 	}
 	data, err := json.Marshal(p.local)
 	if err == nil {
@@ -580,6 +590,9 @@ func (p *passageView) editorTransferPending() bool {
 }
 
 func (p *passageView) flushEditor() tea.Cmd {
+	if !p.legacyActionsAllowed() {
+		return nil
+	}
 	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
 		return nil
 	}
