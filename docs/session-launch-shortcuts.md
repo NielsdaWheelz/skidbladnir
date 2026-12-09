@@ -44,6 +44,8 @@ arm before checking layout. on `n/c`, park the old physical reader without stopp
 
 on a legacy tty, retain the ambiguous prefix of a possible split paste after cancel until a later byte proves its meaning. a literal `[` can wait for that byte. commit only the literals first acquired by the resumed owner. complete or explicitly encoded keys do not wait.
 
+if the window becomes too small, keep the draft but allow only escape. enlarging the window requires a new paint before editing or confirmation. refocus does not restore a submitted launch's revoked attach grant.
+
 | owner and content designer | exclusive files / what good looks like |
 |---|---|
 | **input and stage** | `internal/terminalclient/{detach,navigation,terminal}.go`, `internal/compositor/{navigation,client,compositor.conf}`. decode once. share route admission and retirement across wide/narrow and direct raw. designer defines prefix cues and ignored-input feedback. no hints in guest cells, no ghost typing after a burst. |
@@ -63,11 +65,11 @@ stack two small vertical slices, browser-hosted then direct. owners keep their f
 
 ### bounded checks
 
-[visit launch](models/VisitLaunch.tla) models pane reuse, ordered reader yield, paint and physical input acquisition as separate events. [shell receipt](models/ShellReceipt.tla) distinguishes a written record from a durable one and keeps an admitted or in-flight effect across client crash. neither model stands in for the macbook journeys.
+[visit launch](models/VisitLaunch.tla) models pane reuse, ordered reader yield, paint and physical input acquisition as separate events. it bounds resize to one shrink and restore and checks that only the current grant can edit the draft and that resize preserves it. [shell receipt](models/ShellReceipt.tla) distinguishes a written record from a durable one and keeps an admitted or in-flight effect across client crash. neither model stands in for the macbook journeys.
 
 from `docs/models`, run `java -jar /path/to/tla2tools.jar -workers 1 VisitLaunch` and repeat for `ShellReceipt`. for each negative case copy the corresponding `.cfg` to scratch and replace `Weak = "strong"` with the named value. pass that copy with `-config`. the expected result is an invariant violation, not a parse error.
 
 | model | negative values for `Safe` | reachability |
 |---|---|---|
-| `VisitLaunch` | `origin row yield sample cached skip paint repaint return input gesture retry ready late` | keep `strong` and check `CloneWitness` instead. the trace must clone a directory after `cd` and attach it. |
+| `VisitLaunch` | `origin row yield sample cached skip paint repaint resize draft return input gesture retry ready late` | keep `strong` and check `CloneWitness` and `ResizeWitness` separately. one trace clones a directory after `cd` and attaches it. the other keeps a pre-shrink edit, repaints after restore and attaches. |
 | `ShellReceipt` | `sync key resend` | keep `strong` and check `RecoveryWitness`. then use `sync` with `LostReceiptWitness` to see two shells after receipt loss. |
