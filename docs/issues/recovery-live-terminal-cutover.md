@@ -1,7 +1,0 @@
-# qualify signed cutover with a prior native codex writer receipt
-
-the signed rehearsals covered original shells, a manually opened stock codex with no skid writer receipt, native claude and a detached codex worker. evidence is in the [release record](conversation-recovery-release.md). this issue is only for a prior skid native codex launch with a writer reservation or recorded writer.
-
-the `v0.40.2` native launch path could record an exact birth and its selected id using the older writer-lock check. when that check was inconclusive, it could instead leave a reservation with the original launch key. neither record had a receiver image or a continuous selection witness. the current predecessor writer qualifier needs a writable receipt from the new receiver. source inspection shows that this class can stop the upgrade even when the original process and exact pane remain. the signed unregistered-stock control did not exercise that journal case.
-
-qualify the current signed installer from the verified predecessor with an actual live native codex writer receipt or unsettled reservation. preserve the original pane, process and receipt without inferring selection, opening a second writer or replaying input. prove unrelated slots progress. if the original effect cannot be verified, keep its custody visible without advertising a usable chat. report any support boundary for this predecessor explicitly.
