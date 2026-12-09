@@ -360,10 +360,15 @@ func (s *CloseService) FinishChild(ctx context.Context, a api.ChildAdmission) (d
 
 const canRetireFamilyInstance = "SELECT EXISTS(SELECT 1 FROM family_closed_instance WHERE instance=?)"
 
-const parentCleanupQuery = `WITH members(id) AS (SELECT ? UNION SELECT i.id FROM instance i JOIN instance original ON original.id=? AND i.recovery_slot=original.recovery_slot)
- SELECT EXISTS(SELECT 1 FROM birth_admission WHERE child_instance IN members AND phase IN ('opened','ended') AND parent_settled=0)
- OR EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child IN members AND p.cleaned=0)
- OR EXISTS(SELECT 1 FROM moved_parent WHERE child IN members AND parent IS NOT NULL AND cleaned=0)`
+// The slot's active edge may originate on an earlier execution. Superseded
+// receipts remain evidence, not obligations of that edge.
+const parentCleanupQuery = `WITH members(id,revision) AS (
+ SELECT i.id,COALESCE(r.family_edge,'') FROM instance origin JOIN instance i ON i.id=origin.id OR i.recovery_slot=origin.recovery_slot
+ LEFT JOIN recovery_session r ON r.id=origin.recovery_slot WHERE origin.id=?)
+ SELECT EXISTS(SELECT 1 FROM birth_admission b JOIN members m ON b.child_instance=m.id
+ WHERE b.phase IN ('opened','ended') AND b.parent_settled=0 AND (m.revision='' OR m.revision=b.id))
+ OR EXISTS(SELECT 1 FROM predecessor_parent p JOIN members m ON p.child=m.id WHERE p.cleaned=0 AND (m.revision='' OR m.revision=p.edge_key))
+ OR EXISTS(SELECT 1 FROM moved_parent p JOIN members m ON p.child=m.id WHERE p.parent IS NOT NULL AND p.cleaned=0 AND (m.revision='' OR m.revision=p.revision))`
 
 func readParentCleanup(row *sql.Row) (string, error) {
 	var pending bool
@@ -375,7 +380,7 @@ func readParentCleanup(row *sql.Row) (string, error) {
 }
 
 func (s *CloseService) parentCleanup(ctx context.Context, id api.InstanceID) (string, error) {
-	return readParentCleanup(s.Store.db.QueryRowContext(ctx, parentCleanupQuery, id, id))
+	return readParentCleanup(s.Store.db.QueryRowContext(ctx, parentCleanupQuery, id))
 }
 
 type closeParentPeer interface {

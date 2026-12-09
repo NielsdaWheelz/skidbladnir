@@ -299,7 +299,7 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, e api.
 		if _, err := tx.ExecContext(ctx, "UPDATE birth_admission SET phase='ended' WHERE child_instance=? AND phase='opened'", id); err != nil {
 			return r, err
 		}
-		r.ParentCleanup, err = readParentCleanup(tx.QueryRowContext(ctx, parentCleanupQuery, id, id))
+		r.ParentCleanup, err = readParentCleanup(tx.QueryRowContext(ctx, parentCleanupQuery, id))
 	case e.Phase == "refused" || e.Phase == "unresolved" && e.Terminal == "not_sent" && e.Interrupt == "written":
 		_, err = tx.ExecContext(ctx, "UPDATE instance SET phase='active' WHERE id=?", id)
 	}

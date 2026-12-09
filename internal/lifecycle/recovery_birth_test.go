@@ -267,6 +267,18 @@ func TestBirthMembershipAcrossRecovery(t *testing.T) {
 			return err
 		}))
 		must(child.Store.ReconcileMoved(ctx, peers))
+		// Format 3 kept the old predecessor row after a later move. It
+		// remains evidence, not an additional current obligation.
+		original, err := api.EncodeJSON(p0)
+		must(err)
+		archive := "legacy/" + strings.Repeat("1", 64)
+		_, err = child.Store.db.ExecContext(ctx, "INSERT INTO predecessor_parent(child,parent,edge_key,parent_incarnation) VALUES(?,?,?,?)", c1.Address.Instance, original, archive, parent.Store.Incarnation())
+		must(err)
+		cleanup, err := child.parentCleanup(ctx, c2.Address.Instance)
+		must(err)
+		if cleanup != "" {
+			t.Fatal("superseded predecessor hid the exact edge's settled receipt")
+		}
 		remaining, err := parent.Store.FamilyMembership(ctx, p2)
 		must(err)
 		if len(remaining.Children) != 0 {
