@@ -184,11 +184,11 @@ one small pr per lane, in this order: 2 and 5 at any time; 1, then 3, then 4, th
 | 3 · paint and cursor | `passages_paint.go`, `ground.go`, `prompt_suggestions.go`, `passages_history_cycle.go` (measure), `view.go` (the `paint` call) | frames at 12, 40, 60, 95, 160 columns and 6, 23, 24, 60 rows on full, plain and `NO_COLOR`; lip strength on a physical panel | J5–J7 |
 | 4 · picker | `passages_model.go`, `passages_panel.go`. one call in `paintComposer` | strip and bar examples for 1–6 levels; status words per state | J8 |
 | 5 · request row | `passages_activity.go` | request row examples | J9 |
-| 6 · integration | the three amended docs, `terminal-passages.md` §3, [footer readings](issues/conversation-footer-readings.md), [typed command verbs](issues/typed-command-verbs.md), evidence, probe removal | — | all, joined |
+| 6 · integration | the three amended docs, `terminal-passages.md` §3, [footer readings](issues/conversation-footer-readings.md), typed command verbs, evidence, probe removal | — | all, joined |
 
 **deleted in the same cut.** `deliveryHints`; `composerFrame` and its tag; the editor branch of `footerHint`; the model fitting in `keysLine` and `passageKeys.clickable`; the placeholder; painted carets; forge and both half-block lips in the composer; `modelPanel`; the boolean keep map; `submitSideChat`'s `mode`; the three separate `/goal` and `/compact` classifications.
 
-**size.** report added and deleted lines and branches per lane. the fivefold aim applies to decision logic that exists twice today: `deliveryHints`, `submit`'s gates, the frame tag, the footer branch. the whole cut should be net negative in `internal/sessionui`. [the size gate remains open](issues/managed-composer-size.md).
+**size.** report added and deleted lines and branches per lane. the fivefold aim applies to decision logic that exists twice today: `deliveryHints`, `submit`'s gates, the frame tag, the footer branch. the whole cut should be net negative in `internal/sessionui`. [size remains a target, not a completion gate](issues/managed-composer-size.md).
 
 ## acceptance
 
@@ -206,7 +206,15 @@ red, green, refactor per lane, with dev-server's `scripts/rehearse-worktree` on 
 10. **latency.** ten samples each for a typed character, enter, tab, opening the picker, up, left, and a page-driven verb change, in a 2,000-row chat at 200×60. every maximum under 400 ms including probe uncertainty. publish all.
 11. **cut.** `scripts/check` on the joined revision. refactor, rerun. keep named evidence outside scratch, reopen and hash it, record fixture teardown separately, then delete the probes and every journey. the evidence and the model are what remain. an adversarial opus review of the joined revision covers focus, dispatch and the answer.
 
-open gates are tracked in [typed commands](issues/typed-command-verbs.md), [blocked attachments](issues/managed-composer-attachment-qualification.md), [page latency](issues/managed-composer-page-latency.md) and [size](issues/managed-composer-size.md).
+## live evidence
+
+the joined runtime and the previous signed journeys have named macbook evidence in `~/.local/state/dev-server/evidence/skid-managed-composer-resume-20261209/` and `~/.local/state/dev-server/evidence/skid-managed-composer-20261208/`. the new `evidence-index.json` carries all seven arrays of ten timing samples. the first repaired series reached 96.054 ms from native turn to frame, including capture, against the preceding 1,357.83 ms miss. a separate test held the transcript route for four seconds and checked that a delivery admitted during the hold ran on the same native writer. the composer samples only current controls while visible, about ten times per second. transcript reconciliation stays on its own cadence and only the transcript path acknowledges reading.
+
+the blocked attachment run saved the original 3.5 mb png in the exact editor, reached a real queue-only approval and checked both keys independently. neither sent anything or changed the draft or caret. the seeded `/btw` run reached its exact native fork, sent one child input, answered from inherited history and left the same parent approval pending. stock signed codex 0.171.0 offered feedback, opened the consent screen and canceled with the original draft and caret intact. no feedback was sent. the same stock build executed an explicit `/compact` once and returned the native compaction receipt. see `attachment-3`, `aside-2`, `feedback-2` and `compact-stock-3`.
+
+post-review checks on `cad5554b` compared the real reader with `2e88c96a`. holding repeated controls reads past their deadline made the old build lose the ready verb in 58 captured frames. the new build lost it in none. releasing an older edit reply after a second client claimed the same draft used to erase the reader's claim and route the next key into the original draft. the repaired reader kept custody and saved that key in the follow-up. the original message still ran on the signed provider. see `timeout-red`, `timeout-green`, `editor-race-red` and `editor-race-green`.
+
+[size](issues/managed-composer-size.md) remains a non-blocking target. [recovery after a first side-chat input that definitely did not send](issues/side-chat-first-input-recovery.md) and [cli send preflight during a slow archive read](issues/managed-send-preflight-history.md) are separate follow-ups.
 
 ## formal check
 
@@ -225,6 +233,8 @@ from `docs/models` run `java -cp tla2tools.jar tlc2.TLC -config ComposerContract
 the model abstracts typing during a delivery, note and child scopes, attachments, typed commands and the picker. real bytes, cursor placement, provider truth and timing are live obligations.
 
 [two-view model](models/ComposerCompactionViews.tla) · [config](models/ComposerCompactionViews.cfg). tlc exhausted **5,568 states** at depth 15 on macbook. [shared answer alone](models/ComposerCompactionViewsSharedOnly.cfg) violates `Consent`. [no local latch for a keyed keep](models/ComposerCompactionViewsLostKey.cfg) violates `KeyedKeep`. a second view can advance and then restore an item while the first still holds the original draft. the view retains one exact item, with no history of offers.
+
+[live projection model](models/ComposerProjection.tla) · [config](models/ComposerProjection.cfg). tlc exhausted **4,319,318 states** at depth 21 on macbook. `ExactAuthority` pins a usable reply to the writer and the current reader fence. `NoRewind` orders control samples independently of the archive. `EditorOrder`, `EditorFloor` and `EditorCustody` protect the newest editor observation, including a claim made without a draft revision change. five weaker configurations provide counterexamples. the model checks bounded ordering rules, not execution time.
 
 [settlement model](models/ComposerSettlement.tla) · [config](models/ComposerSettlement.cfg). tlc exhausted **46 states** at depth 9 on macbook. [retaining intent on conflict](models/ComposerSettlementRetainIntent.cfg) violates `FreshConsent` in five states. enter authorizes a send, the editor conflicts, and reapplying the draft releases an old send without enter. the conflict drops the intent, not the draft.
 
