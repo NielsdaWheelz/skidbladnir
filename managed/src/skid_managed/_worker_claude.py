@@ -2537,6 +2537,14 @@ class ClaudeWorker:
             self.session.review_view.observe(row, retain=True, rendered=True, raw=raw)
         return stream.row["visibleText"] if include_reply else ""
 
+    def _coalesce_model_usage(self, scope: tuple[str, str], native: dict[str, Any]) -> None:
+        for windows in (self.streams, self.displaced_streams):
+            if (stream := windows.get(scope)) and stream.model_id == native.get("id"):
+                stream.coalesce_usage(native)
+                if not stream.pending:
+                    del windows[scope]
+                return
+
     async def _display(
         self, message: dict[str, Any], echoes: list[str], owner: str, projected_final: str | None = None
     ) -> None:
@@ -2595,7 +2603,7 @@ class ClaudeWorker:
                     typed_row(row, "reply", {"state": "running"}, actor="child" if owner else "agent",
                               timestamp=stamp, observed=True)
                     self.streams[stream_scope] = ClaudeStream(row, model_id, WINDOW_BYTES)
-                case {"type": "content_block_start" | "content_block_delta"} as event if stream:
+                case {"type": "content_block_start" | "content_block_delta" | "message_delta"} as event if stream:
                     if not stream.observe(event, raw, stamp) and view:
                         view.note_gap("retention_limit")
                 case {"type": str(name)} if view and name and name not in (
@@ -2639,6 +2647,8 @@ class ClaudeWorker:
                                    timestamp=stamp, observed=True, app_only=True)
                     self._ledger_child(row, owner)
                     view.observe(row, retain=True, rendered=True, raw=raw)
+                    if kind == "assistant" and raw is not None and not message.get("isReplay"):
+                        self._coalesce_model_usage(stream_scope, native)
                 return
             item = "event:" + hashlib.sha256(raw or json.dumps(message, sort_keys=True).encode()).hexdigest()
         if kind in ("assistant", "user"):
@@ -2651,7 +2661,7 @@ class ClaudeWorker:
                 self.sent_calls.update(tool_call_ids(content, CLAUDE_SENT_MESSAGE))
             await _claude_mcp_apps.observe(self, message, turn, item, content)
             texts = []
-            for row in content_blocks(
+            rows = content_blocks(
                 self.thread_id,
                 turn,
                 item,
@@ -2665,7 +2675,8 @@ class ClaudeWorker:
                 } if kind == "user" else (),
                 timestamp=stamp,
                 observed=True,
-            ):
+            )
+            for row in rows:
                 if owner:
                     self._ledger_child(row, owner)
                     row["step"]["actor"] = {"kind": "child"}
@@ -2701,6 +2712,8 @@ class ClaudeWorker:
                     texts.append(row["visibleText"])
                 if view:
                     view.observe(row, retain=True, rendered=rendered, raw=raw)
+            if kind == "assistant" and rows and view and raw is not None and not message.get("isReplay"):
+                self._coalesce_model_usage(stream_scope, native)
             if kind == "user" and isinstance(content, list):
                 self.sent_calls.difference_update(
                     p["tool_use_id"] for p in content if isinstance(p, dict) and "tool_use_id" in p

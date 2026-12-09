@@ -80,17 +80,36 @@ class _Frame:
         return False
 
 
+@dataclass(frozen=True)
+class _ModelDelta:
+    delta: dict[str, Any]
+    usage: dict[str, Any]
+    raw: bytes | None
+    timestamp: object
+
+    def covered_by(self, native: dict[str, Any]) -> bool:
+        usage = native.get("usage")
+        return isinstance(usage, dict) and all(
+            value is None or key in final and display_json(final[key]) == display_json(value)
+            for observed, final in ((self.delta, native), (self.usage, usage))
+            for key, value in observed.items()
+        )
+
+
 class ClaudeStream:
     def __init__(self, row: dict[str, Any], model_id: str, byte_budget: int) -> None:
         self.row = row
         self.model_id = model_id
         self._blocks: dict[int, _Words | _Tool] = {}
         self._frames: list[_Frame] = []
+        self._deltas: list[_ModelDelta] = []
         self._remaining: int | None = byte_budget
 
     @property
     def pending(self) -> bool:
-        return bool(self._frames) or any(isinstance(block, _Tool) or block.text for block in self._blocks.values())
+        return bool(self._frames or self._deltas) or any(
+            isinstance(block, _Tool) or block.text for block in self._blocks.values()
+        )
 
     def _refresh_reply(self) -> None:
         self.row["visibleText"] = visible_text("\n".join(
@@ -107,6 +126,10 @@ class ClaudeStream:
             self._remaining = None
             return False
         self._remaining -= size
+        if event.get("type") == "message_delta":
+            if isinstance(delta := event.get("delta"), dict) and isinstance(usage := event.get("usage"), dict):
+                self._deltas.append(_ModelDelta(delta, usage, raw, timestamp))
+            return True
         index = event.get("index")
         if type(index) is not int or index < 0:
             return True
@@ -170,6 +193,9 @@ class ClaudeStream:
                         if frame.index >= len(parts) or not frame.covered_by(parts[frame.index])]
         self._refresh_reply()
 
+    def coalesce_usage(self, native: dict[str, Any]) -> None:
+        self._deltas = [delta for delta in self._deltas if not delta.covered_by(native)]
+
     def incomplete(self, *, include_reply: bool) -> Iterator[tuple[dict[str, Any], bytes | None]]:
         source = self.row["source"]
 
@@ -214,3 +240,23 @@ class ClaudeStream:
                 verb, title = "call", f"incomplete tool result · {frame.kind.replace('_', ' ')}"
             yield step(f"/content/{frame.index}/raw/{ordinal}", "incomplete_stream_record", verb, title,
                        timestamp=frame.timestamp), frame.raw
+        for ordinal, observed in enumerate(self._deltas, 1):
+            reason = observed.delta.get("stop_reason")
+            stopped = isinstance(reason, str) and bool(reason)
+            title = f"model stopped · {reason.replace('_', ' ')}" if stopped else "model usage"
+            counts = {
+                label: count
+                for key, label in (
+                    ("input_tokens", "input tokens"),
+                    ("output_tokens", "output tokens"),
+                    ("cache_creation_input_tokens", "cache-creation input tokens"),
+                    ("cache_read_input_tokens", "cache-read input tokens"),
+                )
+                if type(count := observed.usage.get(key)) is int and 0 <= count < 2**63
+            }
+            row = step(f"/model/{ordinal}", "incomplete_model_usage", "sys", title,
+                       "\n".join(f"{label} · {count:,}" for label, count in counts.items()), observed.timestamp)
+            row["step"]["state"] = "stopped" if stopped else "done"
+            if "output tokens" in counts:
+                row["step"]["count"] = {"value": counts["output tokens"], "unit": "output tokens"}
+            yield row, observed.raw
