@@ -47,6 +47,12 @@ type PaneProcess struct {
 	CWD, Title             string
 }
 
+// A running app can redraw its OSC title without changing process custody.
+func (p PaneProcess) SamePlacement(other PaneProcess) bool {
+	p.Title, other.Title = "", ""
+	return p == other
+}
+
 type AgentStartPane struct {
 	PaneID, Release string
 }

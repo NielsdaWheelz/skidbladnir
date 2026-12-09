@@ -368,6 +368,13 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return agentWriter{}, err
 	}
+	stoppedJournal, err := manager.stoppedPredecessorJournal(held)
+	if err != nil {
+		return agentWriter{}, err
+	}
+	if stoppedJournal != "" && recoveryOf != "" {
+		return agentWriter{}, errors.New("stopped predecessor work is read-only; open a new visit")
+	}
 	if recoveryOf != "" && held.LaunchID != recoveryOf {
 		return agentWriter{}, errors.New("the checkpoint writer generation changed")
 	}
@@ -415,6 +422,9 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 		return agentWriter{}, errors.New("the previous conversation writer has no verified exit")
 	}
 	if live != nil {
+		if stoppedJournal != "" && live.Socket == stoppedJournal {
+			return agentWriter{}, errors.New("stopped predecessor journal has a live worker")
+		}
 		if held.Socket == live.Socket {
 			live.LaunchID, live.BirthID = held.LaunchID, held.BirthID
 		} else {
@@ -434,8 +444,14 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 	if socket == "" && journal != nil {
 		socket = journal.Socket
 	}
+	if stoppedJournal != "" {
+		socket, journal = "", nil
+	}
 	if socket == "" {
 		socket = manager.AgentLaunchSocket(id)
+		if socket == stoppedJournal {
+			return agentWriter{}, errors.New("stopped predecessor work is read-only; open a new visit")
+		}
 	} else {
 		server, present, err := manager.tmux.InspectServer(ctx)
 		if err != nil {
@@ -692,7 +708,7 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 	if err != nil {
 		return nil, err
 	}
-	if afterServer != server || !slices.Equal(panes, after) {
+	if afterServer != server || !slices.EqualFunc(panes, after, tmux.PaneProcess.SamePlacement) {
 		return nil, errors.New("the panes changed while checking conversation ownership")
 	}
 	if len(nativePanes) > 0 {

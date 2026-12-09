@@ -121,15 +121,44 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 		return nil, err
 	}
 	predecessor, orchestrationCutover := generation.predecessor(), generation.orchestration()
-	if predecessor {
-		passage := review.New(i.dirs.State, settings.config.Machine.String(), "")
-		check := passage.CheckPredecessorAdmissions
-		if generation == cutoverManagedThree {
-			check = passage.CheckManagedThreeAdmissions
+	var stoppedJournals map[string]string
+	if generation == cutoverStoppedManagedThree {
+		if err := checkPredecessorWorkerSockets(ctx, i.dirs.State, nil); err != nil {
+			return nil, &ActionRequired{err}
 		}
-		err := errors.Join(fleet.CheckPredecessorAdmissions(i.dirs.State), check())
+		if err := checkPredecessorDelegations(i.dirs.State); err != nil {
+			return nil, err
+		}
+		if _, err := review.New(i.dirs.State, "", "").CheckStoppedManagedThreeWork(); err != nil {
+			return nil, &ActionRequired{err}
+		}
+		manifest, err := sessions.ReadLegacyLaunchManifest(settings.config.CheckpointPath)
 		if err != nil {
 			return nil, &ActionRequired{err}
+		}
+		writers, err := qualifyPredecessor(ctx, manager, manifest, generation)
+		if err != nil {
+			return nil, &ActionRequired{err}
+		}
+		stoppedJournals = stoppedJournalThreads(writers)
+	} else if generation != cutoverCurrent {
+		if err := checkManagedOrchestrationCutover(i.dirs.State); err != nil {
+			return nil, err
+		}
+	}
+	if predecessor {
+		if err := fleet.CheckPredecessorAdmissions(i.dirs.State); err != nil {
+			return nil, &ActionRequired{err}
+		}
+		if generation != cutoverStoppedManagedThree {
+			passage := review.New(i.dirs.State, settings.config.Machine.String(), "")
+			check := passage.CheckPredecessorAdmissions
+			if generation.managedThree() {
+				check = passage.CheckManagedThreeAdmissions
+			}
+			if err := check(); err != nil {
+				return nil, &ActionRequired{err}
+			}
 		}
 	}
 	inventory := manager.RetirementInventory
@@ -149,7 +178,7 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 		}
 	}
 	if predecessor {
-		if err := checkPredecessorWorkers(ctx, i.dirs.State, preservedSockets, generation); err != nil {
+		if _, err := checkPredecessorWorkers(ctx, i.dirs.State, preservedSockets, generation, stoppedJournals); err != nil {
 			return nil, &ActionRequired{err}
 		}
 		retainedNative := rows

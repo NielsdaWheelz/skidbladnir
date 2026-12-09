@@ -42,6 +42,10 @@ func (m releaseManifest) predecessor() bool {
 	return m.Version != "" && !versionBefore("v0.37.0", m.Version)
 }
 
+func (m releaseManifest) retainedBasePane() bool {
+	return m.Version == "v0.40.2" && m.SourceSHA == "75380f8092dba3994246003528853e1487107aaf"
+}
+
 func readManifest(path string) (releaseManifest, error) {
 	var manifest releaseManifest
 	data, err := os.ReadFile(path)
@@ -203,12 +207,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if predecessor {
 			generation = generation.withPredecessor()
 		}
-		if generation != cutoverCurrent {
-			if err := checkManagedOrchestrationCutover(i.dirs.State); err != nil {
-				return err
-			}
-		}
-		_, err = i.preflightWorkers(ctx, settings, true, generation, false)
+		// This predecessor must be upgraded without retiring its terminals.
+		_, err = i.preflightWorkers(ctx, settings, generation != cutoverStoppedManagedThree, generation, false)
 		return err
 	}
 	if err = os.MkdirAll(dirs.State, 0700); err != nil {
@@ -369,7 +369,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		present = terminalSource.Present()
 	}
 	lifecycleMigration := false
-	var recoveryUpgrade, recoveryFenced bool
+	var recoveryUpgrade, recoveryFenced, stoppedCutoverPublished bool
 	handlePath := filepath.Join(i.dirs.Config, "machine-handle")
 	if _, statErr := os.Stat(filepath.Join(i.dirs.State, "fleet.json")); statErr == nil {
 		state, readErr := fleet.ReadLocal(i.dirs.State)
@@ -387,6 +387,17 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 				return &ActionRequired{err}
 			}
 			recoveryUpgrade, recoveryFenced = authority.Upgrade, authority.Fenced
+			if recoveryFenced && !recoveryUpgrade {
+				backup := filepath.Join(i.dirs.State, "lifecycle-before-"+authority.Local.LifecycleGeneration)
+				if _, err := os.Stat(filepath.Join(backup, stoppedWorkArchive, "manifest.json")); err == nil {
+					if err := verifyStoppedManagedArchive(i.dirs.State, backup); err != nil {
+						return &ActionRequired{err}
+					}
+					stoppedCutoverPublished = true
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return &ActionRequired{err}
+				}
+			}
 			if (recoveryUpgrade || recoveryFenced) && *restartTerminals {
 				return &ActionRequired{errors.New("convert session recovery with the existing terminal service before requesting a terminal restart")}
 			}
@@ -406,11 +417,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	}
 	predecessor = generation.predecessor()
 	orchestrationCutover := generation.orchestration()
-	if generation != cutoverCurrent {
-		if err := checkManagedOrchestrationCutover(i.dirs.State); err != nil {
-			return err
-		}
-	}
 	if *restartTerminals || installed.Version != "" || predecessor || orchestrationCutover || recoveryUpgrade || recoveryFenced {
 		restartConfig, err = i.restartConfiguration()
 		if err != nil {
@@ -427,7 +433,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		var retained *retainedTerminal
 		if terminalSource.Present() {
 			switch {
-			case lifecycleMigration && installed.Version == "v0.40.2" && installed.SourceSHA == "75380f8092dba3994246003528853e1487107aaf":
+			case lifecycleMigration && installed.retainedBasePane() || stoppedCutoverPublished:
 				retained = &retainedTerminal{source: terminalSource, version: tmux.RetainedBasePaneVersion}
 			case recoveryUpgrade || recoveryFenced:
 				retained = &retainedTerminal{source: terminalSource, version: "3.8-skid3"}
@@ -509,11 +515,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		// Check again with intake stopped, including when only tmux will restart.
 		prepareCheckpoint := predecessor && !runtimeChange && !*restartTerminals
 		if retained, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, generation, prepareCheckpoint); err != nil {
-			return err
-		}
-	}
-	if predecessor || orchestrationCutover {
-		if err := checkManagedOrchestrationCutover(i.dirs.State); err != nil {
 			return err
 		}
 	}
@@ -613,7 +614,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		reopenGateway = false
 		config := restartConfig.config
 		config.LaunchRouter = releaseRouter
-		publishing, convertErr := i.convertSessionLifecycle(ctx, config, terminalSource)
+		publishing, convertErr := i.convertSessionLifecycle(ctx, config, terminalSource, generation)
 		if publishing {
 			completed = "session lifecycle authority publication started"
 		}

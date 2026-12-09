@@ -28,6 +28,8 @@ type Store struct {
 	mu              sync.Mutex
 	path            string
 	machine         string
+	frozenInputs    []string
+	frozenErr       error
 	// A claim without a live dispatcher is reconciled only by observation.
 	dispatching map[string]bool
 	// Held result reads reuse the retirement index decoded during input admission.
@@ -35,7 +37,9 @@ type Store struct {
 }
 
 func New(dir, machine, managedLibexec string) *Store {
-	return &Store{managedLibexec: managedLibexec, documentReaders: make(chan struct{}, 2), path: filepath.Join(dir, "passage-actions.json"), machine: machine, dispatching: map[string]bool{}}
+	frozen, err := readStoppedInputFence(dir)
+	return &Store{managedLibexec: managedLibexec, documentReaders: make(chan struct{}, 2), path: filepath.Join(dir, "passage-actions.json"), machine: machine,
+		dispatching: map[string]bool{}, frozenInputs: frozen, frozenErr: err}
 }
 
 type reservation struct {
@@ -68,6 +72,7 @@ type InputClaim struct {
 }
 
 type document struct {
+	frozenInputs []string
 	// Questions are keyed by the winning caller action, including dismissals.
 	Questions      map[string]QuestionDecision         `json:",omitempty"`
 	WorkflowStarts map[string]api.ReviewWorkflowSource `json:",omitempty"`
@@ -80,14 +85,17 @@ type document struct {
 }
 
 func (s *Store) load() (document, error) {
+	if s.frozenErr != nil {
+		return document{}, s.frozenErr
+	}
 	file, err := privatefile.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return document{Reviews: map[string]*collection{}, Inputs: map[string]InputClaim{}, Retired: map[string]string{}}, nil
+		return document{Reviews: map[string]*collection{}, Inputs: map[string]InputClaim{}, Retired: map[string]string{}, frozenInputs: s.frozenInputs}, nil
 	}
 	if err != nil {
 		return document{}, err
 	}
-	var d document
+	d := document{frozenInputs: s.frozenInputs}
 	err = errors.Join(json.NewDecoder(file).Decode(&d), file.Close())
 	if err == nil && (d.Reviews == nil || d.Retired == nil || d.Inputs == nil) {
 		err = errors.New("invalid private review document")
@@ -117,6 +125,9 @@ func (s *Store) update(f func(*document) error) error {
 // Publish live ownership under the same lock as the successful durable claim.
 func (s *Store) claim(id string, active map[string]bool, prepare func(*document) (bool, error)) (owned bool, err error) {
 	err = s.read(func(d *document) error {
+		if d.frozen(id) {
+			return ErrStale
+		}
 		newOwner, err := prepare(d)
 		if err != nil {
 			return err

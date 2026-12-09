@@ -440,6 +440,12 @@ process memory, shell variables and running commands do not survive. a partial
 installation preserves the checkpoint; a completed recovery claim is never reset.
 gateway-only updates need no restart; uninstall still requires an empty workspace.
 
+The upgrade from the published v0.40.2 preserves work left by stopped managed
+chats. A live old worker still blocks the upgrade. The installer leaves the
+original records intact and prints the path to a private copy with its checksums.
+An old request cannot run again. Opening the same saved chat later starts a new
+writer without its old queue. Ordinary terminals stay open.
+
 ## Uninstall
 
 finish work, close all tmux sessions and let the gateway save an empty checkpoint.

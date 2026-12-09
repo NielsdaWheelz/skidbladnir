@@ -245,6 +245,9 @@ func (c *collection) reservation(id string) *reservation {
 
 // One action UUID can name one home reservation, including after review deletion.
 func (d *document) reserved(id string) bool {
+	if d.frozen(id) {
+		return true
+	}
 	if _, ok := d.Questions[id]; ok {
 		return true
 	}
@@ -271,6 +274,9 @@ func (d *document) reserved(id string) bool {
 // The native input receipt binds later, after the worker and its epoch are known.
 func (s *Store) BindWorkflowStart(id string, source api.ReviewWorkflowSource) error {
 	return s.read(func(d *document) error {
+		if d.frozen(id) {
+			return ErrStale
+		}
 		if _, ok := d.Questions[id]; ok {
 			return ErrStale
 		}
@@ -386,6 +392,9 @@ func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out rese
 // become visible in the same document replacement.
 func (d *document) reserveDelivery(c *collection, pending reservation) (api.ReviewDelivery, error) {
 	delivery := pending.Delivery
+	if d.frozen(delivery.ID) {
+		return api.ReviewDelivery{}, ErrStale
+	}
 	if existing := c.reservation(delivery.ID); existing != nil {
 		if existing.Delivery.LaunchFirst != delivery.LaunchFirst || existing.RequestDigest != pending.RequestDigest || existing.Delivery.OrchestrationClaimant != delivery.OrchestrationClaimant ||
 			existing.Delivery.Input.MCPAppSource != delivery.Input.MCPAppSource ||
@@ -407,15 +416,22 @@ func (d *document) reserveDelivery(c *collection, pending reservation) (api.Revi
 
 // DeliveryForWrite requires the frozen digest to match the current input schema.
 func (s *Store) DeliveryForWrite(handle, id string) (api.ReviewDelivery, error) {
-	out, err := s.Delivery(handle, id)
+	out, err := s.delivery(handle, id, true)
 	if err == nil && out.Digest != digest(out.Input) {
 		return api.ReviewDelivery{}, ErrStale
 	}
 	return out, err
 }
 
-func (s *Store) Delivery(handle, id string) (out api.ReviewDelivery, err error) {
+func (s *Store) Delivery(handle, id string) (api.ReviewDelivery, error) {
+	return s.delivery(handle, id, false)
+}
+
+func (s *Store) delivery(handle, id string, writing bool) (out api.ReviewDelivery, err error) {
 	err = s.read(func(d *document) error {
+		if writing && d.frozen(id) {
+			return ErrStale
+		}
 		c, err := d.collection(handle)
 		if err != nil {
 			return err
