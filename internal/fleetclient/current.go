@@ -252,8 +252,7 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 				if session.ActivePaneID != native.PaneID {
 					session.Agent, session.Connection = nil, nil
 				}
-				session.Ref, session.ActivePaneID = Ref{native.Reference}, native.PaneID
-				session.Ref.Generation = native.Generation
+				session.Ref, session.ActivePaneID = native.cliRef(), native.PaneID
 				session.TerminalHandle = session.Ref.Handle()
 				if session.Open.Kind == "choosePane" || session.Open.Kind == "terminal" {
 					session.Open = api.SessionOpen{Kind: "terminal", PaneID: native.PaneID, Generation: native.Generation}
@@ -274,7 +273,7 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 	}
 	session := Session{Name: row.Name, NameMode: string(api.NameAutomatic), CWD: row.Workspace, Group: label, TerminalStatus: status}
 	if native, ok := RawTerminalForLive(target); ok {
-		session.Ref, session.ActivePaneID = Ref{native.Reference}, native.PaneID
+		session.Ref, session.ActivePaneID = native.cliRef(), native.PaneID
 		if native.Root != "" {
 			target := native.Reference.Target()
 			session.Open = api.SessionOpen{Kind: "direct", Target: &target}

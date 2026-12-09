@@ -373,7 +373,7 @@ func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabi
 		}
 		out.State = "created"
 		if raw, ok := RawTerminalForLive(*reply.Target); ok {
-			out.Ref = Ref{raw.Reference}
+			out.Ref = raw.cliRef()
 		} else if managed, ok := reply.Target.Binding.(api.ManagedBinding); ok {
 			out.Ref = Ref{Reference{Machine: reply.Target.Address.Host, ConversationID: managed.Conversation}}
 		} else {

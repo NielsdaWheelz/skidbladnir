@@ -32,6 +32,12 @@ func RawTerminalForLive(target api.LiveTarget) (RawTerminalTarget, bool) {
 	return raw, true
 }
 
+func (target RawTerminalTarget) cliRef() Ref {
+	ref := target.Reference
+	ref.Generation = target.Generation
+	return Ref{ref}
+}
+
 func (target RawTerminalTarget) RefersTo(other RawTerminalTarget) bool {
 	return target.Reference.SessionEqual(other.Reference) && target.PaneID == other.PaneID &&
 		target.Root == other.Root && target.Generation == other.Generation
