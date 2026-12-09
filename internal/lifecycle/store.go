@@ -118,13 +118,18 @@ func Open(ctx context.Context, directory, host, enrollment, generation string) (
 	store := &Store{db: db, host: host, enrollment: enrollment, generation: generation, executor: api.NewUUID(), viewChanged: make(chan struct{})}
 	var format int
 	var storedHost, storedGeneration string
-	err = db.QueryRowContext(ctx, "SELECT format,host,generation,incarnation,view_revision FROM meta WHERE singleton=1").
-		Scan(&format, &storedHost, &storedGeneration, &store.incarnation, &store.viewRevision)
+	var recoverySchema bool
+	err = db.QueryRowContext(ctx, `SELECT format,host,generation,incarnation,view_revision,
+		EXISTS(SELECT 1 FROM pragma_table_info('writer_claim') WHERE name='return_wait_key' AND type='TEXT') FROM meta WHERE singleton=1`).
+		Scan(&format, &storedHost, &storedGeneration, &store.incarnation, &store.viewRevision, &recoverySchema)
 	if err != nil {
 		return nil, err
 	}
 	if format != Format || storedHost != host || storedGeneration != generation || !api.ValidUUID(string(store.incarnation)) {
 		return nil, errors.New("published lifecycle database does not match installed authority")
+	}
+	if !recoverySchema {
+		return nil, errors.New("published lifecycle database lacks the current recovery schema")
 	}
 	if err := closeTx(ctx, db, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, reparentSchema+reviewedShellSchema+nativeFirstInputSchema); err != nil {

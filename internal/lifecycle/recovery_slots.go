@@ -57,6 +57,8 @@ const recoverySessionSchema = `CREATE TABLE recovery_session (
          kind='native' AND lower(provider)='codex' AND evidence='codex_receiver' OR
          kind='native' AND lower(provider)='claude' AND evidence='claude_registry')))))
 ) STRICT;
+ALTER TABLE writer_claim ADD COLUMN return_wait_key TEXT CHECK(return_wait_key IS NULL OR
+ (length(return_wait_key)=64 AND return_wait_key NOT GLOB '*[^0-9a-f]*'));
 -- Each birth owner stores only the other owner's slot. Its local slot comes
 -- from the permanent association with the exact runtime in its admission.
 ALTER TABLE edge ADD COLUMN child_slot TEXT CHECK(child_slot IS NULL OR length(child_slot)=36);

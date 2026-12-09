@@ -234,6 +234,20 @@ func (s *Store) recordRecoveryOpen(ctx context.Context, tx *sql.Tx, id api.Insta
 		intent.Evidence = "codex_receiver"
 		if sample.Mode == "registry" {
 			intent.Evidence = "claude_registry"
+			if sample.LaunchWaitKey != "" {
+				owned, ok := effect.Binding.(api.OwnedBinding)
+				if !ok || owned.Generation != effect.Receipt.LaunchID || !api.ValidSHA256(sample.LaunchWaitKey) || sample.LaunchWaitKey != sample.WaitKey {
+					return ErrBinding
+				}
+				// A later manual foreground owns the slot's wait_key. Keep this
+				// child's running proof with the claim that its return can release.
+				if err := changedRecoverySession(tx.ExecContext(ctx, `UPDATE writer_claim SET return_wait_key=?
+					WHERE instance=? AND provider='claude' AND account=? AND conversation=? AND native_thread=?
+					  AND (return_wait_key IS NULL OR return_wait_key=?)`,
+					sample.LaunchWaitKey, id, intent.Account, intent.AppThread, intent.NativeThread, sample.LaunchWaitKey)); err != nil {
+					return err
+				}
+			}
 		}
 		return changedRecoverySession(tx.ExecContext(ctx, `UPDATE recovery_session SET server=?,pane=?,destination='',pane_missing=0,
 			settings=?,evidence=?,live_executor=?,live_surface='chat',observed_at=?,subject=?,origin=?,host_boot=?,native_pid=?,native_start=?,

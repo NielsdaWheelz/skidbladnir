@@ -24,7 +24,8 @@ import (
 // pane. Thread is provider-native. A selection alone never authorizes replay.
 type RecoverySelection struct {
 	WaitKey, ReturnedWaitKey string
-	ReturnedWaitLaunch       string // a successful generated wait names its exact pane birth
+	LaunchWaitKey            string // running wait bound to the generated birth
+	LaunchReturn             *NativeLaunchReturn
 	Pane                     string
 	Server                   tmux.ServerIdentity
 	CWD                      string
@@ -45,6 +46,11 @@ type RecoverySelection struct {
 	// installed manual wrapper. Empty values leave replay settings unknown.
 	SettingsLaunch string
 	ManualCWD      string
+}
+
+// A generated child's return can outlive its selection of the foreground.
+type NativeLaunchReturn struct {
+	Generation, WaitKey string
 }
 
 type RecoverySelectionBatch struct {
@@ -159,13 +165,18 @@ func (m *Manager) collectRecoverySelections(ctx context.Context, wantPane string
 		}
 		if s.Reason == "pane_changed" || s.Reason == "pane_unavailable" {
 			s.Mode, s.Thread, s.SettingsLaunch, s.ManualCWD = "", "", "", ""
-			s.WaitKey, s.ReturnedWaitKey, s.ReturnedWaitLaunch = "", "", ""
+			s.WaitKey, s.ReturnedWaitKey, s.LaunchWaitKey, s.LaunchReturn = "", "", "", nil
 		}
 	}
 	return batch, ctx.Err()
 }
 
 func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSettings, server tmux.ServerIdentity, pane tmux.PaneProcess, root process.Observation, files map[string]os.FileInfo) (s RecoverySelection) {
+	if api.ValidUUID(pane.Generation) {
+		if key, _ := nativeShellWaitKey(server, pane, root, nil, nil, files, pane.Generation); key != "" {
+			s.LaunchReturn = &NativeLaunchReturn{Generation: pane.Generation, WaitKey: key}
+		}
+	}
 	fg, agent, env, err := paneWriter(root.PID)
 	if err != nil {
 		s.Reason = "foreground_unavailable"
@@ -174,7 +185,7 @@ func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSet
 	if fg == nil {
 		if process.InteractiveRootShell(root.PID, root, settings.shellPath) {
 			s.Mode, s.Foreground, s.Observed = "shell", root, true
-			s.ReturnedWaitKey, s.ReturnedWaitLaunch = nativeShellWaitKey(server, pane, root, nil, nil, files)
+			s.ReturnedWaitKey, _ = nativeShellWaitKey(server, pane, root, nil, nil, files, "")
 		} else {
 			if current, err := process.ObserveForeground(root.PID); err == nil && current.TerminalDevice == root.TerminalDevice && current.SessionID == root.SessionID {
 				s.Foreground, s.Reason, s.Observed = current, "foreground_unclassified", true
@@ -197,7 +208,7 @@ func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSet
 			s.Thread, s.Mode, s.SettingsLaunch, s.ManualCWD, s.Reason, s.Observed = "", "", "", "", "selection_changed", true
 		}
 		if s.Thread == "" || !s.Observed {
-			s.WaitKey = ""
+			s.WaitKey, s.LaunchWaitKey = "", ""
 		}
 	}()
 	if fg.TerminalDevice != root.TerminalDevice || fg.SessionID != root.SessionID {
@@ -283,8 +294,13 @@ func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSet
 		}
 	}
 	s.SettingsLaunch, s.ManualCWD = m.recoveryNativeSettings(server, pane, profile, s, env, born)
-	if s.SettingsLaunch != "" || s.ManualCWD != "" {
-		s.WaitKey, _ = nativeShellWaitKey(server, pane, root, fg, env, files)
+	generatedWait := api.ValidUUID(pane.Generation) && env["SKID_NATIVE_WAIT_NONCE"] == pane.Generation
+	if generatedWait || s.SettingsLaunch != "" || s.ManualCWD != "" {
+		var nonce string
+		s.WaitKey, nonce = nativeShellWaitKey(server, pane, root, fg, env, files, "")
+		if nonce == pane.Generation {
+			s.LaunchWaitKey = s.WaitKey
+		}
 	}
 
 	return

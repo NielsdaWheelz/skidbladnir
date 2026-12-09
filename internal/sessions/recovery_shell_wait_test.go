@@ -46,12 +46,12 @@ func TestNativeWaitBindsTheShellAndExitedChild(t *testing.T) {
 	env := map[string]string{"SKID_NATIVE_RECEIVER_PID": pid, "SKID_NATIVE_WAIT_PARENT": parent, "SKID_NATIVE_WAIT_NONCE": nonce}
 	files := map[string]os.FileInfo{}
 	save("running")
-	key, launch := nativeShellWaitKey(server, pane, root, &child, env, files)
-	if !api.ValidSHA256(key) || launch != "" {
+	key, observedNonce := nativeShellWaitKey(server, pane, root, &child, env, files, "")
+	if !api.ValidSHA256(key) || observedNonce != nonce {
 		t.Fatal("qualified running witness was rejected")
 	}
 	save("0")
-	if key, launch := nativeShellWaitKey(server, pane, root, nil, nil, files); key != "" || launch != "" {
+	if key, launch := nativeShellWaitKey(server, pane, root, nil, nil, files, ""); key != "" || launch != "" {
 		t.Fatal("live child accepted as exited")
 	}
 	if e := input.Close(); e != nil {
@@ -61,20 +61,26 @@ func TestNativeWaitBindsTheShellAndExitedChild(t *testing.T) {
 		t.Fatal(e)
 	}
 	save("130")
-	if key, launch := nativeShellWaitKey(server, pane, root, nil, nil, files); key != "" || launch != "" {
+	if key, launch := nativeShellWaitKey(server, pane, root, nil, nil, files, ""); key != "" || launch != "" {
 		t.Fatal("interrupted child accepted as successful")
 	}
 	save("0")
-	if got, launch := nativeShellWaitKey(server, pane, root, nil, nil, files); got != key || launch != "" {
+	if got, observedNonce := nativeShellWaitKey(server, pane, root, nil, nil, files, ""); got != key || observedNonce != nonce {
 		t.Fatal("same shell return lost")
 	}
 	root.StartIdentity = "522"
-	if got, _ := nativeShellWaitKey(server, pane, root, nil, nil, files); got == key {
+	if got, _ := nativeShellWaitKey(server, pane, root, nil, nil, files, ""); got == key {
 		t.Fatal("new shell inherited previous wait")
 	}
-	nonce = pane.Generation
-	save("0")
-	if got, launch := nativeShellWaitKey(server, pane, root, nil, nil, files); !api.ValidSHA256(got) || launch != pane.Generation {
-		t.Fatal("generated return did not identify its launch")
+	returned := path + "." + pane.Generation + ".returned"
+	if err := privatefile.WriteFile(returned, []byte(pane.Generation+" "+pid+" 0\n")); err != nil {
+		t.Fatal(err)
+	}
+	save("running") // the latest receipt now belongs to a different launch
+	if got, _ := nativeShellWaitKey(server, pane, root, nil, nil, files, ""); got != "" {
+		t.Fatal("overwritten latest record still claims a normal return")
+	}
+	if got, observedNonce := nativeShellWaitKey(server, pane, root, nil, nil, files, pane.Generation); !api.ValidSHA256(got) || observedNonce != pane.Generation {
+		t.Fatal("generated return did not survive a later foreground wait")
 	}
 }
