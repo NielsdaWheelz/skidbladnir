@@ -407,6 +407,11 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 		if request.ComposerOnly || result.Blocks == nil || result.Thread == "" || result.Epoch == "" {
 			return View{}, ErrReviewViewIncompatible
 		}
+		if request.Latest && request.Kind == "conversation" && request.WorkID == "" && result.SessionProtocol == api.ManagedSessionProtocol &&
+			(result.ComposerSequence == 0 || result.Editor == nil ||
+				result.Editor.Observation != (api.ReviewEditorObservation{Epoch: result.Epoch, Sequence: result.ComposerSequence})) {
+			return View{}, ErrReviewViewIncompatible
+		}
 		if result.BaseRevision != "" || result.RetainBlocks != nil {
 			if !input.Delta || result.BaseRevision == "" || result.BaseRevision != request.Since ||
 				result.RetainBlocks == nil || *result.RetainBlocks < 0 || result.Revision == "" ||

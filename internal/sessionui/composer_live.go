@@ -132,5 +132,5 @@ func keepEditorObservation(next *api.ReviewPage, previous api.ReviewPage) {
 
 func editorObservedAfter(current, received *api.ReviewEditor, epoch string) bool {
 	return current != nil && current.Observation.Epoch == epoch && current.Observation.Sequence != 0 &&
-		(received == nil || received.Observation.Epoch != epoch || current.Observation.Sequence > received.Observation.Sequence)
+		(received == nil || received.Observation.Epoch == epoch && current.Observation.Sequence > received.Observation.Sequence)
 }

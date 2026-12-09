@@ -737,10 +737,12 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	// The receipt settles this edit. Only the newest exact observation
 	// owns custody, which can change at the same draft revision.
 	editor := &result.Editor
-	if latest := p.latest.Editor; editorObservedAfter(latest, editor, p.latest.Epoch) {
+	epoch := msg.edit.Request.Epoch
+	current := p.latest.Target != nil && *p.latest.Target == msg.edit.Request.Target && p.latest.Epoch == epoch &&
+		editor.Observation.Epoch == epoch && editor.Observation.Sequence != 0
+	if latest := p.latest.Editor; current && editorObservedAfter(latest, editor, epoch) {
 		editor = latest
 	}
-	current := editor.Observation.Epoch == p.latest.Epoch && editor.Observation.Sequence != 0
 	if msg.edit.StashID != "" && (result.State == "applied" || result.State == "same") {
 		if result.AppliedRevision <= 0 {
 			p.fail("stash receipt has no applied revision · source kept")
@@ -752,8 +754,8 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		p.sendAfterEdit = nil
 		if current {
 			p.latest.Editor, p.latest.EditorRevision = editor, editor.Revision
+			p.observeEditor(editor)
 		}
-		p.observeEditor(editor)
 		if !p.persist() {
 			p.local = old
 			return nil
