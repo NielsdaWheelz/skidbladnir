@@ -360,66 +360,22 @@ func (s *CloseService) FinishChild(ctx context.Context, a api.ChildAdmission) (d
 
 const canRetireFamilyInstance = "SELECT EXISTS(SELECT 1 FROM family_closed_instance WHERE instance=?)"
 
-func settleLocalParent(ctx context.Context, tx *sql.Tx, child api.InstanceID) (bool, error) {
-	// Moved edges have their own immutable disposition at the child. Background
-	// settlement verifies the exact exit at the new parent, including loopback.
-	var movedPending bool
-	err := tx.QueryRowContext(ctx, "SELECT parent IS NOT NULL AND cleaned=0 FROM moved_parent WHERE child=?", child).Scan(&movedPending)
-	if err == nil {
-		return !movedPending, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	// Only a matching edge in this database proves the birth parent is local.
-	var key, parent string
-	err = tx.QueryRowContext(ctx, `SELECT e.admission,e.parent FROM edge e JOIN birth_admission b ON b.id=e.admission AND b.request=e.request WHERE b.child_instance=? AND b.phase='ended'
-        UNION ALL SELECT e.admission,e.parent FROM edge e JOIN predecessor_parent p ON p.edge_key=e.admission WHERE p.child=? AND p.cleaned=0`, child, child).Scan(&key, &parent)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if err := checkUnfenced(ctx, tx, api.InstanceID(parent)); errors.Is(err, ErrFamilyPending) {
-		return false, nil
-	} else if err != nil {
-		return false, err
-	}
-	var closed bool
-	if err := tx.QueryRowContext(ctx, canRetireFamilyInstance, child).Scan(&closed); err != nil || !closed {
-		return false, err
-	}
-	res, err := tx.ExecContext(ctx, "UPDATE edge SET state='retired' WHERE admission=? AND state IN ('linked','reserved')", key)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if n != 0 {
-		if _, err := tx.ExecContext(ctx, "UPDATE instance SET family_revision=family_revision+1 WHERE id=?", parent); err != nil {
-			return false, err
-		}
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE predecessor_parent SET cleaned=1 WHERE child=? AND edge_key=?", child, key); err != nil {
-		return false, err
-	}
-	_, err = tx.ExecContext(ctx, "UPDATE birth_admission SET parent_settled=1 WHERE child_instance=?", child)
-	return err == nil, err
-}
+const parentCleanupQuery = `WITH members(id) AS (SELECT ? UNION SELECT i.id FROM instance i JOIN instance original ON original.id=? AND i.recovery_slot=original.recovery_slot)
+ SELECT EXISTS(SELECT 1 FROM birth_admission WHERE child_instance IN members AND phase IN ('opened','ended') AND parent_settled=0)
+ OR EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child IN members AND p.cleaned=0)
+ OR EXISTS(SELECT 1 FROM moved_parent WHERE child IN members AND parent IS NOT NULL AND cleaned=0)`
 
-func (s *CloseService) parentCleanup(ctx context.Context, id api.InstanceID) (string, error) {
+func readParentCleanup(row *sql.Row) (string, error) {
 	var pending bool
-	err := s.Store.db.QueryRowContext(ctx, `WITH members(id) AS (SELECT ? UNION SELECT i.id FROM instance i JOIN instance original ON original.id=? AND i.recovery_slot=original.recovery_slot)
-	SELECT EXISTS(SELECT 1 FROM birth_admission WHERE child_instance IN members AND phase IN ('opened','ended') AND parent_settled=0)
-	 OR EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child IN members AND p.cleaned=0)
-	 OR EXISTS(SELECT 1 FROM moved_parent WHERE child IN members AND parent IS NOT NULL AND cleaned=0)`, id, id).Scan(&pending)
+	err := row.Scan(&pending)
 	if err != nil || pending {
 		return "pending", err
 	}
 	return "", nil
+}
+
+func (s *CloseService) parentCleanup(ctx context.Context, id api.InstanceID) (string, error) {
+	return readParentCleanup(s.Store.db.QueryRowContext(ctx, parentCleanupQuery, id, id))
 }
 
 type closeParentPeer interface {
@@ -586,36 +542,5 @@ func (s *CloseService) Reconcile(ctx context.Context) error {
 		}
 		result = errors.Join(result, err)
 	}
-	// A converted same-host child can finish while its parent is fenced.
-	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
-		if err := s.Store.checkMutation(ctx, tx, s.Store.Incarnation()); err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT p.child FROM predecessor_parent p JOIN instance i ON i.id=p.child JOIN edge e ON e.admission=p.edge_key WHERE i.id IN (SELECT instance FROM family_closed_instance) AND e.state='linked'`)
-		if err != nil {
-			return err
-		}
-		var children []api.InstanceID
-		for rows.Next() {
-			var id api.InstanceID
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			children = append(children, id)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
-		for _, id := range children {
-			if _, err := settleLocalParent(ctx, tx, id); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err == nil {
-		s.Store.publishCurrent(ctx)
-	}
-	return errors.Join(result, err)
+	return result
 }

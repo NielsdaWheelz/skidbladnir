@@ -133,6 +133,15 @@ func TestCloseRestoredGroup(t *testing.T) {
 		if receipt.Phase != "closed" {
 			t.Fatalf("exact close not recorded: %+v", receipt)
 		}
+		if q == child && receipt.ParentCleanup != "pending" {
+			t.Fatalf("closed successor hid its outstanding original edge: %+v", receipt)
+		}
+	}
+	must(s.Reconcile(ctx))
+	closed, err := s.Get(ctx, enrollment, api.OperationKey{Incarnation: store.Incarnation(), ID: attempt.ID})
+	must(err)
+	if closed.Phase != "closed" || closed.ParentCleanup != "" {
+		t.Fatalf("closed group never settled: %+v", closed)
 	}
 	if !slices.Equal(runtime.dispatched, []api.LiveTarget{c2, p2}) {
 		t.Fatalf("unexpected close effects: %+v", runtime.dispatched)

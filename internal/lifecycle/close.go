@@ -296,27 +296,10 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, e api.
 				return r, err
 			}
 		}
-		res, err := tx.ExecContext(ctx, "UPDATE birth_admission SET phase='ended' WHERE child_instance=? AND phase='opened'", id)
-		if err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE birth_admission SET phase='ended' WHERE child_instance=? AND phase='opened'", id); err != nil {
 			return r, err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return r, err
-		}
-		var historical bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM predecessor_parent WHERE child=?) OR EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL)", id, id).Scan(&historical); err != nil {
-			return r, err
-		}
-		if n > 0 || historical {
-			settled, err := settleLocalParent(ctx, tx, id)
-			if err != nil {
-				return r, err
-			}
-			if !settled {
-				r.ParentCleanup = "pending"
-			}
-		}
+		r.ParentCleanup, err = readParentCleanup(tx.QueryRowContext(ctx, parentCleanupQuery, id, id))
 	case e.Phase == "refused" || e.Phase == "unresolved" && e.Terminal == "not_sent" && e.Interrupt == "written":
 		_, err = tx.ExecContext(ctx, "UPDATE instance SET phase='active' WHERE id=?", id)
 	}
