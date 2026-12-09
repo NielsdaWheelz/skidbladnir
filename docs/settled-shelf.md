@@ -113,12 +113,12 @@ section headings and spacers use room left by rows. when the live tail has a spa
 
 ## gate
 
-red, green, refactor, delete. on macbook with dev-server's `scripts/rehearse-worktree`, a private tmux server, disposable sessions and catalog fixtures. journeys drive the real `skid` entry point and capture the outer grid.
+red, green, refactor, delete. use a private tmux server, disposable sessions and catalog fixtures. journeys drive the real `skid` entry point and capture the outer grid.
 
 1. **red.** write the journeys for the acceptance list. show them failing on the baseline.
 2. **green.** smallest change that passes, pull request a then b.
 3. **refactor.** remove displaced logic. count net production lines and branches. `scripts/check` passes.
-4. **delete.** remove the journeys. keep the model and the updated `browser_settled_test.go`. save frames, inputs, timings and the fixture recipe under `~/.local/state/dev-server/evidence/pinned-settled-shelf/`, reopen and hash them. report checks and teardown separately.
+4. **delete.** remove the journeys. keep the model and the updated `browser_settled_test.go`. save frames, inputs, timings and the fixture recipe.
 
 ## acceptance
 

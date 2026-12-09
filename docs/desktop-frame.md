@@ -174,7 +174,7 @@ each superseded doc is amended in the cut that makes it false: pane navigation a
 
 **refactor, then delete.** use the single tenant of cut 6, then remove the journeys after green. these greps reach zero: `familyShelf`, `shelf(X|Y|Rows|First)`, the chat's `git*` lane fields, `navShelf|navCitation`, and `terminalLent`. kept: the model and one table-driven fit test with no i/o.
 
-**evidence.** run on `macbook` with dev-server's `scripts/rehearse-worktree`. store captures outside scratch, reopen and hash them, report check and cleanup separately.
+**evidence.** keep the captured frames.
 
 the model evidence is in `~/.local/state/dev-server/evidence/desktop-frame-model-11aab3a1` on macbook. the baseline structural red is in `desktop-frame-baseline-8af510ab-r5`. code revision `eb5d3d46` passed the session ui and compositor tests and `scripts/check verify all` in `desktop-frame-check-eb5d3d46`. its check log and receipt were reopened and hashed, and the detached checkout was removed. the retained fit test checks the seven-row selection floor and cell boundaries at 109, 110, 161, 162 and 200 columns.
 
