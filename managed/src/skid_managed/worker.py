@@ -214,11 +214,15 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
         return False
     if "author" in request:
         author = request["author"]
-        if not isinstance(author, dict) or author.get("kind") != "author" or not (
-            set(author) == {"kind", "device"} and author["device"] in ("phone", "computer")
-            or set(author) == {"kind", "name"} and author["name"] in ("scheduler", "workflow", "worktree handoff", "pull request watch")
-        ):
-            return False
+        match author:
+            case {"kind": "owner", "device": "desktop" | "phone"} | {"kind": "author", "device": "computer" | "phone"} if len(author) == 2:
+                pass
+            case {"kind": "author", "name": str(name)} if len(author) == 2 and name:
+                pass
+            case {"kind": "author", "name": str(name), "device": "computer"} if len(author) == 3 and name:
+                pass
+            case _:
+                return False
     if "message_question" in request and (
         not _valid_uuid(request["message_question"]) or request.get("scope") != "note"
         or any(request.get(key) for key in (
