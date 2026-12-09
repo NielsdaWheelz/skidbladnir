@@ -116,23 +116,32 @@ func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid proces
 		}
 	}
 	cache.Unlock()
-	// Process enumeration also sees unrelated programs named codex. Only run
-	// the configured executable or a sibling from its standalone installer.
-	if pid != 0 && !installedCodexImage(path, info) {
-		return ""
-	}
-	if !m.checkCodexWriter(ctx, path) {
-		return ""
-	}
-	current, err := os.Stat(path)
-	if err != nil || !os.SameFile(info, current) || info.ModTime() != current.ModTime() || info.Size() != current.Size() {
-		return ""
+	// A daemon may run a separate copy of the installed executable. Qualify
+	// that copy by its exact bytes, never by running a discovered path.
+	qualifier := path
+	if pid != 0 {
+		qualifier = installedCodexImage(path, info)
+		if qualifier == "" {
+			return ""
+		}
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, f); err != nil {
 		return ""
 	}
 	digest := fmt.Sprintf("%x", hash.Sum(nil))
+	if qualifier == path {
+		if !m.checkCodexWriter(ctx, path) {
+			return ""
+		}
+	} else if digest != m.codexWriterDigest(ctx, qualifier, 0) {
+		return ""
+	}
+	current, err := os.Stat(path)
+	if err != nil || !os.SameFile(info, current) || info.ModTime() != current.ModTime() || info.Size() != current.Size() ||
+		pid != 0 && !processinfo.SameMappedImage(pid, current) {
+		return ""
+	}
 	cache.Lock()
 	cache.files[cache.next].info, cache.files[cache.next].digest = info, digest
 	cache.next = (cache.next + 1) % len(cache.files)
@@ -140,34 +149,50 @@ func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid proces
 	return digest
 }
 
-func installedCodexImage(path string, info os.FileInfo) bool {
+// Installed images can prove their own contract. Other vnodes can only use
+// the primary executable's proof, and only when their bytes match.
+func installedCodexImage(path string, info os.FileInfo) string {
 	home, err := os.UserHomeDir()
-	if err != nil {
-		return false
+	if err != nil || !filepath.IsAbs(home) {
+		return ""
 	}
-	installed := filepath.Join(home, ".local/bin/codex")
-	active, err := os.Stat(installed)
-	if err != nil || active.Mode().Perm()&0111 == 0 {
+	primary := filepath.Join(home, ".local/bin/codex")
+	active, err := os.Stat(primary)
+	if err != nil || !active.Mode().IsRegular() || active.Mode().Perm()&0111 == 0 {
 		// The managed router also accepts the program on PATH.
-		if resolved, e := exec.LookPath("codex"); e == nil {
-			active, err = os.Stat(resolved)
+		var resolved string
+		resolved, err = exec.LookPath("codex")
+		primary = ""
+		if err == nil && filepath.IsAbs(resolved) {
+			primary = resolved
+			active, err = os.Stat(primary)
 		}
 	}
-	if err == nil && os.SameFile(info, active) {
-		return true
+	if primary != "" && err == nil && active.Mode().IsRegular() && active.Mode().Perm()&0111 != 0 {
+		if os.SameFile(info, active) {
+			return path
+		}
+		if active.Size() != info.Size() {
+			primary = ""
+		}
+	} else {
+		primary = ""
 	}
 	// A running process can outlive the standalone installer's current symlink.
 	releases, err := filepath.EvalSymlinks(filepath.Join(home, ".codex/packages/standalone/releases"))
 	if err != nil {
-		return false
+		return primary
 	}
 	image, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return false
+		return primary
 	}
 	rel, err := filepath.Rel(releases, image)
 	match, _ := filepath.Match("*/bin/codex", rel)
-	return err == nil && filepath.IsLocal(rel) && match
+	if err == nil && filepath.IsLocal(rel) && match {
+		return path
+	}
+	return primary
 }
 
 func (m *Manager) checkCodexWriter(ctx context.Context, path string) bool {
