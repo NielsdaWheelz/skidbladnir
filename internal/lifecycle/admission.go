@@ -451,8 +451,15 @@ func (s *CloseService) confirmBirthParent(ctx context.Context, a api.ChildAdmiss
 			(birth.ParentSession != nil && *birth.ParentSession != *d.ParentSession) {
 			return ErrFamilyChanged
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE birth_admission SET parent_slot=? WHERE id=? AND parent_slot IS NULL
+		res, err := tx.ExecContext(ctx, `UPDATE birth_admission SET parent_slot=? WHERE id=? AND parent_slot IS NULL
    AND phase IN ('opened','ended') AND parent_settled=0 AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=birth_admission.child_instance)`, d.ParentSession.SessionID, a.ID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err == nil && n > 0 {
+			_, err = tx.ExecContext(ctx, "UPDATE meta SET view_revision=view_revision+1")
+		}
 		return err
 	})
 }

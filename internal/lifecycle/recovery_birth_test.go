@@ -138,6 +138,14 @@ func TestBirthMembershipAcrossRecovery(t *testing.T) {
 	b, err = child.BirthStatus(ctx, a)
 	must(err)
 	expect(b)
+	// Only the remote parent host knows whether its original target survived.
+	_, err = child.Store.db.ExecContext(ctx, "UPDATE recovery_session SET live_executor=?,live_surface='shell' WHERE id=?", child.Store.executor, c.SessionID)
+	must(err)
+	_, remoteRows, err := child.Store.ReadCurrent(ctx)
+	must(err)
+	if len(remoteRows) != 1 || remoteRows[0].State.Kind != "open" || remoteRows[0].Parent != nil || !remoteRows[0].ParentUnresolved {
+		t.Fatalf("recovered remote birth published a stale parent: %+v", remoteRows)
+	}
 	parent.Peers = birthOwnerPeer{birth: func(ctx context.Context, a api.ChildAdmission) (api.ChildDisposition, error) {
 		proof, err := child.BirthStatus(ctx, a)
 		wrong := p
@@ -199,4 +207,147 @@ func TestBirthMembershipAcrossRecovery(t *testing.T) {
 	if d.Phase != "reserved" || d.Child != nil || d.ChildSession == nil || *d.ChildSession != c || d.ParentSession == nil || *d.ParentSession != p {
 		t.Fatalf("logical settlement changed prior physical reservation: %+v", d)
 	}
+	t.Run("same-host current navigation", func(t *testing.T) {
+		local := owner("c")
+		store := local.Store
+		pid, cid := api.RecoverySessionID(api.NewUUID()), api.RecoverySessionID(api.NewUUID())
+		exec := func(q string, args ...any) { t.Helper(); _, e := store.db.ExecContext(ctx, q, args...); must(e) }
+		open := func(pane string, slot api.RecoverySessionID) api.LiveTarget {
+			t.Helper()
+			target := born(local, pane, slot)
+			exec("UPDATE recovery_session SET live_executor=?,live_surface='shell' WHERE id=?", store.executor, slot)
+			return target
+		}
+		p0, c0 := open("%1", pid), open("%2", cid)
+		a := api.ChildAdmission{ID: api.NewUUID(), Parent: p0, ParentIncarnation: store.Incarnation(), DestinationHost: local.Host, DestinationEnrollment: local.Enrollment, Launch: api.OperationKey{Incarnation: store.Incarnation(), ID: api.NewUUID()}}
+		_, e := local.ReserveChild(ctx, a)
+		must(e)
+		must(closeTx(ctx, store.db, func(tx *sql.Tx) error {
+			for _, phase := range []string{"reserved", "dispatching"} {
+				if err := bindBirth(ctx, tx, a, phase, nil); err != nil {
+					return err
+				}
+			}
+			return bindBirth(ctx, tx, a, "opened", &c0)
+		}))
+		// The original process opened; its parent acknowledged the physical edge.
+		// Its local reciprocal slot confirmation is still in flight.
+		_, e = local.FinishChild(ctx, a)
+		must(e)
+		current := func(want *api.LiveTarget) uint64 {
+			t.Helper()
+			revision, rows, e := store.ReadCurrent(ctx)
+			must(e)
+			for _, row := range rows {
+				if row.Slot.SessionID == cid {
+					if row.State.Kind != "open" || row.ParentUnresolved != (want == nil) || (row.Parent == nil) != (want == nil) || want != nil && (*row.Parent != *want || row.ParentRevision != a.ID) {
+						t.Fatalf("current child: parent=%+v unresolved=%t revision=%q, want %+v", row.Parent, row.ParentUnresolved, row.ParentRevision, want)
+					}
+					return revision
+				}
+			}
+			t.Fatal("missing current child")
+			return 0
+		}
+		// Freeze an actual branch plan before either endpoint changes.
+		key := func() api.OperationKey { return api.OperationKey{Incarnation: store.Incarnation(), ID: api.NewUUID()} }
+		preview, e := local.Put(ctx, local.Enrollment, key(), api.CloseCommand{Kind: "leaf", Target: &p0, Mode: "terminal"})
+		must(e)
+		if preview.Plan == nil {
+			t.Fatalf("missing close preview: %+v", preview)
+		}
+		confirmation, e := local.Put(ctx, local.Enrollment, key(), api.CloseCommand{Kind: "confirm", Plan: preview.Plan.ID, Digest: preview.Plan.Digest})
+		must(e)
+		if confirmation.Attempt == nil {
+			t.Fatalf("missing frozen attempt: %+v", confirmation)
+		}
+		q := who(*confirmation.Attempt, preview.Plan.Members[0])
+		c1 := open("%4", cid)
+		before := current(nil)
+		must(local.Reconcile(ctx))
+		after := current(&p0)
+		if after <= before {
+			t.Fatal("first reciprocal confirmation did not advance current revision")
+		}
+		must(local.Reconcile(ctx))
+		if current(&p0) != after {
+			t.Fatal("repeated settlement changed view revision")
+		}
+		// A delayed prepare can still acquire the surviving parent's fence.
+		// The old child prevents committing that old plan; its successor's
+		// navigation must reflect both the hold and the subsequent release.
+		change := func(action string, want *api.LiveTarget) uint64 {
+			t.Helper()
+			prior, signal := store.WatchCurrent()
+			_, e := local.Participant(ctx, q, action)
+			must(e)
+			next := current(want)
+			if next <= prior {
+				t.Fatalf("%s left current revision at %d", action, next)
+			}
+			select {
+			case <-signal:
+			default:
+				t.Fatalf("%s did not wake current reader", action)
+			}
+			_, e = local.Participant(ctx, q, action)
+			must(e)
+			if current(want) != next {
+				t.Fatalf("duplicate %s advanced revision", action)
+			}
+			return next
+		}
+		change("prepare", nil)
+		_, e = local.Decide(ctx, *confirmation.Attempt, "abort")
+		must(e)
+		change("abort", &p0)
+		p1 := open("%3", pid)
+		current(&p1)
+		p1, c1 = open("%5", pid), open("%6", cid)
+		current(&p1)
+		exec("UPDATE recovery_session SET live_executor='' WHERE id=?", pid)
+		current(nil)
+		exec("UPDATE recovery_session SET live_executor=? WHERE id=?", store.executor, pid)
+		exec("UPDATE birth_admission SET parent_slot=? WHERE id=?", api.NewUUID(), a.ID)
+		current(nil)
+		exec("UPDATE birth_admission SET parent_slot=? WHERE id=?", pid, a.ID)
+		exec("INSERT INTO parent_participant(op,instance,grant,phase) VALUES('pending',?,x'01','prepared')", p0.Address.Instance)
+		current(nil)
+		exec("UPDATE parent_participant SET phase='aborted' WHERE op='pending'")
+		current(&p1)
+		// The complementary settlement order is a verified logical birth with
+		// the historical physical reservation still held after the child's exit.
+		exec("UPDATE edge SET state='reserved',child=NULL WHERE admission=?", a.ID)
+		current(nil)
+		exec("UPDATE birth_admission SET phase='ended' WHERE id=?", a.ID)
+		current(&p1)
+		encoded, e := api.EncodeJSON(c0)
+		must(e)
+		exec("UPDATE edge SET state='linked',child=? WHERE admission=?", encoded, a.ID)
+		b, e := local.BirthStatus(ctx, a)
+		must(e)
+		d, e := local.ChildStatus(ctx, a)
+		must(e)
+		for _, d := range []api.ChildDisposition{b, d} {
+			if d.Admission != a || d.Child == nil || *d.Child != c0 {
+				t.Fatal("changed original birth receipt")
+			}
+		}
+		if _, err := store.ReadParent(ctx, c1); !errors.Is(err, ErrFamilyPending) {
+			t.Fatalf("reparent authority admitted displayed child: %v", err)
+		}
+		childEndpoint := api.ParentEndpoint{Target: c1, Incarnation: store.Incarnation()}
+		parentEndpoint := api.ParentEndpoint{Target: p1, Incarnation: store.Incarnation()}
+		grant := api.ReparentReceipt{Request: api.ReparentRequest{Expected: api.ParentBinding{Child: childEndpoint, Parent: &parentEndpoint, Revision: a.ID}}}
+		if err := closeTx(ctx, store.db, func(tx *sql.Tx) error { return prepareParent(ctx, tx, store, grant, childEndpoint) }); !errors.Is(err, ErrFamilyPending) {
+			t.Fatalf("reparent prepare admitted navigation projection: %v", err)
+		}
+		r, e := local.Put(ctx, local.Enrollment, api.OperationKey{Incarnation: store.Incarnation(), ID: api.NewUUID()}, api.CloseCommand{Kind: "leaf", Target: &p1, Mode: "terminal"})
+		if e != nil || r.Reason != "pending_family" {
+			t.Fatalf("leaf close admitted displayed parent: %+v %v", r, e)
+		}
+		exec("INSERT INTO moved_parent(child,child_endpoint,parent,revision) VALUES(?,x'7b7d',NULL,'later-detach')", c0.Address.Instance)
+		current(nil)
+	})
+
 }

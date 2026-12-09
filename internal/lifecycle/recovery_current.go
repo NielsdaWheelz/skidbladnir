@@ -82,6 +82,9 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 		}
 		rows = append(rows, row)
 	}
+	if err := s.projectCurrentBirthParents(ctx, tx, rows); err != nil {
+		return 0, nil, err
+	}
 	return revision, rows, nil
 }
 

@@ -448,12 +448,25 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 				return err
 			}
 		}
-		return saveMember(ctx, tx, r)
+		if err := saveMember(ctx, tx, r); err != nil {
+			return err
+		}
+		// Taking the prepare fence, or releasing it before dispatch, can hide
+		// or reveal an incoming link while the endpoint remains active.
+		if r.Phase == "prepared" || prior.Phase == "prepared" && (r.Phase == "aborted" || r.Phase == "refused") {
+			_, err := tx.ExecContext(ctx, "UPDATE meta SET view_revision=view_revision+1")
+			return err
+		}
+		return nil
 	})
-	if err != nil || !dispatch {
+	if err != nil {
 		return r, err
 	}
-	s.Store.publishCurrent(ctx)
+	s.Store.publishCurrent(context.WithoutCancel(ctx))
+	if !dispatch {
+		return r, nil
+	}
+
 	k := api.OperationKey{Incarnation: q.Incarnation, ID: q.Attempt.ID}
 	effect := s.Runtime.CloseTarget(ctx, k, m.Target, m.Mode, provider, d.Plan.RunAs)
 	ctx = context.WithoutCancel(ctx)
