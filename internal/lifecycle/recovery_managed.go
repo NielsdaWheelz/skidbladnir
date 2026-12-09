@@ -232,24 +232,37 @@ func (s *Store) recordManagedObservation(ctx context.Context, src managedRecover
 	return changed, loss, nil
 }
 
+// A live owner-home binding authorizes attachment. A new process would use
+// whichever login is selected in that home.
+const managedOwnerHomeReason = "provider_cannot_verify_selected_login"
+
+var errManagedOwnerHome = errors.New("provider cannot verify the selected login for cold recovery")
+
 // Read only the previously proved, reopenable writer. The offline runtime
 // compares this complete witness against the process it is about to retire.
 func (s *Store) PlannedWorkerRecovery(ctx context.Context, conversation api.AgentConversation, epoch string) (sessions.ManagedRecoveryWriter, error) {
 	var writer sessions.ManagedRecoveryWriter
-	var raw []byte
-	err := s.db.QueryRowContext(ctx, `SELECT r.managed_writer FROM recovery_session r JOIN instance i ON i.id=r.instance
+	var raw, binding []byte
+	err := s.db.QueryRowContext(ctx, `SELECT r.managed_writer,i.binding FROM recovery_session r JOIN instance i ON i.id=r.instance
 		WHERE r.kind='managed' AND r.close_id IS NULL AND r.reason='' AND r.settings_data<>'' AND r.managed_writer<>''
 			AND i.phase='active' AND i.writer_epoch=? AND lower(r.provider)=lower(?) AND r.account=? AND r.app_thread=?`,
-		epoch, conversation.Provider, conversation.Account, conversation.Thread).Scan(&raw)
+		epoch, conversation.Provider, conversation.Account, conversation.Thread).Scan(&raw, &binding)
 	if err != nil {
 		return writer, err
 	}
 	if err := strictjson.Decode(raw, &writer); err != nil {
 		return writer, err
 	}
+	admitted, err := api.DecodeSessionBinding(binding)
+	if err != nil || admitted != writer.Binding {
+		return sessions.ManagedRecoveryWriter{}, errors.Join(ErrBinding, err)
+	}
 	if writer.Binding.Epoch != epoch || !writer.Conversation.MatchesAccount(conversation.Provider, conversation.Account) ||
 		writer.Conversation.Thread != conversation.Thread {
 		return writer, ErrBinding
+	}
+	if writer.Binding.Account.OwnerHome() {
+		return sessions.ManagedRecoveryWriter{}, errManagedOwnerHome
 	}
 	return writer, nil
 }

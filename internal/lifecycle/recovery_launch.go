@@ -39,6 +39,9 @@ func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.Operat
 		!command.Saved.Conversation.MatchesAccount(slot.Intent.Provider, slot.Intent.Account) {
 		return slot, permit, request, ErrFamilyChanged
 	}
+	if slot.ManagedOwnerHome {
+		return slot, permit, request, errManagedOwnerHome
+	}
 	var settings sessions.RecoveryLaunchSettings
 	if slot.Intent.SettingsData == "" || strictjson.Decode([]byte(slot.Intent.SettingsData), &settings) != nil {
 		return slot, permit, request, errRecoverySettings
@@ -90,6 +93,9 @@ func (s LaunchService) ReopenRecovery(ctx context.Context, ref api.RecoverySlotR
 	slot, err := scanRecoverySession(s.Store.db.QueryRowContext(ctx, selectRecoverySession+" WHERE id=? AND revision=? AND close_id IS NULL", ref.SessionID, ref.Revision))
 	if err != nil {
 		return api.LifecycleLaunchReceipt{}, err
+	}
+	if slot.ManagedOwnerHome {
+		return api.LifecycleLaunchReceipt{}, errManagedOwnerHome
 	}
 	saved, ok := slot.Intent.saved(s.Store)
 	if !ok || slot.Intent.Kind == "native" && (slot.Destination == "" || !nativeRecoveryWriterExited(slot)) {

@@ -63,6 +63,8 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 		} else {
 			readiness := api.RecoveryNeedsChoice
 			switch {
+			case slot.ManagedOwnerHome:
+				readiness = api.RecoveryCannotOpen
 			case intent.Kind == "shell":
 				readiness = api.RecoveryReady
 			case intent.Reason == "" && intent.AppThread != "":
@@ -90,10 +92,13 @@ func pendingRecoveryState(ctx context.Context, tx *sql.Tx, slot recoverySession)
 		o.kind='launch' AND (o.instance=r.instance OR o.phase='refused' AND `+recoveryChoiceForSlot+`)
 		WHERE r.id=? AND o.phase IN ('reserved','dispatching','unresolved','partial','refused','canceled')
 		ORDER BY o.instance=r.instance DESC,o.revision DESC,o.id LIMIT 1`, slot.SessionID).Scan(&key.Incarnation, &key.ID, &phase)
+	if err == nil && !key.Valid() {
+		return api.RecoveryCurrentState{}, ErrBinding
+	}
+	if slot.ManagedOwnerHome && (errors.Is(err, sql.ErrNoRows) || err == nil && (phase == api.LaunchRefused || phase == api.LaunchCanceled)) {
+		return api.RecoveryCurrentState{Kind: "blocked", Reason: managedOwnerHomeReason}, nil
+	}
 	if err == nil {
-		if !key.Valid() {
-			return api.RecoveryCurrentState{}, ErrBinding
-		}
 		switch phase {
 		case api.LaunchReserved, api.LaunchDispatching:
 			return api.RecoveryCurrentState{Kind: "opening", Operation: &key}, nil
