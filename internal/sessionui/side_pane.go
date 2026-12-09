@@ -157,16 +157,11 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 				fact = fmt.Sprintf("%d old copies on origin", repository.OldCopies)
 			case repository.Upstream != nil && repository.Upstream.Behind > 0:
 				fact = fmt.Sprintf("%d to pull", repository.Upstream.Behind)
-			case repository.Upstream == nil && (report.Push != nil && report.Push.Ready || sections[1].total > 0):
+			case repository.Upstream == nil && (report.Push != nil || sections[1].total > 0):
 				fact = "no upstream"
 			}
 			if push := report.Push; push != nil {
-				switch {
-				case !push.Ready:
-					pushFact = push.Reason
-				case repository.Upstream == nil || repository.RemoteGone:
-					pushFact = fact
-				}
+				pushFact = push.Reason
 			}
 			if fact != "" && fact != pushFact {
 				remote = sideRight(nil, fact, quietRole, false, panelEdge)

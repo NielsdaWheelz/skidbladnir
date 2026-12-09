@@ -149,9 +149,6 @@ func (m *model) sideFooter(report *sideReport) line {
 		}
 	}
 	if report != nil && report.Push != nil {
-		if len(slot) == 0 {
-			return line{{text: " push · " + ansi.Truncate(report.Push.Reason, rightEdge-8, "…"), role: quietRole}}
-		}
 		return sideRight(slot, "push unavailable", quietRole, false, rightEdge)
 	}
 	return slot
