@@ -540,11 +540,15 @@ internal object GatewayClient {
                             // The managed editor returns its authoritative state alongside the 409 envelope.
                             if (conflictBody && it.code == 409 &&
                                 (failure !is GatewayFailure.Api || failure.wireCode == "ReviewEditorConflict")) GatewayResult.Success(decode(text))
+                            else if (segments == listOf("v2", "current") && query.isEmpty())
+                                GatewayResult.Failure(currentEndpointFailure(it.code, failure))
                             else GatewayResult.Failure(failure)
                         }
                     }
                 } catch (e: IOException) { // includes CharacterCodingException
                     GatewayResult.Failure(lostRead(e))
+                } catch (_: LifecycleProtocolMismatch) {
+                    GatewayResult.Failure(gatewayApiFailure("LifecycleProtocolMismatch", "update required"))
                 } catch (_: IllegalArgumentException) { // includes SerializationException
                     GatewayResult.Failure(GatewayFailure.Transport)
                 }

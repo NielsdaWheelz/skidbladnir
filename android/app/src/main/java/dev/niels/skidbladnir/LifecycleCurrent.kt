@@ -105,6 +105,11 @@ internal fun currentDisplay(row: LifecycleCurrentRow): TmuxSession? {
     })
 }
 
+internal fun currentEndpointFailure(status: Int, failure: GatewayFailure): GatewayFailure =
+    if (status == 404 || status == 400 && (failure as? GatewayFailure.Api)?.wireCode == "InvalidRequest")
+        gatewayApiFailure("LifecycleProtocolMismatch", "update required")
+    else failure
+
 internal class WatchFailure(val failure: GatewayFailure) : IOException()
 
 internal fun GatewayClient.watchLifecycleCurrent(credential: MachineCredential) =
@@ -131,7 +136,10 @@ internal fun <T> GatewayClient.watchGatewayEvents(
                 response.use {
                     val body = it.body ?: throw IOException("event stream has no body")
                     val content = body.contentType()
-                    if (!it.isSuccessful) throw WatchFailure(decodeGatewayHttpFailure(it.code, it.readGatewayBody(64 * 1024)))
+                    if (!it.isSuccessful) {
+                        val failure = decodeGatewayHttpFailure(it.code, it.readGatewayBody(64 * 1024))
+                        throw WatchFailure(if (path == listOf("v2", "current", "watch")) currentEndpointFailure(it.code, failure) else failure)
+                    }
                     if (content?.type != "text" || content.subtype != "event-stream") {
                         throw IOException("event stream unavailable")
                     }

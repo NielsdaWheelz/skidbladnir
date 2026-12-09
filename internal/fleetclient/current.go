@@ -33,6 +33,15 @@ type CurrentWatch struct {
 
 const currentWatchIdle = 45 * time.Second // the gateway sends a heartbeat every 15 seconds
 
+// The previous gateway rejects unknown paths with 400 InvalidRequest. On a
+// fixed, well-formed current endpoint this and a missing route require an update.
+func currentEndpointFailure(status int, failure *Failure) *Failure {
+	if status == http.StatusNotFound || status == http.StatusBadRequest && failure.Code == "InvalidRequest" {
+		return Failed("LifecycleProtocolMismatch", "not_sent").Error
+	}
+	return failure
+}
+
 func (client *Client) OpenCurrentWatch(ctx context.Context, machine string) (*CurrentWatch, error) {
 	target, ok := client.peerByMachine(machine)
 	if !ok {
@@ -54,10 +63,10 @@ func (client *Client) OpenCurrentWatch(ctx context.Context, machine string) (*Cu
 		defer response.Body.Close()
 		if body, err := io.ReadAll(io.LimitReader(response.Body, MaximumControlBytes)); err == nil {
 			if failure := decodeFailure("current-watch", body, "not_sent", machine); failure != nil {
-				return nil, failure
+				return nil, currentEndpointFailure(response.StatusCode, failure)
 			}
 		}
-		return nil, Failed("protocol_error", "not_sent").Error
+		return nil, currentEndpointFailure(response.StatusCode, Failed("protocol_error", "not_sent").Error)
 	}
 	scan := bufio.NewScanner(response.Body)
 	scan.Buffer(make([]byte, 256), 1024)
@@ -127,6 +136,9 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 		}
 		body, failure := client.exchange(ctx, target, "current", wireRoute{method: http.MethodGet, path: path, status: http.StatusOK}, nil, api.CurrentPageBytes)
 		if failure != nil {
+			if cursor == "" {
+				failure = currentEndpointFailure(failure.HTTPStatus, failure)
+			}
 			return Peer{}, failure
 		}
 		var page api.CurrentPage
