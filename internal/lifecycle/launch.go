@@ -660,7 +660,7 @@ func (s LaunchService) recordAsideFork(ctx context.Context, key api.OperationKey
 	if err != nil {
 		return err
 	}
-	var savedPermit any = bound
+	var claimErr error
 	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 			return err
@@ -669,12 +669,18 @@ func (s LaunchService) recordAsideFork(ctx context.Context, key api.OperationKey
 			WHERE instance=? AND provider=? AND account=? AND conversation=? AND native_thread IS NULL`,
 			native, instance, strings.ToLower(c.Provider), c.Account, c.Thread)
 		if isUniqueConflict(err) {
-			// Keep the known fork even when the child must not open its writer.
-			savedPermit = nil
+			claimErr = ErrWriterClaim
 		} else if err != nil {
 			return err
-		} else if n, err := claim.RowsAffected(); err != nil || n != 1 {
-			return errors.Join(err, ErrWriterClaim)
+		} else if n, err := claim.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			claimErr = ErrBinding
+		}
+		// Keep the confirmed fork even when the child cannot take custody.
+		var savedPermit any
+		if claimErr == nil {
+			savedPermit = bound
 		}
 		r, err := tx.ExecContext(ctx, `UPDATE operation SET receipt=?,permit=COALESCE(?,permit),revision=revision+1
 			WHERE incarnation=? AND id=? AND instance=? AND owner=? AND kind='launch' AND phase='dispatching' AND executor=? AND receipt IS NULL`,
@@ -687,10 +693,10 @@ func (s LaunchService) recordAsideFork(ctx context.Context, key api.OperationKey
 		}
 		return nil
 	})
-	if err == nil && savedPermit == nil {
-		return ErrWriterClaim
+	if err != nil {
+		return err
 	}
-	return err
+	return claimErr
 }
 
 func (s LaunchService) Get(ctx context.Context, owner string, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
