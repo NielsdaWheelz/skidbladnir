@@ -39,6 +39,11 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	} else if !tmux.ValidID(t.TmuxID, '$') || !tmux.ValidID(t.PaneID, '%') || t.IdentityToken == "" {
 		return false
 	}
+	if in.ComposerOnly {
+		c := in.Conversation
+		return in == (api.ReviewPageRequest{Kind: "conversation", Target: t, Conversation: c, Epoch: in.Epoch, Latest: true, ComposerOnly: true}) &&
+			c != nil && c.Provider != "" && c.Account != "" && c.Thread != "" && api.ValidUUID(in.Epoch)
+	}
 	if q := in.LinkedFile; q != nil {
 		return in == (api.ReviewPageRequest{Kind: "conversation", Target: t, Conversation: in.Conversation, Epoch: in.Epoch, Detail: in.Detail, LinkedFile: q}) &&
 			in.Conversation != nil && in.Conversation.Provider != "" && in.Conversation.Account != "" && in.Conversation.Thread != "" &&
@@ -213,7 +218,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		}
 	}
 	if session.Agent == nil || session.Agent.WorkerSocket == "" || actor.Account == "" {
-		if in.Detail != nil || in.Prompt != nil || in.UsageLimits {
+		if in.Detail != nil || in.Prompt != nil || in.UsageLimits || in.ComposerOnly {
 			writeError(w, errorReviewSourceOffline)
 			return
 		}
@@ -246,11 +251,11 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		reviewResult(w, api.ReviewPromptOffer{Target: actor, Epoch: in.Epoch, Prompt: *in.Prompt, EditFromHere: selected.PromptEdit}, nil)
 		return
 	}
-	first := exact && in.Kind == "conversation" && in.Latest && in.Since == "" && in.WorkID == "" && in.Detail == nil && !in.UsageLimits
+	first := exact && in.Kind == "conversation" && in.Latest && in.Since == "" && in.WorkID == "" && in.Detail == nil && !in.UsageLimits && !in.ComposerOnly
 	var view managedworker.View
 	var automationWork []api.ReviewWork
 	var questions messageQuestions
-	if first {
+	if first || in.ComposerOnly {
 		view, err = managedworker.ReadWriterView(ctx, session.Agent.WorkerSocket, actor, in)
 	} else {
 		view, automationWork, questions, err = g.conversationQuestionPage(ctx, session.Agent.WorkerSocket, actor, in)
@@ -333,7 +338,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	}
 	if in.Detail == nil && in.WorkID == "" && in.Kind != "edits" {
 		out.Target = &actor
-		if in.Latest && !first {
+		if in.Latest && !first && !in.ComposerOnly {
 			out.WorktreeHandoff = g.sessions.WorktreeHandoffOrigin(actor, session.Agent.WorkerSocket)
 		}
 		if in.Latest && len(view.ReadRevision) <= 256 && !strings.ContainsFunc(view.ReadRevision, unicode.IsControl) {
@@ -402,18 +407,26 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			}
 		}
 		out.CurrentRoot, out.Activity = view.CurrentRoot, view.Activity
+		out.ComposerSequence = view.ComposerSequence
 		out.Model, out.Effort = view.Model, view.Effort
 		out.EditorRevision, out.Editor = view.EditorRevision, view.Editor
 		out.Modes, out.UnavailableModes = view.Modes, view.UnavailableModes
 		out.Interaction, out.PendingInteractions = view.PublicInteractions()
 		out.PendingInteractions = questions.pending(out.PendingInteractions)
+		if in.ComposerOnly {
+			out.PendingInteractions, err = g.currentQuestionOffers(ctx, actor, out.PendingInteractions)
+			if err != nil {
+				reviewError(w, err)
+				return
+			}
+		}
 		out.Work = append(view.PublicWork(), automationWork...)
 		if view.SessionProtocol == api.ManagedSessionProtocol && !first {
 			socket := session.Agent.WorkerSocket
 			if in.Latest || out.Editor != nil && out.Editor.RecalledInput != nil {
 				proofs, _ := managedworker.RecalledInputs(g.stateDir, socket)
 				g.projectRecalledInput(out.Editor, socket, actor, proofs)
-				if in.Latest && len(proofs) != 0 {
+				if in.Latest && !in.ComposerOnly && len(proofs) != 0 {
 					out.RecalledNotes = g.reviews.RecalledNotes(socket, actor, view.Epoch, proofs)
 				}
 			}

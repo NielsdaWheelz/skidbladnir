@@ -37,16 +37,17 @@ const (
 type passageRendered struct{ view *passageView }
 
 type passageRead struct {
-	originEpoch  string
-	currentVisit bool
-	parked       bool
-	view         *passageView
-	live         *api.LiveTarget
-	kind         passageReadKind
-	req          api.ReviewPageRequest
-	page         api.ReviewPage
-	window       uint64
-	err          error
+	composerFence, composerBase uint64
+	originEpoch                 string
+	currentVisit                bool
+	parked                      bool
+	view                        *passageView
+	live                        *api.LiveTarget
+	kind                        passageReadKind
+	req                         api.ReviewPageRequest
+	page                        api.ReviewPage
+	window                      uint64
+	err                         error
 }
 
 type passageTick struct {
@@ -116,6 +117,8 @@ type passageView struct {
 	appReadFlight                    string
 	parkedEpoch                      string
 	pollGeneration                   uint64
+	composerFence                    uint64
+	composerPolling                  bool
 	lastMaintenance                  time.Time
 	readPainted                      string
 	readAttempted                    string
@@ -338,14 +341,13 @@ func (p *passageView) Init() tea.Cmd {
 
 func (p *passageView) tick() tea.Cmd {
 	delay := time.Second
-	if p.visible() && p.workCurrent && !p.blurred &&
-		(p.focus == passageEditor && !p.readerModal() ||
-			p.follow && p.rootPainted && (p.sending || p.latest.Activity == "working" && !p.hasBlockingInteraction())) {
+	if p.visible() && p.workCurrent && !p.blurred && p.follow && p.rootPainted &&
+		(p.sending || p.latest.Activity == "working" && !p.hasBlockingInteraction()) {
 		delay = 100 * time.Millisecond
 	}
 	p.pollGeneration++
 	generation := p.pollGeneration
-	return tea.Tick(delay, func(time.Time) tea.Msg { return passageTick{p, generation} })
+	return tea.Batch(p.pollComposer(), tea.Tick(delay, func(time.Time) tea.Msg { return passageTick{p, generation} }))
 }
 
 func (p *passageView) read(kind passageReadKind, cursor string, seek *api.ReviewSeek) tea.Cmd {
@@ -412,6 +414,7 @@ func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageReque
 		request.Conversation = nil
 	}
 	live := p.live
+	fence, base := p.composerFence, p.latest.ComposerSequence
 	return func() tea.Msg {
 		var page api.ReviewPage
 		read := func() error {
@@ -427,7 +430,8 @@ func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageReque
 			page = api.ReviewPage{}
 			err = read()
 		}
-		return passageRead{view: p, live: live, kind: kind, req: request, page: page, window: generation, originEpoch: originEpoch, err: err, currentVisit: changed && err == nil}
+		return passageRead{view: p, live: live, kind: kind, req: request, page: page, window: generation, originEpoch: originEpoch, err: err,
+			composerFence: fence, composerBase: base, currentVisit: changed && err == nil}
 	}
 }
 
@@ -661,6 +665,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.readPainted, p.readAttempted, p.appPainted, p.appRun = "", "", "", ""
 	case tea.FocusMsg:
 		p.blurred = false
+		return p, p.pollComposer()
+	case passageComposerRead:
+		return p, p.acceptComposer(event)
 	case passageClock:
 		if event.view == p {
 			p.clockTicking = false
@@ -1252,6 +1259,11 @@ type passageClock struct{ view *passageView }
 
 func (p *passageView) receivedPage(previous api.ReviewPage) tea.Cmd {
 	p.heardAt = p.now()
+	p.observeWriter(previous)
+	return tea.Batch(p.clockTick(), p.refreshModel())
+}
+
+func (p *passageView) observeWriter(previous api.ReviewPage) {
 	if previous.CurrentRoot != p.latest.CurrentRoot {
 		p.stoppedRoot = ""
 	}
@@ -1259,7 +1271,6 @@ func (p *passageView) receivedPage(previous api.ReviewPage) tea.Cmd {
 		p.lastEscape = time.Time{}
 	}
 	p.observeRequest()
-	return tea.Batch(p.clockTick(), p.refreshModel())
 }
 
 func (p *passageView) clockTick() tea.Cmd {

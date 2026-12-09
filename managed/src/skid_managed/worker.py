@@ -417,6 +417,7 @@ class Worker:
         self.closed = asyncio.Event()
         self.retiring: str | None = None
         self.view = self.session.review_view
+        self._composer_sequence = 0
         self.compaction_changed = asyncio.Event()
         self.compaction_changed.set()
         self.latest_native_run: tuple[str, str, str] | None = None
@@ -467,8 +468,9 @@ class Worker:
         provider = self.provider
         if not isinstance(provider, ClaudeWorker):
             return None
+        run = self.latest_native_run
         sample = await asyncio.to_thread(provider.history.latest_context, provider.context_request)
-        if provider is not self.provider:
+        if provider is not self.provider or run != self.latest_native_run:
             return None
         self._context_sample = sample
         return sample
@@ -1701,6 +1703,24 @@ class Worker:
             **({"interaction": interaction["kind"]} if interaction else {}),
         }
 
+    def _page_controls(
+        self, controls: dict[str, Any], account: str, state: Literal["page", "ready"]
+    ) -> dict[str, Any]:
+        from ._worker_feedback import feedback_offers
+
+        return {
+            **controls,
+            **feedback_offers(self, account, controls["thread"], controls["epoch"]),
+            "activity": controls["state"],
+            "state": state,
+        }
+
+    def _stamp_composer(self, response: dict[str, Any]) -> dict[str, Any]:
+        # One sequence per writer orders the live controls and completed history reads.
+        self._composer_sequence += 1
+        response["composer_sequence"] = self._composer_sequence
+        return response
+
     def _journal_request(self, request: dict[str, Any]) -> dict[str, Any]:
         # The gateway can read this journal after the native writer has exited.
         record = dict(request)
@@ -2827,7 +2847,6 @@ class Worker:
 
     async def _view_page(self, request: dict[str, Any], account: str) -> dict[str, Any]:
         from ._review_items import in_conversation
-        from ._worker_feedback import feedback_offers
 
         thread = self.provider.thread_id
         if selection := request.get("detail"):
@@ -2991,9 +3010,7 @@ class Worker:
                         return {"state": "changed"}
                     if view.cut_pending:
                         return {"state": "unavailable"}
-                    page.update(controls, activity=controls["state"], state="page")
-                    page.update(feedback_offers(self, account, thread, page["epoch"]))
-                    page["model"] = self.provider.model
+                    page.update(self._page_controls(controls, account, "page"))
                     view.stamp_page(page)
                     # A first visit to a retained root lacks a prior local window.
                     # The current native transcript can still be read and drawn.
@@ -3003,7 +3020,7 @@ class Worker:
                         page.update(gaps=sorted(gaps), omitted_before=True)
                     if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT - 256:
                         return {"state": "oversize"}
-                    return view.snapshot(page, since, delta)
+                    return self._stamp_composer(view.snapshot(page, since, delta))
             if seek is not None:
                 head = ""
                 if not seek.get("continuation") and not seek.get("cancel"):
@@ -3510,6 +3527,20 @@ class Worker:
                         "epoch": self.editor.epoch,
                         "ready": bool(self.provider.connected and not self.retiring and not self.closed.is_set()),
                     }
+                case {
+                    "op": "review-composer", "session_protocol": protocol,
+                    "thread": str(thread), "epoch": str(epoch), "account": str(account),
+                } if (
+                    request.keys() == {"op", "session_protocol", "thread", "epoch", "account"}
+                    and protocol == _SESSION_PROTOCOL
+                    and _valid_uuid(thread) and _valid_uuid(epoch) and _valid_digest(account)
+                ):
+                    if thread != native or epoch != self.editor.epoch or account != self.input_account:
+                        response = {"state": "changed"}
+                    elif self.parked or self.retiring or self.closed.is_set() or self.view.cut_pending or not self.can_receive:
+                        response = {"state": "unavailable"}
+                    else:
+                        response = self._stamp_composer(self._page_controls(self._review_controls(), account, "ready"))
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
                         self._wake_queue()

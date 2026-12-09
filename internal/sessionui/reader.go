@@ -623,6 +623,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		owner = event.view
 	case passageClock:
 		owner = event.view
+	case passageComposerRead:
+		owner = event.view
 	case passageTick:
 		if event.view == p {
 			owner = p

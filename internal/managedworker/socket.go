@@ -281,33 +281,34 @@ type View struct {
 	ExecutionBackend string           `json:"execution_backend"`
 	EnvironmentID    string           `json:"environment_id"`
 	WorkView
-	QueueUpload    string                    `json:"queue_upload"`
-	QueuedMessage  *api.ReviewQueuedMessage  `json:"queued_message"`
-	WorkInspection *api.ReviewWorkInspection `json:"work_inspection"`
-	WorkID         string                    `json:"work_id"`
-	Blocks         []api.ReviewBlock         `json:"blocks"`
-	Thread         string                    `json:"thread"`
-	OlderCursor    string                    `json:"older_cursor"`
-	NewerCursor    string                    `json:"newer_cursor"`
-	Epoch          string                    `json:"epoch"`
-	Revision       string                    `json:"revision"`
-	BaseRevision   string                    `json:"base_revision"`
-	RetainBlocks   *int                      `json:"retain_blocks"`
-	WindowBlocks   *int                      `json:"window_blocks"`
-	Gaps           []string                  `json:"gaps"`
-	Reset          bool                      `json:"reset"`
-	Unchanged      bool                      `json:"unchanged"`
-	CurrentRoot    string                    `json:"current_root"`
-	Model          string                    `json:"model"`
-	Effort         string                    `json:"effort"`
-	Activity       string                    `json:"activity"`
-	Modes          []string                  `json:"available_modes"`
-	EditorRevision int64                     `json:"editor_revision"`
-	Editor         *api.ReviewEditor         `json:"editor"`
-	SeekState      string                    `json:"seek_state"`
-	Continuation   string                    `json:"continuation"`
-	Citation       *api.ReviewCitation       `json:"citation"`
-	OmittedBefore  bool                      `json:"omitted_before"`
+	QueueUpload      string                    `json:"queue_upload"`
+	QueuedMessage    *api.ReviewQueuedMessage  `json:"queued_message"`
+	WorkInspection   *api.ReviewWorkInspection `json:"work_inspection"`
+	WorkID           string                    `json:"work_id"`
+	Blocks           []api.ReviewBlock         `json:"blocks"`
+	Thread           string                    `json:"thread"`
+	OlderCursor      string                    `json:"older_cursor"`
+	NewerCursor      string                    `json:"newer_cursor"`
+	Epoch            string                    `json:"epoch"`
+	Revision         string                    `json:"revision"`
+	BaseRevision     string                    `json:"base_revision"`
+	RetainBlocks     *int                      `json:"retain_blocks"`
+	WindowBlocks     *int                      `json:"window_blocks"`
+	Gaps             []string                  `json:"gaps"`
+	Reset            bool                      `json:"reset"`
+	Unchanged        bool                      `json:"unchanged"`
+	CurrentRoot      string                    `json:"current_root"`
+	ComposerSequence uint64                    `json:"composer_sequence"`
+	Model            string                    `json:"model"`
+	Effort           string                    `json:"effort"`
+	Activity         string                    `json:"activity"`
+	Modes            []string                  `json:"available_modes"`
+	EditorRevision   int64                     `json:"editor_revision"`
+	Editor           *api.ReviewEditor         `json:"editor"`
+	SeekState        string                    `json:"seek_state"`
+	Continuation     string                    `json:"continuation"`
+	Citation         *api.ReviewCitation       `json:"citation"`
+	OmittedBefore    bool                      `json:"omitted_before"`
 
 	FeedbackAvailable     bool `json:"feedback_available"`
 	FeedbackLogsAvailable bool `json:"feedback_logs_available"`
@@ -345,6 +346,12 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 		thread = request.Conversation.Thread
 	}
 	input := Request{Op: "review_page", Account: account, Thread: thread, WorkID: request.WorkID, Latest: request.Latest, Delta: request.Delta, Cursor: request.Cursor, Seek: request.Seek, Since: request.Since}
+	if request.ComposerOnly {
+		if expected == nil || thread == "" || !api.ValidUUID(request.Epoch) {
+			return View{}, ErrReviewViewInvalid
+		}
+		input = Request{Op: "review-composer", Account: account, Thread: thread, Epoch: request.Epoch, SessionProtocol: api.ManagedSessionProtocol}
+	}
 	if request.Detail != nil {
 		input.Detail, input.Epoch, input.PlanOffset = request.Detail, request.Epoch, request.PlanOffset
 		input.Figure = request.Figure
@@ -386,8 +393,13 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 		return View{}, ErrReviewWindowExpired
 	case "busy":
 		return View{}, ErrReviewSeekBusy
+	case "ready":
+		if !request.ComposerOnly || result.SessionProtocol != api.ManagedSessionProtocol || result.ComposerSequence == 0 || result.Thread != thread || result.Epoch != request.Epoch {
+			return View{}, ErrReviewViewIncompatible
+		}
+		return result.View, nil
 	case "page":
-		if result.Blocks == nil || result.Thread == "" || result.Epoch == "" {
+		if request.ComposerOnly || result.Blocks == nil || result.Thread == "" || result.Epoch == "" {
 			return View{}, ErrReviewViewIncompatible
 		}
 		if result.BaseRevision != "" || result.RetainBlocks != nil {
