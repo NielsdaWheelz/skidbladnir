@@ -297,7 +297,7 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 					target := report.control(pointerCheckoutDiff, "")
 					target.section = "uncommitted"
 					if i > 0 {
-						target.kind, target.file = pointerFile, visible[i-1].File
+						target.kind, target.file = pointerFile, visible[i-1].File()
 					}
 					pile[i] = sideControl(append(line{{text: " "}}, row...), target)
 				}

@@ -117,6 +117,7 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 	case "core":
 		result.State, result.Report, result.SelectedFolder = "outside_git", &report, session.CWD
 		if report.Repository != nil {
+			report.Repository.Files = nil // detailed paths belong to the detail read
 			result.State, result.Key = "repository", &key
 		}
 	case "detail":

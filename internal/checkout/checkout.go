@@ -74,10 +74,16 @@ type Repository struct {
 type File = api.ReviewFile
 
 type SizedFile struct {
-	File
+	Code            string `json:"code"`
+	Path            string `json:"path"`
+	From            string `json:"from,omitempty"`
 	Added           *int   `json:"added,omitempty"`
 	Removed         *int   `json:"removed,omitempty"`
 	LineCountReason string `json:"lineCountReason,omitempty"`
+}
+
+func (f SizedFile) File() File {
+	return File{Code: f.Code, Path: f.Path, From: f.From}
 }
 
 type Upstream struct {
