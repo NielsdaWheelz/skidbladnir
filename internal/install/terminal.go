@@ -119,12 +119,12 @@ type retainedTerminal struct {
 	version string
 }
 
-func (i *installer) waitTerminal(ctx context.Context, retained *retainedTerminal) (terminalservice.Source, error) {
+func (i *installer) waitTerminal(ctx context.Context, retained *retainedTerminal) (retainedTerminal, error) {
 	ready, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	client, err := terminalClient()
 	if err != nil {
-		return terminalservice.Source{}, err
+		return retainedTerminal{}, err
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -139,25 +139,25 @@ func (i *installer) waitTerminal(ctx context.Context, retained *retainedTerminal
 				if optionErr == nil {
 					version, flags, valid := strings.Cut(options, "|")
 					if !valid {
-						return terminalservice.Source{}, tmux.WorkspaceProtocolInvalid
+						return retainedTerminal{}, tmux.WorkspaceProtocolInvalid
 					}
 					if err := checkTerminalReadiness(version, source, retained); err != nil {
-						return terminalservice.Source{}, err
+						return retainedTerminal{}, err
 					}
 					if flags != "0|0" {
-						return terminalservice.Source{}, errors.New("the terminal service requires exit-empty off and exit-unattached off; correct those settings in your tmux configuration, then rerun the installer")
+						return retainedTerminal{}, errors.New("the terminal service requires exit-empty off and exit-unattached off; correct those settings in your tmux configuration, then rerun the installer")
 					}
 					after, ok, afterErr := client.InspectServer(ready)
 					if afterErr == nil && ok && after.Identity == observed.Identity {
 						if err := client.ProbePaneClient(ready, after.Identity); err != nil {
-							return terminalservice.Source{}, err
+							return retainedTerminal{}, err
 						}
-						return source, nil
+						return retainedTerminal{source: source, version: version}, nil
 					}
 				}
 				last = optionErr
 			} else if state.State == terminalservice.Unmanaged {
-				return terminalservice.Source{}, errors.New(conflictInstructions)
+				return retainedTerminal{}, errors.New(conflictInstructions)
 			} else {
 				last = stateErr
 			}
@@ -166,7 +166,7 @@ func (i *installer) waitTerminal(ctx context.Context, retained *retainedTerminal
 		}
 		select {
 		case <-ready.Done():
-			return terminalservice.Source{}, fmt.Errorf("the terminal service did not become ready within 5 s; check tmux configuration and set exit-empty off and exit-unattached off: %w", errors.Join(ready.Err(), last))
+			return retainedTerminal{}, fmt.Errorf("the terminal service did not become ready within 5 s; check tmux configuration and set exit-empty off and exit-unattached off: %w", errors.Join(ready.Err(), last))
 		case <-ticker.C:
 		}
 	}

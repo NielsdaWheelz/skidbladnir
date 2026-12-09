@@ -76,14 +76,14 @@ func (client Client) FenceRawEffects(ctx context.Context, incarnation string) er
 
 // PinLaunchSource joins the sampled process birth to the tmux pane generation.
 func (client Client) PinLaunchSource(ctx context.Context, target PaneTarget) (LaunchSource, error) {
-	window, serial, err := client.paneSpawn(ctx, target)
+	spawn, err := client.paneSpawn(ctx, target)
 	if err != nil {
 		return LaunchSource{}, err
 	}
-	if serial == "" {
+	if spawn.serial == "" {
 		return LaunchSource{}, ErrAttachmentCapabilityMissing
 	}
-	return LaunchSource{target: target, window: window, serial: serial}, nil
+	return LaunchSource{target: target, window: spawn.window, serial: spawn.serial}, nil
 }
 
 // This server option survives the pane and the requesting client. Its lifetime

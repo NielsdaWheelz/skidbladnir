@@ -89,15 +89,15 @@ func (c Client) ResolveImportedClose(ctx context.Context, pane PaneTarget, inter
 	if pane.Root == "" || pane.ProcessID < 1 || !ValidID(pane.PaneID, '%') || !ValidID(pane.SessionID, '$') {
 		return ImportedCloseTarget{}, ErrTargetChanged
 	}
-	_, serial, err := c.paneSpawn(ctx, pane)
+	spawn, err := c.paneSpawn(ctx, pane)
 	if err != nil {
 		return ImportedCloseTarget{}, err
 	}
-	if serial == "" {
+	if spawn.serial == "" {
 		return ImportedCloseTarget{}, ErrAttachmentCapabilityMissing
 	}
 	conditions := []string{
-		"#{==:#{pane_spawn_serial}," + serial + "}",
+		"#{==:#{pane_spawn_serial}," + spawn.serial + "}",
 		"#{==:#{pane_id}," + pane.PaneID + "}", "#{==:#{pane_pid}," + strconv.Itoa(pane.ProcessID) + "}",
 		soleSessionPane, "#{==:#{window_linked},0}", "#{==:#{session_grouped},0}", "#{==:#{pane_dead},0}",
 	}

@@ -372,12 +372,13 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 	}
+	var retainedBasePane bool
 	if !runtimeChange && !*restartTerminals {
 		var retained *retainedTerminal
 		if terminalSource.Present() {
 			switch {
 			case lifecycleMigration && installed.Version == "v0.40.2" && installed.SourceSHA == "75380f8092dba3994246003528853e1487107aaf":
-				retained = &retainedTerminal{source: terminalSource, version: "3.8-skid1"}
+				retained = &retainedTerminal{source: terminalSource, version: tmux.RetainedBasePaneVersion}
 			case recoveryUpgrade || recoveryFenced:
 				retained = &retainedTerminal{source: terminalSource, version: "3.8-skid3"}
 			}
@@ -393,9 +394,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err != nil {
 			return err
 		}
-		if (lifecycleMigration || recoveryUpgrade) && ready != terminalSource {
+		if (lifecycleMigration || recoveryUpgrade) && ready.source != terminalSource {
 			return tmux.WorkspaceSourceChanged
 		}
+		retainedBasePane = ready.version == tmux.RetainedBasePaneVersion
 	}
 	completed := ""
 	retry := fmt.Sprintf("bash install %s --source-sha %s", manifest.Version, manifest.SourceSHA)
@@ -541,9 +543,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err = i.startService(ctx, terminal); err != nil {
 			return fmt.Errorf("terminal service startup failed: %w", err)
 		}
-		if terminalSource, err = i.waitTerminal(ctx, nil); err != nil {
-			return fmt.Errorf("terminal service readiness failed: %w", err)
+		ready, readyErr := i.waitTerminal(ctx, nil)
+		if readyErr != nil {
+			return fmt.Errorf("terminal service readiness failed: %w", readyErr)
 		}
+		terminalSource = ready.source
 		completed = "terminal service replaced and ready; gateway stopped"
 	}
 
@@ -644,6 +648,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		fmt.Fprintf(stdout, "installed %s; terminal service replaced and ready; gateway ready\n", manifest.Version)
 	} else {
 		fmt.Fprintf(stdout, "updated gateway to %s; terminal service unchanged; gateway ready\n", manifest.Version)
+	}
+	if retainedBasePane {
+		fmt.Fprintln(stdout, "desktop clipboard forwarding is unavailable on the retained terminal server; it returns with the next terminal service start")
 	}
 	fmt.Fprintln(stdout, "local shells need no provider or tailscale login")
 	// The installer's PATH is the invoking shell's.

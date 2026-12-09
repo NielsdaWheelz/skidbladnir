@@ -58,9 +58,14 @@ func TestRetainedServerClosesOnlyTheExactImportedPane(t *testing.T) {
 		t.Fatal(err)
 	}
 	observed, present, err := client.InspectServer(ctx)
-	if err != nil || !present || run("display-message", "-p", "#{version}") == PinnedVersion {
-		t.Fatalf("need an outgoing fixture server: %v", err)
+	if err != nil || !present || run("display-message", "-p", "#{version}") != RetainedBasePaneVersion {
+		t.Fatalf("need the outgoing base pane server: %v", err)
 	}
+	t.Run("guarded desktop attachment", func(t *testing.T) {
+		if err := client.ProbePaneClient(ctx, observed.Identity); err != nil {
+			t.Fatal(err)
+		}
+	})
 	bind := func() ImportedCloseTarget {
 		t.Helper()
 		fields := strings.Split(run("display-message", "-p", "-t", "retained", "#{session_id}|#{pane_id}|#{pane_pid}"), "|")
@@ -79,6 +84,18 @@ func TestRetainedServerClosesOnlyTheExactImportedPane(t *testing.T) {
 		return target
 	}
 	old := bind()
+	for _, touch := range []bool{false, true} {
+		attachment, err := client.AttachPane(ctx, ctx, old.pane, nil, 80, 24, touch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attachment.ClipboardForwarding() {
+			t.Error("the base server advertised desktop clipboard forwarding")
+		}
+		if err := attachment.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if !client.CheckImportedClose(ctx, old) {
 		t.Fatal("exact imported pane on retained server refused")
 	}
@@ -86,6 +103,10 @@ func TestRetainedServerClosesOnlyTheExactImportedPane(t *testing.T) {
 	run("respawn-pane", "-k", "-t", old.pane.PaneID, "--", "/bin/sleep", "25")
 	if client.CheckImportedClose(ctx, old) {
 		t.Fatal("respawned pane inherited old close authority")
+	}
+	if attached, err := client.AttachPane(ctx, ctx, old.pane, nil, 80, 24, false); err == nil {
+		_ = attached.Close()
+		t.Fatal("respawned pane inherited old desktop attachment authority")
 	}
 	if _, outcome := client.CloseImportedSession(ctx, old, key, api.NewUUID()); outcome != "not_sent" {
 		t.Fatalf("stale target reached effect: %s", outcome)
