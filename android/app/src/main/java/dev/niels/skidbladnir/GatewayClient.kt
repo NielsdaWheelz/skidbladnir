@@ -75,6 +75,11 @@ internal fun gatewayFailureMessage(failure: GatewayFailure): String = when (fail
     GatewayFailure.Transport -> "Could not reach this machine over your Tailnet."
 }
 
+internal fun GatewayFailure.forStoreBoundVisit(store: String?): GatewayFailure =
+    if (store != null && this is GatewayFailure.Api && httpStatus == 400 && wireCode == "InvalidRequest")
+        copy(message = "Update Skid on the host to open this session from an out-of-date list.")
+    else this
+
 internal fun gatewayRefusedBeforeDispatch(failure: GatewayFailure): Boolean =
     failure is GatewayFailure.Api && failure.dispatch == MutationDispatch.NotSent
 

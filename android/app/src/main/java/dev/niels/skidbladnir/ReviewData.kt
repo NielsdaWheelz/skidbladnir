@@ -437,7 +437,7 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
             query = storeIncarnation?.let { mapOf("storeIncarnation" to it) }.orEmpty(),
             maximumResponseBytes = PROMPT_RESPONSE_BYTES, linkedFileRead = body.objectAt("linkedFile") != null, lifecycleTarget = target)) {
             is GatewayResult.Success -> result.value
-            is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
+            is GatewayResult.Failure -> throw result.failure.forStoreBoundVisit(storeIncarnation).reviewCallFailure()
         }
     }
 

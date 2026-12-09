@@ -77,7 +77,14 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         val reader = remember(live, target.visitStore) {
             ConversationReader(controller.reviewGateway, target.pane, target.visitStore).also { it.bindLifecycleTarget(live) }
         }
-        LaunchedEffect(reader) { guarded({ reader.notice = it }) { reader.poll(fullPage = true) } }
+        LaunchedEffect(reader) {
+            guarded({ reader.notice = it }) {
+                try { reader.poll(fullPage = true) } catch (failure: ReviewCallFailure) {
+                    controller.observedVisitFailed(target, failure)
+                    throw failure
+                }
+            }
+        }
         Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("session list is out of date")
             val page = reader.window

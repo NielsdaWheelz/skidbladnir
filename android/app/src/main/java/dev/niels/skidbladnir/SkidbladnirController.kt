@@ -2109,6 +2109,12 @@ internal class SkidbladnirController(
         enterTerminal(visit.machineHandle, visit.session, visitStore = visit.visitStore)
     }
 
+    fun observedVisitFailed(target: SessionTarget, failure: ReviewCallFailure) {
+        if ((state as? SkidbladnirUiState.Conversation)?.target != target || target.visitStore == null) return
+        val code = failure.wireCode ?: return
+        machines.accessFailure(target.machineHandle, gatewayApiFailure(code, failure.message.orEmpty(), status = failure.status))
+    }
+
     fun openAsideChild(target: SessionTarget): Boolean {
         val exact = target.session.managedLiveTarget
         val machine = machines[target.machineHandle] ?: return false
