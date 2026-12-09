@@ -433,11 +433,14 @@ internal class Machines(
         poll.read = if (awaited) InventoryRead.Awaited else InventoryRead.Periodic
         poll.scope.launch {
             listener.inventoryReadStarting()
+            val prior = states[poll.credential.machine.handle]?.inventory?.lastSnapshot()?.lifecycleRevision
             val result = readInLane(poll)
             poll.retry?.cancel()
             val version = (result as? GatewayResult.Success)?.value?.lifecycleRevision
             val pending = poll.currentRevision
-            if (pending != null && (version == null || version.epoch != pending.epoch || version.revision < pending.revision)) {
+            val behind = pending != null && version != null && version.epoch == pending.epoch && version.revision < pending.revision
+            val retryLater = pending != null && (result is GatewayResult.Failure || behind && version == prior)
+            if (retryLater) {
                 val wait = poll.backoff
                 poll.backoff = (wait * 2).coerceAtMost(30_000L)
                 poll.retry = poll.scope.launch {
@@ -447,7 +450,7 @@ internal class Machines(
             } else if (result is GatewayResult.Success) poll.backoff = CADENCE_MILLIS
             val finished = poll.read
             poll.read = InventoryRead.Idle
-            if (finished == InventoryRead.Queued || finished == InventoryRead.QueuedPassive && result is GatewayResult.Success)
+            if (finished == InventoryRead.Queued || !retryLater && (finished == InventoryRead.QueuedPassive || behind))
                 requestRead(poll, awaited = finished.awaited)
             listener.changed()
         }
@@ -464,6 +467,14 @@ internal class Machines(
             currentCoroutineContext().ensureActive()
             // Access belongs to the live credential even if this inventory predates a close.
             if (subscription != poll.currentSubscription) return GatewayResult.Failure(GatewayFailure.Transport)
+            val newest = poll.currentRevision
+            if (result is GatewayResult.Success && newest != null) {
+                val version = result.value.lifecycleRevision ?: return GatewayResult.Failure(GatewayFailure.Transport)
+                if (version.epoch != newest.epoch) return GatewayResult.Failure(GatewayFailure.Transport)
+                val prior = states[handle]?.inventory?.lastSnapshot()?.lifecycleRevision
+                if (prior != null && prior.epoch == version.epoch && version.revision < prior.revision)
+                    return GatewayResult.Failure(GatewayFailure.Transport)
+            }
             when (result) {
                 is GatewayResult.Failure -> accessFailure(handle, result.failure)
                 is GatewayResult.Success -> {
@@ -479,14 +490,6 @@ internal class Machines(
             }
             currentCoroutineContext().ensureActive()
             if (closeFence != lane.closeFence) continue
-            val newest = poll.currentRevision
-            if (result is GatewayResult.Success && newest != null) {
-                val version = result.value.lifecycleRevision ?: return GatewayResult.Failure(GatewayFailure.Transport)
-                if (version.epoch != newest.epoch) return GatewayResult.Failure(GatewayFailure.Transport)
-                val prior = states[handle]?.inventory?.lastSnapshot()?.lifecycleRevision
-                if (prior != null && prior.epoch == version.epoch && version.revision < prior.revision)
-                    return GatewayResult.Failure(GatewayFailure.Transport)
-            }
             applyRead(handle, fence, result)
             currentCoroutineContext().ensureActive()
             return result

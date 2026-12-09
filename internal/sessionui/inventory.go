@@ -192,16 +192,6 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			received := message.result.Value.(fleetclient.Peer)
 			received.Label = m.peers[index].Label
 			previous := m.peers[index]
-			if prev := previous.LifecycleAuthority; prev != nil {
-				if prev.Enrollment != received.LifecycleAuthority.Enrollment {
-					m.clearHostObservation(index, fleetclient.Failed("MachineIdentityMismatch", "not_sent").Error)
-					return nil
-				}
-				if prev.StoreIncarnation != received.LifecycleAuthority.StoreIncarnation {
-					m.clearHostObservation(index, fleetclient.Failed("SessionStoreChanged", "not_sent").Error)
-					return m.refreshInventory(index, true)
-				}
-			}
 			if owner.watch != nil {
 				seen := owner.watch.seen
 				prior := previous.Current
@@ -220,6 +210,16 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 					owner.retry(m.now)
 				} else {
 					owner.backoff, owner.retryAt = 0, time.Time{}
+				}
+			}
+			if prev := previous.LifecycleAuthority; prev != nil {
+				if prev.Enrollment != received.LifecycleAuthority.Enrollment {
+					m.clearHostObservation(index, fleetclient.Failed("MachineIdentityMismatch", "not_sent").Error)
+					return nil
+				}
+				if prev.StoreIncarnation != received.LifecycleAuthority.StoreIncarnation {
+					m.clearHostObservation(index, fleetclient.Failed("SessionStoreChanged", "not_sent").Error)
+					return m.refreshInventory(index, true)
 				}
 			}
 			for i := range received.Sessions {
