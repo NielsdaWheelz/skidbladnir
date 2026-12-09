@@ -20,11 +20,16 @@ compound command and explicit command bypass produced no new receipt. an
 unrelated successful command preserved the previous receipt. the temporary home,
 fixture jobs, server and detached worktree were removed.
 
-the probe used a stand-in for the provider and enrollment lookup. qualify the
-installed profile path end to end by observing a manual codex or claude work
-profile, exiting to its original shell, and verifying that the durable slot
-becomes a shell. repeat with an interrupted process and verify that no normal
-return is recorded. the plain claude alias bypasses the profile forwarder. bash,
-other shells and unsupported command shapes have no wait proof here.
+the probe used a stand-in for the provider and enrollment lookup. a second
+macbook rehearsal used real claude 2.1.340 and the candidate profile in a private
+home. a manual work-profile launch switched exact ids between two same-title
+chats in one pid. `/exit` returned to the original shell and persisted shell
+intent. the reopened `skid-conversation-recovery-native-claude-r3-20261208/claude-selection.json`
+has sha256 `594420e75b0b22bf5d1231cbcba57227295fe1f50714e86041e0784c41a1b21e`.
+fixture teardown passed and the detached checkout was removed separately.
+
+repeat with an interrupted real process and verify that no normal return is
+recorded. the plain claude alias bypasses the profile forwarder. bash, other
+shells and unsupported command shapes have no wait proof here.
 
 macbook evidence: `~/.local/state/dev-server/evidence/skid-shell-wait-zsh-r3-20261208`.
