@@ -45,6 +45,9 @@ func (p *passageView) pollComposer() tea.Cmd {
 		} else {
 			result.err = p.client.Review(ctx, machine, http.MethodPost, "/v1/review-pages", request, &result.page)
 		}
+		if result.err != nil && ctx.Err() != nil {
+			result.err = ctx.Err()
+		}
 		return result
 	}
 }
@@ -54,8 +57,12 @@ func (p *passageView) acceptComposer(r passageComposerRead) tea.Cmd {
 	if r.live != p.live || p.latest.Target == nil || *p.latest.Target != r.target || p.latest.Epoch != r.epoch || r.fence != p.composerFence {
 		return p.pollComposer()
 	}
+	// A missed latency budget is not evidence that the writer changed.
+	if r.err == context.DeadlineExceeded {
+		return p.pollComposer()
+	}
 	if r.err != nil || r.page.Target == nil || *r.page.Target != r.target || r.page.Epoch != r.epoch || r.page.ComposerSequence == 0 {
-		if r.base == p.latest.ComposerSequence {
+		if p.workCurrent && r.base == p.latest.ComposerSequence {
 			p.workCurrent = false
 			p.composerFence++
 		}
@@ -69,19 +76,12 @@ func (p *passageView) acceptComposer(r passageComposerRead) tea.Cmd {
 	if !p.workCurrent {
 		previousOffer = nil
 	}
-	keepEditorRevision(&r.page, previous)
+	keepEditorObservation(&r.page, previous)
 	copyComposerControls(&p.latest, r.page)
 	p.workCurrent, p.latestFailure = true, ""
-	if p.visible() && previous.Activity == "working" && p.latest.Activity != "" && p.latest.Activity != "working" {
-		p.browser.side.owe()
-	}
-	p.pruneQuestions()
 	p.observeEditor(p.latest.Editor)
 	p.observeCompaction(previousOffer)
 	p.observeWriter(previous)
-	if picker := p.attachmentPicker; picker != nil && picker.cancelCapture != nil && picker.question != nil && !p.questionAllowsFiles() {
-		picker.cancelCapture()
-	}
 	return tea.Batch(p.pollComposer(), p.flushEditor())
 }
 
@@ -123,8 +123,14 @@ func composerOffers[T any](old, current []T, live func(T) bool) []T {
 	return out
 }
 
-func keepEditorRevision(next *api.ReviewPage, previous api.ReviewPage) {
-	if next.Editor != nil && previous.Editor != nil && next.Epoch == previous.Epoch && next.Editor.Revision < previous.Editor.Revision {
+func keepEditorObservation(next *api.ReviewPage, previous api.ReviewPage) {
+	if next.Target != nil && previous.Target != nil && *next.Target == *previous.Target &&
+		next.Epoch == previous.Epoch && editorObservedAfter(previous.Editor, next.Editor, next.Epoch) {
 		next.Editor, next.EditorRevision = previous.Editor, previous.EditorRevision
 	}
+}
+
+func editorObservedAfter(current, received *api.ReviewEditor, epoch string) bool {
+	return current != nil && current.Observation.Epoch == epoch && current.Observation.Sequence != 0 &&
+		(received == nil || received.Observation.Epoch != epoch || current.Observation.Sequence > received.Observation.Sequence)
 }

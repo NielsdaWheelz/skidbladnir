@@ -122,8 +122,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		if r.kind == passageLatest {
 			p.sourceProblem = reason
 			if r.composerFence == p.composerFence && r.composerBase == p.latest.ComposerSequence {
+				if p.workCurrent {
+					p.composerFence++
+				}
 				p.workCurrent, p.latestFailure = false, failureState
-				p.composerFence++
 			}
 			return p.tick()
 		}
@@ -155,14 +157,11 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			valid := same && r.req.Since != "" && r.req.Since == previous.Revision
 			switch {
 			case next.Unchanged && valid && next.Revision == previous.Revision && next.RetainBlocks == nil && next.BaseRevision == "":
-				keepEditorRevision(next, previous)
+				keepEditorObservation(next, previous)
 				p.latest.Capabilities = next.Capabilities
 				copyComposerControls(&p.latest, *next)
 				p.observeEditor(p.latest.Editor)
 				p.receiveWorktreeDraft(next)
-				if p.visible() && p.latest.WorkspaceCWD != next.WorkspaceCWD {
-					p.browser.side.invalidate()
-				}
 				p.latest.Turns, p.latest.Clock = next.Turns, next.Clock
 				p.latest.RecalledNotes = next.RecalledNotes
 				p.observeCompaction(previousOffer)
@@ -193,25 +192,12 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		if !same {
 			p.composerFence++
 		}
-		keepEditorRevision(next, previous)
-		if p.visible() {
-			switch {
-			case p.latest.WorkspaceCWD != r.page.WorkspaceCWD:
-				p.browser.side.invalidate()
-			case p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working":
-				p.browser.side.owe()
-			}
-		}
+		keepEditorObservation(next, previous)
 		p.latest = r.page
 		if p.journal == "" && !p.localUnavailable && p.workCurrent && p.latest.Editor != nil {
 			p.readLocal()
 		}
 		p.rememberRecipient()
-		if picker := p.attachmentPicker; picker != nil && picker.cancelCapture != nil &&
-			(!sameLive || next.Epoch != previous.Epoch || picker.question != nil && !p.questionAllowsFiles()) {
-			picker.cancelCapture()
-		}
-		p.pruneQuestions()
 		p.recheckDiff()
 		p.observeEditor(r.page.Editor)
 		p.receiveWorktreeDraft(&r.page)

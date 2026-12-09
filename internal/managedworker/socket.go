@@ -397,7 +397,9 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 	case "ready":
 		if !request.ComposerOnly || result.SessionProtocol != api.ManagedSessionProtocol || result.ExecutionBackend != ExecutionBackend ||
 			result.ComposerSequence == 0 || result.Thread != thread || result.Epoch != request.Epoch ||
-			result.Editor == nil || !api.ValidUUID(result.Editor.ID) || result.Editor.Revision <= 0 {
+			result.Editor == nil || !api.ValidUUID(result.Editor.ID) || result.Editor.Revision <= 0 ||
+			result.Editor.Observation != (api.ReviewEditorObservation{Epoch: result.Epoch, Sequence: result.ComposerSequence}) ||
+			result.Activity != "idle" && result.Activity != "working" && result.Activity != "needs-input" {
 			return View{}, ErrReviewViewIncompatible
 		}
 		return result.View, nil

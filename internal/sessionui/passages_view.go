@@ -786,7 +786,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.inputHistory = nil
 			default:
 				p.inputHistory = nil
-				if latest := p.latest.Editor; latest == nil || latest.Revision <= event.result.Editor.Revision {
+				if event.result.Editor.Observation.Epoch == h.epoch && event.result.Editor.Observation.Sequence != 0 &&
+					!editorObservedAfter(p.latest.Editor, &event.result.Editor, h.epoch) {
 					p.latest.Editor, p.latest.EditorRevision = &event.result.Editor, event.result.Editor.Revision
 					p.observeEditor(&event.result.Editor)
 					p.local.Caret = event.result.Caret
@@ -1266,6 +1267,14 @@ func (p *passageView) receivedPage(previous api.ReviewPage) tea.Cmd {
 }
 
 func (p *passageView) observeWriter(previous api.ReviewPage) {
+	if p.visible() {
+		switch {
+		case previous.WorkspaceCWD != p.latest.WorkspaceCWD:
+			p.browser.side.invalidate()
+		case previous.Activity == "working" && p.latest.Activity != "" && p.latest.Activity != "working":
+			p.browser.side.owe()
+		}
+	}
 	if previous.CurrentRoot != p.latest.CurrentRoot {
 		p.stoppedRoot = ""
 	}
@@ -1280,6 +1289,12 @@ func (p *passageView) observeWriter(previous api.ReviewPage) {
 			p.answerManaged = p.currentMessageQuestion()
 		}
 	}
+	if picker := p.attachmentPicker; picker != nil && picker.cancelCapture != nil &&
+		(!p.workCurrent || p.latest.Target == nil || previous.Target == nil || *p.latest.Target != *previous.Target ||
+			previous.Epoch != p.latest.Epoch || picker.question != nil && !p.questionAllowsFiles()) {
+		picker.cancelCapture()
+	}
+	p.pruneQuestions()
 }
 
 func (p *passageView) clockTick() tea.Cmd {

@@ -1718,10 +1718,14 @@ class Worker:
         }
 
     def _stamp_composer(self, response: dict[str, Any]) -> dict[str, Any]:
-        # One sequence per writer orders the live controls and completed history reads.
-        self._composer_sequence += 1
-        response["composer_sequence"] = self._composer_sequence
+        response["composer_sequence"] = self._stamp_editor(response["editor"])
         return response
+
+    def _stamp_editor(self, editor: dict[str, Any]) -> int:
+        # Custody can change without advancing the content compare-and-swap.
+        self._composer_sequence += 1
+        editor["observation"] = {"epoch": self.editor.epoch, "sequence": self._composer_sequence}
+        return self._composer_sequence
 
     def _journal_request(self, request: dict[str, Any]) -> dict[str, Any]:
         # The gateway can read this journal after the native writer has exited.
@@ -3589,6 +3593,8 @@ class Worker:
                             response = {"state": "oversize"}
                         except ValueError:
                             response = {"state": "invalid"}
+                    if editor := response.get("editor"):
+                        self._stamp_editor(editor)
                 case {
                     "op": "managed-pending",
                     "action_id": str(action),

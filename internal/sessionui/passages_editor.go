@@ -450,7 +450,11 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 	if p.local.Dirty {
 		// The reader can save keystrokes before it has an editor revision.
 		// Only an empty, unoccupied first editor can supply their base.
-		if p.workCurrent && p.candidatePage() && !p.local.Conflict && p.local.ID == "" && p.local.Revision == 0 && len(p.local.Base) == 0 &&
+		unbound := p.local.ID == "" && p.local.Revision == 0 && len(p.local.Base) == 0
+		if unbound && (!p.workCurrent || !p.candidatePage()) {
+			return
+		}
+		if unbound && !p.local.Conflict &&
 			api.ValidUUID(editor.ID) && editor.Revision > 0 && len(editor.Segments)+len(editor.ThreadReferences)+len(editor.RestoredFiles) == 0 &&
 			editor.Pending == "" && !editor.PendingClaimed && editor.UnknownAction == "" && editor.RecalledInput == nil {
 			p.local.ID, p.local.Revision = editor.ID, editor.Revision
@@ -730,12 +734,14 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		p.fail("no editor receipt yet · edit this draft in a second reader to settle it")
 		return nil
 	}
+	// The receipt settles this edit. Only the newest exact observation
+	// owns custody, which can change at the same draft revision.
+	editor := &result.Editor
+	if latest := p.latest.Editor; editorObservedAfter(latest, editor, p.latest.Epoch) {
+		editor = latest
+	}
+	current := editor.Observation.Epoch == p.latest.Epoch && editor.Observation.Sequence != 0
 	if msg.edit.StashID != "" && (result.State == "applied" || result.State == "same") {
-		// The receipt settles this transfer even if someone edited the draft
-		// afterwards. Use its current attachment projection when opening the draft.
-		if latest := p.latest.Editor; latest != nil && latest.ID == result.Editor.ID && latest.Revision > result.Editor.Revision {
-			result.Editor = *latest
-		}
 		if result.AppliedRevision <= 0 {
 			p.fail("stash receipt has no applied revision · source kept")
 			return nil
@@ -744,8 +750,10 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		p.local.StashReceipt = &passageStashReceipt{StashID: msg.edit.StashID, EditID: msg.edit.ID, AppliedRevision: result.AppliedRevision}
 		p.local.Edit, p.local.Dirty, p.local.Conflict = nil, false, false
 		p.sendAfterEdit = nil
-		p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
-		p.observeEditor(&result.Editor)
+		if current {
+			p.latest.Editor, p.latest.EditorRevision = editor, editor.Revision
+		}
+		p.observeEditor(editor)
 		if !p.persist() {
 			p.local = old
 			return nil
@@ -760,28 +768,29 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) &&
 			slices.EqualFunc(result.Editor.Segments, msg.edit.Draft, passageSameSegment)
 		if !accepted {
-			p.stopStashEdit(msg.edit, result.Editor)
+			if !current {
+				editor = &api.ReviewEditor{}
+			}
+			p.stopStashEdit(msg.edit, *editor)
 			return nil
 		}
 	}
 	switch result.State {
 	case "applied", "same":
-		if latest := p.latest.Editor; latest != nil && latest.ID == result.Editor.ID && latest.Revision > result.Editor.Revision {
-			result.Editor = *latest
-		}
-		if (result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
-			!slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) {
+		if (result.AppliedRevision == 0 || result.AppliedRevision == editor.Revision) &&
+			!slices.Equal(editor.ThreadReferences, msg.edit.Threads) {
 			p.conflictEditor("thread references did not match the saved draft · review the local draft")
 			break
 		}
 		p.local.Dirty = !slices.EqualFunc(p.local.Draft, msg.edit.Draft, passageSameSegment)
-		p.local.ID, p.local.Revision = result.Editor.ID, result.Editor.Revision
-		p.local.Base = slices.Clone(result.Editor.Segments)
+		p.local.ID, p.local.Revision = editor.ID, editor.Revision
+		p.local.Base = slices.Clone(editor.Segments)
 
 		if !p.local.Dirty {
-			p.local.Draft = slices.Clone(result.Editor.Segments)
-			p.local.MainThreads = slices.Clone(result.Editor.ThreadReferences)
-		} else if result.AppliedRevision != 0 && result.Editor.Revision != result.AppliedRevision {
+			p.local.Draft = slices.Clone(editor.Segments)
+			p.local.MainThreads = slices.Clone(editor.ThreadReferences)
+		} else if editor.ID != result.Editor.ID || editor.Observation.Epoch != result.Editor.Observation.Epoch ||
+			result.AppliedRevision != 0 && editor.Revision != result.AppliedRevision {
 			p.local.Base = msg.edit.Draft
 			p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 		}
@@ -798,14 +807,16 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	if fileEdit && result.State != "applied" && result.State != "same" {
 		p.local.MainAttachments = append(p.local.MainAttachments, msg.edit.Files...)
 	}
-	p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
+	if current {
+		p.latest.Editor, p.latest.EditorRevision = editor, editor.Revision
+	}
 	p.local.Edit = nil
 	if !p.persist() || p.local.Conflict {
 		p.sendAfterEdit = nil
 		return nil
 	}
 	if fileEdit {
-		p.observeRestoredFiles(&result.Editor)
+		p.observeRestoredFiles(editor)
 		p.pruneAttachmentCache()
 	}
 	if p.local.Dirty {
