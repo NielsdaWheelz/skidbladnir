@@ -114,7 +114,12 @@ func (i *installer) checkCheckpoint(observed tmux.ServerObservation, present boo
 	return nil
 }
 
-func (i *installer) waitTerminal(ctx context.Context, retained *terminalservice.Source) (terminalservice.Source, error) {
+type retainedTerminal struct {
+	source  terminalservice.Source
+	version string
+}
+
+func (i *installer) waitTerminal(ctx context.Context, retained *retainedTerminal) (terminalservice.Source, error) {
 	ready, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	client, err := terminalClient()
@@ -167,16 +172,24 @@ func (i *installer) waitTerminal(ctx context.Context, retained *terminalservice.
 	}
 }
 
-func checkTerminalReadiness(version string, source terminalservice.Source, retained *terminalservice.Source) error {
-	if retained != nil && source != *retained {
+func checkTerminalReadiness(version string, source terminalservice.Source, retained *retainedTerminal) error {
+	if retained != nil && source != retained.source {
 		return tmux.WorkspaceSourceChanged
 	}
 	// Only the offline format conversion can keep this observed process.
 	// New terminal services must always start the current pinned executable.
-	if version != tmux.PinnedVersion && (retained == nil || version != "3.8-skid3") {
+	if version != tmux.PinnedVersion && (retained == nil || version != retained.version) {
 		return errors.New("the terminal service is running the outgoing tmux. finish the quiet-window activation")
 	}
 	return nil
+}
+
+func (i *installer) requireTerminalSource(ctx context.Context, expected terminalservice.Source) error {
+	_, observed, err := i.inspectTerminal(ctx, false)
+	if err == nil && observed != expected {
+		return tmux.WorkspaceSourceChanged
+	}
+	return err
 }
 
 func requirePinnedTerminalClient(ctx context.Context, binary string) error {

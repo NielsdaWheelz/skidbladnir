@@ -17,15 +17,17 @@ func TestLiveUpgradeRetainsOnlyTheSelectedTerminalSource(t *testing.T) {
 	for _, trial := range []struct {
 		name, version string
 		observed      terminalservice.Source
-		retained      *terminalservice.Source
+		retained      *retainedTerminal
 		pass, changed bool
 	}{
 		{"new strict", tmux.PinnedVersion, a, nil, true, false},
 		{"old strict", "3.8-skid3", a, nil, false, false},
-		{"old same live source", "3.8-skid3", a, &a, true, false},
-		{"unknown same live source", "3.8-skid2", a, &a, false, false},
-		{"old replacement", "3.8-skid3", b, &a, false, true},
-		{"new replacement", tmux.PinnedVersion, b, &a, false, true},
+		{"old same live source", "3.8-skid3", a, &retainedTerminal{a, "3.8-skid3"}, true, false},
+		{"public predecessor same live source", "3.8-skid1", a, &retainedTerminal{a, "3.8-skid1"}, true, false},
+		{"format three cannot borrow public predecessor pin", "3.8-skid1", a, &retainedTerminal{a, "3.8-skid3"}, false, false},
+		{"unknown same live source", "3.8-skid2", a, &retainedTerminal{a, "3.8-skid3"}, false, false},
+		{"old replacement", "3.8-skid3", b, &retainedTerminal{a, "3.8-skid3"}, false, true},
+		{"new replacement", tmux.PinnedVersion, b, &retainedTerminal{a, "3.8-skid3"}, false, true},
 	} {
 		t.Run(trial.name, func(t *testing.T) {
 			err := checkTerminalReadiness(trial.version, trial.observed, trial.retained)

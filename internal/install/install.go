@@ -373,20 +373,27 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		}
 	}
 	if !runtimeChange && !*restartTerminals {
-		var retained *terminalservice.Source
-		if (recoveryUpgrade || recoveryFenced) && terminalSource.Present() {
+		var retained *retainedTerminal
+		if terminalSource.Present() {
+			switch {
+			case lifecycleMigration && installed.Version == "v0.40.2" && installed.SourceSHA == "75380f8092dba3994246003528853e1487107aaf":
+				retained = &retainedTerminal{source: terminalSource, version: "3.8-skid1"}
+			case recoveryUpgrade || recoveryFenced:
+				retained = &retainedTerminal{source: terminalSource, version: "3.8-skid3"}
+			}
+		}
+		if retained != nil {
 			// The installed launch path is unchanged. Verify what it will
 			// execute next without retiring the exact server holding work now.
 			if err := requirePinnedTerminalClient(ctx, tmuxPath); err != nil {
 				return err
 			}
-			retained = &terminalSource
 		}
 		ready, err := i.waitTerminal(ctx, retained)
 		if err != nil {
 			return err
 		}
-		if recoveryUpgrade && ready != terminalSource {
+		if (lifecycleMigration || recoveryUpgrade) && ready != terminalSource {
 			return tmux.WorkspaceSourceChanged
 		}
 	}
@@ -460,7 +467,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err != nil {
 			return err
 		}
-		if recoveryUpgrade && currentSource != terminalSource {
+		if (lifecycleMigration || recoveryUpgrade) && currentSource != terminalSource {
 			return tmux.WorkspaceSourceChanged
 		}
 		if after.SessionCount != 0 {
@@ -547,7 +554,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		reopenGateway = false
 		config := restartConfig.config
 		config.LaunchRouter = releaseRouter
-		publishing, convertErr := i.convertSessionLifecycle(ctx, config)
+		publishing, convertErr := i.convertSessionLifecycle(ctx, config, terminalSource)
 		if publishing {
 			completed = "session lifecycle authority publication started"
 		}

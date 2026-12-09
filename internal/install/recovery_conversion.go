@@ -10,7 +10,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
-	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 func (i *installer) convertRecoverySessions(ctx context.Context, releaseRouter string, expected terminalservice.Source) (bool, error) {
@@ -59,11 +58,7 @@ func (i *installer) convertRecoverySessions(ctx context.Context, releaseRouter s
 			return old.Fenced, err
 		}
 		return publishStagedRecovery(old, next, manager.ConvertRecoveryLayout, func() error {
-			_, observed, err := i.inspectTerminal(ctx, false)
-			if err == nil && observed != expected {
-				return tmux.WorkspaceSourceChanged
-			}
-			return err
+			return i.requireTerminalSource(ctx, expected)
 		})
 	})
 }
