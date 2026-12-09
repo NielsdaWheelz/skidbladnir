@@ -327,11 +327,13 @@ type LifecycleAgentResult struct {
 	AwaitProviderUntil time.Time
 }
 
-func (m *Manager) CreateLifecycleAside(ctx context.Context, permit LifecycleLaunchPermit, request api.AgentLaunchRequest, aside api.ReviewAsideLaunch, fork string) (LifecycleAgentResult, error) {
+func (m *Manager) CreateLifecycleAside(ctx context.Context, permit LifecycleLaunchPermit, request api.AgentLaunchRequest, aside api.ReviewAsideLaunch) (LifecycleAgentResult, error) {
 	parent, admission, err := permit.parent()
+	fork := permit.NativeThread
+	needsFork := aside.SideChatFrom != nil && !aside.Setup.EmptyFork
 	if err != nil || parent == nil || *parent != aside.Setup.Supervisor || permit.Conversation == nil ||
 		permit.Conversation.Thread != permit.Generation || !permit.Conversation.MatchesAccount(aside.Setup.Provider, aside.Setup.Account) ||
-		(aside.SideChatFrom != nil && !aside.Setup.EmptyFork) != api.ValidUUID(fork) {
+		needsFork && !api.ValidUUID(fork) || !needsFork && fork != "" {
 		return LifecycleAgentResult{}, ErrAgentLaunchProtocol
 	}
 	request.Parent, request.Admission = parent, admission
