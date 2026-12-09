@@ -327,7 +327,8 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 
 func claudeResumeCommand(profile, command, native string, explicitBypass bool) string {
 	if explicitBypass {
-		command = profile + " --dangerously-skip-permissions" + strings.TrimPrefix(command, profile)
+		// The recorded grant is explicit. Do not expand a login alias again.
+		command = "command " + quoteLaunchArgument(profile) + " --dangerously-skip-permissions" + strings.TrimPrefix(command, profile)
 	}
 	return command + " --resume " + quoteLaunchArgument(native)
 }
