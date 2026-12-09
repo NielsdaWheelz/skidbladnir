@@ -254,14 +254,6 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return decodeValue[workdir.SearchResult](encoded)
 	case "branch_inspect":
 		return decodeValue[api.BranchNode](encoded)
-	case "branch_capability":
-		var value struct {
-			Machine api.Machine `json:"machine"`
-		}
-		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine {
-			return nil, false
-		}
-		return value.Machine.BranchProtocol, true
 	case "parent_slot", "parent_acquire", "parent_settle":
 		return decodeValue[api.ParentSlot](encoded)
 	case "branch_decide", "branch_status":

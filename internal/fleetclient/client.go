@@ -699,7 +699,6 @@ var routes = map[string]wireRoute{
 	"terminal_text":        {http.MethodPost, "/v1/sessions/{id}/terminal/text", true, http.StatusOK},
 	"terminal_keys":        {http.MethodPost, "/v1/sessions/{id}/terminal/keys", true, http.StatusOK},
 	"close":                {http.MethodPost, "/v1/sessions/{id}/terminal/close", true, http.StatusOK},
-	"branch_capability":    {http.MethodGet, "/v1/sessions", false, http.StatusOK},
 	"branch_status":        {http.MethodPost, "/v1/sessions/{id}/branch", false, http.StatusOK},
 	"branch_decide":        {http.MethodPost, "/v1/sessions/{id}/branch", true, http.StatusOK},
 	"branch_complete_edit": {http.MethodPost, "/v1/sessions/{id}/branch", true, http.StatusOK},
@@ -721,11 +720,7 @@ func (client *Client) call(ctx context.Context, target peer, operation, id strin
 		panic("unknown gateway operation " + operation) // justify-defect: operations are package literals.
 	}
 	route.path = strings.Replace(route.path, "{id}", id, 1)
-	limit := MaximumControlBytes
-	if operation == "branch_capability" {
-		limit = MaximumInventoryBytes
-	}
-	encoded, failure := client.exchange(ctx, target, operation, route, body, limit)
+	encoded, failure := client.exchange(ctx, target, operation, route, body, MaximumControlBytes)
 	if failure != nil {
 		return Result{Error: failure}
 	}
