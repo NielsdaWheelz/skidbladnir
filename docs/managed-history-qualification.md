@@ -103,8 +103,9 @@ checks of the installed-provider and reader paths.
 - the real terminal took 1,007.88 ms to show its first sending caption
   while saving the draft. `dec8ea22` gives that wait its own message. a
   controlled delayed-editor probe failed before the change and showed the
-  new message at the existing 150 ms status floor afterward. the fixed
-  send has not been retimed on a signed terminal.
+  new message at the existing 150 ms status floor afterward. the signed
+  rerun observed 183.44, 276.06 and 180.18 ms with the editor put held.
+  these are local feedback bounds, not faster remote admission.
 - signed claude through the ordinary gateway and terminal displayed its
   desktop owner, the scoped file read and the withheld reply. reopening
   originally retained the rows but swapped the raw sdk frames for journal
@@ -131,20 +132,88 @@ checks of the installed-provider and reader paths.
   non-observer settings were unchanged. evidence
   `skid-history-restore-observer-94rTPm.json`, sha256
   `ca156be38c0f8172eaa911a0706ec26673ed76e4c890a2f9b41d90f211b2859c`.
+- macbook red and green checks at `d93a8dd7` and `0d5d5562` verified a
+  saved native row across a fresh context, a cold writer with a different
+  provider, and a fork. retained rows carry their original visit. acquisition
+  of the rest of that archive is unverified even when the new writer has
+  complete coverage of its own visit. exact prior raw is readable in the
+  same app only when its retained row still owns the selector. a separate
+  fork does not inherit raw. identical turn and item ids in different visits
+  no longer share a fold, copy position, or export identity. a recorded
+  missing archive did not expand export or handoff. these exercised stored
+  visit transitions, not the public provider-switch lifecycle, which refuses
+  a switch without verified retirement. macbook receipts
+  `skid-history-carried-python-green-EtoPJE` and
+  `skid-history-carried-full-scope-EtoPJE`.
+- `4d602794` scopes carried turn facts and folds by original provider,
+  account and native root. a macbook fixture used the same native, turn and
+  item ids in three legal visits. before the fix a read replaced the active
+  turn's facts and different carried rows shared folds. the fix preserves
+  all three histories and does not write carried facts to the active visit.
+  macbook evidence `skid-carried-turn-kjctiQ-exact`.
+- the [carried history model](models/CarriedHistory.tla) separates a visit's
+  identity, custody of its raw bytes, and knowledge of the archive. tlc
+  checked 18 distinct states from carry to reopen to inspect and found a
+  counterexample for each omitted check. evidence
+  `skid-history-carried-model-EtoPJE`.
+- signed codex at `3866a5d1` showed a real pending approval. one allow-once
+  answer went to the exact request in its detached conversation. the
+  command ran, returned exit 23, and its reply painted. the inspector
+  showed arguments as words. full color negotiated rgb at 80, 120 and 180
+  columns. plain and no-color also passed at those widths. the 57 measured
+  actions peaked at 276.06 ms including sampling. a separate signed
+  fixture at `862eaa26` verified the failure jump, folding in place, all
+  inspector tab transitions, child entry and return to the same parent
+  row, and export of the existing reply.
+- that fixture also caught an inspector spinner. the main reader dropped
+  the async replies for raw and output pages. `8d3c298d` forwards those
+  replies. a recorded http-to-reader probe failed before the change and
+  then verified the exact second raw page and adjacent output slice. the
+  signed codex fixture preceded this fix. signed claude raw was already
+  verified byte for byte across a cold reopen through the gateway. macbook
+  evidence `skid-hist-desktop-final-index.VsZpQlXW.json`.
+- the signed codex gateway at `53829cd4` admitted a private enrolled phone
+  composer and a separate live peer with its exact process identity. it
+  denied a mismatched peer before any send. both admitted prompts kept the
+  same identities and author marks after a cold reopen, with a new writer
+  epoch. the recorded phone used authenticated android-shaped requests,
+  not a physical phone. evidence `skid-history-admitted-authors06-EtoPJE`.
+- `53829cd4` skips display-only rows before transcript identity checks.
+  a captured display-only row from another visit cannot halt export of an
+  older eligible row or join the export. other accounts and providers gain
+  no export authority. the red and green macbook spool receipts are
+  `skid-history-carried-display-red-EtoPJE` and
+  `skid-history-carried-display-green-EtoPJE`.
+- recorded agy wire checks at `2d3fc3ae` and `42436932` verified command
+  arguments and sparse output updates, the native checklist, file paths,
+  before/after excerpts, and scoped questions the adapter must cancel.
+  the excerpts have no invented line counts or patch anchors. the exact
+  raw bytes and display survived a cold app database reopen. this was a
+  recorded replay, not a successful signed tool call. macbook evidence
+  `skid-agy-wire-AGY24-edit-green`.
+- `c679e235` and `ce01ed4d` retain the unfinished claude thought, tool and
+  stream facts for which no final record arrived. display-only frames keep
+  their exact bytes and do not travel. the latest macbook recorded check
+  verified per-model stop and usage on reopen, and absorbed an observation
+  only when the matching completed model supplied the same facts. a result's
+  turn totals cannot stand in for a model's observation. macbook evidence
+  `skid-claude-delta-v2-green-wbIzrR`.
+- the combined implementation `4d602794` passed the host engineering
+  checks, full go suite and all eight existing managed python tests on
+  macbook. the detached checkout was removed. the later documentation
+  commit does not change that source. evidence
+  `skid-history-carried-joined-EtoPJE`.
 
 ## still open
 
-- [mixed native/app order](issues/managed-history-native-merge.md) and
-  [owner authorship](issues/managed-history-authorship.md).
 - [provider record totality](issues/history-totality.md) is not proved
   for every pinned kind.
 - [live qualification](issues/managed-history-qualification.md) remains
-  open. the first agy attempt was refused at preflight. with the owner's
-  approval, trusting only the disposable path allowed the private gateway
-  to open signed agy and admit an input. native inference then failed before
-  any tool result. the temporary trust entry was removed and preflight
-  refused the same path again. the account and unrelated settings were
-  unchanged.
+  open. signed agy accepted one desktop input in the private gateway but
+  explicitly reported that its individual quota was exhausted before
+  running a tool. the exact provider frame was retained. the disposable
+  folder trust was removed and settings returned to their original bytes.
+  no billing settings changed. evidence `skid-agy-seat-AGY24-v1`.
 
 the macbook evidence folders under `~/.local/state/dev-server/evidence` have
 suffix `Xy4fSM`. the 25 rehearsal receipts and their promised files were
@@ -156,3 +225,12 @@ continuation evidence includes the macbook `skid-history-continued-94rTPm.json`
 index, the desktop `skid-history-desktop-pty-evidence.Wap3rF.json` index, and
 the signed agy `skid-managed-history-agy-trust-proof-I8BZwo` and signed claude
 `skid-history-claude-pty-WC877-v6` receipts.
+
+the final carried-history and authorship index is
+`skid-history-carried-resume-EtoPJE.json`, sha256
+`a65e87381b3a9c283bd5dfbbfa1816065be0cbdeb18cc448fd46510e9a43a499`.
+all 18 receipts and files were reopened and hashed. the first authorship
+fixture stopped before launch and could not produce a promised close
+receipt. the index preserves that failed check and records the separate
+removal of its verified clean checkout. the temporary test sources were
+deleted after verification.
