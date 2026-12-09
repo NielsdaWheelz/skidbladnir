@@ -120,7 +120,9 @@ func Open(ctx context.Context, directory, host, enrollment, generation string) (
 	var storedHost, storedGeneration string
 	var recoverySchema bool
 	err = db.QueryRowContext(ctx, `SELECT format,host,generation,incarnation,view_revision,
-		EXISTS(SELECT 1 FROM pragma_table_info('writer_claim') WHERE name='return_wait_key' AND type='TEXT') FROM meta WHERE singleton=1`).
+		EXISTS(SELECT 1 FROM pragma_table_info('writer_claim') WHERE name='return_wait_key' AND type='TEXT')
+		AND (SELECT count(*) FROM pragma_table_info('recovery_session') WHERE name IN ('family_edge','family_parent'))=2
+		FROM meta WHERE singleton=1`).
 		Scan(&format, &storedHost, &storedGeneration, &store.incarnation, &store.viewRevision, &recoverySchema)
 	if err != nil {
 		return nil, err
@@ -348,7 +350,7 @@ func (s *Store) ReadLiveRows(ctx context.Context) (revision uint64, rows []LiveR
 }
 
 func (s *Store) readLiveRows(ctx context.Context, tx *sql.Tx) (rows []LiveRow, result error) {
-	query, err := tx.QueryContext(ctx, `SELECT id,phase,binding,name,group_name,workspace,status,display,observed_at
+	query, err := tx.QueryContext(ctx, `SELECT id,phase,binding,name,group_name,workspace,status,display,observed_at,COALESCE(recovery_slot,'')
 		FROM instance WHERE phase IN ('active','closing') ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -358,7 +360,7 @@ func (s *Store) readLiveRows(ctx context.Context, tx *sql.Tx) (rows []LiveRow, r
 		var row LiveRow
 		var binding, status, display []byte
 		var observed int64
-		if err := query.Scan(&row.Target.Address.Instance, &row.Phase, &binding, &row.Name, &row.Group, &row.Workspace, &status, &display, &observed); err != nil {
+		if err := query.Scan(&row.Target.Address.Instance, &row.Phase, &binding, &row.Name, &row.Group, &row.Workspace, &status, &display, &observed, &row.SessionID); err != nil {
 			return nil, err
 		}
 		row.Target.Address.Enrollment, row.Target.Address.Host = s.enrollment, s.host
@@ -384,25 +386,6 @@ func (s *Store) readLiveRows(ctx context.Context, tx *sql.Tx) (rows []LiveRow, r
 	}
 	if err := query.Close(); err != nil {
 		return nil, err
-	}
-	for i := range rows {
-		row := &rows[i]
-		err := checkUnfenced(ctx, tx, row.Target.Address.Instance)
-		if err == nil {
-			var parent api.ParentBinding
-			parent, err = readParent(ctx, tx, api.ParentEndpoint{Target: row.Target, Incarnation: s.incarnation})
-			if err == nil {
-				row.ParentRevision = parent.Revision
-				if parent.Parent != nil {
-					row.Parent = &parent.Parent.Target
-				}
-			}
-		}
-		if errors.Is(err, ErrFamilyPending) || errors.Is(err, ErrFamilyChanged) {
-			row.ParentUnresolved = true
-		} else if err != nil {
-			return nil, err
-		}
 	}
 	return rows, nil
 }

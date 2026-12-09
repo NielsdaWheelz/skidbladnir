@@ -29,7 +29,7 @@ internal suspend fun GatewayClient.readLifecycleCurrent(credential: MachineCrede
 internal fun decodeCurrentPage(raw: String): LifecycleCurrentPage {
     val page = productJson.parseToJsonElement(raw)
     val common = setOf("slot", "state", "scope", "name", "group", "workspace", "observed_at")
-    val open = common + setOf("display", "agent", "parent", "status", "parentRevision", "parentUnresolved")
+    val open = common + setOf("display", "agent", "parent", "status", "parentRevision", "parentUnresolved", "family")
     for (element in requireNotNull(page.jsonObject["rows"]).jsonArray) {
         val row = element.jsonObject
         val state = Json.decodeFromJsonElement<RecoveryState>(requireNotNull(row["state"]))
@@ -76,7 +76,7 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
             }
             val session = currentDisplay(target, row.name, row.group, row.workspace, row.display, row.parent, row.parentRevision, row.parentUnresolved)
                 ?: return GatewayResult.Failure(GatewayFailure.Transport)
-            sessions += session.copy(lifecycleTargets = listOf(target), recoverySlot = row.slot, recoveryReadiness = live.readiness, recoverySurface = live.surface)
+            sessions += session.copy(lifecycleTargets = listOf(target), recoverySlot = row.slot, recoveryReadiness = live.readiness, recoverySurface = live.surface, recoveryFamily = row.family)
 
         }
         if (page.next == null) return GatewayResult.Success(SessionsResponse(

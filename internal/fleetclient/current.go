@@ -201,6 +201,7 @@ func currentSession(row api.CurrentRow, target api.LiveTarget) (Session, bool) {
 		session.Selection = a.Selection
 	}
 	session.Parent, session.Revision, session.ParentUnresolved = nil, row.ParentRevision, row.ParentUnresolved
+	session.Family = row.Family
 	if parent := row.Parent; parent != nil {
 		if !parent.Valid() {
 			return Session{}, false

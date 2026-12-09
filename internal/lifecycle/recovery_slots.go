@@ -16,6 +16,8 @@ import (
 // One host-local row per logical session. A close overlays the open intent so
 // a proven refusal can restore it. The referenced operation owns exit evidence.
 const recoverySessionSchema = `CREATE TABLE recovery_session (
+ family_parent BLOB CHECK(family_parent IS NULL OR json_type(CAST(family_parent AS TEXT))='object'),
+ family_edge TEXT NOT NULL DEFAULT '' CHECK(length(family_edge)<=256 AND (family_parent IS NULL OR family_edge<>'')),
  id TEXT PRIMARY KEY CHECK(length(id)=36 AND id GLOB '????????-????-????-????-????????????' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  instance TEXT UNIQUE REFERENCES instance(id),
  revision INTEGER NOT NULL CHECK(revision>0), observation_revision INTEGER NOT NULL CHECK(observation_revision>0 AND observation_revision<=revision),
@@ -61,6 +63,8 @@ ALTER TABLE writer_claim ADD COLUMN return_wait_key TEXT CHECK(return_wait_key I
  (length(return_wait_key)=64 AND return_wait_key NOT GLOB '*[^0-9a-f]*'));
 -- Each birth owner stores only the other owner's slot. Its local slot comes
 -- from the permanent association with the exact runtime in its admission.
+ALTER TABLE predecessor_parent ADD COLUMN child_incarnation TEXT;
+ALTER TABLE predecessor_parent ADD COLUMN cleaned INTEGER NOT NULL DEFAULT 0 CHECK(cleaned IN (0,1));
 ALTER TABLE edge ADD COLUMN child_slot TEXT CHECK(child_slot IS NULL OR length(child_slot)=36);
 ALTER TABLE birth_admission ADD COLUMN parent_slot TEXT CHECK(parent_slot IS NULL OR length(parent_slot)=36);
 ALTER TABLE instance ADD COLUMN recovery_slot TEXT REFERENCES recovery_session(id);
@@ -81,7 +85,7 @@ CREATE VIEW recovery_family_custody AS
  EXISTS(SELECT 1 FROM edge e WHERE e.parent=i.id AND e.state IN ('reserved','linked')) OR
  EXISTS(SELECT 1 FROM birth_admission b WHERE b.child_instance=i.id AND b.phase IN ('opened','ended') AND b.parent_settled=0) OR
  EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=i.id AND m.parent IS NOT NULL AND m.cleaned=0) OR
- EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child=i.id AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=i.id)
+ EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child=i.id AND p.cleaned=0 AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=i.id)
         AND NOT EXISTS(SELECT 1 FROM edge e WHERE e.admission=p.edge_key AND e.state='retired')));
 -- A physical exit can precede a successor. Only the slot's closed operation
 -- or closed branch participant establishes that its family edge may retire.

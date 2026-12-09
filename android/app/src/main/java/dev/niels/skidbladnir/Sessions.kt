@@ -225,6 +225,7 @@ internal sealed interface TerminalBinding {
     @kotlinx.serialization.Transient val recoverySlot: RecoverySlot? = null,
     @kotlinx.serialization.Transient val recoverySurface: RecoverySurface? = null,
     @kotlinx.serialization.Transient val recoveryReadiness: RecoveryReadiness? = null,
+    @kotlinx.serialization.Transient val recoveryFamily: LifecycleCurrentFamily? = null,
     @kotlinx.serialization.Transient val lifecycleTargets: List<LifecycleLiveTarget> = emptyList(),
     val managedCloseUnqualified: Boolean = false,
 ) {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -35,6 +36,7 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 		byInstance[row.Target.Address.Instance] = row
 	}
 	rows := make([]api.CurrentRow, 0, len(slots))
+	familyRows := make(map[api.RecoverySessionID]int)
 	for _, slot := range slots {
 		if slot.Close.Valid() {
 			continue
@@ -71,6 +73,21 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 				readiness = api.RecoveryCannotOpen
 			}
 			row.State = api.RecoveryCurrentState{Kind: "open", Target: &active.Target, Surface: slot.LiveSurface, Readiness: readiness}
+			family, err := s.familyMembership(ctx, tx, active.Target)
+			switch {
+			case errors.Is(err, ErrFamilyPending), errors.Is(err, ErrFamilyChanged):
+				row.ParentUnresolved = true
+			case err != nil:
+				return 0, nil, err
+			default:
+				row.Family = &api.CurrentFamily{Parent: family.Parent, Children: family.Children}
+				if family.Parent == nil {
+					row.ParentRevision = family.Revision
+				} else {
+					row.ParentUnresolved = true
+				}
+				familyRows[slot.SessionID] = len(rows)
+			}
 		}
 		row.Slot = slot.RecoverySlotRef
 		row.ObservedAt = time.UnixMilli(slot.ObservedAt).UTC()
@@ -80,8 +97,21 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 		}
 		rows = append(rows, row)
 	}
-	if err := s.projectCurrentBirthParents(ctx, tx, rows); err != nil {
-		return 0, nil, err
+	for i := range rows {
+		row := &rows[i]
+		if row.Family == nil || row.Family.Parent == nil {
+			continue
+		}
+		link := *row.Family.Parent
+		j, ok := familyRows[link.Session.SessionID]
+		if !ok || link.Session.Host != s.host || link.Session.Enrollment != s.enrollment {
+			continue
+		}
+		parent := &rows[j]
+		child := api.SessionAddress{Host: s.host, Enrollment: s.enrollment, SessionID: row.Slot.SessionID}
+		if slices.Contains(parent.Family.Children, api.FamilyLink{Session: child, Revision: link.Revision}) {
+			row.Parent, row.ParentRevision, row.ParentUnresolved = parent.State.Target, link.Revision, false
+		}
 	}
 	return revision, rows, nil
 }

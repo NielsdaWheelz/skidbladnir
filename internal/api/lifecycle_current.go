@@ -34,6 +34,13 @@ type CurrentRow struct {
 	Parent           *LiveTarget          `json:"parent,omitempty"`
 	ParentRevision   string               `json:"parentRevision,omitempty"`
 	ParentUnresolved bool                 `json:"parentUnresolved,omitempty"`
+	Family           *CurrentFamily       `json:"family,omitempty"`
+}
+
+// A snapshot supplies only the local owner's side of each relationship.
+type CurrentFamily struct {
+	Parent   *FamilyLink  `json:"parent,omitempty"`
+	Children []FamilyLink `json:"children,omitempty"`
 }
 
 type currentRowWire CurrentRow
@@ -43,9 +50,21 @@ func (r CurrentRow) Valid() bool {
 		return false
 	}
 	if r.State.Kind == "open" {
+		if r.Family != nil {
+			self := SessionAddress{Host: r.State.Target.Address.Host, Enrollment: r.State.Target.Address.Enrollment, SessionID: r.Slot.SessionID}
+			check := func(link FamilyLink) bool { return link.Session != self && link.Session.Valid() && link.Revision != "" }
+			if r.Family.Parent != nil && !check(*r.Family.Parent) {
+				return false
+			}
+			for _, child := range r.Family.Children {
+				if !check(child) {
+					return false
+				}
+			}
+		}
 		return true
 	}
-	return r.Display == nil && r.ManagedAgent == nil && r.Parent == nil && r.ParentRevision == "" && !r.ParentUnresolved && r.Status == nil
+	return r.Display == nil && r.ManagedAgent == nil && r.Parent == nil && r.ParentRevision == "" && !r.ParentUnresolved && r.Status == nil && r.Family == nil
 }
 
 func (r CurrentRow) MarshalJSON() ([]byte, error) {

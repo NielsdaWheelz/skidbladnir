@@ -33,7 +33,7 @@ func (s *Store) ParentGrant(ctx context.Context, k api.OperationKey) (r api.Repa
 }
 
 func (s *Store) newGrant(ctx context.Context, k api.OperationKey, r api.ReparentRequest) error {
-	if !k.Valid() || !r.Valid() || r.Hub != s.Capabilities() {
+	if !k.Valid() || !r.Addressed() || r.Hub != s.Capabilities() {
 		return ErrFamilyChanged
 	}
 	request, err := api.EncodeJSON(r)
@@ -89,7 +89,7 @@ func (s *Store) RunReparent(ctx context.Context, k api.OperationKey, request api
 }
 
 func (s *Store) AbortReparent(ctx context.Context, k api.OperationKey, r api.ReparentRequest, peers ReparentPeers) (api.ReparentReceipt, error) {
-	if !k.Valid() || !r.Valid() || r.Hub != s.Capabilities() {
+	if !k.Valid() || !r.Addressed() || r.Hub != s.Capabilities() {
 		return api.ReparentReceipt{}, ErrFamilyChanged
 	}
 	request, err := api.EncodeJSON(r)
@@ -228,12 +228,12 @@ func checkParentPath(ctx context.Context, r api.ReparentRequest, peers ReparentP
 			return "former parent changed", nil
 		}
 	}
-	seen := map[api.LiveAddress]bool{expected.Child.Target.Address: true}
+	seen := map[api.SessionAddress]bool{expected.Child.Session(): true}
 	for p := r.Next; p != nil; {
-		if seen[p.Target.Address] {
+		if seen[p.Session()] {
 			return "parent cycle", nil
 		}
-		seen[p.Target.Address] = true
+		seen[p.Session()] = true
 		record, err := peers.ReadLifecycleParent(ctx, p.Target)
 		if errors.Is(err, ErrFamilyChanged) {
 			return "parent changed", nil

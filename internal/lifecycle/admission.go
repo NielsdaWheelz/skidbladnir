@@ -95,7 +95,12 @@ func (s *CloseService) ReserveChild(ctx context.Context, a api.ChildAdmission) (
 			return err
 		}
 		if err := checkEarlierFamily(ctx, tx, a.Parent.Address.Instance); err != nil {
-			return err
+			if !errors.Is(err, ErrFamilyPending) {
+				return err
+			}
+			if _, err = s.Store.familyMembership(ctx, tx, a.Parent); err != nil {
+				return err
+			}
 		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO edge(parent,admission,request,state) VALUES(?,?,?,'reserved')", a.Parent.Address.Instance, a.ID, request); err != nil {
 			return err
@@ -369,7 +374,7 @@ func settleLocalParent(ctx context.Context, tx *sql.Tx, child api.InstanceID) (b
 	// Only a matching edge in this database proves the birth parent is local.
 	var key, parent string
 	err = tx.QueryRowContext(ctx, `SELECT e.admission,e.parent FROM edge e JOIN birth_admission b ON b.id=e.admission AND b.request=e.request WHERE b.child_instance=? AND b.phase='ended'
-        UNION ALL SELECT e.admission,e.parent FROM edge e JOIN predecessor_parent p ON p.edge_key=e.admission WHERE p.child=?`, child, child).Scan(&key, &parent)
+        UNION ALL SELECT e.admission,e.parent FROM edge e JOIN predecessor_parent p ON p.edge_key=e.admission WHERE p.child=? AND p.cleaned=0`, child, child).Scan(&key, &parent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -398,14 +403,19 @@ func settleLocalParent(ctx context.Context, tx *sql.Tx, child api.InstanceID) (b
 			return false, err
 		}
 	}
+	if _, err = tx.ExecContext(ctx, "UPDATE predecessor_parent SET cleaned=1 WHERE child=? AND edge_key=?", child, key); err != nil {
+		return false, err
+	}
 	_, err = tx.ExecContext(ctx, "UPDATE birth_admission SET parent_settled=1 WHERE child_instance=?", child)
 	return err == nil, err
 }
 
 func (s *CloseService) parentCleanup(ctx context.Context, id api.InstanceID) (string, error) {
 	var pending bool
-	err := s.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM birth_admission WHERE child_instance=? AND phase='ended' AND parent_settled=0)
-		OR EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child=? AND NOT EXISTS(SELECT 1 FROM edge e WHERE e.admission=p.edge_key AND e.state='retired')) OR EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL AND cleaned=0)`, id, id, id).Scan(&pending)
+	err := s.Store.db.QueryRowContext(ctx, `WITH members(id) AS (SELECT ? UNION SELECT i.id FROM instance i JOIN instance original ON original.id=? AND i.recovery_slot=original.recovery_slot)
+	SELECT EXISTS(SELECT 1 FROM birth_admission WHERE child_instance IN members AND phase IN ('opened','ended') AND parent_settled=0)
+	 OR EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child IN members AND p.cleaned=0)
+	 OR EXISTS(SELECT 1 FROM moved_parent WHERE child IN members AND parent IS NOT NULL AND cleaned=0)`, id, id).Scan(&pending)
 	if err != nil || pending {
 		return "pending", err
 	}
@@ -451,16 +461,19 @@ func (s *CloseService) confirmBirthParent(ctx context.Context, a api.ChildAdmiss
 			(birth.ParentSession != nil && *birth.ParentSession != *d.ParentSession) {
 			return ErrFamilyChanged
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE birth_admission SET parent_slot=? WHERE id=? AND parent_slot IS NULL
+		_, err = tx.ExecContext(ctx, `UPDATE birth_admission SET parent_slot=? WHERE id=? AND parent_slot IS NULL
    AND phase IN ('opened','ended') AND parent_settled=0 AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=birth_admission.child_instance)`, d.ParentSession.SessionID, a.ID)
 		if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err == nil && n > 0 {
-			_, err = tx.ExecContext(ctx, "UPDATE meta SET view_revision=view_revision+1")
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM birth_admission WHERE id=? AND parent_settled=0 AND parent_slot=?)`, a.ID, d.ParentSession.SessionID).Scan(&current); err != nil {
+			return err
 		}
-		return err
+		if current {
+			return confirmFamilyLink(ctx, tx, birth.ChildSession.SessionID, api.FamilyLink{Session: *d.ParentSession, Revision: a.ID})
+		}
+		return nil
 	})
 }
 
@@ -507,7 +520,7 @@ func (s *CloseService) Reconcile(ctx context.Context) error {
         FROM birth_admission b JOIN instance i ON i.id=b.child_instance
         LEFT JOIN family_closed_instance closed ON closed.instance=i.id
         WHERE b.phase IN ('opened','ended') AND b.parent_settled=0 AND
-          (closed.instance IS NOT NULL OR (b.parent_slot IS NULL AND i.recovery_slot IS NOT NULL
+          (closed.instance IS NOT NULL OR ((b.parent_slot IS NULL OR EXISTS (SELECT 1 FROM recovery_session r WHERE r.id=i.recovery_slot AND r.family_edge='')) AND i.recovery_slot IS NOT NULL
            AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=i.id)))`)
 	if err != nil {
 		return errors.Join(result, err)

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -130,14 +129,8 @@ func matchingLifecycleLaunch(reply api.LifecycleLaunchReceipt, caps api.HostCapa
 	return reply.Target.Address.Host == caps.Host && reply.Target.Address.Enrollment == caps.Enrollment
 }
 
-func (c *Client) Family(ctx context.Context, target api.LiveTarget) (api.CloseMember, error) {
-	ref, err := api.EncodeLifecycleReference(target)
-	if err != nil {
-		return api.CloseMember{}, err
-	}
-	dest := target.Address
-	return lifecycleCall[api.CloseMember](ctx, c, dest.Host, dest.Enrollment, http.MethodGet,
-		"/v2/instances/"+string(dest.Instance)+"/family?target="+url.QueryEscape(ref), nil)
+func (c *Client) Family(ctx context.Context, slot api.SessionAddress) (api.CloseMember, error) {
+	return lifecycleJSON[api.CloseMember](ctx, c, slot.Host, slot.Enrollment, http.MethodGet, "/v2/family", slot)
 }
 
 func (c *Client) Decision(ctx context.Context, attempt api.CloseAttempt) (api.CloseDecision, error) {

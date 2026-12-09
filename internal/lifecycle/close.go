@@ -166,7 +166,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			r = api.LifecycleCloseResult{Phase: "refused", Reason: "target_changed"}
 		case err != nil:
 			return err
-		case len(node.Children) > 0:
+		case len(node.Membership.Children) > 0:
 			node.Mode = cmd.Mode
 			preview = &node
 			r = api.LifecycleCloseResult{Phase: "closing", Reason: "checking_family"}

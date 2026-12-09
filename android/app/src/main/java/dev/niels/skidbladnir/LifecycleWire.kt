@@ -68,6 +68,18 @@ private fun validLifecycleField(value: String) =
     init { require(enrollmentID.matches(enrollment) && hostID.matches(host.encoded) && uuid.matches(instance)) }
 }
 
+@Serializable internal data class LifecycleSessionAddress(val enrollment: String, val host: MachineHandle, val sessionId: String) {
+    init { require(enrollmentID.matches(enrollment) && hostID.matches(host.encoded) && uuid.matches(sessionId)) }
+}
+
+@Serializable internal data class LifecycleFamilyLink(val session: LifecycleSessionAddress, val revision: String) {
+    init { require(revision.isNotBlank()) }
+}
+
+@Serializable internal data class LifecycleCurrentFamily(
+    val parent: LifecycleFamilyLink? = null, val children: List<LifecycleFamilyLink> = emptyList(),
+)
+
 private val accountScope = Regex("[0-9a-f]{64}")
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -253,13 +265,18 @@ internal sealed interface RecoveryState {
     @SerialName("observed_at") @Serializable(with = InstantSerializer::class) val observedAt: Instant,
     val name: String, val display: TmuxSession? = null, val group: String? = null, val workspace: String? = null,
     val parent: LifecycleLiveTarget? = null, val parentRevision: String? = null, val parentUnresolved: Boolean = false,
+    val family: LifecycleCurrentFamily? = null,
 ) {
     init {
         val live = (state as? RecoveryState.Open)?.value?.target
-        require(live != null || display == null && parent == null && parentRevision == null && !parentUnresolved)
+        require(live != null || display == null && parent == null && parentRevision == null && !parentUnresolved && family == null)
         require(parentRevision == null || parentRevision.isNotBlank())
         require(parent == null || parentRevision != null && parent.address != live?.address)
         require(!parentUnresolved || parentRevision == null)
+        if (family != null) {
+            val own = requireNotNull(live).address.let { LifecycleSessionAddress(it.enrollment, it.host, slot.sessionId) }
+            require(family.parent?.session != own && family.children.none { it.session == own })
+        }
     }
 }
 

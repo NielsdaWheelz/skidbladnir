@@ -4,8 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
-	"errors"
+	"slices"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -30,162 +29,81 @@ CREATE TABLE IF NOT EXISTS moved_parent(
 ) STRICT;
 `
 
-func readParent(ctx context.Context, tx *sql.Tx, child api.ParentEndpoint) (api.ParentBinding, error) {
-	if err := checkEarlierFamily(ctx, tx, child.Target.Address.Instance); err != nil {
+func (s *Store) readParent(ctx context.Context, tx *sql.Tx, child api.ParentEndpoint) (api.ParentBinding, error) {
+	m, err := s.familyMembership(ctx, tx, child.Target)
+	if err != nil {
 		return api.ParentBinding{}, err
 	}
-	b, err := registeredParent(ctx, tx, child)
-	if err != nil || b.Parent == nil {
-		return b, err
+	if child.SessionID != "" && child.SessionID != m.Endpoint.SessionID {
+		return api.ParentBinding{}, ErrFamilyChanged
 	}
-	local, parent := child.Target.Address, b.Parent.Target.Address
-	if parent.Host != local.Host || parent.Enrollment != local.Enrollment {
-		return b, nil
-	}
-	var changed bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance i JOIN recovery_session r ON r.id=i.recovery_slot
-	    WHERE i.id=? AND (r.instance IS NOT i.id OR (r.close_id IS NULL AND i.phase='ended')))`, parent.Instance).Scan(&changed)
-	if err == nil && changed {
-		return b, ErrFamilyPending
-	}
-	return b, err
-}
-
-// Resolve a local birth for navigation in the same snapshot that established
-// the two live handles. Close and reparent still use their exact participants.
-func (s *Store) projectCurrentBirthParents(ctx context.Context, tx *sql.Tx, current []api.CurrentRow) error {
-	bySlot := make(map[api.RecoverySessionID]*api.CurrentRow, len(current))
-	byInstance := make(map[api.InstanceID]*api.LiveTarget, len(current))
-	for i := range current {
-		row := &current[i]
-		if row.State.Kind == "open" {
-			bySlot[row.Slot.SessionID] = row
-			target := row.State.Target
-			byInstance[target.Address.Instance] = target
+	b := api.ParentBinding{Child: m.Endpoint, Revision: m.Revision}
+	if m.Parent != nil {
+		if m.Parent.Session.Host != s.host {
+			return b, ErrFamilyPending
 		}
-	}
-	unresolved := false
-	for _, row := range bySlot {
-		if p := row.Parent; p != nil && p.Address.Host == s.host {
-			if live := byInstance[p.Address.Instance]; live == nil || *live != *p {
-				row.Parent, row.ParentRevision, row.ParentUnresolved = nil, "", true
-			}
+		parent, err := s.resolveFamilySession(ctx, tx, m.Parent.Session)
+		if err != nil {
+			return b, err
 		}
-		unresolved = unresolved || row.ParentUnresolved
-	}
-	if !unresolved {
-		return nil
-	}
-	if err := s.checkGate(ctx, tx, s.incarnation); err != nil {
-		if errors.Is(err, ErrGated) {
-			return nil
+		// Navigation also needs the outgoing owner's matching edge.
+		pm, err := s.familyMembership(ctx, tx, parent.Target)
+		if err != nil {
+			return b, err
 		}
-		return err
-	}
-	// A reserved physical edge can have a fully confirmed logical pair when the
-	// original child ended before physical settlement. Its receipt stays reserved.
-	births, err := tx.QueryContext(ctx, `WITH births AS (
-  SELECT b.*,i.recovery_slot AS child_slot,count(*) OVER (PARTITION BY i.recovery_slot) AS candidates
-  FROM birth_admission b JOIN instance i ON i.id=b.child_instance
-  WHERE b.parent_settled=0 AND b.phase IN ('opened','ended') AND i.recovery_slot IS NOT NULL)
-  SELECT b.child_slot,b.parent_slot,b.id,b.request,e.parent FROM births b
-  JOIN edge e ON e.admission=b.id AND e.request=b.request AND e.child_slot=b.child_slot
-  JOIN instance original_parent ON original_parent.id=e.parent AND original_parent.recovery_slot=b.parent_slot
-  WHERE b.candidates=1 AND b.child_slot!=b.parent_slot
-   AND ((e.state='linked' AND e.child=b.child) OR (e.state='reserved' AND e.child IS NULL AND b.phase='ended'))
-   AND NOT EXISTS(SELECT 1 FROM instance i WHERE i.recovery_slot=b.child_slot AND
-     (EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=i.id) OR EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child=i.id)))
-   AND NOT EXISTS(SELECT 1 FROM instance i WHERE i.recovery_slot IN (b.child_slot,b.parent_slot) AND
-     (EXISTS(SELECT 1 FROM participant p WHERE p.instance=i.id AND p.phase IN ('prepared','dispatching','unresolved')) OR
-      EXISTS(SELECT 1 FROM parent_participant p WHERE p.instance=i.id AND p.phase IN ('prepared','applied'))))`)
-	if err != nil {
-		return err
-	}
-	defer births.Close()
-	for births.Next() {
-		var childSlot, parentSlot api.RecoverySessionID
-		var id string
-		var raw []byte
-		var origin api.InstanceID
-		if err := births.Scan(&childSlot, &parentSlot, &id, &raw, &origin); err != nil {
-			return err
+		if !slices.Contains(pm.Children, api.FamilyLink{Session: m.Endpoint.Session(), Revision: m.Revision}) {
+			return b, ErrFamilyPending
 		}
-		child, parent := bySlot[childSlot], bySlot[parentSlot]
-		if child == nil || !child.ParentUnresolved || parent == nil {
-			continue
-		}
-		var a api.ChildAdmission
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return err
-		}
-		if !validAdmission(a) || a.ID != id || a.Parent.Address.Instance != origin || a.Parent.Address.Host != s.host || a.Parent.Address.Enrollment != s.enrollment ||
-			a.DestinationHost != s.host || a.DestinationEnrollment != s.enrollment || a.ParentIncarnation != s.incarnation || a.Launch.Incarnation != s.incarnation {
-			continue
-		}
-		child.Parent, child.ParentRevision, child.ParentUnresolved = parent.State.Target, id, false
+		b.Parent = &parent
 	}
-	return births.Err()
-}
-
-// Admission, predecessor and move receipts retain the exact original target.
-func registeredParent(ctx context.Context, tx *sql.Tx, child api.ParentEndpoint) (api.ParentBinding, error) {
-	b := api.ParentBinding{Child: child, Revision: api.BaseParentRevision}
-	var raw []byte
-	err := tx.QueryRowContext(ctx, "SELECT parent, revision FROM moved_parent WHERE child=?", child.Target.Address.Instance).Scan(&raw, &b.Revision)
-	if err == nil {
-		if raw != nil {
-			err = json.Unmarshal(raw, &b.Parent)
-		}
-		return b, err
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return b, err
-	}
-	err = tx.QueryRowContext(ctx, "SELECT request,id FROM birth_admission WHERE child_instance=? AND phase IN ('opened','ended')", child.Target.Address.Instance).Scan(&raw, &b.Revision)
-	if err == nil {
-		var a api.ChildAdmission
-		if err = json.Unmarshal(raw, &a); err == nil {
-			b.Parent = &api.ParentEndpoint{Target: a.Parent, Incarnation: a.ParentIncarnation}
-		}
-		return b, err
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return b, err
-	}
-	var original sql.NullString
-	err = tx.QueryRowContext(ctx, "SELECT parent,edge_key,parent_incarnation FROM predecessor_parent WHERE child=?", child.Target.Address.Instance).Scan(&raw, &b.Revision, &original)
-	if errors.Is(err, sql.ErrNoRows) {
-		return b, nil
-	}
-	if err != nil {
-		return b, err
-	}
-	var target api.LiveTarget
-	if err = json.Unmarshal(raw, &target); err != nil {
-		return b, err
-	}
-	inc := api.StoreIncarnation(original.String)
-	if !api.ValidUUID(string(inc)) {
-		return b, ErrFamilyChanged
-	}
-	b.Parent = &api.ParentEndpoint{Target: target, Incarnation: inc}
 	return b, nil
 }
 
-func parentEndpointPhase(ctx context.Context, tx *sql.Tx, s *Store, p api.ParentEndpoint) (string, error) {
-	if !p.Valid() || p.Target.Address.Host != s.host || p.Target.Address.Enrollment != s.enrollment || p.Incarnation != s.incarnation {
-		return "", ErrFamilyChanged
-	}
-	raw, err := api.EncodeSessionBinding(p.Target.Binding)
+// Remote membership is proved by the parent's enrolled host. The child owner
+// rereads its own endpoint and incoming edge after the round trip.
+func (s *Store) ReadFamilyParent(ctx context.Context, target api.LiveTarget, peer func(context.Context, api.SessionAddress) (api.CloseMember, error)) (api.ParentBinding, error) {
+	m, err := s.FamilyMembership(ctx, target)
 	if err != nil {
-		return "", err
+		return api.ParentBinding{}, err
 	}
-	var phase string
-	err = tx.QueryRowContext(ctx, "SELECT phase FROM instance WHERE id=? AND binding=? AND (phase='active' OR (phase='ended' AND length(exit_proof)>0))", p.Target.Address.Instance, raw).Scan(&phase)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = ErrFamilyChanged
+	if m.Parent == nil {
+		return api.ParentBinding{Child: m.Endpoint, Revision: m.Revision}, nil
 	}
-	return phase, err
+	if m.Parent.Session.Host == s.host {
+		return s.ReadParent(ctx, target)
+	}
+	if peer == nil {
+		return api.ParentBinding{}, ErrFamilyPending
+	}
+	want := m.Parent.Session
+	p, err := peer(ctx, want)
+	if err != nil {
+		return api.ParentBinding{}, err
+	}
+	parent := api.ParentEndpoint{Target: p.Target, Incarnation: p.Incarnation, SessionID: want.SessionID}
+	if !parent.Valid() || parent.Session() != want || p.Membership == nil || p.Membership.Session != want {
+		return api.ParentBinding{}, ErrFamilyChanged
+	}
+	found := false
+	for _, link := range p.Membership.Children {
+		if link.Session == m.Endpoint.Session() {
+			if found || link.Revision != m.Revision {
+				return api.ParentBinding{}, ErrFamilyChanged
+			}
+			found = true
+		}
+	}
+	if !found {
+		return api.ParentBinding{}, ErrFamilyPending
+	}
+	after, err := s.FamilyMembership(ctx, target)
+	if err != nil {
+		return api.ParentBinding{}, err
+	}
+	if after.Endpoint != m.Endpoint || after.Parent == nil || *after.Parent != *m.Parent {
+		return api.ParentBinding{}, ErrFamilyChanged
+	}
+	return api.ParentBinding{Child: m.Endpoint, Revision: m.Revision, Parent: &parent}, nil
 }
 
 func (s *Store) ReadParent(ctx context.Context, target api.LiveTarget) (b api.ParentBinding, err error) {
@@ -194,16 +112,8 @@ func (s *Store) ReadParent(ctx context.Context, target api.LiveTarget) (b api.Pa
 		if err := s.checkGate(ctx, tx, p.Incarnation); err != nil {
 			return err
 		}
-		phase, err := parentEndpointPhase(ctx, tx, s, p)
-		if err != nil {
-			return err
-		}
-		if err := checkUnfenced(ctx, tx, target.Address.Instance); err != nil {
-			return err
-		}
 		var e error
-		b, e = readParent(ctx, tx, p)
-		b.Ended = phase == "ended"
+		b, e = s.readParent(ctx, tx, p)
 		return e
 	})
 	return

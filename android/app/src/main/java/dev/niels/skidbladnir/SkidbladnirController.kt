@@ -2486,7 +2486,8 @@ internal class SkidbladnirController(
         val choices = machines.all.filter(MachineState::canMutate).flatMap { machine ->
             machine.inventory.lastSnapshot()?.sessions.orEmpty().mapNotNull { session ->
                 val selected = SessionTarget(machine.machine.handle, session)
-                selected.lifecycleTarget()?.let { ParentEditChoice(it, "${session.tmuxName} on ${machine.machine.label.text}") }
+                val slot = session.recoverySlot ?: return@mapNotNull null
+                selected.lifecycleTarget()?.let { ParentEditChoice(it, "${session.tmuxName} on ${machine.machine.label.text}", slot.sessionId) }
             }
         }.sortedBy { it.label }
         val child = if (target == null) null else {
@@ -2497,7 +2498,7 @@ internal class SkidbladnirController(
                 return
             }
             val owner = machines[target.machineHandle]?.machine?.label?.text ?: target.machineHandle.encoded
-            ParentEditChoice(exact, "${target.session.tmuxName} on $owner")
+            ParentEditChoice(exact, "${target.session.tmuxName} on $owner", target.session.recoverySlot?.sessionId)
         }
         claimNavigation()
         attachment?.resetInputState()

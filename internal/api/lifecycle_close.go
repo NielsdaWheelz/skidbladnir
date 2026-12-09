@@ -137,8 +137,8 @@ type ChildDisposition struct {
 	Child      *LiveTarget    `json:"child,omitempty"`
 }
 
-// Children are the exact linked targets in admission-id order. An unsettled
-// admission prevents obtaining a plan at this revision.
+// Membership is the owning host's logical snapshot. Children on a sealed
+// member are the exact executions resolved from it, in the same order.
 type CloseMember struct {
 	Name        string           `json:"name"`
 	Target      LiveTarget       `json:"target"`
@@ -146,6 +146,14 @@ type CloseMember struct {
 	Revision    int64            `json:"revision"`
 	Children    []LiveTarget     `json:"children"`
 	Mode        string           `json:"mode"`
+	Membership  *CloseMembership `json:"membership,omitempty"`
+}
+
+type CloseMembership struct {
+	Session        SessionAddress `json:"session"`
+	Parent         *FamilyLink    `json:"parent,omitempty"`
+	ParentRevision string         `json:"parentRevision"`
+	Children       []FamilyLink   `json:"children,omitempty"`
 }
 
 type ClosePlan struct {

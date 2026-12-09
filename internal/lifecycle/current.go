@@ -13,8 +13,9 @@ var ErrCurrentChanged = errors.New("current inventory changed during observation
 
 type LiveRow struct {
 	api.CurrentRow
-	Target api.LiveTarget
-	Phase  string
+	Target    api.LiveTarget
+	Phase     string
+	SessionID api.RecoverySessionID
 }
 
 // ReconcileCurrentNative publishes exact observed rows from one uninterrupted

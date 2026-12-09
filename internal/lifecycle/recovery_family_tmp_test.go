@@ -42,6 +42,7 @@ func TestRecoveryFamilyCustody(t *testing.T) {
 		b := who.Binding.(api.OwnedBinding)
 		slot := api.RecoverySessionID(api.NewUUID())
 		must(insertRecoverySession(ctx, tx, slot, who.Address.Instance, 1, strings.Repeat("1", 64), recoveryIntent{Kind: "shell", CWD: "/work", Server: b.Server, Pane: b.Pane}))
+		sqlExec("UPDATE recovery_session SET live_executor=? WHERE id=?", store.executor, slot)
 		return slot
 	}
 	old, unrelated := newTarget("%1"), newTarget("%2")
@@ -69,6 +70,7 @@ func TestRecoveryFamilyCustody(t *testing.T) {
 		must(err)
 		sqlExec("UPDATE instance SET phase='ended',exit_proof='fixture loss' WHERE id=?", row.Instance)
 		must(bindRecoveryInstance(ctx, tx, row, target.Address.Instance))
+		sqlExec("UPDATE recovery_session SET live_executor=? WHERE id=?", store.executor, slot)
 	}
 	next, otherNext := newTarget("%4"), newTarget("%5")
 	recover(parent, next)
@@ -102,19 +104,23 @@ func TestRecoveryFamilyCustody(t *testing.T) {
 	}
 	// A delayed *committed* move can still install an edge on the old parent.
 	survivor := newTarget("%9")
-	slotFor(survivor)
-	survivorEndpoint := api.ParentEndpoint{Target: survivor, Incarnation: inc}
-	priorEndpoint := api.ParentEndpoint{Target: oldMove, Incarnation: inc}
+	survivorSlot := slotFor(survivor)
+	survivorEndpoint := api.ParentEndpoint{Target: survivor, Incarnation: inc, SessionID: survivorSlot}
+	priorEndpoint := api.ParentEndpoint{Target: oldMove, Incarnation: inc, SessionID: moveSlot}
 	late := api.ReparentReceipt{Operation: api.OperationKey{Incarnation: inc, ID: api.NewUUID()}, Request: api.ReparentRequest{
-		Expected: api.ParentBinding{Child: survivorEndpoint}, Next: &priorEndpoint,
+		Expected: api.ParentBinding{Child: survivorEndpoint, Revision: api.BaseParentRevision}, Next: &priorEndpoint,
 	}}
 	must(applyParent(ctx, tx, late, priorEndpoint))
 	must(applyParent(ctx, tx, late, survivorEndpoint))
-	if _, err := s.family(ctx, tx, newMove); !errors.Is(err, ErrFamilyPending) {
-		t.Fatalf("committed edge lost after recovery: %v", err)
+	node, err := store.familyMembership(ctx, tx, newMove)
+	must(err)
+	if len(node.Children) != 1 || node.Children[0].Session != survivorEndpoint.Session() {
+		t.Fatal("committed move lost across parent recovery")
 	}
-	if _, err := readParent(ctx, tx, survivorEndpoint); !errors.Is(err, ErrFamilyPending) {
-		t.Fatalf("surviving child projected stale parent: %v", err)
+	back, err := store.readParent(ctx, tx, survivorEndpoint)
+	must(err)
+	if back.Parent == nil || back.Parent.Target != newMove || back.Parent.SessionID != moveSlot {
+		t.Fatal("surviving child lost recovered parent")
 	}
 
 	row, err := recoverySessionAt(ctx, tx, parent)

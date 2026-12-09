@@ -406,6 +406,9 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 			}
 			node.Mode = m.Mode
 			node.Name = m.Name
+			// Each child independently prepares its own exact execution. This
+			// owner rechecks the logical links, not another owner's binding.
+			node.Children = m.Children
 			got, err := api.EncodeJSON(node)
 			if err != nil {
 				return err
