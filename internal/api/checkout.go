@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"path/filepath"
 	"strings"
 )
@@ -32,6 +34,31 @@ type CheckoutEnvelope struct {
 type CheckoutReadRequest struct {
 	Kind string       `json:"kind" required:"true"`
 	Key  *CheckoutKey `json:"key,omitempty"`
+}
+
+// A key is absent on core and required on every keyed request. RawMessage
+// distinguishes omission from an explicit null without guessing the variant.
+func (r *CheckoutReadRequest) UnmarshalJSON(data []byte) error {
+	var in struct {
+		Kind string          `json:"kind" required:"true"`
+		Key  json.RawMessage `json:"key,omitempty"`
+	}
+	if err := strictjson.Decode(data, &in); err != nil {
+		return err
+	}
+	decoded := CheckoutReadRequest{Kind: in.Kind}
+	if len(in.Key) > 0 {
+		var key CheckoutKey
+		if err := strictjson.Decode(in.Key, &key); err != nil {
+			return err
+		}
+		decoded.Key = &key
+	}
+	if !decoded.Valid() {
+		return errors.New("invalid checkout read")
+	}
+	*r = decoded
+	return nil
 }
 
 func (r CheckoutReadRequest) Valid() bool {

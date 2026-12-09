@@ -133,23 +133,38 @@ func (s *Service) Sharing(ctx context.Context, top string, candidates []Standing
 }
 
 func (o Observation) Valid() bool {
-	keyed := o.Key != nil && o.Key.Valid()
-	switch o.Part {
-	case "core":
-		if o.State == "unavailable" {
-			return o.Reason != "" && o.Key == nil && o.Report == nil
-		}
-		if o.Report == nil || o.Report.Folder == "" {
+	if !o.Target.Valid() || !api.ValidUUID(string(o.Incarnation)) || o.ObservedAt.IsZero() {
+		return false
+	}
+	if o.Part != "sharing" && len(o.Rows) != 0 || o.Part != "detail" && o.Part != "review" && o.History != nil {
+		return false
+	}
+	if o.Key != nil && !o.Key.Valid() {
+		return false
+	}
+	if o.Part != "core" && o.Key == nil {
+		return false
+	}
+	if r := o.Report; r != nil {
+		if o.Part == "sharing" || !filepath.IsAbs(r.Folder) || !r.ObservedAt.Equal(o.ObservedAt) {
 			return false
 		}
-		if o.State == "outside_git" {
-			return o.Key == nil && o.Report.Repository == nil
+		if k := o.Key; k != nil {
+			if r.Repository == nil || r.Folder != k.Worktree || r.Repository.Branch != k.Branch || r.Repository.Head != k.Head[:min(7, len(k.Head))] {
+				return false
+			}
 		}
-		return o.State == "repository" && keyed && o.Report.Repository != nil && o.Report.Folder == o.Key.Worktree && o.Report.Repository.Branch == o.Key.Branch
+	}
+	if o.State == "unavailable" {
+		return o.Reason != "" && (o.Part == "core" && o.Report == nil && o.Key == nil || o.Key != nil && (o.Part == "detail" && o.Report == nil || o.Part == "sharing" && o.Report == nil || o.Part == "review"))
+	}
+	switch o.Part {
+	case "core":
+		return o.Report != nil && o.Reason == "" && (o.State == "outside_git" && o.Key == nil && o.Report.Repository == nil || o.State == "repository" && o.Key != nil)
 	case "detail", "review":
-		return keyed && (o.State == "ready" && o.Report != nil && o.Report.Folder == o.Key.Worktree && o.Report.Repository != nil && o.Report.Repository.Branch == o.Key.Branch || o.State == "unavailable" && o.Reason != "")
+		return o.State == "ready" && o.Report != nil && o.Reason == ""
 	case "sharing":
-		return keyed && (o.State == "complete" && o.Reason == "" || (o.State == "incomplete" || o.State == "unavailable") && o.Reason != "")
+		return len(o.Rows) <= maximumSharers && (o.State == "complete" && o.Reason == "" || o.State == "incomplete" && o.Reason != "")
 	}
 	return false
 }
