@@ -232,14 +232,14 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 	action.operation = m.status.begin()
 	client, ctx := m.client, m.ctx
 	if target.value == "resolve" {
-		workspace := ""
-		if p := m.chat(); p != nil {
-			workspace = p.latest.WorkspaceCWD
-		}
+		workspace := s.report.selectedFolder
+		var actor *api.PeerForeground
 		authority, subject := s.report.authority, s.report.key
 		action.provider = "agent"
 		if row := m.rowForReference(target.ref); row != nil && row.Session.Agent != nil && row.Session.Agent.Provider != "" {
-			action.provider = row.Session.Agent.Provider
+			a := row.Session.Agent
+			actor = &api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}
+			action.provider = a.Provider
 			action.working = row.Session.TerminalStatus.Activity == api.ActivityWorking
 		}
 		return func() tea.Msg {
@@ -252,8 +252,7 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 				return sideActionMsg{action, fleetclient.Failed("checkout_unavailable", "not_sent")}
 			}
 			report := sideReport{Report: *o.Report}
-			if report.Folder != target.folder || sideBranch(report.Repository) != target.branch ||
-				!report.CanResolve {
+			if o.SelectedFolder != workspace || !report.CanResolve {
 				return sideActionMsg{action, fleetclient.Result{Error: &fleetclient.Failure{
 					Code: "CheckoutChanged", Dispatch: "not_sent", Message: "checkout changed. click again.",
 				}}}
@@ -262,7 +261,7 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 				return sideResolveReady{action, target.shown, workspace}
 			}
 			result := client.Execute(ctx, fleetclient.Request{
-				Operation: "send", Ref: target.ref, Text: resolveCheckoutMessage,
+				Operation: "send", Ref: target.ref, Text: resolveCheckoutMessage, NativeInputCWD: workspace, ReviewForeground: actor,
 			})
 			return sideActionMsg{action, result}
 		}
