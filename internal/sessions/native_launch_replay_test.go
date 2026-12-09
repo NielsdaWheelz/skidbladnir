@@ -9,7 +9,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
-func TestNativeCodexSettlesProvedBirthWithoutReplayingItsTerminal(t *testing.T) {
+func TestStockCodexSettlesTerminalBirthWithoutReplayingItsTerminal(t *testing.T) {
 	ctx := t.Context()
 	manager := &Manager{recovery: workspaceRecovery{path: filepath.Join(t.TempDir(), "workspace.json")}}
 	generation, native := api.NewUUID(), api.NewUUID()
@@ -20,7 +20,7 @@ func TestNativeCodexSettlesProvedBirthWithoutReplayingItsTerminal(t *testing.T) 
 	receipt := api.AgentLaunchReceipt{Interface: api.LaunchNative, State: "created", LaunchID: generation, Target: &target,
 		Open: &api.SessionOpen{Kind: "terminal", PaneID: target.PaneID, Generation: generation}}
 	birth := agentBirth{Digest: hash, Provider: "Codex", Account: c.Account, Conversation: &c, ResumeThread: native,
-		CodexOpenRevision: 3, Receipt: receipt, Settings: &agentLaunchSettings{Profile: "work", CWD: "/project", CommandDigest: hash, NativeCodexImage: hash}}
+		Receipt: receipt, Settings: &agentLaunchSettings{Profile: "work", CWD: "/project", CommandDigest: hash, NativeCodexImage: hash}}
 	if err := manager.writeBirth(birth); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,10 @@ func TestNativeCodexSettlesProvedBirthWithoutReplayingItsTerminal(t *testing.T) 
 	result, err := manager.ObserveLifecycleAgent(ctx, permit)
 	binding := api.NewOwnedBinding(target, generation)
 	if err != nil || result.Binding != binding || result.Receipt.State != "created" {
-		t.Fatalf("settling proved creation after process loss = %+v, %v", result, err)
+		t.Fatalf("settling proved terminal creation after process loss = %+v, %v", result, err)
+	}
+	if result.Conversation != nil || result.NativeThread != "" || result.RecoveredNative != nil {
+		t.Fatalf("terminal birth invented a verified conversation: %+v", result)
 	}
 	// Lifecycle can retain an ancillary terminal from a previous partial receipt.
 	receipt.Terminal = &target
@@ -46,8 +49,8 @@ func TestNativeCodexSettlesProvedBirthWithoutReplayingItsTerminal(t *testing.T) 
 	if result, err := manager.ObserveLifecycleAgent(ctx, permit); err == nil || result.Binding != nil {
 		t.Fatalf("different thread settled with the original proof: %+v", result)
 	}
-	birth.CodexOpenRevision = 0
+	birth.Settings.NativeCodexImage = ""
 	if _, ok := birth.codexBirthBinding(); ok {
-		t.Fatal("pane-only legacy birth was accepted as provider proof")
+		t.Fatal("unbound legacy birth was accepted as an observed terminal")
 	}
 }

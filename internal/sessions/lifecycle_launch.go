@@ -47,7 +47,7 @@ type LifecycleLaunchPermit struct {
 
 // An observed grant belongs to the slot, not a picker request. The caller
 // passes only the enrolled scope and immutable settings read from that slot.
-func (m *Manager) PrepareRecoveryAgent(ctx context.Context, key api.OperationKey, generation string, mode api.LaunchMode, saved api.AgentConversation, expectedNative string, settings RecoveryLaunchSettings) (LifecycleLaunchPermit, api.AgentLaunchRequest, error) {
+func (m *Manager) PrepareRecoveryAgent(ctx context.Context, key api.OperationKey, generation string, mode api.LaunchMode, saved api.AgentConversation, expectedNative, observedTitle string, settings RecoveryLaunchSettings) (LifecycleLaunchPermit, api.AgentLaunchRequest, error) {
 	var permit LifecycleLaunchPermit
 	var request api.AgentLaunchRequest
 	profile, ok := m.Profile(agentruntime.ProfileKey(settings.Profile))
@@ -84,6 +84,15 @@ func (m *Manager) PrepareRecoveryAgent(ctx context.Context, key api.OperationKey
 	if permit.Conversation == nil || expectedNative != "" && permit.NativeThread != expectedNative ||
 		settings.ActiveAntigravity && *permit.Conversation != saved {
 		return permit, request, ErrRetainedUnavailable
+	}
+	if observedTitle != "" {
+		if mode != api.LaunchNative || profile.Provider != agentruntime.ProviderCodex || !api.ValidUUID(expectedNative) {
+			return permit, request, ErrRecoveryTitleChanged
+		}
+		resolved, err := m.recoveryCodexTitle(ctx, profile, scope, observedTitle)
+		if err != nil || resolved != expectedNative {
+			return permit, request, ErrRecoveryTitleChanged
+		}
 	}
 	request.Conversation = permit.Conversation
 	if mode == api.LaunchNative {
@@ -453,6 +462,10 @@ func (m *Manager) ObserveLifecycleAgent(ctx context.Context, permit LifecycleLau
 
 func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaunchPermit, receipt api.AgentLaunchReceipt) (LifecycleAgentResult, error) {
 	result := LifecycleAgentResult{Receipt: receipt, Conversation: permit.Conversation, NativeThread: permit.NativeThread}
+	stockCodex := receipt.Interface == api.LaunchNative && permit.Conversation != nil && strings.EqualFold(permit.Conversation.Provider, agentruntime.ProviderCodex.String())
+	if stockCodex {
+		result.Conversation, result.NativeThread = nil, ""
+	}
 	if receipt.State != "created" && receipt.State != "reattached" {
 		if receipt.State == "unknown" && receipt.Interface == api.LaunchManaged {
 			if birth, err := m.readBirth(permit.Generation); err == nil && birth.Receipt.State == "unknown" {
@@ -489,9 +502,9 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 		return result, nil
 	}
 	if receipt.Interface == api.LaunchNative {
-		if receipt.State == "created" && permit.Conversation != nil && strings.EqualFold(permit.Conversation.Provider, agentruntime.ProviderCodex.String()) {
-			// The gateway can die after writing the proved birth and before committing
-			// the operation. Settle that one effect even if the TUI has since switched.
+		if receipt.State == "created" && stockCodex {
+			// The terminal was created even if the gateway died before committing
+			// the operation or the process has since changed chats or exited.
 			birth, err := m.readBirth(permit.Generation)
 			binding, proved := birth.codexBirthBinding()
 			if err != nil || !proved || !birth.matchesConversation(*permit.Conversation) || birth.ResumeThread != permit.NativeThread ||
@@ -574,8 +587,8 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 	return result, nil
 }
 
-// A reserved placement is settled only by its own new birth with the exact
-// selected provider receiver still usable at observation time.
+// A reserved placement settles only on its own new foreground. Stock Codex
+// proves a terminal here, while Claude independently identifies its chat.
 func (m *Manager) recoveredNativeSelection(ctx context.Context, permit LifecycleLaunchPermit, receipt api.AgentLaunchReceipt) (RecoveredNativeSelection, error) {
 	d := permit.Destination
 	if !d.Valid() || permit.Server != d.Server || permit.Conversation == nil || !api.ValidUUID(permit.NativeThread) ||
@@ -589,28 +602,28 @@ func (m *Manager) recoveredNativeSelection(ctx context.Context, permit Lifecycle
 	}
 	held, err := m.readWriter(*permit.Conversation)
 	if err != nil || held.NotStarted || held.Boot != live.Source.BootID || held.LaunchID != permit.Generation || held.NativeGeneration != permit.Generation ||
-		held.NativeThread != permit.NativeThread || held.Target == nil || *held.Target != *receipt.Target {
+		held.Target == nil || *held.Target != *receipt.Target {
 		return RecoveredNativeSelection{}, errors.Join(errWriterUnavailable, err)
 	}
 	binding := api.NewOwnedBinding(*receipt.Target, permit.Generation)
 	for _, sample := range live.Selections {
 		if sample.Server != d.Server || sample.Pane != d.Pane || !slices.Contains(sample.Bindings, api.SessionBinding(binding)) ||
-			!sample.Observed || sample.Reason != "" || sample.Foreground.PID != held.PID || sample.Foreground.StartIdentity != held.Start ||
-			sample.Thread != permit.NativeThread || !permit.Conversation.MatchesAccount(sample.Provider.String(), sample.Account) {
+			!sample.Observed || sample.Foreground.PID != held.PID || sample.Foreground.StartIdentity != held.Start ||
+			!permit.Conversation.MatchesAccount(sample.Provider.String(), sample.Account) {
 			continue
 		}
 		switch sample.Provider {
 		case agentruntime.ProviderCodex:
-			// Current input authority is separate from reproducible launch
-			// permissions. An inherited profile may prove the former only.
 			birth, err := m.readBirth(permit.Generation)
 			proved, ok := birth.codexBirthBinding()
-			if err != nil || !ok || proved != binding || birth.Settings.NativeCodexImage != m.codexReceiverImage ||
-				sample.Mode != "writable" || sample.Producer != permit.Generation || sample.Revision < birth.CodexOpenRevision {
+			dispatch, _ := m.nativeCodexRoute(permit.Generation)
+			if err != nil || !ok || proved != binding || !birth.matchesConversation(*permit.Conversation) || birth.ResumeThread != permit.NativeThread ||
+				held.NativeThread != "" || sample.Mode != "title" || sample.Thread != "" || string(sample.Profile) != birth.Settings.Profile ||
+				!m.observedCodexTerminal(ctx, birth, held, dispatch, sample.Root.PID) {
 				return RecoveredNativeSelection{}, errWriterUnavailable
 			}
 		case agentruntime.ProviderClaude:
-			if sample.Mode != "registry" {
+			if sample.Mode != "registry" || sample.Reason != "" || sample.Thread != permit.NativeThread || held.NativeThread != permit.NativeThread {
 				return RecoveredNativeSelection{}, errWriterUnavailable
 			}
 		default:
@@ -621,7 +634,7 @@ func (m *Manager) recoveredNativeSelection(ctx context.Context, permit Lifecycle
 	return RecoveredNativeSelection{}, errWriterUnavailable
 }
 
-// PresentCodexOpen returns the current action for a saved native Codex operation.
+// PresentCodexOpen only offers the original terminal, never a live chat control.
 func (m *Manager) PresentCodexOpen(ctx context.Context, requested api.AgentConversation, receipt api.LifecycleLaunchReceipt) api.LifecycleLaunchReceipt {
 	effect := receipt.Effects
 	if effect == nil || effect.Interface != api.LaunchNative ||
@@ -642,7 +655,7 @@ func (m *Manager) PresentCodexOpen(ctx context.Context, requested api.AgentConve
 	current.Target, current.Open, current.Terminal = nil, nil, nil
 	receipt.Target, receipt.Effects = nil, &current
 	if receipt.Phase == api.LaunchOpened {
-		receipt.Phase, receipt.Reason = api.LaunchUnresolved, "the original conversation is not verified in this terminal"
+		receipt.Phase, receipt.Reason = api.LaunchUnresolved, "the original codex terminal is no longer available"
 	}
 	return receipt
 }

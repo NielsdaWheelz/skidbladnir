@@ -288,16 +288,11 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		// Recheck the original effective permission on the qualified wrapper.
 		command = "SKIDBLADNIR_REQUIRE_CODEX_BYPASS=1 " + command
 	}
-	if profile.Provider == agentruntime.ProviderCodex && m.codexReceiverImage != "" && sessionNamePattern.MatchString(profile.Command) {
-		// Keep the ordinary command and shell alias intact. Only the provider
-		// report from the pinned running image can identify a selected chat.
-		command = "SKID_NATIVE_RECEIVER_BIRTH=1 CODEX_TUI_RECEIVER_FILE=" + quoteLaunchArgument(m.birthPath(id)+".receiver") +
-			" CODEX_TUI_RECEIVER_LAUNCH=" + quoteLaunchArgument(id) + " " + command
-		if claim.LaunchID != "" {
-			command = "SKIDBLADNIR_CODEX_ROUTE_FILE=" + quoteLaunchArgument(m.birthPath(id)+".native-route") + " " + command
-		}
+	if profile.Provider == agentruntime.ProviderCodex && claim.LaunchID != "" {
+		command = "SKIDBLADNIR_CODEX_ROUTE_FILE=" + quoteLaunchArgument(m.birthPath(id)+".native-route") + " " + command
 	}
-	if profile.Provider == agentruntime.ProviderClaude && sessionNamePattern.MatchString(profile.Command) {
+	if (profile.Provider == agentruntime.ProviderCodex || profile.Provider == agentruntime.ProviderClaude) && sessionNamePattern.MatchString(profile.Command) {
+		// The companion uses this marker to bind its forwarded launch settings.
 		command = "SKID_NATIVE_RECEIVER_BIRTH=1 " + command
 	}
 	if permit != nil && permit.RecoverySettings != nil && profile.Provider == agentruntime.ProviderClaude {
@@ -400,19 +395,19 @@ func (b agentBirth) selectedNativeCodex() bool {
 	return b.Receipt.Interface == api.LaunchNative && strings.EqualFold(b.Provider, agentruntime.ProviderCodex.String()) && b.Conversation != nil
 }
 
-// Only a birth that recorded a selected writable receiver proves the historical effect.
+// The historical terminal effect records the dispatched request, not the selected chat.
 func (b agentBirth) codexBirthBinding() (api.OwnedBinding, bool) {
 	r := b.Receipt
 	if !b.selectedNativeCodex() || !b.matchesConversation(*b.Conversation) || r.State != "created" ||
-		b.CodexOpenRevision == 0 || !api.ValidUUID(b.ResumeThread) || b.Settings == nil || !api.ValidSHA256(b.Settings.NativeCodexImage) ||
+		!api.ValidUUID(b.ResumeThread) || b.Settings == nil || !api.ValidSHA256(b.Settings.NativeCodexImage) ||
 		r.Target == nil || r.Open == nil || r.Open.Kind != "terminal" || r.Open.PaneID != r.Target.PaneID || r.Open.Generation != r.LaunchID {
 		return api.OwnedBinding{}, false
 	}
 	return api.NewOwnedBinding(*r.Target, r.LaunchID), true
 }
 
-// A visit may reattach to an older generation. Its original birth owns the
-// provider image, account, native alias and minimum accepted revision.
+// A historical launch can expose its original live terminal without attesting
+// what conversation, if any, stock Codex is displaying now.
 func (m *Manager) codexVisitOpen(ctx context.Context, selected api.AgentConversation, expectedNative string, target *api.Target, generation string) bool {
 	b, err := m.readBirth(generation)
 	binding, ok := b.codexBirthBinding()
@@ -421,33 +416,34 @@ func (m *Manager) codexVisitOpen(ctx context.Context, selected api.AgentConversa
 		return false
 	}
 	held, err := m.readWriter(*b.Conversation)
-	if err != nil || held.NotStarted || held.LaunchID != binding.Generation || held.NativeGeneration != binding.Generation || held.NativeThread != b.ResumeThread ||
-		held.Target == nil || *held.Target != *b.Receipt.Target || held.PID <= 0 || held.Start == "" {
+	if err != nil || held.NotStarted || held.LaunchID != binding.Generation || held.NativeGeneration != binding.Generation ||
+		held.Target == nil || *held.Target != *target {
 		return false
 	}
 	pane, err := m.rawOwner(ctx, TerminalTargetFrom(*held.Target), binding.Generation)
-	if err != nil || processinfo.PID(pane.ShellPID) != held.PID {
+	if err != nil {
 		return false
 	}
-	fg, agent, env, err := paneWriter(held.PID)
-	if err != nil || fg == nil || fg.PID != held.PID || fg.StartIdentity != held.Start ||
+	dispatch, _ := m.nativeCodexRoute(generation)
+	return m.observedCodexTerminal(ctx, b, held, dispatch, processinfo.PID(pane.ShellPID))
+}
+
+// Bind only the exact process that the admitted router execed in this pane.
+func (m *Manager) observedCodexTerminal(ctx context.Context, b agentBirth, held agentWriter, dispatch nativeCodexDispatch, root processinfo.PID) bool {
+	if b.Settings == nil || !api.ValidSHA256(b.Settings.NativeCodexImage) || root <= 0 || dispatch.PID != root || held.PID != root || held.Start == "" {
+		return false
+	}
+	fg, agent, env, err := paneWriter(root)
+	if err != nil || fg == nil || fg.PID != root || fg.StartIdentity != held.Start ||
 		agent.Provider != agentruntime.ProviderCodex || agent.WorkerSocket != "" {
 		return false
 	}
 	account, err := agentruntime.ObservedAccountScope(agent.Provider, env)
-	if err != nil || account != b.Account {
+	if err != nil || account != b.Account || m.codexWriterDigest(ctx, fg.Executable, fg.PID, "") != b.Settings.NativeCodexImage {
 		return false
 	}
-	first, err := m.readCodexReceiver(ctx, binding.Generation, *fg, b.Settings.NativeCodexImage)
-	if err != nil || first.Kind != "writable" || first.Thread != b.ResumeThread || first.Revision < b.CodexOpenRevision {
-		return false
-	}
-	after, err := processinfo.ObserveForeground(held.PID)
-	if err != nil || after != *fg {
-		return false
-	}
-	last, err := m.readCodexReceiver(ctx, binding.Generation, after, b.Settings.NativeCodexImage)
-	return err == nil && last == first
+	after, err := processinfo.ObserveForeground(root)
+	return err == nil && after == *fg
 }
 
 func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth, permit *LifecycleLaunchPermit, created *ObservedSession) api.AgentLaunchReceipt {
@@ -517,71 +513,62 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth, permit *
 				return b.Receipt
 			}
 		}
-		if b.Provider == agentruntime.ProviderCodex.String() && held.PID == 0 && held.Target == nil {
-			if shell, e := processinfo.Observe(processinfo.PID(owner.ShellPID)); e == nil {
-				held.PID, held.Start = shell.PID, shell.StartIdentity
-				if m.writeWriter(held) != nil {
+		root := processinfo.PID(owner.ShellPID)
+		if b.selectedNativeCodex() {
+			if held.LaunchID != id || held.NotStarted || held.NativeThread != "" {
+				return b.Receipt
+			}
+			if held.PID == 0 && held.Target == nil {
+				if shell, e := processinfo.Observe(root); e == nil {
+					held.PID, held.Start = shell.PID, shell.StartIdentity
+					if m.writeWriter(held) != nil {
+						return b.Receipt
+					}
+				}
+			}
+			if !m.observedCodexTerminal(ctx, b, held, dispatch, root) {
+				return b.Receipt
+			}
+			b.Settings.NativeCodexExplicitBypass = dispatch.ExplicitBypass
+		} else {
+			f, a, env, err := paneWriter(root)
+			if err != nil || f == nil || a.Provider.String() != c.Provider || a.WorkerSocket != "" {
+				return b.Receipt
+			}
+			activeScope := ""
+			if b.Settings != nil && b.Settings.ActiveAntigravity {
+				activeScope = c.Account
+				// Stock can publish the requested UUID before loading its account,
+				// model or composer. The UUID alone is not an opened receiver.
+				sample, ok := agynative.Read(target.IdentityToken, target.PaneID, f.PID, f.StartIdentity)
+				if !ok || !sample.Ready() || b.Settings.NativeAGYSettings == nil || sample.EffectiveSettings() != *b.Settings.NativeAGYSettings {
 					return b.Receipt
 				}
 			}
-		}
-		f, a, env, err := paneWriter(processinfo.PID(owner.ShellPID))
-		if err != nil || f == nil || a.Provider.String() != c.Provider || a.WorkerSocket != "" {
-			return b.Receipt
-		}
-		activeScope := ""
-		if b.Settings != nil && b.Settings.ActiveAntigravity {
-			activeScope = c.Account
-			// Stock can publish the requested UUID before loading its account,
-			// model or composer. The UUID alone is not an opened receiver.
-			sample, ok := agynative.Read(target.IdentityToken, target.PaneID, f.PID, f.StartIdentity)
-			if !ok || !sample.Ready() || b.Settings.NativeAGYSettings == nil || sample.EffectiveSettings() != *b.Settings.NativeAGYSettings {
+			account, thread, err := m.observedNativeVisit(ctx, a.Provider, env, *f, target.IdentityToken, target.PaneID, activeScope)
+			if err != nil || account != c.Account || b.Settings == nil || !api.ValidUUID(b.ResumeThread) || thread != b.ResumeThread {
 				return b.Receipt
 			}
-		}
-		account, thread, err := m.observedNativeVisit(ctx, a.Provider, env, *f, target.IdentityToken, target.PaneID, activeScope)
-		if err != nil || account != c.Account {
-			return b.Receipt
-		}
-		if b.Settings == nil || !api.ValidUUID(b.ResumeThread) {
-			return b.Receipt
-		}
-		if a.Provider == agentruntime.ProviderCodex {
-			if f.PID != dispatch.PID || f.PID != processinfo.PID(owner.ShellPID) || held.PID != f.PID || held.Start != f.StartIdentity {
+			app, current, err := m.nativeConversationIDs(ctx, c, b.Settings.CWD, true)
+			if err != nil || app != c.Thread || current != thread {
 				return b.Receipt
 			}
-			thread = b.ResumeThread
-		}
-		if thread != b.ResumeThread {
-			return b.Receipt
-		}
-		app, current, err := m.nativeConversationIDs(ctx, c, b.Settings.CWD, true)
-		if err != nil || app != c.Thread || current != thread {
-			return b.Receipt
-		}
-		if a.Provider == agentruntime.ProviderCodex {
-			receiver, err := m.readCodexReceiver(ctx, id, *f, b.Settings.NativeCodexImage)
-			if err != nil || receiver.Kind != "writable" || receiver.Thread != thread {
+			if a.Provider == agentruntime.ProviderClaude && permit != nil && permit.RecoverySettings != nil {
+				profile, ok := m.Profile(agentruntime.ProfileKey(b.Settings.Profile))
+				args := append(nativeProfileArguments(profile, b.Settings.Model, b.Settings.Effort), "--resume", thread)
+				if !ok || env["SKID_NATIVE_RECEIVER_PID"] != strconv.Itoa(int(f.PID)) ||
+					env["SKID_NATIVE_ARGV_SHA256"] != nativeArgvDigest(args) {
+					return b.Receipt
+				}
+				b.Settings.NativeClaudeExplicitBypass = true
+			}
+			after, err := processinfo.ObserveForeground(root)
+			if err != nil || after != *f {
 				return b.Receipt
 			}
-			b.CodexOpenRevision = receiver.Revision
-			b.Settings.NativeCodexExplicitBypass = dispatch.ExplicitBypass
+			held.NativeThread, held.PID, held.Start = thread, f.PID, f.StartIdentity
 		}
-		if a.Provider == agentruntime.ProviderClaude && permit != nil && permit.RecoverySettings != nil {
-			profile, ok := m.Profile(agentruntime.ProfileKey(b.Settings.Profile))
-			args := append(nativeProfileArguments(profile, b.Settings.Model, b.Settings.Effort), "--resume", thread)
-			if !ok || env["SKID_NATIVE_RECEIVER_PID"] != strconv.Itoa(int(f.PID)) ||
-				env["SKID_NATIVE_ARGV_SHA256"] != nativeArgvDigest(args) {
-				return b.Receipt
-			}
-			b.Settings.NativeClaudeExplicitBypass = true
-		}
-		after, err := processinfo.ObserveForeground(processinfo.PID(owner.ShellPID))
-		if err != nil || after != *f {
-			return b.Receipt
-		}
-		held.NativeThread = thread
-		held.PID, held.Start, held.Target = f.PID, f.StartIdentity, target
+		held.Target = target
 		if m.writeWriter(held) != nil {
 			return b.Receipt
 		}

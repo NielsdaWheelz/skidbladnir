@@ -32,7 +32,6 @@ var (
 )
 
 type agentBirth struct {
-	CodexOpenRevision    uint64                 `json:"codexOpenRevision,omitempty"` // writable receiver observed at creation
 	AwaitProviderUntil   time.Time              `json:"awaitProviderUntil,omitzero"`
 	ReattachedGeneration string                 `json:"reattachedGeneration,omitempty"`
 	RestoreNative        bool                   `json:"restoreNative,omitempty"`
@@ -274,6 +273,7 @@ func decodeBirth(id string, data []byte) (agentBirth, error) {
 	if settings := birth.Settings; settings != nil &&
 		(settings.Profile == "" || !validWorkspacePath(settings.CWD) || !api.ValidSHA256(settings.CommandDigest) ||
 			settings.RouteDigest != "" && !api.ValidSHA256(settings.RouteDigest) ||
+			settings.NativeCodexImage != "" && (!birth.selectedNativeCodex() || !api.ValidSHA256(settings.NativeCodexImage)) ||
 			settings.AutoCompactWindow != 0 && (birth.Provider != agentruntime.ProviderClaude.String() || !api.ValidClaudeCompactionWindow(settings.AutoCompactWindow))) {
 		return birth, errors.New("invalid saved agent launch settings")
 	}

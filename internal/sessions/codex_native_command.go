@@ -20,7 +20,7 @@ import (
 // the same wrapper. Arbitrary functions and forwarding programs cannot prove
 // which executable will arbitrate a selected thread.
 func (m *Manager) qualifiedCodexResume(ctx context.Context, profile agentruntime.Profile, ti TerminalInput, native string) (command, image string, err error) {
-	setup := newSessionError(ErrorProfileUnknown, "the selected codex command has no verified native writer protocol")
+	setup := newSessionError(ErrorProfileUnknown, "the selected codex command and account could not be verified")
 	if ctx.Err() != nil || !api.ValidUUID(native) || !filepath.IsAbs(m.launchRouter) {
 		return "", "", setup
 	}
@@ -40,11 +40,8 @@ func (m *Manager) qualifiedCodexResume(ctx context.Context, profile agentruntime
 	if !ok {
 		return "", "", setup
 	}
-	if m.codexReceiverImage == "" {
-		return "", "", setup
-	}
 	digest := m.codexWriterDigest(ctx, filepath.Join(owner, ".local/bin/codex"), 0, "")
-	if digest != m.codexReceiverImage {
+	if digest == "" {
 		return "", "", setup
 	}
 	configured, err := nativeProfileCommand(profile, ti.Model, ti.Effort)
