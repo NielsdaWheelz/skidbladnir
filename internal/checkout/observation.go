@@ -77,8 +77,8 @@ func (s *Service) Review(ctx context.Context, r *Report, profile agentruntime.Pr
 	review := current.review
 	target := r.reviewTarget
 	if "refs/heads/"+target.head == review.command.Head && "refs/heads/"+target.base == review.command.Base &&
-		target.origin == review.command.Repository && r.Repository.upstreamOID == review.command.HeadOID {
-		if r.PullRequest == nil && review.pull != nil {
+		target.origin == review.command.Repository {
+		if r.PullRequest == nil && review.pull != nil && r.Repository.upstreamOID == review.command.HeadOID {
 			r.PullRequest = review.pull.pr
 		}
 		if current.receipt.Phase == api.CheckoutRunning || current.receipt.Phase == api.CheckoutUnknown || r.PullRequest != nil {

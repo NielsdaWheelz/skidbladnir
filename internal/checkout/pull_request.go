@@ -42,9 +42,7 @@ type reviewTarget struct {
 // retainedReview is a read observed before a write or the result of a create.
 // A create which may have reached GitHub has a target but may have no PR yet.
 type retainedReview struct {
-	target  reviewTarget
-	headOID string
-	pr      *PullRequest
+	pr *PullRequest
 }
 
 // Resolve the Git target separately from whether GitHub answered. A timeout
@@ -349,7 +347,7 @@ func (service *Service) createPullRequest(report Report, profile agentruntime.Pr
 	if command.Process == nil {
 		return nil, err
 	}
-	receipt := &retainedReview{target: target, headOID: repo.upstreamOID}
+	receipt := &retainedReview{}
 	var wire struct {
 		Data struct {
 			CreatePullRequest struct {

@@ -86,7 +86,8 @@ func (s *Service) StartPullRequest(ctx context.Context, report Report, profile a
 		return api.CheckoutBusy
 	case current.review.command.RepositoryID == report.ReviewCommand.RepositoryID &&
 		current.review.command.Head == report.ReviewCommand.Head && current.review.command.Base == report.ReviewCommand.Base &&
-		(current.receipt.Phase == api.CheckoutUnknown || current.receipt.Phase == api.CheckoutSucceeded):
+		(current.receipt.Phase == api.CheckoutUnknown ||
+			current.receipt.Phase == api.CheckoutSucceeded && current.review.command.HeadOID == report.ReviewCommand.HeadOID):
 		return api.CheckoutAwaitingResult
 	case ctx.Err() != nil:
 		return api.CheckoutReadUnavailable
