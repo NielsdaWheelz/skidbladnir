@@ -555,18 +555,41 @@ class AntigravityWorker:
         if previous is None and verb != "plan":
             turn.next_segment = True
         arguments, output = _object(update.get("rawInput")), _object(update.get("rawOutput"))
+        content = update.get("content")
+        parts = list(map(_object, content)) if isinstance(content, list) else None
         body = next(
             (value for value in (output.get("combinedOutput"), output.get("formatted_output"), output.get("output"),
-                                 output.get("stdout"), update.get("rawOutput"), update.get("content"))
+                                 output.get("stdout"), update.get("rawOutput"), content)
              if isinstance(value, str)),
             None,
         )
         if body is None:
-            if isinstance(parts := update.get("content"), list):
-                body = "\n".join(content["text"] for part in map(_object, parts)
-                                 if isinstance((content := _object(part.get("content"))).get("text"), str))
+            if parts is not None:
+                body = "\n".join(text for part in parts
+                                 if isinstance(text := _object(part.get("content")).get("text"), str))
             else:
                 body = _part(previous, "output")
+        changes = [part for part in parts or () if part.get("type") == "diff"]
+        locations = update.get("locations")
+        paths = list(dict.fromkeys(
+            path for entry in [*(locations if isinstance(locations, list) else ()), *changes]
+            if isinstance(path := _object(entry).get("path"), str) and os.path.isabs(path)
+        ))
+        if not paths and not isinstance(locations, list):
+            paths = facts.get("paths", [])
+        if paths and verb in ("read", "edit", "write"):
+            label = paths[0] if len(paths) == 1 else f"{len(paths)} files"
+        excerpt = _part(previous, "diff")
+        if parts is not None:
+            # Antigravity can supply snippets, not a located patch or exact line counts.
+            excerpt = "\n\n".join(
+                path + "\n" + (f"before · provider excerpt\n{old}\n"
+                                 if isinstance(old := change.get("oldText"), str) else "")
+                + f"after · provider excerpt\n{new}"
+                for change in changes
+                if isinstance(path := change.get("path"), str) and os.path.isabs(path)
+                and isinstance(new := change.get("newText"), str)
+            )
         command = directory = ""
         if verb == "run":
             command = _text(arguments.get("CommandLine"), arguments.get("command_line"), arguments.get("commandLine"),
@@ -580,21 +603,24 @@ class AntigravityWorker:
                 label, body, progress = _plan(supplied, "title")
             elif progress:
                 body = _part(previous, "output")
-        command, body = visible_text(command), visible_text(body)
+        segments = [(kind, visible) for kind, text in
+                    (("input", command), ("output", body), ("diff", excerpt)) if (visible := visible_text(text))]
         row = activity("antigravity", self.thread_id, turn.wire, f"{turn.wire}:tool:{tool}",
-                       "tool_call", verb, label, text="\n".join(filter(None, (command, body))), state=state,
+                       "tool_call", verb, label, text="\n".join(text for _, text in segments), state=state,
                        timestamp=update.get("timestamp"), observed=True)
         new = row["step"]
         if facts.get("at"):
             new["at"] = facts["at"]
-        command_end = len(command.encode())
-        if command:
-            new["input"] = {"startByte": 0, "endByte": command_end}
-        if body:
-            new["output"] = new["body"] = {"startByte": command_end + int(bool(command)),
-                                            "endByte": len(row["visibleText"].encode())}
-        else:
-            new.pop("body", None)
+        offset = 0
+        new.pop("body", None)
+        for kind, text in segments:
+            end = offset + len(text.encode())
+            new[kind] = {"startByte": offset, "endByte": end}
+            if kind != "input":
+                new["body"] = new[kind]
+            offset = end + 1
+        if paths:
+            new["paths"] = paths
         if directory:
             new["directory"] = visible_text(directory)
         if progress:
