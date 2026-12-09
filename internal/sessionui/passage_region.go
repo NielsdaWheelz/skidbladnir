@@ -330,7 +330,7 @@ func (p *passageView) showPage(page api.ReviewPage, atEnd bool) {
 	page = capturedPage(page).page
 	b := transcriptBook{page: page, entries: entries(page), cache: make(map[string]blockLayout), depth: old.depth, folds: old.folds, bodies: old.bodies}
 	if b.folds == nil || p.book.page.Epoch != page.Epoch || p.book.page.WorkID != page.WorkID {
-		b.folds = make(map[string]ledgerDepth)
+		b.folds = make(map[ledgerTurnKey]ledgerDepth)
 		b.bodies = make(map[stepKey]bool)
 	}
 	for _, block := range page.Blocks {
@@ -708,7 +708,7 @@ type transcriptBook struct {
 	verified map[int]blockSpan
 	depth    ledgerDepth
 	prefix   byte
-	folds    map[string]ledgerDepth
+	folds    map[ledgerTurnKey]ledgerDepth
 	bodies   map[stepKey]bool
 	cache    map[string]blockLayout
 	laid     []transcriptRow

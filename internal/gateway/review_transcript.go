@@ -158,8 +158,8 @@ func writeTranscriptError(w http.ResponseWriter, err error) {
 }
 
 type transcriptItem struct {
-	kind, nativeThread, turn, item, itemKind string
-	projection                               int
+	kind, originThread, nativeThread, turn, item, itemKind string
+	projection                                             int
 }
 
 func transcriptPosition(b api.ReviewBlock, in api.ReviewPageRequest) (transcriptItem, bool) {
@@ -180,7 +180,7 @@ func transcriptPosition(b api.ReviewBlock, in api.ReviewPageRequest) (transcript
 	default:
 		return transcriptItem{}, false
 	}
-	return transcriptItem{s.Kind, s.NativeThread, s.Turn, b.ID, s.ItemKind, s.Projection}, true
+	return transcriptItem{s.Kind, s.OriginThread, s.NativeThread, s.Turn, b.ID, s.ItemKind, s.Projection}, true
 }
 
 type transcriptCapture struct {

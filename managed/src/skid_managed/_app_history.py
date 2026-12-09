@@ -396,15 +396,28 @@ class AppHistory:
 
     def record_page(self, selection: dict[str, Any], offset: int) -> dict[str, Any] | None:
         item = selection["sourceItemId"]
-        if not item.startswith("raw:") or selection["sourceThreadId"] != self.native or offset < 0:
+        if not item.startswith("raw:") or offset < 0:
             return None
+        native = selection["sourceThreadId"]
         found = self.db.execute(
-            "SELECT block FROM details WHERE session=? AND item=? AND revision=?",
-            (self.session, item, selection["revision"]),
-        ).fetchone()
-        if found is None:
+            """SELECT d.block,s.id,s.account FROM details d JOIN sessions s ON s.id=d.session
+               WHERE s.native=? AND d.item=? AND d.revision=? LIMIT 2""",
+            (native, item, selection["revision"]),
+        ).fetchall()
+        if len(found) != 1:
             return None
-        row = json.loads(found[0])
+        stored, session, account = found[0]
+        row = json.loads(stored)
+        if session != self.session:
+            source = row["source"]
+            # A former visit remains addressable only through a row this app retained.
+            if not self.db.execute(
+                """SELECT 1 FROM messages WHERE session=? AND turn=? AND item=? AND kind=?
+                   AND origin<>'child' AND json_extract(source,'$.step.raw')=json(?)""",
+                (session, source["turn"], source["item"], source["itemKind"], _json(row["step"]["raw"])),
+            ).fetchone():
+                return None
+            source.update(thread=self.native, originThread=native, account=account)
         encoded = row.pop("rawRecord")
         length = row.pop("rawLength")
         if encoded is None:
@@ -1214,11 +1227,15 @@ class AppHistory:
             blocks.append(row)
         next_cursor = f"app:{direction}:{found[15][0]}" if len(found) > 16 else ""
         page = {"blocks": blocks, "next_cursor": next_cursor, "turns": list(turns.values())}
-        if self.provider == "antigravity":
-            page["gaps"] = ["native_history_unavailable"]
-        elif not self.ledger_ready:
-            # Retained visits have an app order, not evidence of every native occurrence.
-            page["gaps"] = [PRIOR_NATIVE_COVERAGE_UNVERIFIED]
+        gaps = ["native_history_unavailable"] if self.provider == "antigravity" else []
+        if (not self.ledger_ready and self.provider != "antigravity") or self.db.execute(
+            """SELECT 1 FROM sessions s WHERE s.id<>? AND NOT EXISTS(
+                   SELECT 1 FROM turnless_visits v WHERE v.id=s.id) LIMIT 1""", (self.session,),
+        ).fetchone():
+            # The active writer's coverage cannot establish an earlier visit's.
+            gaps.append(PRIOR_NATIVE_COVERAGE_UNVERIFIED)
+        if gaps:
+            page["gaps"] = gaps
         return page
 
     def freeze(self, ident: str, editor: dict[str, Any]) -> None:

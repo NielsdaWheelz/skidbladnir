@@ -554,7 +554,7 @@ class ReviewView:
             if key == running:
                 turns.append({**record, "id": key[1], "state": "running"})
             elif record.get("state") in ("done", "stopped", "failed"):
-                turns.append(record)
+                turns.append(record if key[0] == page["thread"] else {**record, "originThread": key[0]})
         page.update(turns=turns, clock=datetime.now(UTC).isoformat())
 
     def observe_run(

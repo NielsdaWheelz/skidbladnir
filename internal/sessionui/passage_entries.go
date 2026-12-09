@@ -37,9 +37,12 @@ type stepFacts struct {
 	hasBody bool
 }
 
+type ledgerTurnKey struct{ origin, id string }
+
 type stepKey struct {
-	turn, work, id string
-	unplaced       bool
+	turn     ledgerTurnKey
+	work, id string
+	unplaced bool
 }
 
 type ledgerDepth uint8
@@ -53,7 +56,7 @@ const (
 
 type ledgerTurn struct {
 	api.ReviewTurn
-	key                   string
+	key                   ledgerTurnKey
 	header                int
 	steps                 int
 	added, removed        int
@@ -87,9 +90,10 @@ func (e entry) essential() bool {
 func entries(page api.ReviewPage) []entry {
 	out := make([]entry, len(page.Blocks))
 	steps := make(map[stepKey]*stepFacts)
-	turns := make(map[string]*ledgerTurn, len(page.Turns))
+	turns := make(map[ledgerTurnKey]*ledgerTurn, len(page.Turns))
 	for _, turn := range page.Turns {
-		turns[turn.ID] = &ledgerTurn{ReviewTurn: turn, key: turn.ID, header: -1, live: turn.State == "running"}
+		key := ledgerTurnKey{turn.OriginThread, turn.ID}
+		turns[key] = &ledgerTurn{ReviewTurn: turn, key: key, header: -1, live: key.origin == "" && turn.State == "running"}
 	}
 	workspace := strings.TrimSuffix(page.WorkspaceCWD, "/") + "/"
 	edited := make(map[api.ReviewWork]bool)
@@ -99,10 +103,11 @@ func entries(page api.ReviewPage) []entry {
 	for i, b := range page.Blocks {
 		turn := last
 		if id := b.Source.Turn; id != "" && (page.WorkID != "" || mainBlock(b)) {
-			turn = turns[id]
+			key := ledgerTurnKey{b.Source.OriginThread, id}
+			turn = turns[key]
 			if turn == nil {
-				turn = &ledgerTurn{key: id, header: -1, live: id == page.CurrentRoot}
-				turns[id] = turn
+				turn = &ledgerTurn{key: key, header: -1, live: key.origin == "" && id == page.CurrentRoot}
+				turns[key] = turn
 			}
 			last = turn
 		}
