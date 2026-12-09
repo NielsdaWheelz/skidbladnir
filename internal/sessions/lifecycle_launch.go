@@ -582,13 +582,29 @@ func (m *Manager) recoveredNativeSelection(ctx context.Context, permit Lifecycle
 	}
 	binding := api.NewOwnedBinding(*receipt.Target, permit.Generation)
 	for _, sample := range live.Selections {
-		usable := sample.Provider == agentruntime.ProviderCodex && sample.Mode == "writable" && sample.SettingsLaunch == permit.Generation ||
-			sample.Provider == agentruntime.ProviderClaude && sample.Mode == "registry"
-		if usable && sample.Server == d.Server && sample.Pane == d.Pane && slices.Contains(sample.Bindings, api.SessionBinding(binding)) &&
-			sample.Observed && sample.Reason == "" && sample.Foreground.PID == held.PID && sample.Foreground.StartIdentity == held.Start &&
-			sample.Thread == permit.NativeThread && permit.Conversation.MatchesAccount(sample.Provider.String(), sample.Account) {
-			return RecoveredNativeSelection{Source: live.Source, Selection: sample}, nil
+		if sample.Server != d.Server || sample.Pane != d.Pane || !slices.Contains(sample.Bindings, api.SessionBinding(binding)) ||
+			!sample.Observed || sample.Reason != "" || sample.Foreground.PID != held.PID || sample.Foreground.StartIdentity != held.Start ||
+			sample.Thread != permit.NativeThread || !permit.Conversation.MatchesAccount(sample.Provider.String(), sample.Account) {
+			continue
 		}
+		switch sample.Provider {
+		case agentruntime.ProviderCodex:
+			// Current input authority is separate from reproducible launch
+			// permissions. An inherited profile may prove the former only.
+			birth, err := m.readBirth(permit.Generation)
+			proved, ok := birth.codexBirthBinding()
+			if err != nil || !ok || proved != binding || birth.Settings.NativeCodexImage != m.codexReceiverImage ||
+				sample.Mode != "writable" || sample.Producer != permit.Generation || sample.Revision < birth.CodexOpenRevision {
+				return RecoveredNativeSelection{}, errWriterUnavailable
+			}
+		case agentruntime.ProviderClaude:
+			if sample.Mode != "registry" {
+				return RecoveredNativeSelection{}, errWriterUnavailable
+			}
+		default:
+			return RecoveredNativeSelection{}, errWriterUnavailable
+		}
+		return RecoveredNativeSelection{Source: live.Source, Selection: sample}, nil
 	}
 	return RecoveredNativeSelection{}, errWriterUnavailable
 }
