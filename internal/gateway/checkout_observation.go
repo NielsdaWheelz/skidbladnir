@@ -138,6 +138,9 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 		if session.Connection != nil || session.ForegroundFailed() {
 			report.ReviewCommand = nil
 		}
+		if report.Run != nil && report.Run.Target != in.Target {
+			report.Run = nil
+		}
 		result.State, result.Report, result.History = "ready", &report, report.ReviewSubject()
 		if !ready || err != nil {
 			result.State, result.Reason = "unavailable", "pull request status unavailable"

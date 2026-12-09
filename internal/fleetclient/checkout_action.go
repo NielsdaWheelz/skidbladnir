@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
@@ -33,6 +34,8 @@ func (c *Client) CreateCheckoutPullRequest(ctx context.Context, host api.HostCap
 	route := wireRoute{
 		method: http.MethodPost, path: "/v2/instances/" + string(target.Address.Instance) + "/checkout/action", write: true,
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	response, failure := c.openResponse(ctx, p, "checkout_action", route, body, "application/json")
 	if failure != nil {
 		return Result{Error: failure}
@@ -53,8 +56,7 @@ func (c *Client) CreateCheckoutPullRequest(ctx context.Context, host api.HostCap
 	return Failed("checkout_outcome_unknown", "unknown")
 }
 
-func (c *Client) CheckoutRun(ctx context.Context, host api.HostCapabilities, target api.LiveTarget, worktree, id string) Result {
-	req := api.CheckoutRunRequest{Kind: "run", Worktree: worktree, ID: id}
+func (c *Client) CheckoutRun(ctx context.Context, host api.HostCapabilities, target api.LiveTarget, req api.CheckoutRunRequest) Result {
 	if host.Checkout != api.CheckoutProtocol || host.Host != target.Address.Host ||
 		host.Enrollment != target.Address.Enrollment || !target.Valid() || !req.Valid() || !api.ValidUUID(string(host.StoreIncarnation)) {
 		return Failed("CheckoutProtocolMismatch", "not_sent")
@@ -74,7 +76,7 @@ func (c *Client) CheckoutRun(ctx context.Context, host api.HostCapabilities, tar
 		return Failed("protocol_error", "not_sent")
 	}
 	var receipt api.CheckoutReceipt
-	if strictjson.Decode(body, &receipt) != nil || !receipt.Matches(host.StoreIncarnation, target, worktree, id) ||
+	if strictjson.Decode(body, &receipt) != nil || !receipt.Matches(host.StoreIncarnation, target, req.Worktree, req.ID) ||
 		receipt.Phase == api.CheckoutAccepted || receipt.Phase == api.CheckoutRefused {
 		return Failed("protocol_error", "not_sent")
 	}

@@ -401,3 +401,45 @@ func (service *Service) reviewedForgeRepository(ctx context.Context, folder stri
 	}
 	return repo.ID, nil
 }
+
+// A later positive observation can settle an uncertain result. An empty listing
+// cannot prove that an earlier request will never finish.
+func (service *Service) checkCreatedPull(ctx context.Context, folder string, review api.CheckoutPullRequest) *retainedReview {
+	const query = `query($id: ID!, $base: String!, $head: String!) {
+		node(id: $id) {
+			... on Repository {
+				pullRequests(baseRefName: $base, headRefName: $head, states: [OPEN], first: 10) {
+					nodes { url baseRefName headRefName headRepository { id } }
+				}
+			}
+		}
+	}`
+	base, head := strings.TrimPrefix(review.Base, "refs/heads/"), strings.TrimPrefix(review.Head, "refs/heads/")
+	command := service.forgeCommand(ctx, folder, "api", "graphql", "--hostname", "github.com",
+		"-f", "query="+query, "-f", "id="+review.RepositoryID, "-f", "base="+base, "-f", "head="+head)
+	var out capped
+	command.Stdout = &out
+	var wire struct {
+		Data struct {
+			Node struct {
+				PullRequests struct {
+					Nodes []struct {
+						URL, BaseRefName, HeadRefName string
+						HeadRepository                struct{ ID string }
+					}
+				}
+			}
+		}
+	}
+	if runCommand(ctx, command) != nil || json.Unmarshal(out.buffer.Bytes(), &wire) != nil {
+		return nil
+	}
+	for _, pr := range wire.Data.Node.PullRequests.Nodes {
+		origin, number := api.GitHubPullRequest(pr.URL)
+		if number > 0 && strings.EqualFold("github.com/"+origin, review.Repository) &&
+			pr.BaseRefName == base && pr.HeadRefName == head && pr.HeadRepository.ID == review.RepositoryID {
+			return &retainedReview{pr: &PullRequest{Number: number, URL: pr.URL, State: "OPEN"}}
+		}
+	}
+	return nil
+}

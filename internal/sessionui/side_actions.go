@@ -21,21 +21,21 @@ const (
 )
 
 type sideAction struct {
-	operation    statusOperation
-	id           string
-	shown        shownKey
-	authority    api.HostCapabilities
-	ref          fleetclient.Reference
-	folder       string
-	branch       string
-	verb         string
-	delivery     string                  // the persisted chat command's action id
-	reviewTarget api.CheckoutPullRequest // host identity observed when this create was offered
-	pending      bool                    // a request to start has not answered yet
-	refused      bool                    // the reply refused the request, a fresh checkout read is due
-	provider     string                  // resolve sends a managed message
-	asked        time.Time
-	working      bool
+	operation  statusOperation
+	id         string
+	shown      shownKey
+	authority  api.HostCapabilities
+	ref        fleetclient.Reference
+	folder     string
+	worktree   string
+	verb       string
+	delivery   string // the persisted chat command's action id
+	retryDelay time.Duration
+	pending    bool   // a request to start has not answered yet
+	refused    bool   // the reply refused the request, a fresh checkout read is due
+	provider   string // resolve sends a managed message
+	asked      time.Time
+	working    bool
 }
 
 type sideActionMsg struct {
@@ -114,7 +114,7 @@ func (m *model) sideForeground() statusForeground {
 	if a.pending {
 		return statusWorking{"checking checkout…"}
 	}
-	if a.verb == "pr" {
+	if a.id != "" {
 		return statusWorking{"creating pull request…"}
 	}
 	return statusWorking{a.verb + " in progress…"}
@@ -156,12 +156,16 @@ func (m *model) sideReview(report *sideReport) line {
 	switch {
 	case report.PullRequest != nil:
 		return pullRequestLink(report, m.side.copyReview)
-	case report.PullRequestOutcomeUnknown || m.side.unknownReview != nil:
-		return nil
+	case a != nil && a.id != "":
+		return line{{text: " creating pull request…", role: quietRole}}
+	case m.side.unknownReview != nil:
+		return pullRequestLine("→", "check pull request", "", report.control(pointerCheckoutSteps, "check-pr"))
+	case report.PullRequestOutcomeUnknown:
+		return line{{text: " pull request outcome unknown", role: quietRole}}
 	case report.ReviewCommand != nil && a == nil:
 		target := report.control(pointerCheckoutSteps, "pr")
 		target.reviewTarget = *report.ReviewCommand
-		return pullRequestLine("→", "create pull request", "", target)
+		return pullRequestLine("→", "create pull request", strings.TrimPrefix(target.reviewTarget.Base, "refs/heads/"), target)
 	default:
 		return nil
 	}
@@ -209,9 +213,15 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 		target.checkoutKey != s.report.key {
 		return nil
 	}
+	if target.value == "check-pr" && s.unknownReview != nil && s.unknownReview.worktree == target.checkoutKey.Worktree {
+		a := s.unknownReview
+		a.operation = m.status.begin()
+		s.action = a
+		return m.readSideRun(a, true)
+	}
 	action := &sideAction{
-		ref: target.ref, folder: target.folder, branch: target.branch, verb: target.value, pending: true,
-		reviewTarget: target.reviewTarget, shown: target.shown, authority: s.report.authority,
+		ref: target.ref, folder: target.folder, worktree: target.checkoutKey.Worktree, verb: target.value, pending: true,
+		shown: target.shown, authority: s.report.authority,
 	}
 
 	s.action = action
@@ -309,8 +319,13 @@ func (m *model) acceptSideAction(message sideActionMsg) tea.Cmd {
 			return m.sidePoll()
 		}
 		note := "branch changed · review again"
-		if receipt.Reason == api.CheckoutBusy {
+		switch receipt.Reason {
+		case api.CheckoutBusy:
 			note = "checkout action already running"
+		case api.CheckoutReadUnavailable:
+			note = "could not check pull request · try again"
+		case api.CheckoutAwaitingResult:
+			note = "checkout already has a pull request or a pending result"
 		}
 		m.finishSideAction(a, statusFailure{note})
 		return nil
@@ -334,16 +349,16 @@ func (m *model) sidePoll() tea.Cmd {
 		return nil
 	}
 	s.polling = true
-	return tea.Tick(time.Second, func(time.Time) tea.Msg { return sidePollMsg{action: a} })
+	return tea.Tick(max(time.Second, a.retryDelay), func(time.Time) tea.Msg { return sidePollMsg{action: a} })
 }
 
-func (m *model) readSideRun(a *sideAction) tea.Cmd {
+func (m *model) readSideRun(a *sideAction, reconcile bool) tea.Cmd {
 	if m.side.action != a || a.shown != m.shown() {
 		return nil
 	}
 	client, ctx := m.client, m.ctx
 	return func() tea.Msg {
-		return sideRunMsg{a, client.CheckoutRun(ctx, a.authority, a.shown.live, a.folder, a.id)}
+		return sideRunMsg{a, client.CheckoutRun(ctx, a.authority, a.shown.live, api.CheckoutRunRequest{Kind: "run", ID: a.id, Worktree: a.worktree, Reconcile: reconcile})}
 	}
 }
 
@@ -353,12 +368,18 @@ func (m *model) acceptSideRun(msg sideRunMsg) tea.Cmd {
 		return nil
 	}
 	s.polling = false
+	if !msg.result.OK && !accessRejected(msg.result.Error) {
+		a.retryDelay = min(4*time.Second, max(time.Second, 2*a.retryDelay))
+		return m.sidePoll()
+	}
 	if msg.result.OK {
+		a.retryDelay = 0
 		receipt := msg.result.Value.(api.CheckoutReceipt)
 		switch receipt.Phase {
 		case api.CheckoutRunning:
 			return m.sidePoll()
 		case api.CheckoutSucceeded:
+			s.unknownReview = nil
 			m.finishSideAction(a, statusReceipt{"pull request open"})
 			return nil
 		case api.CheckoutFailed:

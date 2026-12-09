@@ -545,7 +545,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case sideResolveReady:
 		command = m.admitSideResolve(message)
 	case sidePollMsg:
-		command = m.readSideRun(message.action)
+		command = m.readSideRun(message.action, false)
 	case sideRunMsg:
 		command = m.acceptSideRun(message)
 	case editorMsg:

@@ -83,6 +83,9 @@ func (s *Service) Review(ctx context.Context, r *Report, profile agentruntime.Pr
 		if current.receipt.Phase == api.CheckoutRunning || current.receipt.Phase == api.CheckoutUnknown || r.PullRequest != nil {
 			r.ReviewCommand = nil
 		}
+		if current.receipt.Phase == api.CheckoutRunning || current.receipt.Phase == api.CheckoutUnknown {
+			r.Run = &current.receipt
+		}
 		r.PullRequestOutcomeUnknown = current.receipt.Phase == api.CheckoutUnknown && r.PullRequest == nil
 	}
 	return ready || r.PullRequest != nil, nil

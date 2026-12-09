@@ -74,9 +74,10 @@ func DecodeCheckoutAction(data []byte) (CheckoutActionRequest, *CheckoutPullRequ
 }
 
 type CheckoutRunRequest struct {
-	Kind     string `json:"kind" required:"true"`
-	Worktree string `json:"worktree" required:"true"`
-	ID       string `json:"id" required:"true"`
+	Kind      string `json:"kind" required:"true"`
+	Worktree  string `json:"worktree" required:"true"`
+	ID        string `json:"id" required:"true"`
+	Reconcile bool   `json:"reconcile,omitempty"`
 }
 
 func (r CheckoutRunRequest) Valid() bool {
@@ -95,11 +96,13 @@ const (
 )
 
 const (
-	CheckoutSubjectChanged = "subject_changed"
-	CheckoutBusy           = "busy"
-	CheckoutDuplicate      = "already_received"
-	CheckoutUnbound        = "cannot_bind_worktree"
-	CheckoutUnboundPush    = "cannot_bind_push_destination"
+	CheckoutSubjectChanged  = "subject_changed"
+	CheckoutReadUnavailable = "checkout_unavailable"
+	CheckoutAwaitingResult  = "awaiting_result"
+	CheckoutBusy            = "busy"
+	CheckoutDuplicate       = "already_received"
+	CheckoutUnbound         = "cannot_bind_worktree"
+	CheckoutUnboundPush     = "cannot_bind_push_destination"
 )
 
 type CheckoutReceipt struct {
@@ -120,7 +123,7 @@ func (r CheckoutReceipt) Matches(incarnation StoreIncarnation, target LiveTarget
 		return r.Reason == ""
 	case CheckoutRefused:
 		switch r.Reason {
-		case CheckoutSubjectChanged, CheckoutBusy, CheckoutDuplicate, CheckoutUnbound, CheckoutUnboundPush:
+		case CheckoutSubjectChanged, CheckoutBusy, CheckoutDuplicate, CheckoutUnbound, CheckoutUnboundPush, CheckoutAwaitingResult, CheckoutReadUnavailable:
 			return true
 		}
 	case CheckoutFailed:

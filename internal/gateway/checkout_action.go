@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -46,17 +47,32 @@ func (g *Gateway) startCheckoutAction(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	session, err := g.checkoutSession(ctx, in.Incarnation, in.Target)
-	if err != nil || session.Connection != nil || session.ForegroundFailed() {
+	if err != nil && !errors.Is(err, checkout.ErrChanged) || session.ForegroundFailed() {
+		refuse(api.CheckoutReadUnavailable)
+		return
+	}
+	if err != nil || session.Connection != nil {
 		refuse(api.CheckoutSubjectChanged)
 		return
 	}
 	profile := g.checkoutProfile(session)
-	report, err := g.checkout.Detail(ctx, session.CWD)
-	if err != nil || report.Key() != action.Key {
+	report, err := g.checkout.Core(ctx, session.CWD)
+	if err != nil {
+		refuse(api.CheckoutReadUnavailable)
+		return
+	}
+	if report.Key() != action.Key {
 		refuse(api.CheckoutSubjectChanged)
 		return
 	}
-	g.checkout.ReadPullRequestOffer(ctx, &report, profile)
+	if ready, err := g.checkout.Review(ctx, &report, profile); !ready || err != nil {
+		refuse(api.CheckoutReadUnavailable)
+		return
+	}
+	if report.Run != nil || report.PullRequestOutcomeUnknown {
+		refuse(api.CheckoutAwaitingResult)
+		return
+	}
 	after, err := g.checkoutSession(ctx, in.Incarnation, in.Target)
 	if err != nil || after.CWD != session.CWD || after.Connection != nil || after.ForegroundFailed() ||
 		g.checkoutProfile(after) != profile || report.ReviewCommand == nil || *report.ReviewCommand != *review {
@@ -82,5 +98,7 @@ func (g *Gateway) readCheckoutRun(w http.ResponseWriter, r *http.Request, in api
 		return
 	}
 	result := api.CheckoutReceipt{Incarnation: in.Incarnation, Target: in.Target, ID: req.ID, Worktree: req.Worktree}
-	writeJSON(w, http.StatusOK, g.checkout.ObserveAction(result), nil)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, g.checkout.ObserveAction(ctx, result, req.Reconcile), nil)
 }

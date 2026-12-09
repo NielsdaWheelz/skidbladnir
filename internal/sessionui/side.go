@@ -310,6 +310,15 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 		if evidence.PullRequest != nil {
 			s.unknownReview = nil
 		}
+		if run := evidence.Run; s.action == nil && run != nil && run.Matches(r.authority.StoreIncarnation, r.shown.live, r.key.Worktree, run.ID) {
+			action := &sideAction{id: run.ID, ref: r.shown.ref, shown: r.shown, worktree: run.Worktree, authority: r.authority}
+			switch run.Phase {
+			case api.CheckoutRunning:
+				s.action = action
+			case api.CheckoutUnknown:
+				s.unknownReview = action
+			}
+		}
 		if review.State == "ready" {
 			r.Repository.Committed, r.Repository.Pushed = evidence.Repository.Committed, evidence.Repository.Pushed
 		}

@@ -25,6 +25,7 @@ var (
 
 // Report is the checkout document. Optional members are omitted, never null.
 type Report struct {
+	Run                       *api.CheckoutReceipt     `json:"run,omitempty"`
 	ObservedAt                time.Time                `json:"observedAt"`
 	Home                      string                   `json:"home"`                 // the host's home, so a client can draw ~
 	Folder                    string                   `json:"folder"`               // absolute
