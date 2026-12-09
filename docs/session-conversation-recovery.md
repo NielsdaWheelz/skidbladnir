@@ -13,6 +13,8 @@ implementation plan against `57f65026`. on december 8, skid rebuilt four macbook
 
 include chats started by hand in a terminal. detach preserves intent. an accepted close excludes it. an unobserved switch before power loss can reopen the earlier thread. if a live foreground cannot report its exact selection, **that session** needs a choice. the rendered title can help the owner choose. unrelated sessions proceed. this also applies during upgrade. no prompt, shell command or interrupted turn is replayed. native agents outside codex and claude retain their existing contracts.
 
+for automatic managed antigravity recovery, the owner accepts the same account boundary as native codex and claude. reopen the exact saved chat in the original canonical profile folder and project, even if the login inside that profile folder changed. this applies only after proving the original worker exited. it authorizes no new chat, prompt, approval, funding change or retirement.
+
 ## 1. selection designer · identify what is open
 
 **acceptance.** one host observation per physical pane or detached worker. good output is a scoped id with evidence, or a specific reason the host cannot identify it.

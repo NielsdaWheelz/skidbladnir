@@ -22,6 +22,16 @@ type ManagedRecoveryLoss struct {
 	Exit     sessions.ManagedRecoveryExit
 }
 
+func (l *ManagedRecoveryLoss) matches(slot recoverySession) bool {
+	if l == nil || l.Slot != slot.RecoverySlotRef || l.Instance != slot.Instance ||
+		l.Exit.Reason != "boot_changed" && l.Exit.Reason != "worker_generation_released" {
+		return false
+	}
+	w := l.Exit.Writer
+	return w.Conversation.MatchesAccount(slot.Intent.Provider, slot.Intent.Account) &&
+		w.Conversation.Thread == slot.Intent.AppThread && w.NativeThread == slot.Intent.NativeThread
+}
+
 type managedRecoverySource struct {
 	instance api.InstanceID
 	binding  string
@@ -232,12 +242,6 @@ func (s *Store) recordManagedObservation(ctx context.Context, src managedRecover
 	return changed, loss, nil
 }
 
-// A live owner-home binding authorizes attachment. A new process would use
-// whichever login is selected in that home.
-const managedOwnerHomeReason = "provider_cannot_verify_selected_login"
-
-var errManagedOwnerHome = errors.New("provider cannot verify the selected login for cold recovery")
-
 // Read only the previously proved, reopenable writer. The offline runtime
 // compares this complete witness against the process it is about to retire.
 func (s *Store) PlannedWorkerRecovery(ctx context.Context, conversation api.AgentConversation, epoch string) (sessions.ManagedRecoveryWriter, error) {
@@ -262,7 +266,7 @@ func (s *Store) PlannedWorkerRecovery(ctx context.Context, conversation api.Agen
 		return writer, ErrBinding
 	}
 	if writer.Binding.Account.OwnerHome() {
-		return sessions.ManagedRecoveryWriter{}, errManagedOwnerHome
+		return sessions.ManagedRecoveryWriter{}, errors.New("planned retirement is not authorized for a selected-login worker")
 	}
 	return writer, nil
 }

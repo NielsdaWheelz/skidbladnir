@@ -39,8 +39,9 @@ func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.Operat
 		!command.Saved.Conversation.MatchesAccount(slot.Intent.Provider, slot.Intent.Account) {
 		return slot, permit, request, ErrFamilyChanged
 	}
-	if slot.ManagedOwnerHome {
-		return slot, permit, request, errManagedOwnerHome
+	if slot.ManagedOwnerHome && !auto {
+		// Only the observed loss of this folder's original chat authorizes its reopen.
+		return slot, permit, request, ErrFamilyPending
 	}
 	var settings sessions.RecoveryLaunchSettings
 	if slot.Intent.SettingsData == "" || strictjson.Decode([]byte(slot.Intent.SettingsData), &settings) != nil {
@@ -58,8 +59,11 @@ func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.Operat
 	if auto {
 		saved, ok := slot.Intent.saved(s.Store)
 		if !ok || saved != command.Saved || mode == api.LaunchNative && !nativeRecoveryWriterExited(slot) ||
-			mode == api.LaunchManaged && (managed == nil || managed.Slot != slot.RecoverySlotRef || managed.Instance != slot.Instance) {
+			mode == api.LaunchManaged && !managed.matches(slot) {
 			return slot, permit, request, ErrFamilyPending
+		}
+		if mode == api.LaunchManaged && settings.ActiveAntigravity != managed.Exit.Writer.Binding.Account.OwnerHome() {
+			return slot, permit, request, errRecoverySettings
 		}
 		native = slot.Intent.NativeThread
 	}
@@ -94,11 +98,9 @@ func (s LaunchService) ReopenRecovery(ctx context.Context, ref api.RecoverySlotR
 	if err != nil {
 		return api.LifecycleLaunchReceipt{}, err
 	}
-	if slot.ManagedOwnerHome {
-		return api.LifecycleLaunchReceipt{}, errManagedOwnerHome
-	}
 	saved, ok := slot.Intent.saved(s.Store)
-	if !ok || slot.Intent.Kind == "native" && (slot.Destination == "" || !nativeRecoveryWriterExited(slot)) {
+	if !ok || slot.Intent.Kind == "native" && (slot.Destination == "" || !nativeRecoveryWriterExited(slot)) ||
+		slot.Intent.Kind == "managed" && !managed.matches(slot) {
 		return api.LifecycleLaunchReceipt{}, ErrFamilyPending
 	}
 	key := api.OperationKey{Incarnation: s.Store.incarnation, ID: api.WorkflowID("reopen recovery", string(ref.SessionID)+"/"+strconv.FormatInt(ref.Revision, 10))}
@@ -111,7 +113,7 @@ func (s *Store) admitRecoveryLaunch(ctx context.Context, tx *sql.Tx, key api.Ope
 	if a.auto {
 		if permit.Conversation == nil || permit.Conversation.Thread != old.Intent.AppThread || permit.NativeThread != old.Intent.NativeThread ||
 			!permit.Conversation.MatchesAccount(old.Intent.Provider, old.Intent.Account) ||
-			old.Intent.Kind == "managed" && a.managed == nil {
+			old.Intent.Kind == "managed" && !a.managed.matches(old) {
 			return ErrBinding
 		}
 		var available bool

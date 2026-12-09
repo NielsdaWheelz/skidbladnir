@@ -51,12 +51,21 @@ func (m *Manager) PrepareRecoveryAgent(ctx context.Context, key api.OperationKey
 	var permit LifecycleLaunchPermit
 	var request api.AgentLaunchRequest
 	profile, ok := m.Profile(agentruntime.ProfileKey(settings.Profile))
-	if !ok || !settings.exactReopenAllowed() || settings.ActiveAntigravity || !profile.Supports(mode) ||
+	if !ok || !settings.exactReopenAllowed() || !profile.Supports(mode) ||
 		!saved.MatchesAccount(profile.Provider.String(), saved.Account) || !validWorkspacePath(settings.CWD) ||
 		settings.RecoveryRouteDigest != launchRouteDigest(mode, profile, saved.Account, "") {
 		return permit, request, ErrRetainedUnavailable
 	}
-	scope, err := agentruntime.AccountScope(profile)
+	accountScope := agentruntime.AccountScope
+	if settings.ActiveAntigravity {
+		// This is permission to resume the saved chat in its original home,
+		// not permission to pick a different chat or use the login for input.
+		if mode != api.LaunchManaged || profile.Provider != agentruntime.ProviderAntigravity || !api.ValidUUID(expectedNative) {
+			return permit, request, ErrRetainedUnavailable
+		}
+		accountScope = agentruntime.ActiveAntigravityScope
+	}
+	scope, err := accountScope(profile)
 	if err != nil || scope != saved.Account {
 		return permit, request, ErrRetainedUnavailable
 	}
@@ -72,7 +81,8 @@ func (m *Manager) PrepareRecoveryAgent(ctx context.Context, key api.OperationKey
 	if err != nil {
 		return permit, request, err
 	}
-	if permit.Conversation == nil || expectedNative != "" && permit.NativeThread != expectedNative {
+	if permit.Conversation == nil || expectedNative != "" && permit.NativeThread != expectedNative ||
+		settings.ActiveAntigravity && *permit.Conversation != saved {
 		return permit, request, ErrRetainedUnavailable
 	}
 	request.Conversation = permit.Conversation

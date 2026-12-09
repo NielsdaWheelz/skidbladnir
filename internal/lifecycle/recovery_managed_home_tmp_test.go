@@ -1,10 +1,14 @@
 package lifecycle
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
@@ -58,11 +62,7 @@ func TestManagedOwnerHomeRecovery(t *testing.T) {
 				return rows[0].State
 			}
 			live := current()
-			readiness := api.RecoveryReady
-			if home {
-				readiness = api.RecoveryCannotOpen
-			}
-			if live.Kind != "open" || live.Target == nil || live.Target.Binding != b || live.Surface != api.RecoveryChat || live.Readiness != readiness {
+			if live.Kind != "open" || live.Target == nil || live.Target.Binding != b || live.Surface != api.RecoveryChat || live.Readiness != api.RecoveryReady {
 				t.Fatalf("wrong live state: %+v", live)
 			}
 			got, err := s.PlannedWorkerRecovery(ctx, conversation, b.Epoch)
@@ -94,38 +94,113 @@ func TestManagedOwnerHomeRecovery(t *testing.T) {
 			if loss == nil || loss.Exit.Writer != writer {
 				t.Fatal("lost exact exit evidence")
 			}
-			if home {
-				cold := current()
-				if cold.Kind != "blocked" || cold.Reason != "provider_cannot_verify_selected_login" || cold.Target != nil {
-					t.Fatalf("wrong cold state: %+v", cold)
-				}
-				_, err = (LaunchService{Store: s}).ReopenRecovery(ctx, loss.Slot, loss)
-				if err == nil {
-					t.Fatal("unattended reopen accepted")
-				}
-				var count int
-				must(s.db.QueryRowContext(ctx, "SELECT count(*) FROM operation").Scan(&count))
-				if count != 0 {
-					t.Fatalf("reserved %d impossible launches", count)
-				}
-				// An already dispatched operation still owns the unresolved result. Once
-				// it is refused, this slot again exposes its actual missing cold grant.
-				op := api.OperationKey{Incarnation: s.Incarnation(), ID: api.NewUUID()}
-				exec("INSERT INTO operation(incarnation,id,owner,kind,request,fingerprint,phase,instance) VALUES(?,?,'fixture','launch',x'7B7D',x'01','unresolved',?)", op.Incarnation, op.ID, id)
-				if state := current(); state.Kind != "unverified" || state.Operation == nil || *state.Operation != op {
-					t.Fatalf("hid in-flight operation: %+v", state)
-				}
-				exec("UPDATE operation SET phase='refused' WHERE incarnation=? AND id=?", op.Incarnation, op.ID)
-				if state := current(); state.Kind != "blocked" || state.Reason != cold.Reason {
-					t.Fatalf("prior refusal lost actual cold block: %+v", state)
+			cold := current()
+			if cold.Kind != "blocked" || cold.Reason != "checking_session_custody" || cold.Target != nil {
+				t.Fatalf("wrong cold state: %+v", cold)
+			}
+			nextBinding := b
+			nextBinding.Epoch = api.NewUUID()
+			service := LaunchService{Store: s, Runtime: managedRecoveryProbe{binding: nextBinding}}
+			for _, stale := range []*ManagedRecoveryLoss{nil, {Slot: loss.Slot, Instance: api.InstanceID(api.NewUUID()), Exit: loss.Exit}} {
+				if _, err := service.ReopenRecovery(ctx, loss.Slot, stale); !errors.Is(err, ErrFamilyPending) {
+					t.Fatalf("unproved loss returned %v", err)
 				}
 			}
-			ref := source().slot
-			slot, err := scanRecoverySession(s.db.QueryRowContext(ctx, selectRecoverySession+" WHERE id=?", ref.SessionID))
+			var count int
+			must(s.db.QueryRowContext(ctx, "SELECT count(*) FROM operation").Scan(&count))
+			if count != 0 {
+				t.Fatal("missing loss proof consumed the recovery operation")
+			}
+			op := api.OperationKey{Incarnation: s.Incarnation(), ID: api.NewUUID()}
+			cmd := api.ResolveRecoveryCreate{SessionID: loss.Slot.SessionID, ExpectedRevision: loss.Slot.Revision,
+				Saved: api.SavedAddress{Host: s.host, Enrollment: s.enrollment, Conversation: conversation}}
+			wrong := cmd
+			wrong.Saved.Conversation.Thread = api.NewUUID()
+			if _, _, _, err := service.prepareRecoveryChoice(ctx, op, op.ID, wrong, true, loss); err == nil {
+				t.Fatal("automatic recovery accepted another chat")
+			}
+			if home {
+				if _, _, _, err := service.prepareRecoveryChoice(ctx, op, op.ID, wrong, false, nil); err == nil {
+					t.Fatal("picker substituted a chat in the selected home")
+				}
+			}
+			slot, permit, _, err := service.prepareRecoveryChoice(ctx, op, op.ID, cmd, true, loss)
 			must(err)
+			if permit.Conversation == nil || *permit.Conversation != conversation || permit.NativeThread != writer.NativeThread ||
+				permit.RecoverySettings == nil || permit.RecoverySettings.Profile != "test" || permit.RecoverySettings.ActiveAntigravity != home {
+				t.Fatalf("lost exact route, chat, or original settings: %+v", permit)
+			}
+			exec("INSERT INTO operation(incarnation,id,owner,kind,request,fingerprint,phase,instance) VALUES(?,?,'fixture','launch',x'7B7D',x'01','unresolved',?)", op.Incarnation, op.ID, id)
+			if state := current(); state.Kind != "unverified" || state.Operation == nil || *state.Operation != op {
+				t.Fatalf("hid in-flight operation: %+v", state)
+			}
+			exec("UPDATE operation SET phase='refused' WHERE incarnation=? AND id=?", op.Incarnation, op.ID)
+			want := "choose"
+			if home {
+				want = "blocked"
+			}
+			if state := current(); state.Kind != want || state.Reason != "reopen_not_admitted" {
+				t.Fatalf("wrong refused state: %+v", state)
+			}
+			admit := func(l *ManagedRecoveryLoss) error {
+				return closeTx(ctx, s.db, func(tx *sql.Tx) error {
+					return s.admitRecoveryLaunch(ctx, tx, op, recoveryAdmission{slot: slot, auto: true, managed: l}, api.InstanceID(api.NewUUID()), permit)
+				})
+			}
+			changed := *loss
+			changed.Exit.Writer.Generation = api.NewUUID()
+			if err := admit(&changed); err == nil {
+				t.Fatal("retired a different worker generation")
+			}
+			receipt, err := service.ReopenRecovery(ctx, loss.Slot, loss)
+			must(err)
+			if receipt.Phase != api.LaunchOpened || receipt.Target == nil || receipt.Target.Binding != nextBinding {
+				t.Fatalf("the exact recovery did not open a new worker epoch: %+v", receipt)
+			}
+			successor := receipt.Target.Address.Instance
+			if successor == id {
+				t.Fatal("reused the predecessor worker instance")
+			}
+			var successorNative string
+			must(s.db.QueryRowContext(ctx, "SELECT native_thread FROM writer_claim WHERE instance=? AND account=? AND conversation=?",
+				successor, conversation.Account, conversation.Thread).Scan(&successorNative))
+			if successorNative != writer.NativeThread {
+				t.Fatal("successor claimed a different native chat")
+			}
+			var phase string
+			var held bool
+			must(s.db.QueryRowContext(ctx, "SELECT phase,EXISTS(SELECT 1 FROM writer_claim WHERE instance=?) FROM instance WHERE id=?", id, id).Scan(&phase, &held))
+			if phase != "ended" || held {
+				t.Fatal("the exact retired predecessor kept its claim")
+			}
+			slot, err = scanRecoverySession(s.db.QueryRowContext(ctx, selectRecoverySession+" WHERE id=?", loss.Slot.SessionID))
+			must(err)
+			if slot.Instance != successor {
+				t.Fatal("the original slot did not follow its successor")
+			}
 			if slot.Intent.AppThread != writer.Conversation.Thread || slot.Intent.NativeThread != writer.NativeThread || slot.Intent.SettingsData == "" {
 				t.Fatal("lost original witnessed settings or thread")
 			}
 		})
 	}
+}
+
+// Observe exactly which grant the store passes to the runtime.
+type managedRecoveryProbe struct {
+	LaunchRuntime
+	binding api.ManagedBinding
+}
+
+func (managedRecoveryProbe) PrepareRecoveryAgent(_ context.Context, _ api.OperationKey, generation string, mode api.LaunchMode, saved api.AgentConversation, native string, settings sessions.RecoveryLaunchSettings) (sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, error) {
+	if mode != api.LaunchManaged {
+		return sessions.LifecycleLaunchPermit{}, api.AgentLaunchRequest{}, errors.New("unexpected launch mode")
+	}
+	return sessions.LifecycleLaunchPermit{Generation: generation, Conversation: &saved, NativeThread: native, RecoverySettings: &settings}, api.AgentLaunchRequest{Profile: settings.Profile, CWD: settings.CWD, Interface: mode}, nil
+}
+
+func (p managedRecoveryProbe) CreateLifecycleAgent(_ context.Context, permit sessions.LifecycleLaunchPermit, _ api.AgentLaunchRequest, _ group.Label) (sessions.LifecycleAgentResult, error) {
+	return sessions.LifecycleAgentResult{
+		Receipt: api.AgentLaunchReceipt{LaunchID: permit.Generation, State: "created", Interface: api.LaunchManaged},
+		Binding: p.binding, Conversation: permit.Conversation, NativeThread: permit.NativeThread,
+	}, nil
 }

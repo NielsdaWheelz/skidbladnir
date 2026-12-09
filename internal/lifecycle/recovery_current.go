@@ -63,13 +63,11 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 		} else {
 			readiness := api.RecoveryNeedsChoice
 			switch {
-			case slot.ManagedOwnerHome:
-				readiness = api.RecoveryCannotOpen
 			case intent.Kind == "shell":
 				readiness = api.RecoveryReady
 			case intent.Reason == "" && intent.AppThread != "":
 				readiness = api.RecoveryReady
-			case intent.Settings == "" && intent.SettingsData == "":
+			case slot.ManagedOwnerHome || intent.Settings == "" && intent.SettingsData == "":
 				readiness = api.RecoveryCannotOpen
 			}
 			row.State = api.RecoveryCurrentState{Kind: "open", Target: &active.Target, Surface: slot.LiveSurface, Readiness: readiness}
@@ -98,15 +96,12 @@ func pendingRecoveryState(ctx context.Context, tx *sql.Tx, slot recoverySession)
 	if err == nil && !key.Valid() {
 		return api.RecoveryCurrentState{}, ErrBinding
 	}
-	if slot.ManagedOwnerHome && (errors.Is(err, sql.ErrNoRows) || err == nil && (phase == api.LaunchRefused || phase == api.LaunchCanceled)) {
-		return api.RecoveryCurrentState{Kind: "blocked", Reason: managedOwnerHomeReason}, nil
-	}
 	if err == nil {
 		switch phase {
 		case api.LaunchReserved, api.LaunchDispatching:
 			return api.RecoveryCurrentState{Kind: "opening", Operation: &key}, nil
 		case api.LaunchRefused, api.LaunchCanceled:
-			if slot.Intent.SettingsData != "" {
+			if slot.Intent.SettingsData != "" && !slot.ManagedOwnerHome {
 				return api.RecoveryCurrentState{Kind: "choose", Reason: "reopen_not_admitted"}, nil
 			}
 			return api.RecoveryCurrentState{Kind: "blocked", Reason: "reopen_not_admitted"}, nil
@@ -123,6 +118,9 @@ func pendingRecoveryState(ctx context.Context, tx *sql.Tx, slot recoverySession)
 	if slot.Intent.Reason != "" {
 		if slot.Intent.Kind != "unclassified" && slot.Intent.Settings == "" && slot.Intent.SettingsData == "" {
 			return api.RecoveryCurrentState{Kind: "blocked", Reason: "original_launch_settings_unverified"}, nil
+		}
+		if slot.ManagedOwnerHome {
+			return api.RecoveryCurrentState{Kind: "blocked", Reason: slot.Intent.Reason}, nil
 		}
 		return api.RecoveryCurrentState{Kind: "choose", Reason: slot.Intent.Reason}, nil
 	}

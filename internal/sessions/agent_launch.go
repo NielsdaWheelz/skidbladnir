@@ -766,12 +766,18 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	}
 	birth = agentBirth{Digest: digest, Conversation: request.Conversation, Receipt: api.AgentLaunchReceipt{LaunchID: id, Interface: mode, State: "unknown"}}
 	var original *agentLaunchSettings
+	recoverOwnerHome := false
 	if permit.RecoverySettings != nil {
 		if request.ResumeFrom != "" || request.Conversation == nil || !permit.RecoverySettings.exactReopenAllowed() ||
 			permit.Conversation == nil || *permit.Conversation != *request.Conversation {
 			return birth.Receipt, ErrAgentLaunchProtocol
 		}
 		original = permit.RecoverySettings
+		recoverOwnerHome = original.ActiveAntigravity
+		if recoverOwnerHome && (mode != api.LaunchManaged || !permit.Background || !api.ValidUUID(permit.NativeThread) ||
+			!strings.EqualFold(request.Conversation.Provider, agentruntime.ProviderAntigravity.String())) {
+			return birth.Receipt, ErrAgentLaunchProtocol
+		}
 	}
 	if request.ResumeFrom != "" {
 		var native string
@@ -885,7 +891,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	cwd, profile, err := manager.validateCreate(input)
 	input.Worker.AutomaticTitle = ordinary && (profile.Provider == agentruntime.ProviderCodex || profile.Provider == agentruntime.ProviderClaude) && input.OptionalTmuxName == "" &&
 		request.Conversation == nil && request.ForkFrom == nil && request.DelegationModes == nil
-	activeAntigravity := request.RunAs.UsesSelectedLogin() && profile.Provider == agentruntime.ProviderAntigravity
+	activeAntigravity := profile.Provider == agentruntime.ProviderAntigravity && (request.RunAs.UsesSelectedLogin() || recoverOwnerHome)
 	if err == nil {
 		birth.Provider = profile.Provider.String()
 		birth.Account, err = agentruntime.AccountScope(profile)
@@ -979,9 +985,6 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			return err
 		}
 		launch := request
-		if !activeAntigravity {
-			launch.RunAs = nil
-		}
 		launch.AdditionalDirectories = roots
 		var homeTrustLaunch string
 		var window int
@@ -1011,7 +1014,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 				}
 			}
 		}
-		command, reopen, err := manager.qualifiedLaunchCommands(ctx, profile, cwd, launch, homeTrustLaunch)
+		command, reopen, err := manager.qualifiedLaunchCommands(ctx, profile, cwd, launch, activeAntigravity, homeTrustLaunch)
 		if ctx.Err() != nil {
 			return ErrAgentLaunchPreflightUnavailable
 		}

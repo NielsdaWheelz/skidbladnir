@@ -121,7 +121,7 @@ type recoverySession struct {
 	Origin                    string // digest of the observed incarnation and provider selection revision
 	LiveExecutor              string // gateway which verified this runtime
 	LiveSurface               api.RecoverySurface
-	ManagedOwnerHome          bool // from this instance's admitted account binding
+	ManagedOwnerHome          bool // from the admitted binding or its retained settings after a loss
 	PaneMissing               bool
 	Subject, HostBoot         string
 	NativePID                 int
@@ -211,7 +211,8 @@ func recordRecoveryInstance(ctx context.Context, tx *sql.Tx, slot api.RecoverySe
 }
 
 const selectRecoverySession = `SELECT id,revision,coalesce(instance,''),observation_revision,observed_at,origin,live_executor,live_surface,pane_missing,subject,producer_revision,host_boot,native_pid,native_start,wait_key,destination,` + recoveryIntentColumns + `,coalesce(close_incarnation,''),coalesce(close_id,''),coalesce(member_root,''),coalesce(member_attempt,''),
-    EXISTS(SELECT 1 FROM instance i WHERE i.id=recovery_session.instance AND i.kind='managed'
+    (kind='managed' AND json_extract(nullif(settings_data,''),'$.activeAntigravity') IS 1)
+    OR EXISTS(SELECT 1 FROM instance i WHERE i.id=recovery_session.instance AND i.kind='managed'
            AND json_extract(CAST(i.binding AS TEXT),'$.value.account.kind')='ownerHome') FROM recovery_session`
 
 func scanRecoverySession(row interface{ Scan(...any) error }) (s recoverySession, err error) {
