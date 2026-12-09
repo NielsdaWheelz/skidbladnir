@@ -318,6 +318,11 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	launchFit := launchFormFits(m.windowSize())
 	placeBrowser := false
 	defer func() {
+		if id := m.side.browser; id != nil {
+			if row := m.selectedEntry(); row == nil || row.key != *id || m.chat() != nil || m.fold.kind != foldNone {
+				m.side.browser = nil
+			}
+		}
 		if v := m.launchVisit; v != nil {
 			if m.fold.kind == foldDraft {
 				key := m.formLaunchKey()

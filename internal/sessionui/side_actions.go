@@ -74,7 +74,7 @@ func (m *model) sideShortcut(key sideKey) tea.Cmd {
 		m.fail(reason)
 		return nil
 	}
-	if s.report != nil && s.report.shown == current && m.sideDrawn() {
+	if s.report != nil && s.report.shown == current && m.sideDrawn() && (key == sideEditor || s.report.detailState == "ready") {
 		return m.runSideKey(key, s.report)
 	}
 	s.key, s.lane.trailing = key, true
@@ -252,17 +252,22 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 		if p := m.chat(); p != nil {
 			workspace = p.latest.WorkspaceCWD
 		}
+		authority, subject := s.report.authority, s.report.key
 		action.provider = "agent"
 		if row := m.rowForReference(target.ref); row != nil && row.Session.Agent != nil && row.Session.Agent.Provider != "" {
 			action.provider = row.Session.Agent.Provider
 			action.working = row.Session.TerminalStatus.Activity == api.ActivityWorking
 		}
 		return func() tea.Msg {
-			read := client.Checkout(ctx, target.ref)
+			read := client.CheckoutObservation(ctx, authority, target.shown.live, "detail", &subject)
 			if !read.OK {
 				return sideActionMsg{action, read}
 			}
-			report := sideReport{Report: read.Value.(checkout.Report)}
+			o := read.Value.(checkout.Observation)
+			if o.State != "ready" || o.Report == nil {
+				return sideActionMsg{action, fleetclient.Failed("checkout_unavailable", "not_sent")}
+			}
+			report := sideReport{Report: *o.Report}
 			if report.Folder != target.folder || sideBranch(report.Repository) != target.branch ||
 				report.Running != nil || report.needsRefresh() || !slices.Equal(report.Next, []string{"resolve"}) {
 				return sideActionMsg{action, fleetclient.Result{Error: &fleetclient.Failure{

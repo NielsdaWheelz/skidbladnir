@@ -19,6 +19,8 @@ import (
 
 // side owns the checkout lane for the shown session.
 type side struct {
+	sections  context.CancelFunc // cancel independent sections when the selection or core refresh changes
+	browser   *browserRowKey
 	lane      lane        // the checkout read; trailing owes the session shown one
 	shown     shownKey    // whose report and reason these are
 	report    *sideReport // nil: not read
@@ -38,7 +40,12 @@ type side struct {
 
 type sideReport struct {
 	checkout.Report
-	shown shownKey
+	key                                    api.CheckoutKey
+	authority                              api.HostCapabilities
+	detailState, reviewState, sharingState string
+	history                                *checkout.HistorySubject
+	review                                 *checkout.Observation
+	shown                                  shownKey
 }
 
 // A receipt can arrive after the Git observation that preceded it.
@@ -47,6 +54,8 @@ func (r *sideReport) needsRefresh() bool {
 }
 
 type checkoutMsg struct {
+	authority  api.HostCapabilities
+	part       string
 	shown      shownKey
 	generation uint64
 	result     fleetclient.Result
@@ -66,6 +75,10 @@ func (s *side) owe() { s.lane.trailing = true }
 
 func (s *side) invalidate() {
 	s.lane.fence()
+	if s.sections != nil {
+		s.sections()
+		s.sections = nil
+	}
 	s.report, s.reason, s.action = nil, "", nil
 	s.unknownReview, s.copyReview = nil, pointerTarget{}
 	s.owe()
@@ -92,7 +105,7 @@ func (m *model) checkoutAfterInventory(previous, received fleetclient.Peer) {
 	if before == nil && after == nil {
 		return
 	}
-	if before == nil || after == nil || before.Ref != after.Ref || before.CWD != after.CWD {
+	if previous.LifecycleAuthority == nil || received.LifecycleAuthority == nil || *previous.LifecycleAuthority != *received.LifecycleAuthority || before == nil || after == nil || before.Ref != after.Ref || before.CWD != after.CWD {
 		s.invalidate()
 		return
 	}
@@ -131,6 +144,9 @@ func (m *model) sideCheckout(row *fleetclient.Row) (folder, reason string) {
 		if actor := sessionBrowserRow(row).key.actor; actor != (api.PeerForeground{}) && actor != current.writer.Foreground {
 			return "", "session changed"
 		}
+		return row.Session.CWD, ""
+	}
+	if _, imported := current.live.Binding.(api.ImportedBinding); imported && row.Session.Ref.Reference == current.ref {
 		return row.Session.CWD, ""
 	}
 	for _, pane := range row.Session.RawPanes {
@@ -188,39 +204,128 @@ func (m *model) followSide() tea.Cmd {
 		}
 	} else if (s.lane.trailing || s.key != 0 || m.now.Sub(s.readAt) >= time.Minute) && m.observing() {
 		client := m.client
+		authority := m.checkoutAuthority(current.ref.Machine)
 		read = s.lane.read(m.ctx, false, func(ctx context.Context, generation uint64) tea.Msg {
-			return checkoutMsg{generation: generation, shown: current, result: client.Checkout(ctx, current.ref)}
+			return checkoutMsg{generation: generation, shown: current, part: "core", authority: authority, result: client.CheckoutObservation(ctx, authority, current.live, "core", nil)}
 		})
 	}
 	return tea.Batch(read, m.sidePoll())
 }
 
-// Only the current binding can present a reply or run its pending shortcut.
-func (m *model) acceptCheckout(message checkoutMsg) tea.Cmd {
-	s := &m.side
-	if _, current := s.lane.land(message.generation); !current || message.shown != m.shown() || !m.observing() {
-		return nil
-	}
-	s.readAt = m.now
-	request := s.key
-	s.key = 0
-	if message.result.OK {
-		report := &sideReport{Report: message.result.Value.(checkout.Report), shown: message.shown}
-		m.reconcileSideAction(report)
-		s.report, s.reason = report, ""
-		if request != 0 && m.admitsClick(pointerTarget{}) {
-			return m.runSideKey(request, report)
+func (m *model) checkoutAuthority(machine string) api.HostCapabilities {
+	for _, p := range m.peers {
+		if p.Machine == machine && p.LifecycleAuthority != nil {
+			return *p.LifecycleAuthority
 		}
+	}
+	return api.HostCapabilities{}
+}
+
+// A reply belongs to the exact selection, enrollment, core read and section.
+// Each optional section repaints independently, including its own failure.
+func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
+	s := &m.side
+	if msg.part == "core" {
+		if _, current := s.lane.land(msg.generation); !current {
+			return nil
+		}
+	}
+	if msg.generation != s.lane.generation || msg.shown != m.shown() || msg.authority != m.checkoutAuthority(msg.shown.ref.Machine) || !m.observing() {
 		return nil
 	}
-	failure := message.result.Error
-	m.invalidateAccess(message.shown.ref.Machine, failure)
-	s.report, s.reason = nil, failure.Message
-	if s.reason == "" {
-		s.reason = sideUnavailable
+	var observation checkout.Observation
+	if msg.result.OK {
+		observation = msg.result.Value.(checkout.Observation)
+	} else {
+		f := msg.result.Error
+		m.invalidateAccess(msg.shown.ref.Machine, f)
+		if msg.part != "core" && (f.Code == "CheckoutChanged" || f.Code == "TerminalTargetChanged" || f.Code == "SessionIdentityMismatch") {
+			s.invalidate()
+			return nil
+		}
+		observation.State, observation.Reason = "unavailable", f.Message
 	}
-	if request != 0 {
-		m.fail(s.reason)
+	if msg.part == "core" {
+		s.readAt = m.now
+		if s.sections != nil {
+			s.sections()
+			s.sections = nil
+		}
+		if observation.Report == nil {
+			s.report, s.reason = nil, observation.Reason
+			if s.reason == "" {
+				s.reason = "checkout unavailable"
+			}
+			if s.key != 0 {
+				s.key = 0
+				m.fail(s.reason)
+			}
+			return nil
+		}
+		r := &sideReport{Report: *observation.Report, shown: msg.shown, authority: msg.authority}
+		s.report, s.reason = r, ""
+		if observation.Key == nil || s.key == sideEditor {
+			key := s.key
+			s.key = 0
+			if key != 0 && m.admitsClick(pointerTarget{}) {
+				return m.runSideKey(key, r)
+			}
+			if observation.Key == nil {
+				return nil
+			}
+		}
+		r.key = *observation.Key
+		r.detailState, r.sharingState, r.reviewState = "pending", "pending", "pending"
+		ctx, cancel := context.WithCancel(m.ctx)
+		s.sections = cancel
+		client := m.client
+		subject := r.key
+		var parts []tea.Cmd
+		for _, part := range []string{"detail", "sharing", "review"} {
+			parts = append(parts, func() tea.Msg {
+				return checkoutMsg{shown: msg.shown, authority: msg.authority, generation: msg.generation, part: part, result: client.CheckoutObservation(ctx, msg.authority, msg.shown.live, part, &subject)}
+			})
+		}
+		return tea.Batch(parts...)
+	}
+	r := s.report
+	if r == nil || r.Repository == nil || observation.Key != nil && *observation.Key != r.key {
+		return nil
+	}
+	switch msg.part {
+	case "sharing":
+		r.Repository.SharedWith = observation.Rows
+		r.sharingState = observation.State
+	case "detail":
+		r.detailState = observation.State
+		if observation.Report != nil && observation.State == "ready" {
+			sharing := r.Repository.SharedWith
+			r.Report = *observation.Report
+			r.Repository.SharedWith = sharing
+			r.history = observation.History
+		}
+	case "review":
+		r.reviewState = observation.State
+		r.review = &observation
+	}
+	if review := r.review; review != nil && review.Report != nil && review.Report.Repository != nil &&
+		review.History != nil && r.history != nil && *review.History == *r.history {
+		evidence := review.Report
+		r.PullRequest, r.PullRequestTarget, r.PullRequestOutcomeUnknown, r.CanCreatePullRequest = evidence.PullRequest, evidence.PullRequestTarget, evidence.PullRequestOutcomeUnknown, evidence.CanCreatePullRequest
+		if review.State == "ready" {
+			r.Repository.Committed, r.Repository.Pushed = evidence.Repository.Committed, evidence.Repository.Pushed
+		}
+	}
+	if msg.part == "detail" && s.key != 0 {
+		key := s.key
+		s.key = 0
+		if observation.State != "ready" {
+			m.fail("checkout details unavailable")
+			return nil
+		}
+		if m.admitsClick(pointerTarget{}) {
+			return m.runSideKey(key, r)
+		}
 	}
 	return nil
 }

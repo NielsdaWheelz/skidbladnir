@@ -87,11 +87,13 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 				target.editor = m.client.Editor()
 				title = sideControl(title, target)
 			}
-			rule = sideRule("not in git", quietRole)
+			rule = sideRule("outside git", quietRole)
 		} else {
 			name, status := repository.Branch, ""
 			if name == "" {
-				name, status = repository.Head, "no branch"
+				name, status = repository.Head, "detached"
+			} else if repository.Head == "" {
+				status = "unborn"
 			}
 			switch repository.Operation {
 			case "rebase":
@@ -124,6 +126,19 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 				worktree = sideWords("worktree of "+displaytext.SingleLine(repository.WorktreeOf), quietRole)
 			}
 			shared, sharers = m.sharedLines(repository.SharedWith, current)
+			switch report.sharingState {
+			case "pending":
+				shared = sideWords("checking sharing…", quietRole)
+			case "incomplete", "unavailable":
+				message := "sharing incomplete"
+				if n := len(repository.SharedWith); n > 0 {
+					message = fmt.Sprintf("%d observed · sharing incomplete", n)
+				}
+				shared = sideWords(message, quietRole)
+				if len(sharers) > 0 {
+					sharers[0] = shared
+				}
+			}
 
 			if repository.Changed > 0 {
 				sections[0] = sideSection{heading: line{}, total: repository.Changed}
@@ -163,11 +178,26 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 			if repository.Default != nil {
 				rule = sideRule(repository.Default.Name, inkRole)
 			} else {
-				rule = sideRule("default branch unknown", quietRole)
+				switch report.detailState {
+				case "pending":
+					rule = sideRule("reading git details…", quietRole)
+				case "unavailable":
+					rule = sideRule("git details unavailable", quietRole)
+				default:
+					rule = sideRule("default branch unknown", quietRole)
+				}
 			}
 		}
 	}
 	button, review := m.sideFooter(report), m.sideReview(report)
+	if report != nil && review == nil {
+		switch report.reviewState {
+		case "pending":
+			review = sideWords("checking pull request…", quietRole)
+		case "unavailable":
+			review = sideWords("pull request status unavailable", quietRole)
+		}
+	}
 	parent, children, childSummary := m.familyLines(current)
 	floor := 0
 	if selections.heading != nil {
@@ -385,7 +415,7 @@ func (m *model) sharedLines(refs []api.SessionRef, current shownKey) (summary li
 	if len(refs) > 3 {
 		return summary, nil
 	}
-	expanded = []line{sideWords("shared with", quietRole)}
+	expanded = []line{sideWords("also open in", quietRole)}
 	for _, ref := range refs {
 		node := m.tree[ref]
 		if node == nil {
