@@ -2537,10 +2537,11 @@ class ClaudeWorker:
         raw = getattr(message, "raw", None)
         stamp = message.get("timestamp")
         agent = message.get("agent_id")
-        if owner and isinstance(agent, str) and self.tasks.agent_owners.get(agent) == owner:
-            turn = agent
+        child = agent if owner and isinstance(agent, str) and self.tasks.agent_owners.get(agent) == owner else None
+        if child:
+            turn = child
             if item:
-                item = f"agent:{agent}/{item}"
+                item = f"agent:{child}/{item}"
         else:
             turn = (echoes[0] if echoes else "") or message.get("run_id") or owner
         scope = owner or "main"
@@ -2570,8 +2571,8 @@ class ClaudeWorker:
                         "",
                     )
                     self._ledger_child(row, owner)
-                    if owner and turn == agent:
-                        row["source"]["ledgerChild"] = agent
+                    if child:
+                        row["source"]["ledgerChild"] = child
                     typed_row(row, "reply", {"state": "running"}, actor="child" if owner else "agent",
                               timestamp=stamp, observed=True)
                     self.streams[stream_scope] = _Stream(row, model_id)
@@ -2585,6 +2586,23 @@ class ClaudeWorker:
                     stream.row["visibleText"] = visible_text("\n".join(stream.text[i] for i in sorted(stream.text)))
                     if raw is not None:
                         stream.raw = raw
+                case {"type": str(name)} if view and name and name not in (
+                    "message_start", "message_delta", "message_stop",
+                    "content_block_start", "content_block_delta", "content_block_stop",
+                ):
+                    if owner and not agent:
+                        child = self.tasks.child_for_work(owner)
+                    if any(stream_scope) and not child:
+                        view.note_gap("provider_projection_unverified")
+                        return
+                    ident = view.observation_id("unknown_stream_event")
+                    row = activity("claude", self.thread_id, child or turn or ident, ident, "unknown_stream_event",
+                                   "other", f"unknown stream event · {name}", timestamp=stamp, observed=True, app_only=True)
+                    if child:
+                        row["workId"] = owner
+                        row["source"]["ledgerChild"] = child
+                        row["step"]["actor"] = {"kind": "child"}
+                    view.observe(row, retain=True, rendered=True, raw=raw)
             return
         if kind == "assistant":
             native = message.get("message") or {}
