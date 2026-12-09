@@ -1029,7 +1029,8 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		return
 	}
 	receipt := msg.delivery.Receipt
-	if msg.delivery.Input.GoalCommand != delivery.GoalCommand || receipt.State == "applied" && (!delivery.GoalCommand || receipt.NativeID == "") ||
+	if msg.delivery.Input.ExpectedWorkspace != delivery.ExpectedWorkspace || msg.delivery.Input.GoalCommand != delivery.GoalCommand ||
+		receipt.State == "applied" && (!delivery.GoalCommand || receipt.NativeID == "") ||
 		delivery.GoalCommand && (receipt.State == "accepted" || receipt.State == "steered") ||
 		msg.delivery.Input.CompactCommand != delivery.CompactCommand || msg.delivery.Input.CompactBeforeSend != delivery.CompactBeforeSend || msg.delivery.Input.FreshContext != delivery.FreshContext ||
 		(delivery.FreshContext || delivery.CompactBeforeSend != "" || msg.delivery.Input.CompactCommand) && receipt.State == "steered" {
