@@ -91,8 +91,10 @@ func OwnRawTerminal(args []string) error {
 	}
 	directory := filepath.Dir(outer[:first])
 	config := filepath.Join(directory, args[1]+".conf")
-	if err := privatefile.WriteFile(config, rawPaneConfig); err != nil {
-		return err
+	if current, err := privatefile.Read(config, len(rawPaneConfig)); err != nil || !bytes.Equal(current, rawPaneConfig) {
+		if err := privatefile.WriteFile(config, rawPaneConfig); err != nil {
+			return err
+		}
 	}
 	exe, err := os.Executable()
 	if err != nil {
