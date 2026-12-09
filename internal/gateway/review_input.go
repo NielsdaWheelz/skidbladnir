@@ -84,7 +84,7 @@ func (g *Gateway) putReviewInput(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	// Managed messages must go through the home reservation.
-	if input.Author != nil || input.MCPAppSource != "" || input.Automatic != "" || len(input.OutputSchema) != 0 || input.Action == nil && input.Scope != "child" || discard && input.Action != nil {
+	if input.Author != nil || input.MCPAppSource != "" || input.Automatic != "" || len(input.OutputSchema) != 0 || input.OrchestrationStop != "" || input.Action == nil && input.Scope != "child" || discard && input.Action != nil {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
@@ -232,8 +232,20 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		Home: input.Home, SealedInput: input.SealedInput,
 		Attachments: input.Attachments, SourceSegments: source, SourceOffsets: offsets,
 	}
+	if input.Orchestration != nil {
+		request.OrchestrationMode = input.Orchestration.Mode
+		request.OrchestrationNotice = input.Orchestration.Notice != nil
+		request.OrchestrationTaskReturn = request.OrchestrationNotice && input.Orchestration.Notice.TaskContinuation()
+		caps := g.lifecycle.Capabilities()
+		address := api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: api.ReviewConversation{
+			Provider: input.Target.Foreground.Provider, Account: input.Target.Account, Thread: input.Target.Thread,
+		}}
+		subject := api.InputSubject(address, input.Orchestration.Key)
+		request.OrchestrationProvenance = &api.OrchestrationOrigin{Conversation: address, Sender: input.Orchestration.Origin, Input: &subject}
+	}
 	if action := input.Action; action != nil {
 		request.Op, request.Operation, request.TargetID, request.Arguments = "review-action", action.Operation, action.TargetID, action.Arguments
+		request.OrchestrationStop = input.OrchestrationStop != ""
 	}
 	if err := g.sessions.CheckConversationWriter(ctx, receipt.Target); err != nil {
 		receipt.State, receipt.Reason = "conflict", "conversation writer could not be verified."
@@ -399,6 +411,9 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 		defer cancel()
 		out, err = managedworker.Call(ctx, claim.Socket, managedworker.Request{Op: "review-receipt", ActionID: id, Thread: t.Thread})
 	}
+	if ctx.Err() != nil || !departed && (err != nil || !workerReceiptMatches(receipt, out)) {
+		return receipt, nil
+	}
 	if err != nil || !workerReceiptMatches(receipt, out) || out.State == "queued" && departed || out.State == "unknown" || out.Reason == "parent_archive_pending" {
 		disposition, e := g.sessions.ArchivedOrSettledInput(ctx, t.Thread, claim.Socket, id)
 		if e == nil && (disposition.Reason == "conversation_archived" || disposition.Reason == "conversation_deleted") && disposition.Digest == receipt.Digest && disposition.Epoch == receipt.Epoch && disposition.Root == "" {
@@ -425,11 +440,14 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 func workerReceiptMatches(receipt api.ReviewReceipt, out managedworker.Response) bool {
 	return api.ValidUUID(receipt.Epoch) && api.ValidSHA256(receipt.Digest) &&
 		out.ActionID == receipt.ActionID && out.Digest == receipt.Digest &&
+		(out.DispatchEpoch == "" || api.ValidUUID(out.DispatchEpoch)) &&
+		(receipt.DispatchEpoch == "" || out.DispatchEpoch == receipt.DispatchEpoch) &&
 		out.Thread == receipt.Target.Thread && out.Epoch == receipt.Epoch
 }
 
 func setWorkerReceipt(receipt *api.ReviewReceipt, out managedworker.Response) {
 	if workerReceiptMatches(*receipt, out) {
+		receipt.DispatchEpoch = out.DispatchEpoch
 		if receipt.NativeID == "" && out.NativeID != "" {
 			receipt.NativeID = out.NativeID
 		}
@@ -439,7 +457,7 @@ func setWorkerReceipt(receipt *api.ReviewReceipt, out managedworker.Response) {
 		switch out.State {
 		case "claimed":
 			// A read during queue drain still proves custody.
-			if receipt.State != "queued" {
+			if receipt.State != "queued" || out.DispatchEpoch != "" {
 				receipt.State = "claimed"
 			}
 			return

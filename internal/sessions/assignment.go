@@ -99,11 +99,7 @@ func nativeResearchAvailable() bool {
 		return false
 	}
 	helper, err := researchHelper()
-	if err != nil || syscall.Access(helper, 1) != nil {
-		return false
-	}
-	path, err := exec.LookPath("provider-runtime-agy-assignment")
-	return err == nil && filepath.IsAbs(path)
+	return err == nil && syscall.Access(helper, 1) == nil
 }
 
 func assignmentDigest(request api.AgentLaunchRequest, caller string) (string, error) {
@@ -199,17 +195,13 @@ func (manager *Manager) launchAssignment(ctx context.Context, id string, request
 	if info, err := os.Stat(helper); helperErr != nil || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 		return refuse("native_scope_unenforced", "this host has no research helper to enforce the file-only scope.")
 	}
-	runtime, err := exec.LookPath("provider-runtime-agy-assignment")
-	if err != nil || !filepath.IsAbs(runtime) {
-		return refuse("native_runtime_unavailable", "the native assignment reader is unavailable.")
-	}
-	runtime, err = filepath.EvalSymlinks(runtime)
-	if err != nil {
-		return refuse("native_runtime_unavailable", "the native assignment reader is unavailable.")
-	}
 	home, err := filepath.EvalSymlinks(profile.Home)
 	if err != nil {
 		return refuse("account_changed", "the selected agy home is unavailable.")
+	}
+	reader, readerPin := agynative.CheckAssignmentReader(ctx, home)
+	if readerPin == "" {
+		return refuse("native_runtime_unavailable", "the native assignment reader is unavailable for this home and executable.")
 	}
 	// The helper admits only a canonical private workspace named by the input.
 	dir := manager.assignmentDir(id)
@@ -228,13 +220,17 @@ func (manager *Manager) launchAssignment(ctx context.Context, id string, request
 	}
 	state := Assignment{
 		InputID: a.InputID, Caller: caller, BriefSHA256: claim.BriefSHA256,
-		InputStage: "waiting", OpenedAt: time.Now().UTC(), Home: home, Runtime: runtime, ExpectedLogin: api.BriefSHA256(strings.ToLower(profile.AccountEmail)),
+		InputStage: "waiting", OpenedAt: time.Now().UTC(), Home: home, Runtime: reader, ExpectedLogin: api.BriefSHA256(strings.ToLower(profile.AccountEmail)),
 	}
 	if err := writeAssignment(dir, state); err != nil {
 		return birth.Receipt, err
 	}
-	if err := privatefile.WriteFile(brief, []byte(a.Brief)); err != nil {
-		return birth.Receipt, err
+	refuseStaged := func(reason, message string) (api.AgentLaunchReceipt, error) {
+		receipt, err := refuse(reason, message)
+		if err != nil {
+			return receipt, err
+		}
+		return receipt, removeAssignmentStaging(dir, a.InputID)
 	}
 	grant, err := json.Marshal(struct {
 		InputID                    string               `json:"inputId"`
@@ -250,14 +246,18 @@ func (manager *Manager) launchAssignment(ctx context.Context, id string, request
 	err = command.Run()
 	cancel()
 	if err != nil {
-		return refuse("grant_refused", "the research helper refused this grant or corpus.")
+		return refuseStaged("grant_refused", "the research helper refused this grant or corpus.")
 	}
 	check, cancelCheck := context.WithTimeout(ctx, 15*time.Second)
 	output, err := exec.CommandContext(check, helper, "check", work).Output()
 	cancelCheck()
 	pin := strings.Split(string(output), "\n")
-	if err != nil || len(pin) != 3 || pin[2] != "" || !validWorkspacePath(pin[0]) || !api.ValidSHA256(pin[1]) {
-		return refuse("native_unavailable", "the stock agy executable could not be qualified.")
+	// The staged grant must still select the image the reader qualified.
+	if err != nil || len(pin) != 3 || pin[2] != "" || !validWorkspacePath(pin[0]) || pin[1] != readerPin {
+		return refuseStaged("native_unavailable", "the stock agy executable could not be qualified.")
+	}
+	if err := privatefile.WriteFile(brief, []byte(a.Brief)); err != nil {
+		return birth.Receipt, err
 	}
 	// The file-only primary always asks, even when the caller allowed more.
 	birth.Assignment.EffectiveGrant = &api.DelegationModes{Permission: "Supervised", Interaction: "default"}
@@ -1026,9 +1026,16 @@ func (manager *Manager) retireAssignment(ctx context.Context, dir string, a *Ass
 		}
 		// Recheck the process, native turn and held pane before the final signal.
 	}
+	if err := removeAssignmentStaging(dir, a.InputID); err != nil {
+		return err
+	}
+	return record("retired")
+}
+
+func removeAssignmentStaging(dir, input string) error {
 	// The research helper stages only the research subtree. A sibling created
 	// by another owner is outside the grant.
-	work := filepath.Join(dir, a.InputID)
+	work := filepath.Join(dir, input)
 	if err := os.RemoveAll(filepath.Join(work, "research")); err != nil {
 		return err
 	}
@@ -1038,7 +1045,7 @@ func (manager *Manager) retireAssignment(ctx context.Context, dir string, a *Ass
 	if err := os.Remove(filepath.Join(dir, "brief")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return record("retired")
+	return nil
 }
 
 // An absent pane alone does not prove the original stock process stopped.

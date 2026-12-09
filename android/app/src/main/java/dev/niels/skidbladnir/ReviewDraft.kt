@@ -123,6 +123,16 @@ private fun diff(base: List<ReviewSegment>, local: List<ReviewSegment>,
     val note get() = send.request.word("scope") == "note"
 }
 
+internal sealed interface PhoneQueueFeedback {
+    val actionId: String
+
+    data class Pending(override val actionId: String) : PhoneQueueFeedback
+
+    data class Observed(val receipt: ReviewReceipt, val preview: String?) : PhoneQueueFeedback {
+        override val actionId get() = receipt.actionId
+    }
+}
+
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable internal data class QueuedAttachments(
     val action: String, val digest: String, val target: JsonObject, val epoch: String,
@@ -355,6 +365,13 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     val composerPage get() = if (priorVisitDraft != null) null else page ?: journal.queueContext
     var sendingOnPhone by mutableStateOf<String?>(null)
         private set
+    var phoneQueueFeedback by mutableStateOf<Map<Boolean, PhoneQueueFeedback>>(
+        journal.outbox.associate { it.note to PhoneQueueFeedback.Pending(it.send.id) }
+    )
+        private set
+    fun clearPhoneQueueFeedback(note: Boolean) {
+        phoneQueueFeedback = phoneQueueFeedback - note
+    }
     val notePending get() = journal.noteSend != null
     val sideChatPending get() = journal.sideChat != null
     private val freshKey get() = composerPage?.let { p -> p.environmentId?.let { env -> p.conversation?.let { env to it.thread } } }
@@ -2173,7 +2190,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (queued == null) files.forEach { File(attachmentDir, it.id).delete() }
     }
 
-    fun queueOnPhone(note: Boolean): String {
+    fun queueOnPhone(note: Boolean) {
         val field = if (note) this.note else main
         val files = attachments(note)
         val words = field.segments
@@ -2208,12 +2225,13 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             field.restore(saved, composing)
             throw failure
         }
-        return message.send.id
+        phoneQueueFeedback = phoneQueueFeedback + (note to PhoneQueueFeedback.Pending(message.send.id))
     }
 
     fun cancelOnPhone(message: OutboxMessage) {
         if (message !in outbox || message.send.id == sendingOnPhone || message.submitted && message.failure == null) return
         persist { copy(outbox = outbox - message) }
+        if (phoneQueueFeedback[message.note]?.actionId == message.send.id) clearPhoneQueueFeedback(message.note)
         if (message.note) message.files.forEach { File(attachmentDir, it.id).delete() }
     }
 
@@ -2237,6 +2255,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             note.restore(saved, null)
             throw failure
         }
+        if (phoneQueueFeedback[true]?.actionId == message.send.id) clearPhoneQueueFeedback(true)
     }
 
     val noteFromAnotherConversation get() = journal.noteThreadReferences?.takeIf {
@@ -2260,10 +2279,9 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         private set
 
     /** Uploads may restart at offset zero. After possible submission, only observe the original receipt. */
-    suspend fun replayOnPhone(): ReviewReceipt? {
-        if (priorVisitDraft != null) return null
-        var entry = outbox.firstOrNull { it.failure == null } ?: return null
-        if (sendingOnPhone != null) return null
+    suspend fun replayOnPhone() {
+        if (priorVisitDraft != null || sendingOnPhone != null) return
+        var entry = outbox.firstOrNull { it.failure == null } ?: return
         val id = entry.send.id
         sendingOnPhone = id
         fun record(next: OutboxMessage) {
@@ -2275,47 +2293,47 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             if (!previouslySubmitted) {
                 val request = entry.send.request
                 val current = outboxPage()
-                if (current.target == null && current.activity == "offline") return null
+                if (current.target == null && current.activity == "offline") return
                 if (current.session != pane.lifetime || current.target != request.objectAt("target") ||
                     current.epoch != request.word("epoch") || MANAGED_SESSION_PROTOCOL !in current.capabilities) {
                     record(entry.copy(failure = "conversation changed"))
-                    return null
+                    return
                 }
                 if (request.word("goalCommand") == "true" && COMPOSER_GOAL_CAPABILITY !in current.capabilities) {
                     record(entry.copy(failure = "this session cannot run a typed /goal command"))
-                    return null
+                    return
                 }
                 if (request.word("compactCommand") == "true" && COMPOSER_COMPACTION_CAPABILITY !in current.capabilities) {
                     record(entry.copy(failure = "this session cannot run a typed /compact command"))
-                    return null
+                    return
                 }
                 if ("queue" !in current.modes) {
                     outboxWait = id to "waiting for queue availability"
                     if (current.unavailableModes["queue"] == "queue_unverified") record(entry.copy(failure = "queue unavailable for this provider"))
-                    return null
+                    return
                 }
                 observe(current)
                 current.attachmentProblem("queue", request.word("freshContext") == "true", entry.files.map { it.descriptor })?.let {
                     record(entry.copy(failure = it))
-                    return null
+                    return
                 }
                 var body = request
                 if (!entry.note) {
                     flush(entry.words)
                     if (flushing || journal.edit != null) {
                         outboxWait = id to "waiting for the shared edit"
-                        return null
+                        return
                     }
                     val editor = base
                     if (editor == null || editor.id != entry.editorId || journal.target != current.target || journal.epoch != current.epoch ||
                         main.segments != entry.words || editor.segments != entry.words ||
                         editor.threadReferences != mainThreadReferences() || attachments(false) != entry.files) {
                         record(entry.copy(failure = "shared draft changed"))
-                        return null
+                        return
                     }
                     if (editor.pending != null || editor.unknownAction != null) {
                         outboxWait = id to "waiting for the shared editor"
-                        return null
+                        return
                     }
                     body = JsonObject(body + ("editorRevision" to JsonPrimitive(editor.revision)))
                 }
@@ -2323,10 +2341,17 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 record(entry.copy(send = entry.send.copy(request = body), submitted = true))
             }
             val receipt = deliver(entry.send, submit = !previouslySubmitted, outboxEntry = entry)
-            if (!receipt.settlesMessage) return null
+            if (!receipt.settlesMessage) return
+            if (outboxWait?.first == id) outboxWait = null
+            if (phoneQueueFeedback[entry.note]?.actionId == id) {
+                val preview = if (receipt.state == "queued") {
+                    entry.words.firstOrNull()?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }
+                } else null
+                phoneQueueFeedback = phoneQueueFeedback + (entry.note to PhoneQueueFeedback.Observed(receipt, preview))
+            }
             if (receipt.state !in setOf("accepted", "queued", "applied")) {
                 record(entry.copy(failure = receipt.label("agent")))
-                return receipt
+                return
             }
             val req = entry.send.request
             // A receipt consumes only the revision it reserved. A later draft can have identical words.
@@ -2355,7 +2380,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                     observe(latest)
                     if (holdsReservedMain()) {
                         outboxWait = id to "waiting for the shared editor"
-                        return receipt
+                        return
                     }
                 }
             }
@@ -2367,7 +2392,6 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 mainAttachments = if (entry.note) mainAttachments else mainAttachments - entry.files.toSet()) }
             if (queued == null) entry.files.forEach { File(attachmentDir, it.id).delete() }
             if (entry.send.freshArm != null && freshArm == entry.send.freshArm) cancelFresh()
-            return receipt
         } catch (failure: ReviewCallFailure) {
             if (failure.status in setOf(400, 403, 404, 409, 413, 422)) {
                 // A PUT can return conflict for a recorded refusal. Look up the receipt before permitting removal.
@@ -2380,11 +2404,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                     }
                     if (found != null || previouslySubmitted) {
                         outboxWait = id to "checking the original delivery"
-                        return null
+                        return
                     }
                 }
                 record(entry.copy(failure = failure.message ?: "queue refused"))
-                return null
             } else throw failure
         } finally {
             sendingOnPhone = null

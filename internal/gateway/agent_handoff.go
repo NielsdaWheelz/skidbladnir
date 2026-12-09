@@ -26,6 +26,25 @@ func (g *Gateway) observeHandoff(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out, nil)
 }
 
+func (g *Gateway) orchestrationHistory(w http.ResponseWriter, r *http.Request) {
+	q, ok := decodeJSON[api.OrchestrationReadRequest](w, r)
+	if !ok {
+		return
+	}
+	if !q.Valid() {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	caps, owner := g.lifecycle.Capabilities(), g.lifecycleOwner(r)
+	if owner == "" || caps.Host != q.Conversation.Host || caps.Enrollment != q.Conversation.Enrollment {
+		writeJSON(w, http.StatusOK, api.GapPage("saved_authority_changed", ""), nil)
+		return
+	}
+	page := g.sessions.OrchestrationHistory(r.Context(), q, owner)
+	writeJSON(w, http.StatusOK, page, nil)
+	return
+}
+
 func (g *Gateway) appHistory(w http.ResponseWriter, r *http.Request) {
 	q, ok := decodeJSON[api.AppHistoryRequest](w, r)
 	if !ok {

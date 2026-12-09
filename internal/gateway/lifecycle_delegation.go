@@ -7,6 +7,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 )
 
 func lifecycleSessionRef(target api.LiveTarget) api.SessionRef {
@@ -15,6 +16,31 @@ func lifecycleSessionRef(target api.LiveTarget) api.SessionRef {
 	}
 	native, _ := target.BindingTarget()
 	return native.SessionRef(target.Address.Host)
+}
+
+// The launch owner supplies the saved input address. A later page can only confirm it.
+func bindDelegatedBirth(task *api.AgentDelegation, launch api.LifecycleLaunchReceipt) error {
+	a := task.Admission
+	if a == nil || launch.Operation != a.Launch || launch.Phase != api.LaunchOpened ||
+		launch.Target == nil || !launch.Target.Valid() || launch.Saved == nil || !launch.Saved.Valid() ||
+		launch.Effects == nil || launch.Effects.Target == nil {
+		return review.ErrStale
+	}
+	live, saved := *launch.Target, *launch.Saved
+	binding, ok := live.Binding.(api.ManagedBinding)
+	if !ok || live.Address.Host != a.DestinationHost || live.Address.Enrollment != a.DestinationEnrollment ||
+		saved.Host != live.Address.Host || saved.Enrollment != live.Address.Enrollment ||
+		saved.Conversation.Thread != task.ID || saved.Conversation.Thread != binding.Conversation ||
+		saved.Conversation.Account != binding.Account.Scope() || launch.Effects.Target.ConversationID != binding.Conversation ||
+		task.ChildLive != nil && *task.ChildLive != live {
+		return review.ErrStale
+	}
+	subject := api.InputSubject(saved, api.OperationKey{Incarnation: a.Launch.Incarnation, ID: task.InputID})
+	if !subject.Valid() || task.FirstInput != nil && !task.FirstInput.Matches(subject) {
+		return review.ErrStale
+	}
+	task.ChildLive, task.FirstInput = launch.Target, &subject
+	return nil
 }
 
 func (g *Gateway) startLifecycleDelegation(ctx context.Context, task *api.AgentDelegation) error {
@@ -58,13 +84,11 @@ func (g *Gateway) startLifecycleDelegation(ctx context.Context, task *api.AgentD
 	if task.Group != "" {
 		in.Group = &task.Group
 	}
-	if a := task.Assignment; a != nil {
+	if assignment := nativeDelegationAssignment(task); assignment != nil {
 		in = api.AgentLaunchRequest{
 			LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchNative, Profile: task.Profile, CWD: task.LaunchCWD,
 			Model: task.Model, Effort: task.Effort, ExpectedAccount: task.ExpectedAccount, EnrollmentScope: task.EnrollmentScope,
-			Assignment: &api.NativeAssignment{InputID: task.InputID, Brief: task.Prompt, Grant: task.Modes,
-				OwnConversationTaskControl: a.OwnConversationTaskControl, Billing: a.Billing, Files: a.Files,
-				Parent: &api.AssignmentTask{Session: task.Parent.Session, Task: task.ID}},
+			Assignment: assignment,
 		}
 		if !task.InputAttempted {
 			task.InputAttempted = true
@@ -96,6 +120,11 @@ func (g *Gateway) startLifecycleDelegation(ctx context.Context, task *api.AgentD
 		if launch.Effects == nil || launch.Effects.Target == nil {
 			return errors.New("child launch returned no exact execution binding")
 		}
+		if task.TaskRef != nil {
+			if err := bindDelegatedBirth(task, launch); err != nil {
+				return err
+			}
+		}
 		if _, err := g.closes.FinishChild(ctx, a); err != nil {
 			return err
 		}
@@ -107,4 +136,14 @@ func (g *Gateway) startLifecycleDelegation(ctx context.Context, task *api.AgentD
 		return errors.New("child launch unconfirmed")
 	}
 	return g.saveDelegation(*task)
+}
+
+func nativeDelegationAssignment(task *api.AgentDelegation) *api.NativeAssignment {
+	a := task.Assignment
+	if a == nil {
+		return nil
+	}
+	return &api.NativeAssignment{InputID: task.InputID, Brief: task.Prompt, Grant: task.Modes,
+		OwnConversationTaskControl: a.OwnConversationTaskControl, Billing: a.Billing, Files: a.Files,
+		Parent: &api.AssignmentTask{Session: task.Parent.Session, Task: task.ID}}
 }

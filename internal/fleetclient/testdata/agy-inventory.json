@@ -23,7 +23,7 @@
       "character":{"key":"codex","displayName":"Codex"},
       "terminalStatus":{"source":"terminal","reason":"recognized","activity":"idle","interaction":"none"},
       "status":{"sign":"idle","workContinues":false,"label":"idle"},
-      "agent":{"provider":"Codex","pid":104,"startIdentity":"10","paneId":"","profile":"codex","sessionProtocol":"managed-session/4"},
+      "agent":{"provider":"Codex","pid":104,"startIdentity":"10","paneId":"","profile":"codex","sessionProtocol":"managed-orchestration/1"},
       "open":{"kind":"managed","target":{"conversationId":"5e0e4f92-3d34-43b8-a7a4-a0f257096549","tmuxId":"","identityToken":"","paneId":""}}
     },
     {
@@ -31,7 +31,7 @@
       "character":{"key":"future","displayName":"Future agent"},
       "terminalStatus":{"source":"terminal","reason":"recognized","activity":"idle","interaction":"none"},
       "status":{"sign":"idle","workContinues":false,"label":"idle"},
-      "agent":{"provider":"Fictional","pid":105,"startIdentity":"11","paneId":"","profile":"future","sessionProtocol":"managed-session/4"},
+      "agent":{"provider":"Fictional","pid":105,"startIdentity":"11","paneId":"","profile":"future","sessionProtocol":"managed-orchestration/1"},
       "open":{"kind":"managed","target":{"conversationId":"5e0e4f92-3d34-43b8-a7a4-a0f257096550","tmuxId":"","identityToken":"","paneId":""}}
     },
     {

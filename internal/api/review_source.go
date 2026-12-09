@@ -499,13 +499,16 @@ type ReviewResumeCompaction struct {
 }
 
 type ReviewPage struct {
-	Turns             []ReviewTurn                 `json:"turns,omitempty"`
-	Clock             string                       `json:"clock,omitempty"`
-	CodeRevision      string                       `json:"codeRevision,omitempty"`
-	CodeRepository    string                       `json:"-"`
-	CodeWorkspace     string                       `json:"-"` // Scope of a retained native edit, when established by its provider.
-	ReviewComment     *ReviewComment               `json:"reviewComment,omitempty"`
-	AttachmentPreview *ReviewAttachmentPreviewPage `json:"attachmentPreview,omitempty"`
+	OrchestrationModes []OrchestrationDeliveryMode  `json:"orchestrationModes,omitempty"`
+	SavedRef           string                       `json:"savedRef,omitempty"`
+	RunningTurnRef     string                       `json:"runningTurnRef,omitempty"`
+	Turns              []ReviewTurn                 `json:"turns,omitempty"`
+	Clock              string                       `json:"clock,omitempty"`
+	CodeRevision       string                       `json:"codeRevision,omitempty"`
+	CodeRepository     string                       `json:"-"`
+	CodeWorkspace      string                       `json:"-"` // Scope of a retained native edit, when established by its provider.
+	ReviewComment      *ReviewComment               `json:"reviewComment,omitempty"`
+	AttachmentPreview  *ReviewAttachmentPreviewPage `json:"attachmentPreview,omitempty"`
 
 	DiffBase            string                   `json:"diffBase,omitempty"`
 	DiffRefs            []string                 `json:"diffRefs,omitempty"`

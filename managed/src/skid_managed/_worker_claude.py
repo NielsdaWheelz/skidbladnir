@@ -181,6 +181,7 @@ class ClaudeWorker:
         self.orchestration: bool | None = None
         self.interrupt_receipts = False
         self.checkpoints_wanted = False
+        self.queue_permission_policy = ""
         self.sdk = sdk
         self.client = client
         self.session = session
@@ -232,6 +233,7 @@ class ClaudeWorker:
         self.rejected_limits: dict[str, int | None] = {}
         self.limit_root = ""
         self.permits: Callable[[str], bool] = lambda _: False
+        self.check_input_owner: Callable[[str, str], None] = lambda _action, _operation: None
 
     @staticmethod
     async def check_account(executable: Path, cwd: Path) -> None:
@@ -378,17 +380,17 @@ class ClaudeWorker:
                         "user's feedback or implementation request in a later turn."
                     )
                 )
+            turn = work_id or (await worker.tool_root(context.tool_use_id) if context.tool_use_id else "")
             if name == "AskUserQuestion":
                 operation = f"request.answer.question.{scope}"
-                turn = work_id or await worker.tool_root(context.tool_use_id)
                 ask = permissions.tools.get(request_id)
                 if ask:
-                    worker._open_request_row(request_id, turn, work_id, "question",
+                    worker._open_request_row(request_id, turn or "", work_id, "question",
                                              "answer a question", ask.raw)
                 result = await _ask(
                     session,
                     command,
-                    work_id,
+                    turn or "",
                     request_id,
                     operation,
                     (worker.thread_id, turn) if turn else None,
@@ -465,7 +467,7 @@ class ClaudeWorker:
                 lambda value: value in choices,
                 operation=operation,
                 source_available=current_init_request if init_tool else None,
-                work_id=work_id,
+                work_id=turn or "",
                 request_id=request_id,
                 choices=choices,
                 allows_note=(lambda: worker.permits(note_operation))
@@ -815,6 +817,8 @@ class ClaudeWorker:
         async def _input() -> AsyncIterator[dict[str, Any]]:
             if before_write is not None:
                 await before_write()
+            if operation == "queue":
+                self.check_input_owner(prompt, operation)
             if self.on_input is not None:
                 self.on_input(prompt)
             yield {
@@ -936,6 +940,12 @@ class ClaudeWorker:
             settings = effective.get("effective")
         self.observe_settings(effective["applied"])
         self.claude_controls.permission_limits = _claude_controls.permission_limits(effective)
+        self.queue_permission_policy = ""
+        if isinstance(settings, dict) and self.claude_controls.permission_limits is not None:
+            policy = [self.claude_controls.permission_limits, settings.get("permissions"), settings.get("sandbox")]
+            self.queue_permission_policy = hashlib.sha256(
+                json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
         await _claude_controls.apply_permission_limits(self)
         self.enrolled_inference_route = (
             (pin_endpoint or self.enrolled_inference_route)
@@ -1052,6 +1062,8 @@ class ClaudeWorker:
         settings["manual_compaction"] = self.commands.get("compact", {}).get("builtin") is True
         settings["prompt_rewind"] = self.claude_controls.rewind_enabled and self.claude_controls.permission_limits is not None
         settings["session_policy_protocol"] = self.claude_controls.permission_limits is not None
+        if self.queue_permission_policy:
+            settings["queue_permission_policy"] = self.queue_permission_policy
         settings["interrupt_receipts"] = self.interrupt_receipts
         settings["mcp_oauth"] = self.claude_controls.sign_ins.observed
         return settings
@@ -2259,7 +2271,7 @@ class ClaudeWorker:
             if row["id"] in app.reserved_positions:
                 if isinstance(row, _reply_figures.ReplyMarkdown):
                     row.completed_here = True
-                self.session.review_view.observe(row, retain=True, history_origin=origin, raw=raw)
+                self.session.review_view.observe(row, retain=True, history_origin=origin, raw=raw, item_complete=True)
                 if row["id"] not in app.reserved_positions:
                     retained[row["id"]] = row
         projected = None
@@ -2711,7 +2723,8 @@ class ClaudeWorker:
                 if rendered and item_kind == "assistant":
                     texts.append(row["visibleText"])
                 if view:
-                    view.observe(row, retain=True, rendered=rendered, raw=raw)
+                    view.observe(row, retain=True, rendered=rendered, raw=raw,
+                                 item_complete=True if rendered and item_kind == "assistant" else None)
             if kind == "assistant" and rows and view and raw is not None and not message.get("isReplay"):
                 self._coalesce_model_usage(stream_scope, native)
             if kind == "user" and isinstance(content, list):

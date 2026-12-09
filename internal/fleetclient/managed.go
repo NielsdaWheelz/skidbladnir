@@ -18,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
@@ -28,8 +27,9 @@ import (
 func newActionID() string { return api.NewUUID() }
 
 type ManagedLaunch struct {
-	Operation api.OperationKey `json:"operation,omitzero"`
-	Live      *api.LiveTarget  `json:"live,omitempty"`
+	Lifecycle api.LifecycleLaunchReceipt `json:"-"`
+	Operation api.OperationKey           `json:"operation,omitzero"`
+	Live      *api.LiveTarget            `json:"live,omitempty"`
 	api.AgentLaunchReceipt
 	Machine          string                       `json:"machine"`
 	Handle           string                       `json:"handle,omitempty"`
@@ -53,28 +53,31 @@ type ManagedProposedPlan struct {
 }
 
 type ManagedView struct {
-	UsageLimits         *api.QuotaProfileView        `json:"usageLimits,omitempty"`
-	ProposedPlans       []ManagedProposedPlan        `json:"proposedPlans,omitempty"`
-	ResumeCompaction    *api.ReviewResumeCompaction  `json:"resumeCompaction,omitempty"`
-	Lifecycle           *api.AppLifecycle            `json:"lifecycle,omitempty"`
-	EnvironmentID       string                       `json:"environmentId,omitempty"`
-	Target              *api.ReviewTarget            `json:"target,omitempty"`
-	Epoch               string                       `json:"epoch,omitempty"`
-	Work                []api.ReviewWork             `json:"work,omitempty"`
-	AvailableActions    []api.ReviewAvailableAction  `json:"availableActions,omitempty"`
-	Commands            []api.ReviewCommand          `json:"commands,omitempty"`
-	CurrentRoot         string                       `json:"currentRoot,omitempty"`
-	Capabilities        []string                     `json:"capabilities,omitempty"`
-	AttachmentLimits    []api.ReviewAttachmentLimits `json:"attachmentLimits,omitempty"`
-	AttachmentTypes     map[string][]string          `json:"attachmentTypes,omitempty"`
-	Revision            string                       `json:"revision,omitempty"`
-	Model               string                       `json:"model,omitempty"`
-	Activity            string                       `json:"activity,omitempty"`
-	Modes               []string                     `json:"modes,omitempty"`
-	UnavailableModes    map[string]string            `json:"unavailableModes,omitempty"`
-	Gaps                []string                     `json:"gaps,omitempty"`
-	PendingInteractions []api.ReviewInteraction      `json:"pendingInteractions,omitempty"`
-	RecalledInput       *api.ReviewRecalledInput     `json:"recalledInput,omitempty"`
+	OrchestrationModes  []api.OrchestrationDeliveryMode `json:"orchestrationModes,omitempty"`
+	SavedRef            string                          `json:"savedRef,omitempty"`
+	RunningTurnRef      string                          `json:"runningTurnRef,omitempty"`
+	UsageLimits         *api.QuotaProfileView           `json:"usageLimits,omitempty"`
+	ProposedPlans       []ManagedProposedPlan           `json:"proposedPlans,omitempty"`
+	ResumeCompaction    *api.ReviewResumeCompaction     `json:"resumeCompaction,omitempty"`
+	Lifecycle           *api.AppLifecycle               `json:"lifecycle,omitempty"`
+	EnvironmentID       string                          `json:"environmentId,omitempty"`
+	Target              *api.ReviewTarget               `json:"target,omitempty"`
+	Epoch               string                          `json:"epoch,omitempty"`
+	Work                []api.ReviewWork                `json:"work,omitempty"`
+	AvailableActions    []api.ReviewAvailableAction     `json:"availableActions,omitempty"`
+	Commands            []api.ReviewCommand             `json:"commands,omitempty"`
+	CurrentRoot         string                          `json:"currentRoot,omitempty"`
+	Capabilities        []string                        `json:"capabilities,omitempty"`
+	AttachmentLimits    []api.ReviewAttachmentLimits    `json:"attachmentLimits,omitempty"`
+	AttachmentTypes     map[string][]string             `json:"attachmentTypes,omitempty"`
+	Revision            string                          `json:"revision,omitempty"`
+	Model               string                          `json:"model,omitempty"`
+	Activity            string                          `json:"activity,omitempty"`
+	Modes               []string                        `json:"modes,omitempty"`
+	UnavailableModes    map[string]string               `json:"unavailableModes,omitempty"`
+	Gaps                []string                        `json:"gaps,omitempty"`
+	PendingInteractions []api.ReviewInteraction         `json:"pendingInteractions,omitempty"`
+	RecalledInput       *api.ReviewRecalledInput        `json:"recalledInput,omitempty"`
 }
 
 func (client *Client) managedPeer(request Request) (peer, bool) {
@@ -92,20 +95,10 @@ func (client *Client) managedPeer(request Request) (peer, bool) {
 func (client *Client) checkManagedSession(ctx context.Context, machine string) error {
 	var support api.PassageSupport
 	if err := client.Review(ctx, machine, http.MethodGet, "/v1/passage-protocol", nil, &support); err != nil {
-		var failure *Failure
-		if !errors.As(err, &failure) {
-			return err
-		}
-		// Older gateways answer an unrecognized route with this admission error.
-		_, missingRoute := auth.AdmissionInvalid.Response()
-		if !failure.fromGateway || failure.Code != string(auth.AdmissionInvalid) || failure.Message != missingRoute {
-			failure.Dispatch = "not_sent" // this probe never submits the operation
-			return failure
-		}
-	} else if strings.TrimSpace(support.Gateway) == "" {
-		return Failed("protocol_error", "not_sent").Error
+		return err
 	}
-	if support.ManagedGateway != api.ManagedSessionProtocol || support.ManagedWorker != api.ManagedSessionProtocol {
+	if support.Gateway != api.PassageProtocol ||
+		support.ManagedGateway != api.ManagedSessionProtocol || support.ManagedWorker != api.ManagedSessionProtocol {
 		return Failed("ManagedSessionProtocolMismatch", "not_sent").Error
 	}
 	return nil
@@ -455,6 +448,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		}
 	}
 	deliveryPath := "/v1/reviews/" + ref.Handle() + "/deliveries/" + request.ID
+	var task *api.OrchestrationSubject
 	readDelivery := func(ctx context.Context) (api.ReviewDelivery, error) {
 		var delivery api.ReviewDelivery
 		err := client.Review(ctx, ref.Machine, http.MethodGet, deliveryPath, nil, &delivery)
@@ -462,7 +456,9 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	}
 	submit := func(input api.ReviewInput, admitAuthor bool) (api.ReviewReceipt, error) {
 		body := api.ReviewDeliveryRequest{
-			CompactBeforeSend: input.CompactBeforeSend, CompactCommand: input.CompactCommand, GoalCommand: input.GoalCommand,
+			Orchestration:       input.Orchestration,
+			OrchestrationCaller: request.OrchestrationCaller,
+			CompactBeforeSend:   input.CompactBeforeSend, CompactCommand: input.CompactCommand, GoalCommand: input.GoalCommand,
 			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
 			Epoch: input.Epoch, Session: &input.Target.Session, Attachments: input.Attachments,
 			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
@@ -501,6 +497,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			encodeErr != nil || receivedErr != nil || !bytes.Equal(expected, received) || delivery.Digest != hex.EncodeToString(digest[:]) {
 			return api.ReviewReceipt{}, Failed("protocol_error", "unknown").Error
 		}
+		task = delivery.Task
 		return *delivery.Receipt, nil
 	}
 	var attachments []api.ReviewAttachment
@@ -508,6 +505,8 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		prior, err := readDelivery(ctx)
 		if err == nil {
 			if prior.ID != request.ID || !api.ValidSHA256(prior.Digest) || !matchesTarget(prior.Input.Target) ||
+				!reflect.DeepEqual(prior.Input.Orchestration, request.Orchestration) ||
+				request.Orchestration != nil && prior.Input.ObservedRoot != request.SteerTurn ||
 				request.Epoch != "" && prior.Input.Epoch != request.Epoch || prior.Input.Home != ref.Handle() ||
 				prior.Input.SessionProtocol != api.ManagedSessionProtocol || prior.Input.Action != nil ||
 				prior.Input.Mode != "queue" && prior.Input.Mode != "direct" {
@@ -553,6 +552,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 				return Failed("protocol_error", "unknown")
 			}
 			out, err := observe(ctx)
+			task = prior.Task
 			if !request.Observe && asideFailure(err, "ReviewNotFound") && prior.Input.Automatic == "" && len(prior.Input.OutputSchema) == 0 {
 				// The home reservation survived before its execution claim.
 				// Resubmit the sealed note under the original action and epoch.
@@ -564,7 +564,9 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			if !validReceipt(out) || out.Digest != prior.Digest || out.Epoch != prior.Input.Epoch || out.Target != prior.Input.Target {
 				return Failed("protocol_error", "unknown")
 			}
-			return attachmentReceipt(out, prior.Input.Attachments)
+			result := attachmentReceipt(out, prior.Input.Attachments)
+			result.OrchestrationTask = task
+			return result
 		}
 		if request.Observe || !asideFailure(err, "ReviewNotFound") {
 			return reviewFailure(err)
@@ -653,6 +655,9 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		input.CompactBeforeSend = request.CompactBeforeSend
 		input.CompactCommand, input.GoalCommand = compactCommand, goalCommand
 		input.Mode, input.ObservedRoot, input.Payload, input.WantResult = request.Mode, view.CurrentRoot, request.Text, request.WantResult
+		if request.Orchestration != nil {
+			input.Orchestration, input.ObservedRoot = request.Orchestration, request.SteerTurn
+		}
 		input.ThreadReferences = threadReferences
 		input.PullRequests = pullPositions
 		out, err = submit(input, true)
@@ -692,24 +697,31 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if !validReceipt(out) || out.Target != *view.Target || out.Epoch != view.Epoch {
 		return Failed("protocol_error", "unknown")
 	}
-	return attachmentReceipt(out, attachments)
+	result := attachmentReceipt(out, attachments)
+	result.OrchestrationTask = task
+	return result
 }
 
 type ManagedResult struct {
-	FinalItem   string                 `json:"finalItem,omitempty"`
-	NoticeCount *int                   `json:"noticeCount,omitempty"`
-	Assignment  *api.AssignmentBinding `json:"assignment,omitempty"`
-	ActionID    string                 `json:"actionId"`
-	ActualRoot  string                 `json:"actualRoot"`
-	State       api.ReviewResultState  `json:"state"`
-	Reason      string                 `json:"reason,omitempty"`
-	Length      int                    `json:"length" required:"true"`
-	SHA256      string                 `json:"sha256"`
-	Answer      string                 `json:"answer" required:"true"`
+	FinalItem   string                   `json:"finalItem,omitempty"`
+	NoticeCount *int                     `json:"noticeCount,omitempty"`
+	Assignment  *api.AssignmentBinding   `json:"assignment,omitempty"`
+	Binding     *api.ReviewResultBinding `json:"binding,omitempty"`
+	ActionID    string                   `json:"actionId"`
+	ActualRoot  string                   `json:"actualRoot"`
+	State       api.ReviewResultState    `json:"state"`
+	Reason      string                   `json:"reason,omitempty"`
+	Length      int                      `json:"length" required:"true"`
+	SHA256      string                   `json:"sha256"`
+	Answer      string                   `json:"answer" required:"true"`
 }
 
 // Verify the seal against the same bytes Jarvis will retain before ack.
 func (result ManagedResult) valid(id string) bool {
+	if b := result.Binding; b != nil && (result.Assignment != nil || !api.ValidSHA256(b.Digest) ||
+		!api.ValidAgentThread(b.Thread) || !api.ValidUUID(b.Epoch) || b.AcceptedItem == "") {
+		return false
+	}
 	if result.Assignment != nil {
 		binding := result.Assignment
 		if (result.State == api.ReviewResultAnswered) != (result.FinalItem != "") || len(result.FinalItem) > 256 || result.NoticeCount == nil || *result.NoticeCount < 0 || binding.InputID != id || !api.ValidSHA256(binding.BriefSHA256) || !api.ValidUUID(binding.ConversationID) || binding.AcceptedItem == "" || binding.ActualRoot == "" || binding.ActualRoot != result.ActualRoot {
@@ -731,25 +743,38 @@ func (result ManagedResult) digestMatches() bool {
 
 // ReadManagedResult checks every page and the complete seal for one machine and input.
 func (client *Client) ReadManagedResult(ctx context.Context, host fleet.Target, id string) (ManagedResult, error) {
-	var seal api.ReviewAsideResult
-	var binding *api.AssignmentBinding
-	var noticeCount *int
-	var finalItem string
 	path := managedInputPath(id) + "/result?offset="
-	var answer bytes.Buffer
-	for {
+	return readManagedResult(id, func(offset int) (api.ReviewAsidePage, error) {
 		var page api.ReviewAsidePage
 		read, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := client.reviewAt(read, peer{Target: host}, http.MethodGet, path+strconv.Itoa(answer.Len()), nil, &page)
-		cancel()
+		defer cancel()
+		err := client.reviewAt(read, peer{Target: host}, http.MethodGet, path+strconv.Itoa(offset), nil, &page)
+		return page, err
+	})
+}
+
+func readManagedResult(id string, read func(int) (api.ReviewAsidePage, error)) (ManagedResult, error) {
+	var seal api.ReviewAsideResult
+	var assignment *api.AssignmentBinding
+	var binding *api.ReviewResultBinding
+	var noticeCount *int
+	var finalItem string
+	var answer bytes.Buffer
+	for {
+		page, err := read(answer.Len())
 		if err != nil {
 			return ManagedResult{}, err
 		}
 		if answer.Len() == 0 {
-			seal, binding, noticeCount, finalItem = page.Result(), page.Assignment, page.NoticeCount, page.FinalItem
+			seal, assignment, binding, noticeCount, finalItem = page.Result(), page.Assignment, page.Binding, page.NoticeCount, page.FinalItem
+			if id == "" {
+				id = page.ActionID // the verified task manifest selected this input
+			}
 		}
 		content, err := base64.StdEncoding.Strict().DecodeString(page.Page)
-		if err != nil || page.ActionID != id || page.Offset != answer.Len() || page.Result() != seal || !reflect.DeepEqual(page.Assignment, binding) || page.FinalItem != finalItem || !reflect.DeepEqual(page.NoticeCount, noticeCount) || (binding != nil && page.Binding != nil) ||
+		if err != nil || page.ActionID != id || page.Offset != answer.Len() || page.Result() != seal ||
+			!reflect.DeepEqual(page.Assignment, assignment) || !reflect.DeepEqual(page.Binding, binding) ||
+			page.FinalItem != finalItem || !reflect.DeepEqual(page.NoticeCount, noticeCount) ||
 			page.Length < page.Offset || page.Length > api.ReviewResultLimit ||
 			len(content) != min(api.ReviewPageSize, page.Length-page.Offset) {
 			return ManagedResult{}, Failed("result_invalid", "not_sent").Error
@@ -760,7 +785,7 @@ func (client *Client) ReadManagedResult(ctx context.Context, host fleet.Target, 
 		}
 	}
 	result := ManagedResult{
-		Assignment: binding, NoticeCount: noticeCount, FinalItem: finalItem, ActionID: id, ActualRoot: seal.ActualRoot, State: seal.State, Reason: seal.Reason,
+		Assignment: assignment, Binding: binding, NoticeCount: noticeCount, FinalItem: finalItem, ActionID: id, ActualRoot: seal.ActualRoot, State: seal.State, Reason: seal.Reason,
 		Length: seal.Length, SHA256: seal.SHA256, Answer: answer.String(),
 	}
 	if !result.valid(id) {
@@ -798,7 +823,7 @@ func (client *Client) managedResult(ctx context.Context, request Request) Result
 	defer cancel()
 	var result ManagedResult
 	if request.Text != "" {
-		if err := strictjson.Decode([]byte(request.Text), &result); err != nil || !result.valid(request.ID) {
+		if err := strictjson.Decode([]byte(request.Text), &result); err != nil || !result.valid(request.ID) || result.Assignment == nil {
 			return Failed("result_invalid", "not_sent")
 		}
 	} else {
@@ -820,6 +845,9 @@ func (client *Client) managedResult(ctx context.Context, request Request) Result
 		}
 		if err != nil {
 			return reviewFailure(err)
+		}
+		if result.Assignment == nil {
+			return Failed("assignment_required", "not_sent")
 		}
 		if after := request.AfterAttention; after != nil {
 			if (result.State == api.ReviewResultAnswered) != (result.FinalItem != "") || len(result.FinalItem) > 256 || result.NoticeCount == nil || *result.NoticeCount < *after {

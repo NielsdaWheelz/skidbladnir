@@ -39,6 +39,11 @@ class Steering(Protocol):
 
 
 @runtime_checkable
+class ExactSteering(Protocol):
+    async def steer_exact(self, text: Input, action: str, expected: str) -> tuple[str, str] | None: ...
+
+
+@runtime_checkable
 class Interruption(Protocol):
     async def interrupt(self, expected: str | None = None) -> None: ...
 

@@ -468,10 +468,16 @@ class CodexWorker:
                         "new_thread_permission_unavailable",
                         message=f"Codex did not confirm a policy within the {new_thread_permission} permission limit",
                     )
+                if not (resume or fork_from):
+                    saved = await worker._materialize_fresh_rollout()
+                    if saved is None:
+                        raise LaunchRefused("conversation_not_saved")
+                    if (modes := worker.delegation_modes()) and not await worker._persist_fresh_grant(Path(saved["path"]), modes):
+                        raise LaunchRefused("launch_permission_unconfirmed")
                 try:
                     await worker.goal("get", {})
                 except CodexAppServerResponseError:
-                    # Unavailable under this effective profile, or not yet materialized.
+                    # Unavailable under this effective profile.
                     pass
                 yield worker
             finally:
@@ -974,6 +980,85 @@ class CodexWorker:
         ):
             raise UnsupportedCapability("a Codex session operation is in progress")
 
+    async def _materialize_fresh_rollout(self) -> dict[str, Any] | None:
+        saved = self.thread.settings.get("thread")
+        if (
+            not isinstance(saved, dict) or saved.get("id") != self.thread_id
+            or not self.review_workspace or saved.get("cwd") != self.review_workspace
+            or saved.get("historyMode") != "paginated" or saved.get("ephemeral") is not False
+        ):
+            return None
+        path = saved.get("path")
+        if not isinstance(path, str) or not Path(path).is_absolute():
+            return None
+        try:
+            response = await self.thread.read(include_turns=True)
+        except CodexAppServerResponseError as error:
+            # The native owner persists a paginated rollout before full hydration.
+            if (error.method, error.code, error.detail) != ("thread/read", -32601, "list_turns is not supported yet"):
+                raise
+        else:
+            observed = response.get("thread") if isinstance(response, dict) else None
+            if not isinstance(observed, dict) or any(observed.get(key) != saved[key] for key in ("id", "cwd", "path")):
+                return None
+        rollout = Path(path)
+        with suppress(OSError):
+            if rollout.is_file() and rollout.stat().st_size:
+                return saved
+        return None
+
+    async def _persist_fresh_grant(self, rollout: Path, modes: dict[str, str]) -> bool:
+        policy = self.effective["approvalPolicy"]
+        reviewer = self.effective["approvalsReviewer"]
+        active = self.effective["activePermissionProfile"]
+        expected_active = {"id": active["id"]} if active is not None else None
+        cwd = self.review_workspace
+        roots = [cwd, *self.launch_writable_roots]
+        try:
+            with rollout.open("rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                # A same-policy update writes the native settings record without
+                # emitting a change notification or altering the permission profile.
+                await self.client.request("thread/settings/update", {
+                    "threadId": self.thread_id, "approvalPolicy": policy, "approvalsReviewer": reviewer,
+                })
+                line = stream.readline(_MAX_MESSAGE_BYTES)
+                if not line.endswith(b"\n") or not os.path.samestat(os.fstat(stream.fileno()), rollout.stat()):
+                    return False
+            record = json.loads(line)
+        except (OSError, ValueError):
+            return False
+        if not isinstance(record, dict) or record.get("type") != "event_msg":
+            return False
+        event = record.get("payload")
+        if not isinstance(event, dict) or (event.get("type"), event.get("thread_id")) != ("thread_settings_applied", self.thread_id):
+            return False
+        settings = event.get("thread_settings")
+        if (
+            not isinstance(settings, dict) or settings.get("approval_policy") != policy
+            or settings.get("approvals_reviewer") != reviewer or settings.get("active_permission_profile") != expected_active
+            or settings.get("cwd") != cwd or settings.get("runtime_workspace_roots") != roots
+            or not isinstance(mode := settings.get("collaboration_mode"), dict) or mode.get("mode") != modes["interaction"]
+            or self.delegation_modes() != modes
+        ):
+            return False
+        sandbox = settings.get("permission_profile")
+        if modes["permission"] == "Full access":
+            return sandbox == {"type": "disabled"}
+        if (
+            not isinstance(sandbox, dict) or sandbox.get("type") != "managed" or sandbox.get("network") != "restricted"
+            or not isinstance(files := sandbox.get("file_system"), dict) or files.get("type") != "restricted"
+            or not isinstance(entries := files.get("entries"), list)
+            or any(not isinstance(entry, dict) or entry.get("access") not in ("read", "write") for entry in entries)
+        ):
+            return False
+        writable = [entry.get("path") for entry in entries if entry["access"] == "write"]
+        if modes["permission"] == "Supervised":
+            return not writable
+        expected = [{"type": "path", "path": root} for root in roots]
+        expected += [{"type": "special", "value": {"kind": kind}} for kind in ("slash_tmp", "tmpdir")]
+        return len(writable) == len(expected) and all(path in writable for path in expected)
+
     async def prepare_restart(self) -> None:
         state = self._native_controls
         turn = self._active.get(self.root_id or "")
@@ -984,17 +1069,7 @@ class CodexWorker:
                 self.client, self.thread_id, archived=False, sources=CODEX_THREAD_SOURCES
             )
             if saved is None and state.paginated and state.fresh_rollout:
-                # Native persists the empty rollout before trying to hydrate it.
-                # The paginated store can reject full hydration after persistence.
-                try:
-                    await self.client.request("thread/read", {"threadId": self.thread_id, "includeTurns": True})
-                except CodexAppServerResponseError as error:
-                    if error.code != -32601 or error.detail != "list_turns is not supported yet":
-                        raise
-                saved = self.thread.settings.get("thread")
-                path = saved.get("path") if isinstance(saved, dict) else None
-                if not isinstance(path, str) or not Path(path).is_file() or not Path(path).stat().st_size:
-                    saved = None
+                saved = await self._materialize_fresh_rollout()
             if not isinstance(saved, dict) or saved.get("id") != self.thread_id or saved.get("cwd") != self.review_workspace:
                 raise UnsupportedCapability("Codex conversation is not saved here", reason="conversation_not_saved")
             queue = await self.client.request("thread/queue/list", {"threadId": self.thread_id, "limit": 1})
@@ -1357,8 +1432,10 @@ class CodexWorker:
                 return bound
 
     async def steer(self, text: Input, action: str) -> tuple[str, str] | None:
-        expected = self.root_id
-        if not expected:
+        return await self.steer_exact(text, action, self.root_id or "")
+
+    async def steer_exact(self, text: Input, action: str, expected: str) -> tuple[str, str] | None:
+        if not expected or expected != self.root_id:
             return None
 
         def check_write() -> None:
@@ -2137,14 +2214,21 @@ class CodexWorker:
                 if not archival:
                     self.view.observe_run(thread, turn_id, "running")
             return
+        item_complete = None
         if method in ("item/started", "item/completed") and isinstance(item, dict):
             self._observe_stop_item(thread, turn_id, item)
+            if not archival:
+                if method == "item/completed":
+                    item_complete = True
+                elif item["type"] == "agentMessage":
+                    item_complete = False
         turn = self._active.get(turn_id)
         if turn is None or turn.thread != thread:
             if record and method in ("item/started", "item/completed") and isinstance(item, dict):
                 row = _row(self.thread_id, thread, turn_id, item, None, state="unknown" if method == "item/started" else "done")
                 row["step"]["at"] = _codex_at(params.get("startedAtMs", record.emitted_at_ms))
-                self.view.observe(row, retain=True, conversation=self.thread_id, rendered=True, raw=record.raw or None)
+                self.view.observe(row, retain=True, conversation=self.thread_id, rendered=True,
+                                  raw=record.raw or None, item_complete=item_complete)
             elif record and method == "turn/completed":
                 self._record_event(record)
             return
@@ -2261,7 +2345,10 @@ class CodexWorker:
                 and not archival and thread == self.thread_id and turn_id == self.root_id
                 else None
             )
-            row = self._publish(turn, item, live=method == "item/started", archival=archival, question=question, record=record)
+            row = self._publish(
+                turn, item, live=method == "item/started", archival=archival, question=question, record=record,
+                item_complete=item_complete,
+            )
             if method == "item/completed":
                 turn.item_observations.pop(item_id, None)
             if row and question and row.get("messageQuestion"):
@@ -2324,6 +2411,7 @@ class CodexWorker:
         question: list[dict] | None = None,
         state: State = "done",
         record: CodexNotification | None = None,
+        item_complete: bool | None = None,
     ) -> dict[str, Any]:
         from ._reply_figures import ReplyMarkdown
 
@@ -2359,6 +2447,7 @@ class CodexWorker:
             history_origin="live" if record and live else None,
             archival=archival,
             raw=record.raw if record and record.raw else None,
+            item_complete=item_complete,
         )
         if observation is not None:
             observation.raw_selector = row["step"].get("raw")

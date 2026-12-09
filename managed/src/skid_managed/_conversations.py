@@ -763,6 +763,16 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
             )
         finally:
             history.db.close()
+    if "orchestrationRead" in query:
+        from ._orchestration_history import read
+
+        request = query["orchestrationRead"]
+        thread = request["conversation"]["conversation"]["thread"]
+        rows = _records(results, environment, threads={thread})
+        if not rows or any(row.get("closedReason") for row in rows):
+            return {"kind": "gap", "reason": "saved_conversation_unavailable"}
+        binding = _current_row(results, environment, thread, rows, True)
+        return read(results, binding, request)
     if "history" in query:
         from ._app_history import reference_page
 

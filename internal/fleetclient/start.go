@@ -3,8 +3,8 @@ package fleetclient
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -94,11 +94,10 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		return Failed("machine_unknown", "not_sent")
 	}
 	if request.Delegate {
-		// The caller may name the task so it can observe it after a lost answer.
-		if request.ID == "" {
-			request.ID = newActionID()
-		}
 		return client.startDelegation(ctx, request, host)
+	}
+	if request.Interface == api.LaunchManaged {
+		return client.StartOrchestration(ctx, request, nil)
 	}
 	if !request.validLaunchParent() {
 		return Failed("SessionIdentityMismatch", "not_sent")
@@ -214,7 +213,7 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 			return success(value)
 		}
 		if birth.Interface != api.LaunchNative {
-			return client.sendManagedFirstInput(ctx, request, birth, value, text, included)
+			return Failed("launch_interface_unavailable", "not_sent")
 		}
 		// Native startup may briefly show a shell. Poll the original generation;
 		// only readiness refusals may be retried. Once text might have been pasted,
@@ -255,53 +254,75 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 			}
 		}
 	}
-	return client.sendManagedFirstInput(ctx, request, birth, value, text, included)
-}
-
-func (client *Client) sendManagedFirstInput(ctx context.Context, request Request, birth ManagedLaunch, value StartResult, text string, included bool) Result {
-	ref := birth.Ref.Reference
-	value.InputID = newActionID()
-	value.ReplyAddressIncluded = &included
-	if birth.Live == nil {
-		value.Failure = Failed("SessionIdentityMismatch", "not_sent").Error
-		return success(value)
-	}
-	choice := request.AgentLaunch()
-	for {
-		target, epoch, err := client.DraftInputTarget(ctx, ref, choice, *birth.Live)
-		if err == nil {
-			input := client.managedWrite(ctx, Request{
-				Operation: "send", ID: value.InputID, Mode: "direct", Epoch: epoch, Text: text, ReviewTarget: &target,
-				Interactive: request.Interactive,
-			}, ref)
-			if input.OK {
-				receipt := input.Value.(api.ReviewReceipt)
-				value.Input, value.Prompt = &receipt, receipt.State
-			} else {
-				value.Failure = input.Error
-				if input.Error.Dispatch == "unknown" {
-					value.Prompt = "unknown"
-				}
-			}
-			return success(value)
-		}
-		var failure *Failure
-		if errors.As(err, &failure) && (failure.Code == "SessionIdentityMismatch" || failure.Code == "ReviewStale") {
-			value.Failure = failure
-			return success(value)
-		}
-		timer := time.NewTimer(300 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			value.Failure = Failed("readiness_timeout", "not_sent").Error
-			return success(value)
-		case <-timer.C:
-		}
-	}
+	return Failed("launch_interface_unavailable", "not_sent")
 }
 
 // The parent gateway owns the task, including its result and exactly one return input.
+func (client *Client) StartManagedDelegation(ctx context.Context, req Request, notice func(api.OrchestrationSubject)) Result {
+	host, found := client.managedPeer(req)
+	if !found {
+		return Failed("machine_unknown", "not_sent")
+	}
+	key, named := api.ParseOperationKey(req.ID)
+	if !named && (req.Observe || req.ID != "") {
+		return Failed("invalid_input", "not_sent")
+	}
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	origin, caller, err := client.orchestrationCaller(ctx)
+	if err != nil {
+		return reviewFailure(err)
+	}
+	if caller == nil {
+		return Failed("ParentUnavailable", "not_sent")
+	}
+	address := origin.Address
+	caps, err := client.launchHostCapabilities(ctx, address.Host)
+	if err != nil {
+		return reviewFailure(err)
+	}
+	owner, found := client.lifecyclePeer(address.Host, address.Enrollment)
+	if !found || caps.Enrollment != address.Enrollment || caps.StoreIncarnation != origin.Incarnation ||
+		caps.ManagedOrchestration != api.ManagedOrchestrationProtocol || named && key.Incarnation != caps.StoreIncarnation {
+		return Failed("authority_changed", "not_sent")
+	}
+	if !named {
+		key = api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
+	}
+	subject := api.TaskSubject(address, key)
+	path := api.AgentDelegationsPath + key.ID
+	var task api.AgentDelegation
+	if req.Observe {
+		if err := client.reviewAt(ctx, owner, http.MethodGet, path, nil, &task); err != nil {
+			failure := reviewFailure(err)
+			failure.Error.ActionID, _ = subject.Ref()
+			return failure
+		}
+	} else {
+		turn := origin.Turn
+		if turn == nil || turn.Conversation != address || !api.ValidUUID(turn.WriterEpoch) || !api.ValidReviewWorkID(turn.ReceivingTurn) {
+			return Failed("ParentNotActive", "not_sent")
+		}
+		ref := Reference{Machine: address.Host, ConversationID: address.Conversation.Thread}
+		parent, err := client.managedPage(ctx, ref, &address.Conversation, turn.WriterEpoch)
+		if err != nil {
+			return reviewFailure(err)
+		}
+		if parent.CurrentRoot != turn.ReceivingTurn {
+			return Failed("ParentNotActive", "not_sent")
+		}
+		if notice != nil {
+			notice(subject)
+		}
+		req.Text = api.TrimPromptText(req.Text)
+		in := req.delegationRequest(host, parent.ManagedView)
+		if err := client.reviewAt(ctx, owner, http.MethodPut, path, in, &task); err != nil {
+			return reviewFailure(err)
+		}
+	}
+	return client.managedDelegationLaunch(ctx, host, owner, subject, task, req.Observe)
+}
+
 func (client *Client) startDelegation(ctx context.Context, req Request, host peer) Result {
 	if req.Parent == nil {
 		return Failed("ParentUnavailable", "not_sent")
@@ -314,30 +335,20 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 		}
 		return delegationResult(req, host, task)
 	}
-	mode := api.LaunchManaged
-	if req.DelegatedAssignment != nil {
-		mode = api.LaunchNative
+	if req.DelegatedAssignment == nil {
+		return Failed("ParentUnavailable", "not_sent")
 	}
-	profile, failure := client.CheckAgentLaunch(ctx, host.Machine, req.Profile, mode)
+	profile, failure := client.CheckAgentLaunch(ctx, host.Machine, req.Profile, api.LaunchNative)
 	if failure != nil {
 		return Result{Error: failure}
 	}
-	// Normalize before transport: JSON quoting can exceed the actual turn size.
-	if req.DelegatedAssignment == nil {
-		req.Text = api.TrimPromptText(req.Text)
-	} else {
-		if profile.Provider != "Antigravity" || !profile.NativeAssignment {
-			return Failed("native_profile_unavailable", "not_sent")
-		}
-		scope := profile.AccountScope
-		if !api.ValidSHA256(scope) {
-			return Failed("native_profile_unavailable", "not_sent")
-		}
-		if req.ExpectedAccount != "" && req.ExpectedAccount != scope {
-			return Failed("account_changed", "not_sent")
-		}
-		req.ExpectedAccount = scope
+	if profile.Provider != "Antigravity" || !profile.NativeAssignment || !api.ValidSHA256(profile.AccountScope) {
+		return Failed("native_profile_unavailable", "not_sent")
 	}
+	if req.ExpectedAccount != "" && req.ExpectedAccount != profile.AccountScope {
+		return Failed("account_changed", "not_sent")
+	}
+	req.ExpectedAccount = profile.AccountScope
 	selected, failure := client.resolve(ctx, Request{Operation: "info", Handle: req.Parent.Handle()})
 	if failure != nil {
 		return Result{Error: failure}
@@ -356,12 +367,19 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 	if parent.CurrentRoot == "" {
 		return Failed("ParentNotActive", "not_sent")
 	}
-	in := api.AgentDelegationRequest{SessionProtocol: api.ManagedSessionProtocol, Parent: *parent.Target, Epoch: parent.Epoch, Run: parent.CurrentRoot, Machine: host.Machine, CWD: req.CWD, Profile: req.Profile, Prompt: req.Text, Name: req.Name, Model: req.Model, Effort: req.Effort, NewWorktree: req.NewWorktree, Group: req.Group.String(), Scratch: req.Scratch, ExpectedAccount: req.ExpectedAccount, AdditionalDirectories: req.AdditionalDirectories, TrustAdditionalDirs: req.TrustAdditionalDirs, Assignment: req.DelegatedAssignment}
-	err = client.Review(ctx, req.Parent.Machine, "PUT", api.AgentDelegationsPath+req.ID, in, &task)
-	if err != nil {
+	if err := client.Review(ctx, req.Parent.Machine, "PUT", api.AgentDelegationsPath+req.ID, req.delegationRequest(host, parent), &task); err != nil {
 		return reviewFailure(err)
 	}
 	return delegationResult(req, host, task)
+}
+
+func (req Request) delegationRequest(host peer, parent ManagedView) api.AgentDelegationRequest {
+	return api.AgentDelegationRequest{
+		SessionProtocol: api.ManagedSessionProtocol, Parent: *parent.Target, Epoch: parent.Epoch, Run: parent.CurrentRoot,
+		Machine: host.Machine, CWD: req.CWD, Profile: req.Profile, Prompt: req.Text, Name: req.Name, Model: req.Model, Effort: req.Effort,
+		NewWorktree: req.NewWorktree, Group: req.Group.String(), Scratch: req.Scratch, ExpectedAccount: req.ExpectedAccount,
+		AdditionalDirectories: req.AdditionalDirectories, TrustAdditionalDirs: req.TrustAdditionalDirs, Assignment: req.DelegatedAssignment,
+	}
 }
 
 func delegationResult(req Request, host peer, task api.AgentDelegation) Result {

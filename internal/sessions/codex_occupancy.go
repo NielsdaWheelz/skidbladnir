@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -97,7 +98,7 @@ type codexImageCache struct {
 }
 
 // When pid is present, compare the running vnode with the same open file that is hashed.
-func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid processinfo.PID) string {
+func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid processinfo.PID, profileHome string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
@@ -107,24 +108,37 @@ func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid proces
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || pid != 0 && !processinfo.SameMappedImage(pid, info) {
 		return ""
 	}
-	cache := &m.codexImages
-	cache.Lock()
-	for _, file := range cache.files {
-		if file.info != nil && os.SameFile(file.info, info) && file.info.ModTime() == info.ModTime() && file.info.Size() == info.Size() {
-			cache.Unlock()
-			return file.digest
+	profilePackage := ""
+	if pid != 0 && profileHome != "" {
+		base := filepath.Join(profileHome, "packages", "app-server-daemon")
+		if strings.HasPrefix(path, base+string(filepath.Separator)) {
+			if !selectedCodexDaemonImage(base, path) {
+				return ""
+			}
+			profilePackage = base
 		}
 	}
-	cache.Unlock()
-	// A daemon may run a separate copy of the installed executable. Qualify
-	// that copy by its exact bytes, never by running a discovered path.
+	// A selected profile daemon has its own installed image. An alternate
+	// copy qualifies only by matching the exact bytes of a trusted image.
 	qualifier := path
-	if pid != 0 {
+	if pid != 0 && profilePackage == "" {
 		qualifier = installedCodexImage(path, info)
 		if qualifier == "" {
 			return ""
 		}
 	}
+	cache := &m.codexImages
+	cache.Lock()
+	for _, file := range cache.files {
+		if file.info != nil && os.SameFile(file.info, info) && file.info.ModTime() == info.ModTime() && file.info.Size() == info.Size() {
+			cache.Unlock()
+			if qualifier != path && file.digest != m.codexWriterDigest(ctx, qualifier, 0, "") {
+				return ""
+			}
+			return file.digest
+		}
+	}
+	cache.Unlock()
 	hash := sha256.New()
 	if _, err := io.Copy(hash, f); err != nil {
 		return ""
@@ -134,12 +148,12 @@ func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid proces
 		if !m.checkCodexWriter(ctx, path) {
 			return ""
 		}
-	} else if digest != m.codexWriterDigest(ctx, qualifier, 0) {
+	} else if digest != m.codexWriterDigest(ctx, qualifier, 0, "") {
 		return ""
 	}
 	current, err := os.Stat(path)
 	if err != nil || !os.SameFile(info, current) || info.ModTime() != current.ModTime() || info.Size() != current.Size() ||
-		pid != 0 && !processinfo.SameMappedImage(pid, current) {
+		pid != 0 && !processinfo.SameMappedImage(pid, current) || profilePackage != "" && !selectedCodexDaemonImage(profilePackage, path) {
 		return ""
 	}
 	cache.Lock()
@@ -147,6 +161,33 @@ func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid proces
 	cache.next = (cache.next + 1) % len(cache.files)
 	cache.Unlock()
 	return digest
+}
+
+// A profile's native daemon updater owns this pin and its versioned receipt.
+// An inactive release cannot borrow the selected release's capability cache.
+func selectedCodexDaemonImage(base, path string) bool {
+	release := filepath.Dir(filepath.Dir(path))
+	if filepath.Dir(release) != filepath.Join(base, "releases") || path != filepath.Join(release, "bin", "codex") {
+		return false
+	}
+	selected, err := filepath.EvalSymlinks(filepath.Join(base, "current"))
+	if err != nil || selected != release {
+		return false
+	}
+	image, err := filepath.EvalSymlinks(path)
+	if err != nil || image != path {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(release, "codex-package.json"))
+	var receipt struct {
+		LayoutVersion int
+		Version       string
+		Target        string
+		Variant       string
+		Entrypoint    string
+	}
+	return err == nil && json.Unmarshal(data, &receipt) == nil && receipt.LayoutVersion == 1 && receipt.Version != "" && receipt.Target != "" &&
+		receipt.Variant == "codex" && receipt.Entrypoint == "bin/codex" && filepath.Base(release) == receipt.Version+"-"+receipt.Target
 }
 
 // Installed images can prove their own contract. Other vnodes can only use
@@ -268,7 +309,7 @@ func (m *Manager) codexWriterCoverage(ctx context.Context, home string) bool {
 		if err != nil {
 			return false
 		}
-		if m.codexWriterDigest(ctx, ob.Executable, pid) == "" {
+		if m.codexWriterDigest(ctx, ob.Executable, pid, home) == "" {
 			return false
 		}
 	}

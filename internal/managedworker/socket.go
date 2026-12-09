@@ -24,62 +24,67 @@ type ArchiveSide struct {
 }
 
 type Request struct {
-	Author                   *api.ReviewActor            `json:"author,omitempty"`
-	StatusBudgetMS           *int                        `json:"status_budget_ms,omitempty"`
-	LinkedFileIndex          *int                        `json:"linked_file_index,omitempty"`
-	MessageQuestionID        string                      `json:"message_question,omitempty"`
-	MCPAppSource             string                      `json:"mcp_app_source,omitempty"`
-	MCPApp                   *api.MCPAppRequest          `json:"mcp_app,omitempty"`
-	Figure                   *api.ReviewFigureSelection  `json:"figure,omitempty"`
-	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`
-	RawOffset                *int                        `json:"raw_offset,omitempty"`
-	PlanOffset               *int                        `json:"plan_offset,omitempty"`
-	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
-	Automatic                string                      `json:"automatic,omitempty"`
-	Interactive              bool                        `json:"interactive,omitempty"`
-	Lifecycle                *api.AppLifecycleChange     `json:"lifecycle,omitempty"`
-	ThreadCandidates         []api.ReviewThreadRef       `json:"candidates,omitempty"`
-	Detail                   *api.ReviewItemDetail       `json:"detail,omitempty"`
-	ThreadReferences         []api.ReviewThreadReference `json:"thread_references,omitempty"`
-	SourceOffsets            [][2]int                    `json:"source_offsets,omitempty"`
-	SourceSegments           []api.ReviewSegment         `json:"source_segments,omitempty"`
-	VerifiedThreadReferences []api.ReviewThreadReference `json:"verified_thread_references,omitempty"`
-	WorkID                   string                      `json:"work_id,omitempty"`
-	ID                       string                      `json:"id,omitempty"`
-	Attachments              []api.ReviewAttachment      `json:"attachments,omitempty"`
-	SessionProtocol          string                      `json:"session_protocol,omitempty"`
-	Digest                   string                      `json:"digest,omitempty"`
-	Query                    *string                     `json:"query,omitempty"`
-	Operation                string                      `json:"operation,omitempty"`
-	TargetID                 string                      `json:"target_id,omitempty"`
-	Arguments                map[string]json.RawMessage  `json:"arguments,omitempty"`
-	Home                     string                      `json:"home,omitempty"`
-	Scope                    string                      `json:"scope,omitempty"`
-	Epoch                    string                      `json:"epoch,omitempty"`
-	EditID                   string                      `json:"edit_id,omitempty"`
-	Edit                     *EditorEdit                 `json:"edit,omitempty"`
-	InteractionID            string                      `json:"interaction_id,omitempty"`
-	Answer                   *string                     `json:"answer,omitempty"`
-	Note                     string                      `json:"note,omitempty"`
-	Latest                   bool                        `json:"latest,omitempty"`
-	Delta                    bool                        `json:"delta,omitempty"`
-	Account                  string                      `json:"account,omitempty"`
-	Seek                     *api.ReviewSeek             `json:"seek,omitempty"`
-	Since                    string                      `json:"since,omitempty"`
-	SealedInput              *api.ReviewSealedInput      `json:"sealed_input,omitempty"`
-	WantResult               bool                        `json:"want_result,omitempty"`
-	GoalCommand              bool                        `json:"goal_command,omitempty"`
-	CompactCommand           bool                        `json:"compact_command,omitempty"`
-	FreshContext             bool                        `json:"fresh_context,omitempty"`
-	CompactBeforeSend        string                      `json:"compact_before_send,omitempty"`
-	ActionID                 string                      `json:"action_id,omitempty"`
-	Thread                   string                      `json:"thread,omitempty"`
-	Mode                     string                      `json:"mode,omitempty"`
-	ObservedRoot             string                      `json:"observed_root,omitempty"`
-	EditorRevision           int64                       `json:"editor_revision,omitempty"`
-	Cursor                   string                      `json:"cursor,omitempty"`
-	Op                       string                      `json:"op"`
-	Brief                    string                      `json:"brief,omitempty"`
+	OrchestrationTaskReturn  bool                          `json:"orchestration_task_return,omitempty"`
+	OrchestrationNotice      bool                          `json:"orchestration_notice,omitempty"`
+	OrchestrationStop        bool                          `json:"orchestration_stop,omitempty"`
+	OrchestrationProvenance  *api.OrchestrationOrigin      `json:"orchestration_provenance,omitempty"`
+	OrchestrationMode        api.OrchestrationDeliveryMode `json:"orchestration_mode,omitempty"`
+	Author                   *api.ReviewActor              `json:"author,omitempty"`
+	StatusBudgetMS           *int                          `json:"status_budget_ms,omitempty"`
+	LinkedFileIndex          *int                          `json:"linked_file_index,omitempty"`
+	MessageQuestionID        string                        `json:"message_question,omitempty"`
+	MCPAppSource             string                        `json:"mcp_app_source,omitempty"`
+	MCPApp                   *api.MCPAppRequest            `json:"mcp_app,omitempty"`
+	Figure                   *api.ReviewFigureSelection    `json:"figure,omitempty"`
+	VerifiedCheckout         string                        `json:"verified_checkout,omitempty"`
+	RawOffset                *int                          `json:"raw_offset,omitempty"`
+	PlanOffset               *int                          `json:"plan_offset,omitempty"`
+	OutputSchema             json.RawMessage               `json:"output_schema,omitempty"`
+	Automatic                string                        `json:"automatic,omitempty"`
+	Interactive              bool                          `json:"interactive,omitempty"`
+	Lifecycle                *api.AppLifecycleChange       `json:"lifecycle,omitempty"`
+	ThreadCandidates         []api.ReviewThreadRef         `json:"candidates,omitempty"`
+	Detail                   *api.ReviewItemDetail         `json:"detail,omitempty"`
+	ThreadReferences         []api.ReviewThreadReference   `json:"thread_references,omitempty"`
+	SourceOffsets            [][2]int                      `json:"source_offsets,omitempty"`
+	SourceSegments           []api.ReviewSegment           `json:"source_segments,omitempty"`
+	VerifiedThreadReferences []api.ReviewThreadReference   `json:"verified_thread_references,omitempty"`
+	WorkID                   string                        `json:"work_id,omitempty"`
+	ID                       string                        `json:"id,omitempty"`
+	Attachments              []api.ReviewAttachment        `json:"attachments,omitempty"`
+	SessionProtocol          string                        `json:"session_protocol,omitempty"`
+	Digest                   string                        `json:"digest,omitempty"`
+	Query                    *string                       `json:"query,omitempty"`
+	Operation                string                        `json:"operation,omitempty"`
+	TargetID                 string                        `json:"target_id,omitempty"`
+	Arguments                map[string]json.RawMessage    `json:"arguments,omitempty"`
+	Home                     string                        `json:"home,omitempty"`
+	Scope                    string                        `json:"scope,omitempty"`
+	Epoch                    string                        `json:"epoch,omitempty"`
+	EditID                   string                        `json:"edit_id,omitempty"`
+	Edit                     *EditorEdit                   `json:"edit,omitempty"`
+	InteractionID            string                        `json:"interaction_id,omitempty"`
+	Answer                   *string                       `json:"answer,omitempty"`
+	Note                     string                        `json:"note,omitempty"`
+	Latest                   bool                          `json:"latest,omitempty"`
+	Delta                    bool                          `json:"delta,omitempty"`
+	Account                  string                        `json:"account,omitempty"`
+	Seek                     *api.ReviewSeek               `json:"seek,omitempty"`
+	Since                    string                        `json:"since,omitempty"`
+	SealedInput              *api.ReviewSealedInput        `json:"sealed_input,omitempty"`
+	WantResult               bool                          `json:"want_result,omitempty"`
+	GoalCommand              bool                          `json:"goal_command,omitempty"`
+	CompactCommand           bool                          `json:"compact_command,omitempty"`
+	FreshContext             bool                          `json:"fresh_context,omitempty"`
+	CompactBeforeSend        string                        `json:"compact_before_send,omitempty"`
+	ActionID                 string                        `json:"action_id,omitempty"`
+	Thread                   string                        `json:"thread,omitempty"`
+	Mode                     string                        `json:"mode,omitempty"`
+	ObservedRoot             string                        `json:"observed_root,omitempty"`
+	EditorRevision           int64                         `json:"editor_revision,omitempty"`
+	Cursor                   string                        `json:"cursor,omitempty"`
+	Op                       string                        `json:"op"`
+	Brief                    string                        `json:"brief,omitempty"`
 }
 
 type ClaudeMemorySource struct {
@@ -105,6 +110,7 @@ type CloseReceipt struct {
 }
 
 type Response struct {
+	DispatchEpoch    string                      `json:"dispatch_epoch"`
 	Selection        *sessionselection.Selection `json:"selection"`
 	ExecutionBackend string                      `json:"execution_backend"`
 
@@ -164,8 +170,9 @@ type Response struct {
 }
 
 type WorkView struct {
-	ResumeCompaction *api.ReviewResumeCompaction `json:"resume_compaction"`
-	PromptSuggestion *api.ReviewPromptSuggestion `json:"prompt_suggestion"`
+	OrchestrationModes []api.OrchestrationDeliveryMode `json:"orchestration_modes"`
+	ResumeCompaction   *api.ReviewResumeCompaction     `json:"resume_compaction"`
+	PromptSuggestion   *api.ReviewPromptSuggestion     `json:"prompt_suggestion"`
 
 	Issues           []api.WorkflowIssueLink `json:"issues"`
 	Lifecycle        *api.AppLifecycle       `json:"lifecycle"`
@@ -244,7 +251,7 @@ func responseLimit(request Request) int64 {
 	}
 	limit := int64(4096)
 	switch request.Op {
-	case "managed-editor", "managed-editor-receipt", "managed-pending", "review-controls", "review-input-history":
+	case "managed-editor", "managed-editor-receipt", "managed-pending", "review-controls", "orchestration-attention", "review-input-history":
 		limit = api.PromptResponseLimit
 	case "mcp-app", "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "review-thread-references", "prompt-offer", "shell-block":
 		limit = api.ReviewResponseLimit

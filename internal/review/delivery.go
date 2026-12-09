@@ -28,6 +28,43 @@ func validTarget(t api.ReviewTarget) bool {
 }
 
 func validateInput(input api.ReviewInput) error {
+	if input.OrchestrationStop != "" && (input.Action == nil ||
+		input.Action.Operation != "queue.remove" && input.Action.Operation != "work.stop" && input.Action.Operation != "session.interrupt") {
+		return ErrInvalid
+	}
+	if exact := input.Orchestration; exact != nil {
+		if !exact.Key.Valid() || input.Scope != "note" || input.WantResult != (exact.Notice == nil || exact.Notice.TaskContinuation()) || input.Target.Session.ConversationID == "" ||
+			input.Automatic != "" || input.Action != nil || input.MessageQuestionID != "" || input.Interactive ||
+			exact.Return && exact.Origin == nil || exact.Origin != nil && !exact.Origin.Valid() {
+			return ErrInvalid
+		}
+		if exact.Origin != nil && exact.Notice == nil {
+			if !api.ValidUUID(string(exact.OriginIncarnation)) {
+				return ErrInvalid
+			}
+		} else if exact.OriginIncarnation != "" {
+			return ErrInvalid
+		}
+		if exact.Notice != nil {
+			_, dest := exact.Notice.Route()
+			if exact.Notice.Kind() == "" || exact.Return || exact.Mode != api.OrchestrationIndependent || dest.Host != input.Target.Session.Machine || dest.Conversation.Thread != input.Target.Thread || dest.Conversation.Account != input.Target.Account || dest.Conversation.Provider != input.Target.Foreground.Provider || input.Payload != exact.Notice.Text() {
+				return ErrInvalid
+			}
+		}
+		switch exact.Mode {
+		case api.OrchestrationIndependent:
+			if input.Mode != "queue" || input.ObservedRoot != "" {
+				return ErrInvalid
+			}
+		case api.OrchestrationSteer:
+			if input.Mode != "direct" || !api.ValidReviewWorkID(input.ObservedRoot) || input.FreshContext ||
+				input.CompactBeforeSend != "" || input.CompactCommand || input.GoalCommand {
+				return ErrInvalid
+			}
+		default:
+			return ErrInvalid
+		}
+	}
 	if len(input.ReviewComments) > 0 {
 		if input.MCPAppSource != "" || input.Action != nil || input.Automatic != "" || input.CompactCommand || input.GoalCommand {
 			return ErrInvalid
@@ -263,7 +300,9 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 
 func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out reservation, err error) {
 	if !api.ValidUUID(id) || (req.Scope != "main" && req.Scope != "note") ||
-		req.Session == nil || *req.Session != req.Target.Session {
+		req.Session == nil || *req.Session != req.Target.Session ||
+		req.Orchestration != nil && (req.Orchestration.Key.ID != id || req.OrchestrationClaimant == "") ||
+		req.LaunchFirst != (api.OperationKey{}) && (!req.LaunchFirst.Valid() || req.Orchestration == nil || api.ManagedLaunchInputKey(req.LaunchFirst) != req.Orchestration.Key) {
 		return out, ErrInvalid
 	}
 	var rendered renderedPrompt
@@ -291,6 +330,7 @@ func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out rese
 		author = &api.ReviewActor{Kind: "author", Name: "pull request watch"}
 	}
 	input := api.ReviewInput{
+		Orchestration:     req.Orchestration,
 		Author:            author,
 		ReviewComments:    comments,
 		MCPAppSource:      req.MCPAppSource,
@@ -329,7 +369,7 @@ func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out rese
 			citations = append(citations, *citation)
 		}
 	}
-	delivery := api.ReviewDelivery{WorkflowSource: req.WorkflowSource, ID: id, Input: input, Digest: digest(input), Citations: citations, Markers: markers}
+	delivery := api.ReviewDelivery{LaunchFirst: req.LaunchFirst, OrchestrationClaimant: req.OrchestrationClaimant, WorkflowSource: req.WorkflowSource, ID: id, Input: input, Digest: digest(input), Citations: citations, Markers: markers}
 	// A retry proves the original words, not its own account of their source.
 	req.Composer, req.PeerOrigin = false, nil
 	return reservation{RequestDigest: digest(req), Delivery: delivery}, nil
@@ -340,7 +380,8 @@ func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out rese
 func (d *document) reserveDelivery(c *collection, pending reservation) (api.ReviewDelivery, error) {
 	delivery := pending.Delivery
 	if existing := c.reservation(delivery.ID); existing != nil {
-		if existing.RequestDigest != pending.RequestDigest || existing.Delivery.Input.MCPAppSource != delivery.Input.MCPAppSource ||
+		if existing.Delivery.LaunchFirst != delivery.LaunchFirst || existing.RequestDigest != pending.RequestDigest || existing.Delivery.OrchestrationClaimant != delivery.OrchestrationClaimant ||
+			existing.Delivery.Input.MCPAppSource != delivery.Input.MCPAppSource ||
 			existing.Delivery.Input.MessageQuestionID != delivery.Input.MessageQuestionID || existing.Delivery.WorkflowSource != delivery.WorkflowSource {
 			return api.ReviewDelivery{}, ErrStale
 		}
@@ -446,6 +487,9 @@ func advance(previous *api.ReviewReceipt, next api.ReviewReceipt) bool {
 	if previous.NativeID != "" && next.NativeID != previous.NativeID {
 		return false
 	}
+	if previous.DispatchEpoch != "" && (next.DispatchEpoch != previous.DispatchEpoch || next.State == "queued") {
+		return false
+	}
 	if previous.State == next.State {
 		// A later read can identify the native request before its effect is known.
 		return (next.State == "claimed" || next.State == "unknown") &&
@@ -455,7 +499,8 @@ func advance(previous *api.ReviewReceipt, next api.ReviewReceipt) bool {
 	case "claimed":
 		return true
 	case "queued":
-		return next.State == "accepted" || next.State == "applied" || next.State == "refused" || next.State == "unknown" ||
+		return next.State == "claimed" && api.ValidUUID(next.DispatchEpoch) ||
+			next.State == "accepted" || next.State == "applied" || next.State == "refused" || next.State == "unknown" ||
 			next.State == "failed" || next.State == "interrupted" || next.State == "conflict"
 	case "unknown":
 		return previous.Epoch != "" && next.State != "claimed"
@@ -525,6 +570,9 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 		return out, false, ErrInvalid
 	}
 	expected := digest(input)
+	if input.Orchestration != nil && input.Orchestration.Key.ID != id {
+		return out, false, ErrInvalid
+	}
 	owned, err = s.claim(id, s.dispatching, func(d *document) (bool, error) {
 		if r, exists := d.Inputs[id]; exists {
 			if r.Receipt.Digest != expected {
@@ -558,7 +606,8 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 		if discard {
 			out.State, out.Reason = "refused", "discarded before dispatch"
 		}
-		claim := InputClaim{ThreadReferences: input.ThreadReferences, Home: input.Home, Mode: receiptMode(input), Receipt: out, WantResult: input.WantResult}
+		claim := InputClaim{ThreadReferences: input.ThreadReferences, Home: input.Home, Mode: receiptMode(input), Receipt: out, WantResult: input.WantResult,
+			OrchestrationStop: input.OrchestrationStop, Orchestrated: input.Orchestration != nil}
 		if a := input.Action; a != nil && a.Operation == "queue.edit" {
 			edit, _ := a.QueueEdit()
 			claim.QueueEditUpload = len(edit.Attachments) > 0

@@ -162,14 +162,20 @@ const (
 	LaunchUnresolved  LaunchPhase = "unresolved"
 )
 
+func ManagedLaunchInputKey(launch OperationKey) OperationKey {
+	return OperationKey{Incarnation: launch.Incarnation, ID: WorkflowID("managed first input", launch.String())}
+}
+
 type LifecycleLaunchReceipt struct {
-	Operation  OperationKey        `json:"operation"`
-	Phase      LaunchPhase         `json:"phase"`
-	Target     *LiveTarget         `json:"target,omitempty"`
-	Reason     string              `json:"reason,omitempty"`
-	Effects    *AgentLaunchReceipt `json:"effects,omitempty"`
-	Admission  string              `json:"admission,omitempty"`
-	Placement  *ChildAdmission     `json:"placement,omitempty"`
-	NativeFork string              `json:"nativeFork,omitempty"`
-	Custody    string              `json:"custody,omitempty"`
+	Saved      *SavedAddress         `json:"saved,omitempty"`
+	FirstInput *OrchestrationReceipt `json:"firstInput,omitempty"`
+	Operation  OperationKey          `json:"operation"`
+	Phase      LaunchPhase           `json:"phase"`
+	Target     *LiveTarget           `json:"target,omitempty"`
+	Reason     string                `json:"reason,omitempty"`
+	Effects    *AgentLaunchReceipt   `json:"effects,omitempty"`
+	Admission  string                `json:"admission,omitempty"`
+	Placement  *ChildAdmission       `json:"placement,omitempty"`
+	NativeFork string                `json:"nativeFork,omitempty"`
+	Custody    string                `json:"custody,omitempty"`
 }

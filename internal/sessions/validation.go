@@ -324,7 +324,7 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 		return "", "", err
 	}
 	if profile.Provider == agentruntime.ProviderCodex && request.Conversation != nil {
-		digest := manager.codexWriterDigest(ctx, resolved[0], 0)
+		digest := manager.codexWriterDigest(ctx, resolved[0], 0, "")
 		if digest == "" {
 			return "", "", errors.New("the installed codex image has no verified thread writer protocol")
 		}

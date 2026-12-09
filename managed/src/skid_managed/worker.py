@@ -203,15 +203,61 @@ def _valid_composer_command(request: dict[str, Any]) -> bool:
     return request["goal_command"] is True and composer_command(text)[0] == "/goal"
 
 
-def _valid_review_input(request: dict[str, Any]) -> bool:
+def _valid_review_input(request: dict[str, Any], public_thread: str) -> bool:
     if request.keys() - {
         "op", "session_protocol", "action_id", "thread", "epoch", "digest", "mode",
         "brief", "observed_root", "editor_revision", "want_result", "fresh_context",
         "compact_before_send", "compact_command", "goal_command", "scope", "sealed_input",
         "attachments", "thread_references", "verified_thread_references", "source_segments", "source_offsets",
         "output_schema", "automatic", "home", "mcp_app_source", "message_question", "interactive", "author",
+        "orchestration_mode", "orchestration_notice", "orchestration_task_return", "orchestration_provenance",
     }:
         return False
+    if "orchestration_provenance" in request:
+        stamp = request["orchestration_provenance"]
+        if not isinstance(stamp, dict) or stamp.keys() - {"input", "conversation", "sender"}:
+            return False
+        subject, saved = stamp.get("input"), stamp.get("conversation")
+        if not isinstance(saved, dict) or saved.keys() != {"enrollment", "host", "conversation"}:
+            return False
+        address = saved["conversation"]
+        if (not request.get("orchestration_mode") or not isinstance(address, dict)
+            or address.get("thread") != public_thread or not isinstance(subject, dict)
+            or subject.keys() != {"kind", "conversation", "key"} or subject["kind"] != "input"
+            or subject["conversation"] != saved or not isinstance(subject["key"], dict)
+            or subject["key"].keys() != {"storeIncarnation", "id"}
+            or not _valid_uuid(subject["key"]["storeIncarnation"]) or subject["key"]["id"] != request.get("action_id")):
+            return False
+    if "orchestration_notice" in request and (
+        request["orchestration_notice"] is not True or request.get("orchestration_mode") != "independent"
+    ):
+        return False
+    if "orchestration_task_return" in request and (
+        request["orchestration_task_return"] is not True or request.get("orchestration_notice") is not True
+        or request.get("orchestration_mode") != "independent"
+    ):
+        return False
+    if "orchestration_mode" in request:
+        wants_result = request.get("orchestration_notice") is not True or request.get("orchestration_task_return") is True
+        if (
+            request.get("scope") != "note"
+            or (request.get("want_result") is True) != wants_result
+            or any(request.get(key) for key in (
+                "automatic", "message_question", "sealed_input", "interactive", "fresh_context",
+                "goal_command", "compact_command", "compact_before_send", "mcp_app_source",
+            ))
+        ):
+            return False
+        match request["orchestration_mode"]:
+            case "independent":
+                if request.get("mode") != "queue" or request.get("observed_root"):
+                    return False
+            case "steer":
+                root = request.get("observed_root")
+                if request.get("orchestration_notice") or request.get("mode") != "direct" or not isinstance(root, str) or not root:
+                    return False
+            case _:
+                return False
     if "author" in request:
         author = request["author"]
         match author:
@@ -596,6 +642,8 @@ class Worker:
             and op in self.qualified_operations
             and (op != "thread.recap.automatic" or not self.closed.is_set())
         )
+        if hasattr(provider, "check_input_owner"):
+            provider.check_input_owner = self._check_input_owner
         self.session.answers_enabled = provider.permits
         if self.claude_dialogs:
             self.claude_dialogs.ready.set()
@@ -727,6 +775,7 @@ class Worker:
                 and history.admit(
                     action, root, item, body,
                     output_schema=entry.get("output_schema"),
+                    orchestration_origin=entry.get("orchestration_provenance"),
                     author=entry.get("author"),
                     digest=entry["request_digest"],
                     app_context=entry.get("mcp_context"),
@@ -881,8 +930,37 @@ class Worker:
             and history.pending_questions(group)
         )
 
+    def _dispatch_scope(self) -> dict[str, Any] | None:
+        modes = self.provider.delegation_modes()
+        if self.interactive_only or not modes or not self.input_account:
+            return None
+        policy = self.provider.qualification_settings()
+        if self.provider.attachment_provider == "Claude" and not policy.get("queue_permission_policy"):
+            return None
+        if self.provider.attachment_provider == "Codex" and not (
+            policy.get("approval_policy") and policy.get("sandbox")
+        ):
+            return None
+        return {
+            **self.conversation.scope,
+            "public": self.conversation.public, "native": self.provider.thread_id,
+            "input_account": self.input_account, "directories": list(self.additional_directories), "modes": modes,
+            "policy": {key: policy[key] for key in (
+                "sandbox", "approval_policy", "approvals_reviewer", "permission_profile",
+                "permission_preset", "permission_mode", "permission_before_plan", "queue_permission_policy",
+            ) if key in policy},
+        }
+
     def _check_input_owner(self, action: str, operation: str) -> None:
         entry = self.inputs.entries.get(action, {})
+        if entry.get("orchestration_mode") and (self.retiring or self.closed.is_set()):
+            raise UnsupportedCapability("The selected session is closing", reason="session_closing")
+        if entry.get("orchestration_mode") and (
+            entry["state"] != "claimed" or entry.get("dispatch_epoch") != self.editor.epoch
+            or entry.get("dispatch_scope") != self._dispatch_scope()
+            or (operation == "steer" and self.provider.root_id != entry.get("steer_root"))
+        ):
+            raise UnsupportedCapability("The claimed orchestration destination changed", reason="dispatch_scope_changed")
         if not (group := entry.get("message_question")):
             return
         if self.retiring or self.closed.is_set() or not self._owns_message_question(group):
@@ -951,10 +1029,15 @@ class Worker:
             return True
         return self.session_background_work()
 
+    def _queue_paused(self, entry: dict[str, Any]) -> bool:
+        return bool(self.inputs.data.get("queue_paused") or entry.get("restart_paused") or (
+            self.queue_held_for_restart and entry.get("orchestration_mode") != "independent"
+        ))
+
     async def _dispatch_queue(self) -> None:
         try:
             while not self.closed.is_set() and self.can_receive:
-                if self.queue_held_for_restart or self.inputs.data.get("queue_paused"):
+                if self.inputs.data.get("queue_paused"):
                     return
                 # An unbound native delivery might still take the next turn.
                 if uncertain := self._unbound_queue():
@@ -967,6 +1050,8 @@ class Worker:
                 if not pending:
                     return
                 action, entry = pending[0]
+                if self._queue_paused(entry):
+                    return
                 if self._queue_waiting(entry):
                     # Provider-initiated turns can finish while every client is detached.
                     await asyncio.sleep(0.2)
@@ -1007,9 +1092,13 @@ class Worker:
                 if (
                     entry["state"] == "queued"
                     and _queue_edit.revision(entry) == revision
-                    and not self.inputs.data.get("queue_paused")
+                    and not self._queue_paused(entry)
                     and not self._queue_waiting(entry)
                 ):
+                    if entry.get("orchestration_mode") == "independent" and not self.inputs.claim_queued(
+                        action, self._dispatch_scope()
+                    ):
+                        continue
                     self.turn = asyncio.create_task(self._turn(text, action, queued=True), name=action)
                     await self.turn
         finally:
@@ -1252,6 +1341,10 @@ class Worker:
         original_text = text
         try:
             entry = self.inputs.entries[action]
+            exact = entry.get("orchestration_mode") == "steer"
+            if exact and not isinstance(self.provider, native_controls.ExactSteering):
+                self._record(action, "refused", reason="exact_steer_unavailable")
+                return
             if entry.get("message_question") and (
                 self.provider.root_id != expected_root or not self.provider.can_steer or "steer" not in self.qualified_operations
             ):
@@ -1281,15 +1374,25 @@ class Worker:
                 self._record(action, "refused", reason="turn_changed")
                 return
             # Record the attempted boundary before the provider can take or move the input.
-            self.inputs.entries[action]["steer_root"] = expected_root
+            if exact:
+                if entry.get("epoch") != self.editor.epoch or entry.get("dispatch_scope") != self._dispatch_scope():
+                    self._record(action, "refused", reason="dispatch_scope_changed")
+                    return
+                entry["dispatch_epoch"] = self.editor.epoch
+            entry["steer_root"] = expected_root
             self.inputs.save()
             text = self._model_context(action, text, operation="steer")
-            accepted = await native_controls.require(self.provider, native_controls.Steering).steer(text, action)
+            if exact:
+                accepted = await native_controls.require(self.provider, native_controls.ExactSteering).steer_exact(
+                    text, action, expected_root
+                )
+            else:
+                accepted = await native_controls.require(self.provider, native_controls.Steering).steer(text, action)
             if accepted is None:
                 self._record(action, "refused", reason="turn_ended")
             else:
                 root, item = accepted
-                if not root or not item:
+                if not root or not item or (exact and root != expected_root):
                     self._record(action, "unknown")
                     return
                 state = (
@@ -1338,6 +1441,12 @@ class Worker:
                 return
             self.queue_held_for_restart = False
             self.inputs.data["queue_paused"] = operation == "queue.pause"
+            if operation == "queue.resume":
+                for _, pending in self.inputs.queued():
+                    pending.pop("restart_paused", None)
+        elif original.get("orchestration_mode") and operation in ("queue.edit", "queue.send_now"):
+            self.inputs.settle(action, "refused", reason="input_intent_frozen")
+            return
         elif operation == "queue.edit":
             if not await _queue_edit.apply(self, request, original):
                 return
@@ -1557,7 +1666,7 @@ class Worker:
                     "kind": "queued goal clear" if entry.get("goal_clear") else "queued goal command" if entry.get("goal_control") else "queued input",
                     "state": (
                         "paused"
-                        if entry["state"] == "queued" and (self.queue_held_for_restart or self.inputs.data.get("queue_paused"))
+                        if entry["state"] == "queued" and self._queue_paused(entry)
                         else "confirming delivery"
                         if entry["state"] == "unknown"
                         else self.inputs.receipt(entry)["state"]
@@ -1612,13 +1721,18 @@ class Worker:
                     )
                 )
             if "queue" in verified:
-                pause = "queue.resume" if self.queue_held_for_restart or self.inputs.data.get("queue_paused") else "queue.pause"
+                paused = self.inputs.data.get("queue_paused") or any(
+                    self._queue_paused(entry) for _, entry in self.inputs.queued()
+                )
+                pause = "queue.resume" if paused else "queue.pause"
                 offers.append(
                     describe_action({"operation": pause, "target": self.provider.thread_id})
                 )
                 for ident, entry in self.inputs.queued():
                     if entry["state"] == "queued":
-                        operations = ("queue.remove",) if entry.get("goal_clear") or entry.get("goal_control") else ("queue.edit", "queue.remove", "queue.send_now")
+                        operations = ("queue.remove",) if (
+                            entry.get("goal_clear") or entry.get("goal_control") or entry.get("orchestration_mode")
+                        ) else ("queue.edit", "queue.remove", "queue.send_now")
                         for operation in operations:
                             offers.append(
                                 describe_action(
@@ -1678,6 +1792,12 @@ class Worker:
         if limit:
             work.append(limit)
             offers.extend(recovery)
+        orchestration_modes = []
+        if self._dispatch_scope() is not None:
+            if "queue" in modes:
+                orchestration_modes.append("independent")
+            if root and "direct" in modes and isinstance(self.provider, native_controls.ExactSteering):
+                orchestration_modes.append("steer")
         suggestion = self.provider.prompt_suggestion
         offer_prompt = (
             suggestion and state == "idle" and not self.parked and not self.retiring
@@ -1696,6 +1816,7 @@ class Worker:
             "workspace": self.provider.review_workspace,
             "model": self.provider.model,
             "effort": self.provider.qualification_settings().get("effort"),
+            "orchestration_modes": orchestration_modes,
             "available_modes": modes,
             "unavailable_modes": reasons,
             "work": work,
@@ -1987,6 +2108,7 @@ class Worker:
                                 ) from None
                         if (
                             operation in ("work.stop", "session.interrupt")
+                            and not request.get("orchestration_stop")
                             and target in (self.provider.root_id, self.provider.thread_id)
                             and self.inputs.queued()
                         ):
@@ -2223,6 +2345,8 @@ class Worker:
             if not position or not all(position):
                 return
             root, item = position
+            if entry.get("orchestration_mode") == "steer" and entry.get("steer_root") != root:
+                return
             if entry.get("actual_root") and entry["actual_root"] != root:
                 return
             if entry.get("steer_root") == root:
@@ -2421,6 +2545,11 @@ class Worker:
             and (reason := await self._compaction_history())
         ):
             self._record(action, "refused", reason=reason)
+        elif request.get("orchestration_mode") and (
+            (dispatch_scope := self._dispatch_scope()) is None
+            or request["orchestration_mode"] == "steer" and not isinstance(self.provider, native_controls.ExactSteering)
+        ):
+            self._record(action, "refused", reason="orchestration_unavailable")
         elif not destination_valid:
             self._record(action, "refused", reason="model_changed")
         elif compact_item and (
@@ -2463,6 +2592,8 @@ class Worker:
                 entry["compact_thread"] = self.provider.thread_id
             if fresh_context:
                 entry["fresh_context"] = True
+            if request.get("orchestration_mode") == "steer":
+                entry["dispatch_scope"] = dispatch_scope
             entry["authored_text"] = request.get("brief", "")
             if segments := request.get("source_segments"):
                 entry["source_segments"] = segments
@@ -2500,7 +2631,9 @@ class Worker:
                         self._record(action, "refused", reason="watch_notice_inactive")
                         return self.inputs.receipt(entry)
                 else:
-                    self.inputs.admit_queue(action, text)
+                    self.inputs.admit_queue(
+                        action, text, dispatch_scope=dispatch_scope if request.get("orchestration_mode") else None
+                    )
                     if history:
                         _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") == "schedule")
                 self.queue_held_for_restart = False
@@ -2608,6 +2741,8 @@ class Worker:
         try:
             grants = self.qualified_operations
             if queued and self.retiring:
+                if self.inputs.entries[action].get("dispatch_epoch"):
+                    self._record(action, "refused", reason="session_unavailable")
                 return
             if not queued and self.inputs.entries[action].get("message_question") and (
                 self.provider.root_id or "send" not in grants
@@ -2686,7 +2821,7 @@ class Worker:
                 self._record(action, "refused", reason="portable_context_unavailable")
                 return
             if self.retiring:
-                if not queued:
+                if not queued or entry.get("dispatch_epoch"):
                     self._record(action, "refused", reason="session_unavailable")
                 return
             recovery = entry.get("operation") == "usage.resume"
@@ -2756,6 +2891,8 @@ class Worker:
                 "message_question_closed",
                 "busy",
                 "provider_refused",
+                "dispatch_scope_changed",
+                "session_closing",
                 "control_unavailable",
                 "compaction_instructions_unsupported",
                 "start_a_conversation_before_compacting",
@@ -3598,6 +3735,8 @@ class Worker:
                     await self.claude_context_sample()
                     response = self._review_controls()
                     response.update(await self.provider.fork_point())
+                case {"op": "orchestration-attention"} if request.keys() == {"op"}:
+                    response = self._review_controls()
                 case {"op": "status", "status_budget_ms": int(budget_ms)} if (
                     request.keys() == {"op", "status_budget_ms"}
                     and type(budget_ms) is int and budget_ms >= 0
@@ -3835,6 +3974,8 @@ class Worker:
                     and isinstance(request.get("target_id", ""), str)
                     and ("verified_thread_references" not in request or operation == "queue.edit" and isinstance(request["verified_thread_references"], list))
                     and ("verified_checkout" not in request or operation == "message.edit" and isinstance(request["verified_checkout"], str))
+                    and ("orchestration_stop" not in request or request["orchestration_stop"] is True
+                         and operation in ("queue.remove", "work.stop", "session.interrupt"))
                     and isinstance(request.get("arguments", {}), dict)
                     and not request.keys()
                     - {
@@ -3848,11 +3989,12 @@ class Worker:
                         "target_id",
                         "verified_checkout",
                         "verified_thread_references",
+                        "orchestration_stop",
                         "arguments",
                     }
                 ):
                     response = await self._review_action(request)
-                case {"op": "review-input"} if _valid_review_input(request):
+                case {"op": "review-input"} if _valid_review_input(request, app):
                     response = await self._review_input(request)
                 case {
                     "op": "review-receipt",
@@ -4007,6 +4149,8 @@ def _seal(path: Path, outcome: Outcome, entry: dict[str, Any]) -> None:
     header.update(
         {k: entry[k] for k in ("action_id", "thread", "epoch", "actual_root", "accepted_item")}
     )
+    if "dispatch_epoch" in entry:
+        header["epoch"] = entry["dispatch_epoch"]
     header["digest"] = entry["request_digest"]
     replace_file(path, json.dumps(header, separators=(",", ":")).encode() + b"\n", answer, exclusive=True)
 
@@ -4434,7 +4578,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     on_native_start=record_native_owner,
                     archive_progress=record_archive_progress if restore_native and initial else None,
                 ) as provider:
-                    provider.check_input_owner = worker._check_input_owner
                     provider.has_thread_references = lambda action: bool(
                         worker.inputs.entries.get(action, {}).get("thread_references")
                     )
@@ -4550,7 +4693,9 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                             worker.parked = True
                     if kind == "park":
                         worker.parked = True
-                        worker.queue_held_for_restart = bool(worker.inputs.queued())
+                        worker.queue_held_for_restart = any(
+                            entry.get("orchestration_mode") != "independent" for _, entry in worker.inputs.queued()
+                        )
                         await provider.refresh_restart_catalog(executable)
                         ready.set_result(None)
                         continue

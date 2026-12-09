@@ -40,7 +40,7 @@ func (m *Manager) qualifiedCodexResume(ctx context.Context, profile agentruntime
 	if !ok {
 		return "", setup
 	}
-	digest := m.codexWriterDigest(ctx, filepath.Join(owner, ".local/bin/codex"), 0)
+	digest := m.codexWriterDigest(ctx, filepath.Join(owner, ".local/bin/codex"), 0, "")
 	if digest == "" {
 		return "", setup
 	}

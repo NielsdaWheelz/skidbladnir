@@ -107,6 +107,15 @@ func ObserveForegroundEnvironment(terminalPID PID, expected Observation) (map[st
 	return environment, readErr
 }
 
+// ObserveEnvironment reads only the allowlisted fields and rechecks the actor.
+func ObserveEnvironment(expected Observation) (map[string]string, error) {
+	environment, readErr := observeEnvironment(expected.PID)
+	if after, err := Observe(expected.PID); err != nil || after != expected {
+		return nil, ErrForegroundMismatch
+	}
+	return environment, readErr
+}
+
 func ObserveForegroundArguments(terminalPID PID, expected Observation) ([]string, error) {
 	arguments, err := observeArguments(expected.PID)
 	if after, err := ObserveForeground(terminalPID); err != nil || after != expected {

@@ -416,6 +416,17 @@ func (g *Gateway) submitManagedDelivery(ctx context.Context, handle, id, device 
 	if err != nil {
 		return api.ReviewReceipt{}, err
 	}
+	if delivery.Task == nil {
+		task, err := g.classifyOrchestrationFollowup(ctx, delivery)
+		if err != nil {
+			return api.ReviewReceipt{}, err
+		}
+		if task != nil {
+			if err := g.reviews.RecordOrchestrationTask(handle, id, delivery.Digest, *task); err != nil {
+				return api.ReviewReceipt{}, err
+			}
+		}
+	}
 	receipt, err := g.currentReviewInput(ctx, id, false)
 	if errors.Is(err, review.ErrMissing) {
 		var source []api.ReviewSegment
@@ -480,6 +491,11 @@ func (g *Gateway) reserveManagedDelivery(ctx context.Context, handle, id, device
 	if err != nil {
 		return api.ReviewDelivery{}, err
 	}
+	if req.Orchestration != nil {
+		if err := managedworker.CheckSessionProtocol(ctx, socket); err != nil {
+			return api.ReviewDelivery{}, err
+		}
+	}
 	out, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
 	if err != nil {
 		return api.ReviewDelivery{}, err
@@ -494,6 +510,10 @@ func (g *Gateway) reserveManagedDelivery(ctx context.Context, handle, id, device
 		}
 	}
 	if out.Epoch != req.Epoch || out.Thread != req.Target.Thread {
+		return api.ReviewDelivery{}, review.ErrStale
+	}
+	if req.Orchestration != nil && (!slices.Contains(out.OrchestrationModes, req.Orchestration.Mode) ||
+		req.Orchestration.Mode == api.OrchestrationSteer && req.ObservedRoot != out.CurrentRoot) {
 		return api.ReviewDelivery{}, review.ErrStale
 	}
 	if err := g.verifyReviewAttachments(ctx, socket, id, req.Target, req.Epoch, api.ReviewAttachmentOperation(req.Mode, req.ObservedRoot, req.FreshContext), req.Attachments); err != nil {

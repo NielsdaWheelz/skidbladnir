@@ -158,5 +158,10 @@ func (request AgentLaunchRequest) ValidAssignment(id string) bool {
 	if cwd := request.CWD; cwd != "" && cwd != "~" && (!filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd || len(cwd) > 4096 || strings.ContainsFunc(cwd, unicode.IsControl)) {
 		return false
 	}
+	if request.RunAs != nil && *request.RunAs != *PinSubscriber(request.ExpectedAccount) ||
+		request.EnrollmentScope != "" && !ValidSHA256(string(request.EnrollmentScope)) {
+		return false
+	}
+	request.RunAs, request.EnrollmentScope = nil, ""
 	return reflect.DeepEqual(request, AgentLaunchRequest{LaunchProtocol: AgentLaunchProtocol, Interface: LaunchNative, Profile: request.Profile, CWD: request.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: request.ExpectedAccount, Assignment: a})
 }

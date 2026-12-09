@@ -668,6 +668,7 @@ class ReviewView:
         history_origin: Literal["native", "live"] | None = None,
         question: list[dict] | None = None,
         raw: bytes | None = None,
+        item_complete: bool | None = None,
     ) -> None:
         """Accept only a whole projection supplied by the subscribed reader."""
         self.generation += 1
@@ -678,21 +679,24 @@ class ReviewView:
             self.note_gap("provider_projection_unverified")
             return
         if self.history is not None and not archival:
+            # A repeated start cannot replace the observed completion frame.
+            if item_complete is False and self.history.completed_occurrence(row):
+                return
             if raw is not None:
                 self.history.retain_record(row, raw)
             if question:
-                self.history.observe(row, question=question)
+                self.history.observe(row, question=question, item_complete=item_complete)
             else:
                 row = self.history.display(row)
                 if (
-                    rendered
+                    rendered or item_complete is not None
                     or history_origin is not None
                     or row["sealed"]
                     or row.get("detail")
                     or raw is not None
                     or row["source"]["itemKind"] in ("user", "userMessage")
                 ):
-                    self.history.observe(row, origin=history_origin or "live")
+                    self.history.observe(row, origin=history_origin or "live", item_complete=item_complete)
         window = self._observe_window(position, retain)
         if window is None:
             return
