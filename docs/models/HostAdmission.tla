@@ -20,7 +20,8 @@ Retire == /\ known # host[1] /\ known' = host[1] /\ row' = Empty /\ stale' = FAL
 Refresh == /\ known = host[1] /\ row' = host /\ stale' = FALSE
            /\ UNCHANGED <<host, known, pending, applied>>
 
-Ask == /\ pending = Empty /\ row # Empty /\ (~stale \/ Weak # "requireFreshList")
+\* Only retained-row visits are modeled. Those visits always carry both pins.
+Ask == /\ pending = Empty /\ row # Empty /\ stale /\ Weak # "requireFreshList"
        /\ pending' = row /\ applied' = NoEffect /\ UNCHANGED <<host, known, row, stale>>
 Bound == /\ (pending[1] = host[1] \/ Weak = "checkBindingOnly")
          /\ (pending[2] = host[2] \/ Weak = "checkAuthorityOnly")
