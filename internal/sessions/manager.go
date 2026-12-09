@@ -149,6 +149,14 @@ func (manager *Manager) acquire(ctx context.Context) error {
 }
 func (manager *Manager) release() { <-manager.mutations }
 
+// NativeSample keeps the guarded naming inputs from the same tmux observation.
+type NativeSample struct {
+	ObservedAt time.Time
+	Sessions   []Session
+	capture    tmuxclient.InventoryCapture
+	owners     map[string][]tmuxclient.RawOwner
+}
+
 // ObserveCurrentNative samples the local terminal service for the background
 // projection. It never reads saved conversations or mutates terminal metadata.
 func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample, error) {
