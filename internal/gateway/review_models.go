@@ -16,12 +16,12 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-// Clients may select antigravity by its enrollment scope or its managed home.
-// Its managed writer claim always uses the home scope.
-func (g *Gateway) modelScope(key agentruntime.ProfileKey, account string) (agentruntime.Profile, string, bool) {
+// Antigravity accepts a subscriber scope and an active-login home scope. A
+// catalogue must come from a writer bound to the exact scope the caller chose.
+func (g *Gateway) modelProfile(key agentruntime.ProfileKey, account string) (agentruntime.Profile, bool) {
 	p, ok := g.sessions.Profile(key)
 	if !ok || !p.Supports(api.LaunchManaged) {
-		return p, "", false
+		return p, false
 	}
 	actual := p
 	if actual.AuthHome != "" {
@@ -29,13 +29,16 @@ func (g *Gateway) modelScope(key agentruntime.ProfileKey, account string) (agent
 	}
 	enrollment, err := agentruntime.AccountScope(actual)
 	if err != nil {
-		return p, "", false
+		return p, false
 	}
-	writer := enrollment
-	if p.Provider == agentruntime.ProviderAntigravity {
-		writer, err = agentruntime.ActiveAntigravityScope(actual)
+	if account == enrollment {
+		return p, true
 	}
-	return p, writer, err == nil && (account == writer || account == enrollment)
+	if p.Provider != agentruntime.ProviderAntigravity {
+		return p, false
+	}
+	home, err := agentruntime.ActiveAntigravityScope(actual)
+	return p, err == nil && account == home
 }
 
 func (g *Gateway) reviewModels(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +48,7 @@ func (g *Gateway) reviewModels(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
-	profile, scope, ok := g.modelScope(agentruntime.ProfileKey(key), account)
+	profile, ok := g.modelProfile(agentruntime.ProfileKey(key), account)
 	if !ok {
 		reviewError(w, review.ErrStale)
 		return
@@ -57,7 +60,7 @@ func (g *Gateway) reviewModels(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	targets, err := g.lifecycle.ModelWriters(ctx, strings.ToLower(profile.Provider.String()), scope, key)
+	targets, err := g.lifecycle.ModelWriters(ctx, strings.ToLower(profile.Provider.String()), account, key)
 	if err != nil {
 		writeError(w, errorInternal)
 		return
@@ -66,7 +69,7 @@ func (g *Gateway) reviewModels(w http.ResponseWriter, r *http.Request) {
 	unverified := false
 	for _, target := range targets {
 		binding := target.Binding.(api.ManagedBinding)
-		conversation := api.ReviewConversation{Provider: profile.Provider.String(), Account: scope, Thread: binding.Conversation}
+		conversation := api.ReviewConversation{Provider: profile.Provider.String(), Account: account, Thread: binding.Conversation}
 		row, err := g.sessions.ResolveProfileWriter(ctx, conversation, profile.Key)
 		if errors.Is(err, sessions.ErrOtherWriterProfile) {
 			continue
@@ -106,7 +109,7 @@ func (g *Gateway) reviewModels(w http.ResponseWriter, r *http.Request) {
 		unverified = false
 		break
 	}
-	if current, currentScope, valid := g.modelScope(profile.Key, account); !valid || current != profile || currentScope != scope {
+	if current, valid := g.modelProfile(profile.Key, account); !valid || current != profile {
 		reviewError(w, review.ErrStale)
 		return
 	}
