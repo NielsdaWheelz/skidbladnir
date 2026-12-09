@@ -1,6 +1,6 @@
 # launch another session from work
 
-design only. applies to the desktop browser and direct `skid enter`, native and managed, including a focused shell drawer. keep the [desktop prefix](session-shortcuts.md), create form and launch write protocol.
+applies to the desktop browser and direct `skid enter`, native and managed, including a focused shell drawer. keep the [desktop prefix](session-shortcuts.md), create form and launch write protocol.
 
 ## behavior and decisions
 
@@ -44,7 +44,7 @@ arm before checking layout. on `n/c`, park the old physical reader without stopp
 
 on a legacy tty, retain the ambiguous prefix of a possible split paste after cancel until a later byte proves its meaning. a literal `[` can wait for that byte. commit only the literals first acquired by the resumed owner. complete or explicitly encoded keys do not wait.
 
-if the window becomes too small, keep the draft but allow only escape. enlarging the window requires a new paint before editing or confirmation. refocus does not restore a submitted launch's revoked attach grant.
+if the window becomes too small, keep the draft but allow only escape. enlarging the window requires a new paint before editing or confirmation. refocus does not restore a submitted launch's revoked attach grant. if direct managed entry has already handed off to the destination, revocation reopens the exact source draft with its normal entry caret. only pre-submit cancel promises the original caret.
 
 | owner and content designer | exclusive files / what good looks like |
 |---|---|
