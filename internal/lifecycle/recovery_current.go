@@ -154,5 +154,14 @@ func pendingRecoveryState(ctx context.Context, tx *sql.Tx, slot recoverySession)
 		}
 		return api.RecoveryCurrentState{Kind: "choose", Reason: slot.Intent.Reason}, nil
 	}
+	if slot.Intent.Kind == "native" && slot.Instance != "" && slot.Destination == "" {
+		var ended bool
+		if err := tx.QueryRowContext(ctx, `SELECT phase='ended' AND coalesce(exit_proof,'')<>'' FROM instance WHERE id=?`, slot.Instance).Scan(&ended); err != nil {
+			return api.RecoveryCurrentState{}, err
+		}
+		if ended {
+			return api.RecoveryCurrentState{Kind: "blocked", Reason: "recovery_layout_unavailable"}, nil
+		}
+	}
 	return api.RecoveryCurrentState{Kind: "blocked", Reason: "checking_session_custody"}, nil
 }
