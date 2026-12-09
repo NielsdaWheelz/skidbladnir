@@ -43,6 +43,7 @@ type Config struct {
 	Checkout      *checkout.Service
 	Pressure      *pressure.Monitor
 	Fleet         *fleet.Service
+	Peers         *fleetclient.Client
 	Notifications *notifier.Observer
 	Logger        *slog.Logger // the process's one logging.New; its doc is the event-line contract
 	Machine       machine.Handle
@@ -110,6 +111,7 @@ func New(config Config) *Gateway {
 		schedules:        automation.New(config.StateDir, incarnation),
 		pressure:         config.Pressure,
 		fleet:            config.Fleet,
+		peers:            config.Peers,
 		notifications:    config.Notifications,
 		logger:           config.Logger,
 		machine:          config.Machine,
@@ -127,12 +129,9 @@ func New(config Config) *Gateway {
 		})
 	}
 	gateway.workflows = automation.NewWorkflows(config.StateDir, managedLibexec, gateway.workflowAgent)
-	if config.Fleet != nil {
+	if config.Fleet != nil && config.Sessions != nil {
 		local, _ := config.Fleet.Watch()
-		gateway.peers = fleetclient.New(config.StateDir, local)
-		if config.Sessions != nil {
-			gateway.AdoptQuotaSettings(local)
-		}
+		gateway.AdoptQuotaSettings(local)
 	}
 	// Each pattern without its method is the route name in the request log.
 	gateway.routes = http.NewServeMux()
