@@ -51,6 +51,26 @@ func TestRecoveryUpgradePreservesWALHistory(t *testing.T) {
 		t.Fatal("unfinished predecessor vote was not held", err)
 	}
 	exec("UPDATE predecessor_cutover SET active=1")
+	refused := func(reason string) {
+		t.Helper()
+		next := api.NewUUID()
+		err := StageRecoveryUpgrade(ctx, dir, host, enrollment, from, next, func(*Store) error { return nil })
+		if err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("unsafe publication was not refused for %s: %v", reason, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "lifecycle-"+next+".sqlite")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("unsafe upgrade left a published candidate", err)
+		}
+	}
+	refused("settle the existing reparent")
+	exec("UPDATE parent_grant SET phase='done' WHERE op=?", op)
+	remote := api.LiveTarget{Address: api.LiveAddress{Host: "mh-" + strings.Repeat("c", 32), Enrollment: "d-" + strings.Repeat("d", 32), Instance: api.InstanceID(api.NewUUID())},
+		Binding: api.OwnedBinding{Server: "v1-" + strings.Repeat("a", 32) + ".42.84", Session: "v1-" + strings.Repeat("a", 32) + ".42.84.1", Pane: "%2", Generation: api.NewUUID()}}
+	raw, err := api.EncodeJSON(remote)
+	must(err)
+	exec("INSERT INTO edge(parent,admission,request,state,child) VALUES(?,'move:unpaired',x'AB','linked',?)", id, raw)
+	refused("unpaired recovery family")
+	exec("UPDATE edge SET state='retired' WHERE admission='move:unpaired'")
 	digest := func(path string) [32]byte {
 		t.Helper()
 		b, err := os.ReadFile(path)
@@ -92,7 +112,7 @@ func TestRecoveryUpgradePreservesWALHistory(t *testing.T) {
 	var gated bool
 	must(newStore.db.QueryRowContext(ctx, `SELECT generation,gated,(SELECT receipt FROM operation WHERE incarnation=? AND id=? AND phase='unresolved'),
 		(SELECT count(*) FROM writer_claim WHERE instance=?),(SELECT count(*) FROM edge WHERE admission='child' AND state='reserved'),
-		(SELECT count(*) FROM parent_grant WHERE op=? AND request=x'0123' AND phase='committing'),(SELECT count(*) FROM recovery_session),(SELECT count(*) FROM restore_peer WHERE phase='held') FROM meta`,
+		(SELECT count(*) FROM parent_grant WHERE op=? AND request=x'0123' AND phase='done'),(SELECT count(*) FROM recovery_session),(SELECT count(*) FROM restore_peer WHERE phase='held') FROM meta`,
 		inc, op, id, op).Scan(&physical, &gated, &got, &claims, &edges, &grants, &slots, &holds))
 	if physical != to || gated || string(newStore.Incarnation()) != inc || !bytes.Equal(got, receipt) || claims != 1 || edges != 1 || grants != 1 || slots != 0 || holds != 1 {
 		t.Fatal("clone changed identity, custody, gate or receipts, or invented recovery slots")

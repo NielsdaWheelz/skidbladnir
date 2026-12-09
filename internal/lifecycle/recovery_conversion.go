@@ -51,9 +51,11 @@ func StageRecoveryUpgrade(ctx context.Context, directory, host, enrollment, from
 	var incarnation api.StoreIncarnation
 	var gated bool
 	err = closeTx(ctx, db, func(tx *sql.Tx) error {
-		var unfinished bool
-		if e := tx.QueryRowContext(ctx, `SELECT incarnation,gated,EXISTS(SELECT 1 FROM predecessor_cutover WHERE active=0)
-			FROM meta WHERE singleton=1 AND format=3 AND host=? AND generation=?`, host, from).Scan(&incarnation, &gated, &unfinished); e != nil {
+		var unfinished, moving bool
+		if e := tx.QueryRowContext(ctx, `SELECT incarnation,gated,EXISTS(SELECT 1 FROM predecessor_cutover WHERE active=0),
+			EXISTS(SELECT 1 FROM parent_grant WHERE phase NOT IN ('done','aborted')) OR
+			EXISTS(SELECT 1 FROM parent_participant WHERE phase IN ('prepared','applied'))
+			FROM meta WHERE singleton=1 AND format=3 AND host=? AND generation=?`, host, from).Scan(&incarnation, &gated, &unfinished, &moving); e != nil {
 			return errors.Join(errors.New("expected the published format-3 lifecycle authority"), e)
 		}
 		if !api.ValidUUID(string(incarnation)) {
@@ -61,6 +63,9 @@ func StageRecoveryUpgrade(ctx context.Context, directory, host, enrollment, from
 		}
 		if unfinished {
 			return errors.New("finish the previous fleet lifecycle cutover on its original release before upgrading")
+		}
+		if moving {
+			return errors.New("settle the existing reparent on its original release before upgrading")
 		}
 		if _, e := tx.ExecContext(ctx, `CREATE TEMP TABLE previous_meta AS SELECT * FROM meta;
 			DROP TABLE meta;`+hostMetaSchema+recoverySessionSchema); e != nil {
@@ -209,6 +214,22 @@ func (s *Store) adoptLocalFamily(ctx context.Context) error {
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE recovery_session AS r SET family_edge=m.revision FROM moved_parent m
 			WHERE r.instance=m.child AND m.parent IS NULL AND r.family_edge='' AND r.close_id IS NULL`)
+		if err != nil {
+			return err
+		}
+		// Births can still settle with their original owners. There is no
+		// continuation for an unpaired old move or converted registration.
+		var unpaired bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM edge WHERE state IN ('linked','reserved') AND child_slot IS NULL
+			AND (admission GLOB 'move:*' OR admission GLOB 'legacy/*')) OR EXISTS(
+			SELECT 1 FROM moved_parent m JOIN instance i ON i.id=m.child LEFT JOIN recovery_session r ON r.id=i.recovery_slot
+			WHERE m.cleaned=0 AND m.parent IS NOT NULL AND COALESCE(r.family_edge,'')!=m.revision) OR EXISTS(
+			SELECT 1 FROM predecessor_parent p JOIN instance i ON i.id=p.child LEFT JOIN recovery_session r ON r.id=i.recovery_slot
+			WHERE p.cleaned=0 AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=p.child)
+			AND NOT EXISTS(SELECT 1 FROM edge e WHERE e.admission=p.edge_key AND e.state='retired') AND COALESCE(r.family_edge,'')!=p.edge_key)`).Scan(&unpaired)
+		if err == nil && unpaired {
+			return errors.New("unpaired recovery family; settle it on the original release before upgrading")
+		}
 		return err
 	})
 }

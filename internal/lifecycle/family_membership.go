@@ -19,17 +19,6 @@ type FamilyMembership struct {
 	FamilyRevision int64
 }
 
-func (s *Store) ResolveFamilySession(ctx context.Context, address api.SessionAddress) (out api.ParentEndpoint, err error) {
-	err = closeTx(ctx, s.db, func(tx *sql.Tx) error {
-		if err := s.checkGate(ctx, tx, s.incarnation); err != nil {
-			return err
-		}
-		out, err = s.resolveFamilySession(ctx, tx, address)
-		return err
-	})
-	return
-}
-
 func (s *Store) resolveFamilySession(ctx context.Context, tx *sql.Tx, address api.SessionAddress) (out api.ParentEndpoint, err error) {
 	if !address.Valid() || address.Host != s.host || address.Enrollment != s.enrollment {
 		return out, ErrFamilyChanged
@@ -103,7 +92,7 @@ func (s *Store) familyMembership(ctx context.Context, tx *sql.Tx, target api.Liv
 	} else if raw != nil {
 		parent := api.FamilyLink{Revision: m.Revision}
 		if err = json.Unmarshal(raw, &parent.Session); err != nil {
-			return m, err
+			return m, errors.Join(ErrFamilyChanged, err)
 		}
 		if !parent.Session.Valid() || parent.Session == addr {
 			return m, ErrFamilyChanged
