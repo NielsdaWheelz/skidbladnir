@@ -399,9 +399,7 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity, width int) []l
 				label = "wake at  "
 			}
 			row := line{{text: label, bold: true}}
-			if fields := p.bulkWake.paint(width-row.width(), 1, !m.triage.busy, nil); len(fields) > 0 {
-				row = append(row, fields[0]...)
-			}
+			row = p.bulkWake.appendRow(row, width-row.width(), !m.triage.busy, nil)
 			return append([]line{row}, out...)
 		}
 	}

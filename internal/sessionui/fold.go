@@ -261,9 +261,7 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 		d := dialog.lost
 		room := max(0, width-len(d.field)-2)
 		row := line{{text: d.field + "  "}}
-		if fields := d.draft.paint(room, 1, true, nil); len(fields) > 0 {
-			row = append(row, fields[0]...)
-		}
+		row = d.draft.appendRow(row, room, true, nil)
 		if d.draft.text() == "" && d.field == "parent" {
 			row = append(row, span{text: trimField(d.selectedLabel, room, true), role: quietRole})
 		}

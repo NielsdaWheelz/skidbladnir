@@ -72,9 +72,7 @@ func paintCreate(f *createForm, w createWorld, width int, refusal string, retain
 		}
 		out := line{padding(field, column)}
 		if field >= formName {
-			if fields := f.input().paint(width-column, 1, true, nil); len(fields) > 0 {
-				out = append(out, fields[0]...)
-			}
+			out = f.input().appendRow(out, width-column, true, nil)
 			note := reason(field, value(field))
 			if field == formPaths && len(f.activePaths().kept) != 0 {
 				note = "kept " + strings.Join(f.activePaths().kept, " · ") + createReason(note).text
@@ -84,9 +82,7 @@ func paintCreate(f *createForm, w createWorld, width int, refusal string, retain
 		choices := f.candidates(w)
 		picked, ok := f.chosen(w, choices)
 		query := f.filter.text()
-		if fields := f.filter.paint(max(1, (width-column)/3), 1, true, nil); len(fields) > 0 {
-			out = append(out, fields[0]...)
-		}
+		out = f.filter.appendRow(out, max(1, (width-column)/3), true, nil)
 		out = append(out, span{text: " "})
 		if !ok {
 			return append(out, span{text: displaytext.SingleLine(f.choiceProblem()), role: quietRole})

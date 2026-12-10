@@ -132,9 +132,7 @@ func (m *model) worktreeLines(p *conversationPicker, capacity, width int) []line
 		return confirmation[:min(len(confirmation), capacity)]
 	}
 	search := line{{text: "search  ", role: quietRole}}
-	if fields := p.worktreeQuery.paint(width-8, 1, !m.busy, nil); len(fields) > 0 {
-		search = append(search, fields[0]...)
-	}
+	search = p.worktreeQuery.appendRow(search, width-8, !m.busy, nil)
 	lines := []line{{{text: "worktrees · " + displaytext.SingleLine(p.cwd), bold: true}}, search}
 	rows := p.visibleWorktrees()
 	var problem string

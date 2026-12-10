@@ -157,6 +157,13 @@ type fieldMarker struct {
 	width, hitWidth, caret int
 }
 
+func (f *field) appendRow(prefix line, width int, focused bool, focus func() bool) line {
+	if rows := f.paint(width, 1, focused, focus); len(rows) != 0 {
+		return append(prefix, rows[0]...)
+	}
+	return prefix
+}
+
 func (f *field) paint(width, rows int, focused bool, focus func() bool) []line {
 	if width < 1 || rows < 1 {
 		return nil

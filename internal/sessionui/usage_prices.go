@@ -326,9 +326,7 @@ func priceLines(p priceFold, width int, wide bool) (lines []line, focus int) {
 			}
 		}
 		l := line{{text: indent}, {text: cell(label, 13), role: quietRole, bold: focused}}
-		if fields := d.fields[i].paint(width-l.width(), 1, focused, func() bool { d.field = i; return true }); len(fields) > 0 {
-			l = append(l, fields[0]...)
-		}
+		l = d.fields[i].appendRow(l, width-l.width(), focused, func() bool { d.field = i; return true })
 		l = append(l, span{text: value, role: quietRole})
 		if focused {
 			focus = len(lines)

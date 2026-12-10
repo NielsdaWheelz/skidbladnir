@@ -220,9 +220,7 @@ func (m *model) parentLines(width int) []line {
 	} else {
 		query := e.query.text()
 		row := line{{text: "parent  "}}
-		if fields := e.query.paint(width-8, 1, !m.busy, nil); len(fields) > 0 {
-			row = append(row, fields[0]...)
-		}
+		row = e.query.appendRow(row, width-8, !m.busy, nil)
 		if query == "" {
 			row = append(row, span{text: trimField(m.parentLabel(e.parent), max(0, width-8), true), role: quietRole})
 		}

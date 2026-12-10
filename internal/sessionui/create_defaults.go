@@ -688,9 +688,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 
 func settingsField(label string, f *field, placeholder string, width int, focused bool, focus func() bool) line {
 	row := line{{text: label + "  ", role: quietRole}}
-	if fields := f.paint(width-row.width(), 1, focused, focus); len(fields) > 0 {
-		row = append(row, fields[0]...)
-	}
+	row = f.appendRow(row, width-row.width(), focused, focus)
 	if f.text() == "" {
 		row = append(row, span{text: placeholder, role: quietRole})
 	}

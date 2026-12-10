@@ -558,10 +558,7 @@ func (m *model) header(room int) line {
 		if b.typing && m.fold.kind == foldNone && !m.busy {
 			label := ansi.Truncate(title+"  / ", max(0, room-1), "…")
 			row := line{{text: label, bold: true}}
-			if fields := b.query.paint(room-row.width(), 1, true, nil); len(fields) > 0 {
-				return append(row, fields[0]...)
-			}
-			return row
+			return b.query.appendRow(row, room-row.width(), true, nil)
 		}
 		if query := b.query.text(); b.typing || query != "" {
 			title += "  / " + displaytext.SingleLine(query)
@@ -591,9 +588,7 @@ func (m *model) header(room int) line {
 			}
 		}
 		if focused {
-			if rows := m.sessionSearch.input.paint(room, 1, true, nil); len(rows) > 0 {
-				box = append(box, rows[0]...)
-			}
+			box = m.sessionSearch.input.appendRow(box, room, true, nil)
 		} else {
 			box = append(box, span{text: trimField(words, room, true)})
 		}
