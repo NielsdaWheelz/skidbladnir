@@ -11,3 +11,5 @@ impact: the first two make every journey step on these surfaces allow named erro
 reproduce in the rig (see its `USAGE.md`): `up`, then `edit 0 end rig:approve`, enter, option+i (`keys hex:1b69`), and read `grid`. for the question, run `mode plan` first and send `rig:ask` instead. for the png, run `image evidence/rig-image.png` and attach it with option+f, `paste clipboard image`.
 
 resolved when those steps show no `error ·` row, and the picker either sends or refuses the file-only png up front.
+
+current candidate `dee729d9` pins ledger inspection to the exact conversation, epoch, and writer. decoded-reader checks passed for a current request, a replaced pane, and a stale answer. an acknowledged answer now reports its receipt as information. the clipboard callback refuses a file-only image before adding it to the question. the real pasteboard and provider round trip still need verification.

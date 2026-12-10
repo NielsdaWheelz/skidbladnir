@@ -1,6 +1,6 @@
 # desktop polish: text fields, keys, courtesies
 
-a plan for the desktop tui, written against `2b141af9` and carried forward to `4b4213e4`. the desktop bar cut removed the initial-message form before this cut. it has three parts:
+a plan for the desktop tui, written against `2b141af9` and carried forward to `e4a7ced4`. the desktop bar cut removed the initial-message form before this cut. it has three parts:
 
 - one text-field core replaces about 28 private editors;
 - every chord has one meaning per focus;
@@ -392,9 +392,9 @@ type field struct {
 
 | | behaviour | seam |
 |---|---|---|
-| C1 title | the outer title reads `skid · 2 need you · <focused session>`; the designer owns the words. it is written only when it changes. while a native visit is in front, skid names the visited session, not the agent's own title | `compositor.conf:19` becomes `set-titles-string '#{@skid_title}'`. a new `compositor.Client.SetTitle` runs `set -s @skid_title <value>`, the value one argv element cleaned by `displaytext.SingleLine`. option values are not re-expanded, so `#` needs no escaping (J7 checks). the rail writes it after accepting inventory |
+| C1 title | the outer title reads `2 need input · <focused session> · skid`. it is written only when it changes. while a native visit is presented, skid names the visited session | the compositor's title option is independent of pane-title acknowledgements. the rail uses the same rank as the needs-input list. J7 checks a literal `#` survives |
 | C2 links | bare `http(s)` and `www.` urls become OSC 8 links. emails do not | add `extension.Linkify` (`passage_markdown.go:49`, goldmark 1.8.7). for a mid-line url, linkify's `Pos` sits on the trigger byte (space `*` `_` `~` `(`), so `AutoLink` (~348-356) starts after it; `<` marks the angle form. `webTarget` stays the gate |
-| C3 new below | `ctrl+end live · ↓ n new`. n counts new prompt and reply blocks past the window; tool rows don't count. when the latest page no longer overlaps the window, it shows `↓ new` with no number. hidden at 0 | `passages_paint.go:303`. n is computed when a page arrives, from `scrollOverlap`'s suffix (`passages_scroll.go:505`) filtered by `Role`, and kept as one int (-1 = unknown) |
+| C3 new below | `ctrl+end 2 new below`. the count includes new prompt and reply blocks. when the latest page no longer overlaps the window, it shows `ctrl+end new below`. zero shows the ordinary live action | the reader counts the suffix after the newest proved overlap and caches the count while painting |
 | C4 palette | rows show their key. ranking: exact name first, then a fuzzy subsequence match on the name, then the label. ties keep the list order | `passageCommand` gains `key`, read from `passages_keys.go`. a new `fuzzy.go`, about 40 lines. only the name part of `name arg` is matched (`passages_shortcuts.go:188`) |
 | C6 image | ctrl+v in the composer or answer form attaches the clipboard image. over ssh, the receipt says why not. a paste of 32 KiB or more still becomes a file | `pickClipboardImages` (`clipboard_image.go:60`), which the composer picker cannot reach today. delete `plainPaste` everywhere |
 
