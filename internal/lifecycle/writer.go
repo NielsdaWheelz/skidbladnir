@@ -21,10 +21,20 @@ func (s *Store) Writer(ctx context.Context, id api.InstanceID) (api.ReviewConver
 // ModelWriters selects active claims in stable order. Converted rows may have
 // a profile recorded here; the immutable runtime birth confirms it in all cases.
 func (s *Store) ModelWriters(ctx context.Context, provider, account, profile string) ([]api.LiveTarget, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.binding FROM writer_claim w
+	return s.writerTargets(s.db.QueryContext(ctx, `SELECT i.id, i.binding FROM writer_claim w
 		JOIN instance i ON i.id=w.instance AND i.account=w.account AND i.conversation=w.conversation
 		WHERE w.provider=? AND w.account=? AND i.kind='managed' AND i.phase='active'
-		AND (i.profile='' OR i.profile=?) ORDER BY i.id`, provider, account, profile)
+		AND (i.profile='' OR i.profile=?) ORDER BY i.id`, provider, account, profile))
+}
+
+// ActiveManagedTargets lists only admitted workers, without decoding terminal displays.
+func (s *Store) ActiveManagedTargets(ctx context.Context) ([]api.LiveTarget, error) {
+	return s.writerTargets(s.db.QueryContext(ctx, `SELECT i.id, i.binding FROM writer_claim w
+		JOIN instance i ON i.id=w.instance AND i.account=w.account AND i.conversation=w.conversation
+		WHERE i.kind='managed' AND i.phase='active'`))
+}
+
+func (s *Store) writerTargets(rows *sql.Rows, err error) ([]api.LiveTarget, error) {
 	if err != nil {
 		return nil, err
 	}

@@ -560,7 +560,7 @@ func (g *Gateway) publishClaudeCurrent(ctx context.Context, sample *nativeCurren
 }
 
 func (g *Gateway) publishManagedCurrent(ctx context.Context) {
-	_, rows, err := g.lifecycle.ReadLiveRows(ctx)
+	targets, err := g.lifecycle.ActiveManagedTargets(ctx)
 	if err != nil {
 		g.current.PublishManaged(nil)
 		return
@@ -568,16 +568,14 @@ func (g *Gateway) publishManagedCurrent(ctx context.Context) {
 	managed := make(map[api.LiveTarget]sessions.ManagedObservation)
 	var probes sync.WaitGroup
 	var mu sync.Mutex
-	for _, row := range rows {
-		if binding, ok := row.Target.Binding.(api.ManagedBinding); ok {
-			probes.Go(func() {
-				if observed, ok := g.currentManagedObservation(ctx, row.Target, binding); ok {
-					mu.Lock()
-					managed[row.Target] = observed
-					mu.Unlock()
-				}
-			})
-		}
+	for _, target := range targets {
+		probes.Go(func() {
+			if observed, ok := g.currentManagedObservation(ctx, target, target.Binding.(api.ManagedBinding)); ok {
+				mu.Lock()
+				managed[target] = observed
+				mu.Unlock()
+			}
+		})
 	}
 	probes.Wait()
 	g.current.PublishManaged(managed)

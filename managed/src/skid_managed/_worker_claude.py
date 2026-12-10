@@ -202,6 +202,7 @@ class ClaudeWorker:
         self.cut_children: dict[str, str] | None = None
         self.claude_controls = _claude_controls.ControlState(rewind_enabled=True)
         self._inventory_read: asyncio.Task[dict[str, Any]] | None = None
+        self._inventory_snapshot: tuple[int, float, Selection] | None = None
         self.commands: dict[str, dict[str, Any]] = {}
         self.catalog_ready = False
         self.terminal_commands: set[str] = set()
@@ -896,12 +897,20 @@ class ClaudeWorker:
     async def inventory_selection(self, budget_ms: int) -> Selection:
         budget = min(100, budget_ms - 50)
         state = self.claude_controls
-        if budget <= 0 or not self.connected or self.input_blocked() or state.selection_changes:
+        if not self.connected or self.input_blocked() or state.selection_changes:
+            self._inventory_snapshot = None
             return {}
-        if self._inventory_read is not None and not self._inventory_read.done():
+        revision = state.selection_revision
+        now = asyncio.get_running_loop().time()
+        if self._inventory_snapshot is not None:
+            seen_revision, expires, observed = self._inventory_snapshot
+            if seen_revision == revision and now < expires:
+                return observed
+        if budget <= 0 or self._inventory_read is not None and not self._inventory_read.done():
             return {}
 
-        revision = state.selection_revision
+        expires = now + 2
+        self._inventory_snapshot = (revision, expires, {})
         task = asyncio.create_task(self._read_settings())
         self._inventory_read = task
         # The request remains in the SDK's demultiplexer until reply or failure.
@@ -919,7 +928,9 @@ class ClaudeWorker:
             return {}
         if not isinstance(applied, dict):
             return {}
-        return selection(applied.get("model"), applied.get("effort"))
+        observed = selection(applied.get("model"), applied.get("effort"))
+        self._inventory_snapshot = (revision, expires, observed)
+        return observed
 
     async def _load_settings(self, *, pin_endpoint: bool = False) -> dict[str, Any]:
         query = self.client._query._send_control_request
