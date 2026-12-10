@@ -70,12 +70,6 @@ func (m *model) leaveClose() {
 
 func (m *model) leaveStatusQuestion() {
 	m.leaveClose()
-	if m.fold.kind == foldConfirm {
-		m.fold = fold{}
-	}
-	if _, asking := m.quotaDetails.review.(reviewAsking); asking {
-		m.quotaDetails.review = reviewNone{}
-	}
 	if p := m.fold.conversations; p != nil {
 		if p.lifecycle != nil {
 			p.lifecycle.confirmDelete = false
@@ -110,9 +104,6 @@ func (m *model) actionStatus() statusForeground {
 	if m.chat() != nil {
 		return nil
 	}
-	if m.fold.kind == foldConfirm {
-		return statusQuestion{text: "interrupt " + m.fold.name + " on " + m.fold.machine + "?", yes: "y", bodyFits: true}
-	}
 	if p := m.fold.conversations; p != nil {
 		switch {
 		case p.sendingChange:
@@ -134,17 +125,6 @@ func (m *model) actionStatus() statusForeground {
 	}
 	if a, p := m.worktreeRemoval, m.fold.conversations; a != nil && a.running && p != nil && p.worktrees != nil && p.scope == a.scope {
 		return statusWorking{"removing " + a.input.Root + "…"}
-	}
-	if m.fold.kind == foldUsage {
-		switch q := m.quotaDetails.review.(type) {
-		case reviewAsking:
-			capacity, width := m.usageSize()
-			content, start, top, end := m.usageView(capacity, width)
-			_, shown := usageShownRange(start, len(content), capacity-1)
-			return statusQuestion{text: "use this reset for " + q.account + "?", yes: "y", bodyFits: start <= top && shown >= end}
-		case reviewSending:
-			return statusWorking{"using reset for " + q.account + "…"}
-		}
 	}
 	return nil
 }

@@ -101,18 +101,8 @@ func (m *model) usageKeys() []key {
 		if _, closed := m.spend.price.(priceClosed); !closed {
 			return m.priceKeys()
 		}
-	} else {
-		d := &m.quotaDetails
-		switch d.review.(type) {
-		case reviewSending:
-			return nil
-		case reviewAsking:
-			return []key{
-				{keys: []string{"n", "esc"}, show: "n", label: "cancel", keep: true, act: func(m *model) tea.Cmd { d.review = reviewNone{}; return nil }},
-				{keys: []string{"y"}, show: "y", label: "use reset", keep: true, act: (*model).submitQuotaConfirmation},
-				{keys: []string{"ctrl+r"}, act: (*model).refreshManually},
-			}
-		}
+	} else if m.quotaDetails.pending != nil {
+		return nil
 	}
 	toggle := func(m *model) tea.Cmd { m.fold.usage.showKeys = !m.fold.usage.showKeys; return nil }
 	closing := func(m *model) tea.Cmd { m.closeUsage(); return nil }

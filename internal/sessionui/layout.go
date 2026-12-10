@@ -113,14 +113,10 @@ func (m *model) chromeFor(dialog fold) frame {
 	f := m.listBody()
 	f.live = m.shelfStart()
 	f.shelf = min(len(m.rows)-f.live, shelfRoom(f.body))
-	if dialog.kind != foldNone || dialog.lost != nil {
+	if dialog.kind != foldNone {
 		f.shelf = min(f.shelf, 1)
 	}
 	f.body -= f.shelf
-	if dialog.lost != nil && f.body > 0 {
-		// A disabled fold occupies even the last body line.
-		f.fold = m.foldLines(dialog, max(1, f.body-1), f.rowWidth)
-	}
 	pinned := f.shelf > 0
 	picker := dialog.savedConversationPicker()
 	showUsage := dialog.kind != foldUsage &&
@@ -170,9 +166,7 @@ func (m *model) frame() frame {
 		nameRoom-- // the last row cell names the session shown on the stage
 	}
 	f.columns = m.fitColumns(max(0, nameRoom))
-	if len(f.fold) != 0 {
-		f.foldAt = f.body - len(f.fold)
-	} else if m.fold.foot() || m.fold.inline() && m.cursor >= 0 {
+	if m.fold.foot() || m.fold.inline() && m.cursor >= 0 {
 		capacity := m.fold.capacity(f.body)
 		if m.fold.kind == foldKeys {
 			// The map cannot scroll, so it also takes the lines below the list's
@@ -199,7 +193,7 @@ func (m *model) frame() frame {
 // caption is the bar's middle row, across the window. While the list is drawn
 // it describes the selected row. A stage at column 0 covers the list, so the
 // caption describes the shown session with every fact a list would carry.
-func (m *model) caption(f frame) line {
+func (m *model) caption() line {
 	width, margin := m.statusWidth(), line(nil)
 	if width >= 4 {
 		width, margin = width-2, line{{text: " "}}
@@ -231,7 +225,12 @@ func (m *model) caption(f frame) line {
 		}
 		caption = line{{text: ansi.Truncate(label, room, "…")}}
 	case m.cursor >= 0 && m.fold.kind != foldUsage:
-		caption = m.tableCaption(m.selectedEntry(), f, true, room)
+		entry := m.selectedEntry()
+		var f frame
+		if entry != nil && entry.key.kind == browserSession {
+			f = m.frame()
+		}
+		caption = m.tableCaption(entry, f, true, room)
 	}
 	if width >= 12 {
 		rule := append(line{{text: "── ", role: quietRole}}, caption...)

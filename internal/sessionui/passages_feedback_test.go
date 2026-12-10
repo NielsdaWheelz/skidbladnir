@@ -17,17 +17,23 @@ func TestReaderErrorAboveFooter(t *testing.T) {
 		m.tenant = p
 		p.latest.Activity = "offline"
 		p.focus = passageEditor
+		m.settleBar()
+		if m.chatPaint.rows != nil {
+			t.Fatal("settling the bar painted the reader")
+		}
 		quiet := strings.Split(ansi.Strip(m.View().Content), "\n")
 		if strings.TrimSpace(quiet[p.height]) != "" {
 			t.Fatalf("quiet status: %q", quiet[p.height])
 		}
 		p.fail("source offline")
+		m.settleBar()
 		failed := strings.Split(ansi.Strip(m.View().Content), "\n")
 		if strings.Join(quiet[:p.height], "\n") != strings.Join(failed[:p.height], "\n") {
 			t.Fatal("feedback moved reader content")
 		}
 		check := func(want string) {
 			t.Helper()
+			m.settleBar()
 			screen := ansi.Strip(m.View().Content)
 			rows := strings.Split(screen, "\n")
 			if len(rows) != m.height || strings.TrimSpace(rows[len(rows)-3]) != want || strings.TrimSpace(rows[len(rows)-1]) == "" || strings.Count(screen, want) != 1 {
@@ -77,6 +83,7 @@ func TestReaderIssuesCoverEveryEmbeddedView(t *testing.T) {
 	m.tenant = p
 	for _, diff := range []*checkoutDiff{nil, {owner: p, width: p.width, height: p.height, ground: p.ground, request: api.ReviewPageRequest{Kind: "workspace-diff"}, loadError: "comparison unavailable", basePicker: &diffBasePicker{refs: []string{"selected"}}}} {
 		p.diff = diff
+		m.settleBar()
 		normal := m.View().Content
 		m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
 		overlay := m.View().Content

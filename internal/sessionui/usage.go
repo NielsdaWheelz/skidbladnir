@@ -74,7 +74,7 @@ func (m *model) acceptUsage(message usageMsg) {
 		if view == nil || view.State != api.QuotaReady ||
 			view.CountAt.After(route.Order.At) && (view.BankedCount == nil || *view.BankedCount != route.Count) ||
 			!sameQuotaAccountLabels(*view, ready.preparation.View) {
-			d.offer, d.review = offerNone{}, reviewNone{}
+			d.offer = offerNone{}
 			d.next = time.Time{}
 		}
 	}

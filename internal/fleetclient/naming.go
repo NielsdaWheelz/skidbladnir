@@ -1,7 +1,5 @@
 package fleetclient
 
-import "regexp"
-
 // Naming describes ownership of the actual tmux session name.
 type Naming struct {
 	Mode string `json:"mode"`
@@ -14,7 +12,3 @@ func (session Session) Naming() Naming {
 	}
 	return Naming{Mode: session.NameMode, Name: session.Name}
 }
-
-var sessionNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
-
-func ValidSessionName(name string) bool { return sessionNamePattern.MatchString(name) }
