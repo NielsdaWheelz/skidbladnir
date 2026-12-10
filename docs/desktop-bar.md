@@ -33,6 +33,12 @@ status: spec, 2026-12-10, desktop only; phone follows. none of it is implemented
 | O12 | `ctrl+] n` means `N`. |
 | O13 | close evidence comes from host inventory. each host marks a terminal's foreground program precisely. |
 | O14 | phone comes after. |
+| O15 | close sends one keyed request: `single`, `leaf` or verified `group` (`3e17aeb2`, `docs/session-close.md`). the bar adds a scope pick only when the subject has live children. members and evidence come from inventory; there is no preview. (12-10) |
+| O16 | agent history `R` stays a list view. only its folds die: actions and filters become which-key, deletes and discard become confirms, the saved preview becomes a page. (12-10) |
+| O17 | close pins only provider binaries: a foreground is a possible conversation only when its executable is a provider. closing the pane closes anything else. host fix, cut 4. (12-10) |
+| O18 | the bar's browser cuts (0–10) land before `desktop-polish.md`, then `approvals-and-reader-focus.md`; the chat cuts (11–13) land last, on their text core and reader focus. (12-10) |
+| O19 | the foreground rename reaches android and jarvis. jarvis gets a companion change merged before the release. (12-10) |
+| O20 | compile and unit tests may run in offline docker on the desktop; journeys and rehearsals run on `macbook`. each cut merges once its journeys, review and CI pass. (12-10) |
 
 **agent defaults.** revisable; challenge them on the merits. decisions claimed by other docs are not constraints.
 
@@ -51,6 +57,16 @@ status: spec, 2026-12-10, desktop only; phone follows. none of it is implemented
 | D11 | the CLI's prompts (`skid close` asks for `yes`) are out of scope. |
 | D12 | every enter that opens a question or performs one arms a latch in the browser. while it is armed, enters are ignored. any other key disarms it, and so does 750 ms without an enter. tmux's `csi-u` keys carry no event types, so `IsRepeat` never fires in `%0` (`compositor.conf:4-5`). the latch assumes the keyboard's delay before its first autorepeat is under 750 ms (x11's default is 660 ms). `BarSlowRepeatWeak` shows what fails if it isn't. |
 | D13 | "focus" means the outer client's focus (`State.Focused`, `@skid_focus`). bubble tea's pane focus events don't count: every `select-pane` fires them. |
+| D14 | on a text slot, ↑ and ↓ cycle its suggestions into the text, ranked by the text as last typed. enter always performs; it never accepts a suggestion. |
+| D15 | an empty rename means the automatic title. |
+| D16 | `p` on a session whose move is in flight asks `stop moving A under B?` while it prepares, and `finish moving A under B?` when it awaits reconcile. plain tone: both are reversible. |
+| D17 | the lost-draft machinery dies in cut 2. a vanished subject ends the question with a receipt, `A is gone`. "details" in §4.8 is the saved preview. |
+| D18 | a click on the stage while asking hands the keys to the guest, and the question cancels: the keys left the bar (§4.6). one custody rule. |
+| D19 | the enter latch lives in the model, not the question. it gates every enter-family key (enter, shift+enter) at the list and in the bar, and outlives the question it retires. |
+| D20 | the bar's three lines and lips are computed once at the end of every Update, and View paints those lines. the counter also covers the f2 inspector until cut 10. |
+| D21 | a group close that leaves verified family links alone gets a receipt: an invisible effect (§8 rule 6). |
+| D22 | the browser half of the conversation lifecycle menu moves in cut 10, with agent history's other folds. |
+| D23 | the new-thread defaults write has no compare-and-set. cut 9 records it as an issue rather than changing the wire. |
 
 ## 3. concepts
 
@@ -88,9 +104,9 @@ while asking:
 ```
 
 ```
-▌close atlas and 2 below it?
- atlas working · beta waiting on you · gamma running cargo build on hetzner
- enter close  esc cancel
+▌close ‹atlas and 2 below it›
+ atlas working · beta waiting on you · gamma running cargo on hetzner
+ enter close  ←→ choose  esc cancel
 ```
 
 - **status row**: `▌`, then the verb, the subject, and the slots in sentence order. a sentence with no slots ends in `?`.
@@ -125,7 +141,8 @@ while asking:
 | backspace, ctrl+w, ctrl+u | delete a character, a word, or all. |
 | click on a caption option | picks it and focuses its slot. |
 | f2, or a click anywhere else in `%0` | cancels the question, then acts as usual. |
-| a click on the stage | the guest gets it, as direct manipulation. the question stays open and keeps the keys. after `NavResume` the stage is in `stageWork` and reports no clicks (`terminalclient/navigation.go:134-140`). |
+| ↑, ↓ | on a text slot, cycle its suggestions (D14). |
+| a click on the stage | the guest gets it and the keys follow, so the question cancels (D18). |
 
 every other key does nothing.
 
@@ -199,7 +216,7 @@ the stage stays placed, keeps its size, and gets no SIGWINCH.
 
 ### 4.8 places
 
-- **browser places**: help `?`, issues `f2`, usage `U`, agent history `R`, details, defaults `D`, and worktrees (`ctrl+t` from create's directory slot).
+- **browser places**: help `?`, issues `f2`, usage `U`, the saved preview, defaults `D`, and worktrees (`ctrl+t` from create's directory slot). agent history `R` stays a list view (O16).
 - each one is a `page` tenant:
   - it retires the live visit, exactly as navigating away does.
   - it paints in the stage rect, which is the whole body below 110 columns.
@@ -224,9 +241,9 @@ copy is illustrative. each feature's designer finalises it (§8).
 | `n` | `new`, profile terminal, directory `~` | `new ‹terminal›  on desktop  in ~` |
 | `c`, `ctrl+] c` | `new`, seeded from the exact row (its setup, not its lineage) | |
 | enter on a saved row | `resume` or `restore` | `resume 'fix sync' · ‹native›  on desktop` |
-| `x`, `ctrl+] x` | `close` | `close atlas and 2 below it?` |
+| `x`, `ctrl+] x` | `close` | `close ‹atlas and 2 below it›` |
 | `s` | interrupt, no question | receipt `interrupt sent` |
-| `r` / `g` / `p` | one slot each | `rename atlas to ‹atlas›` · `move atlas to group ‹skid›` · `put atlas under ‹beta›` |
+| `r` / `g` / `p` | one slot each | `rename atlas to ‹atlas›` · `move atlas to group ‹skid›` · `move atlas under ‹beta›` |
 | cancelling a parent change | confirm | `stop moving atlas under beta?` |
 | quota grant, worktree removal, deleting a conversation, deleting an archive, bulk delete, discarding a recovery slot | confirm, with specific evidence | `delete 'fix sync'?` · `14 turns · last 3d ago` |
 | restore archived | no question | |
@@ -272,7 +289,7 @@ construction runs one way, with no cycles: launchers (`rail`, `enter`) → `mode
 
 **imperative shell**:
 - `perform`, which may update the model's own bookkeeping (pending, `m.closing`) and returns the effect.
-- async fetches: the close preview, trust inspection, directory search.
+- async fetches: trust inspection, directory search, the parent read.
 - compositor calls.
 
 ### 6.2 types
@@ -334,30 +351,28 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 
 ### 6.3 close
 
-- **open**: `x` or `ctrl+] x`:
-  - bind the exact `LiveTarget` and incarnation (`bindCloseSelection`).
-  - paint at once: subject, then `checking…` in the caption.
-  - fire `PreviewClose` under the proposal key.
-  - enter is refused with `checking` until the plan arrives.
-- **plan arrives**:
-  - the subject gains the descendant count.
-  - the members' rows get ember lips.
-  - evidence fills in. the version bumps, and the grant waits for the next paint.
-- **evidence** per member, in plan order, only when real:
-  - an agent that is working shows `working`, from `TerminalStatus.Activity`.
-  - a pending interaction request shows `waiting on you`.
-  - a terminal-profile session shows `running PROG` when `Foreground` is non-empty.
-  - a member on another host shows `on HOST`.
-  - a member on an unreachable host shows `unknown`.
-  - there is never a constant warning.
+- **open**: `x`, `ctrl+] x`, the chat and drawer chords, or managed direct `skid enter`:
+  - refuse while another close is pending.
+  - bind the exact `LiveTarget` and incarnation (`bindCloseSelection`) and capture the operation key.
+  - `close ‹atlas›`. a scope pick appears only when the client's lineage shows live children: `‹atlas› | ‹atlas and 2 below it›`.
+- **check**, pure over the world:
+  - the `atlas` option is refused for a managed root with children: the host would answer `needs_confirmation`.
+  - `affected` holds the picked members.
+  - evidence per member, in lineage order, only when real:
+    - an agent that is working shows `working`, from `TerminalStatus.Activity`.
+    - a pending interaction request shows `waiting on you`.
+    - a terminal-profile session shows `running PROG` when `Foreground` is non-empty.
+    - a member on another host shows `on HOST`.
+    - a member on an unreachable host shows `unknown`.
+    - there is never a constant warning.
   - when the names don't fit, evidence degrades to counts: `4 working · 1 waiting on you · 2 on hetzner`. if even the counts don't fit, the grant refuses (§4.5 clause 4).
-  - `affected` holds the plan's members.
-- **enter**: `confirm(plan, digest, runAs)` under a fresh effect key. the question retires.
-- **keys**: the browser keeps them until the close settles (`closingVisit`, `rail.go:94-103`, `:513-537`). this holds even for a stage-origin close, whose guest lives until then.
+- **enter**: one keyed PUT, `single` for a terminal, `leaf` for a managed session, `group` for the family (`fleetclient/lifecycle_close.go`). the question retires.
+- **keys**: the browser keeps them until the close settles (`closingVisit`, `rail.go`). this holds even for a stage-origin close, whose guest lives until then.
 - **result**:
-  - on success, rows vanish and selection moves to the first surviving successor, else the predecessor. no receipt.
-  - a digest refusal re-previews and reopens if the bar is empty. the keys are still in the browser.
-- **survives unchanged**: operation keys, `WithoutCancel` receipt survival, `onExactClose`, `reconcileCloses`, `unresolvedCloses`, `closingVisit`, relaunch persistence, `f3 checks close`, and `skid close`.
+  - on success, rows vanish and selection moves to the first surviving successor, else the predecessor. no receipt, unless verified family links were left alone (D21).
+  - `needs_confirmation` from a stale lineage is slot-fixable: it reopens with the scope slot focused, if the bar is empty.
+- the painted family is the client's prediction. the host seals the actual members; the difference shows in the outcome. `3e17aeb2` accepted this.
+- **survives unchanged**: operation keys, `WithoutCancel` receipt survival, `onExactClose`, `unresolvedCloses`, `closingVisit`, relaunch persistence, `f3 checks close`, and `skid close`.
 
 ### 6.4 foreground
 
@@ -393,17 +408,18 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
   7. store incarnation
   8. trust
 - `ctrl+t` on the directory slot parks the draft and opens the worktrees place. enter there sets the directory and restores the draft. `x` there asks `remove worktree ‹x›?`.
-- **launch receipt** (`launch_receipt.go`):
-  - fields: `{Key, Host, Enrollment, Request json.RawMessage, Placement, Echo{Name,CWD,Group}, Phase prepared|dispatched}`.
-  - the file is synced before the PUT. the bytes are sealed and never re-encoded.
-  - recovery is GET first. then:
+- **launch receipt** (`launch_receipt.go`, model `LaunchReceipt.tla`):
+  - fields: `{Key, Host, Enrollment, Request json.RawMessage, Placement, Echo{Name,CWD,Group}}`. no phase: the file's existence is the custody.
+  - the file and its directory entry are synced before the PUT. the bytes are sealed and never re-encoded. any admission id inside them is minted before sealing.
+  - recovery reads capabilities, then GETs. then:
     - opened: adopt.
     - ended, refused or canceled: settle.
-    - unobserved: re-PUT the same bytes under the same key (the host fingerprints the request, `lifecycle/launch.go:184-217`), then GET.
-    - the host refuses the re-PUT with `ErrLaunchOwner` (re-enrollment, `launch.go:193-195`) or an incarnation mismatch: settle as refused.
+    - unobserved or reserved: re-PUT the same bytes under the same key, then GET. the host compares its own encoding of the decoded request, so sealing stops client-side drift.
+    - absent after a store rotation: settle.
+    - `ErrLaunchOwner` (re-enrollment): settle with the outcome unknown; the row may exist under the old device.
   - any settled outcome deletes the file.
-  - shell receipts store no request bytes today, because `StartPreparedTerminal` encodes internally (`create_shell.go:120-137`). cut 6 therefore changes `fleetclient/start.go` to take sealed bytes.
-  - this fixes two bugs: shell receipts stranded forever (`create_shell.go:178-191`) and refused drafts reloaded on every start (`create_background.go:215-265`).
+  - hard cut: receipts move to `launch-receipts/`. the old `draft-launches/` journals are neither read nor converted; the release runbook lists unsettled old entries before upgrading, then deletes them.
+  - this fixes four bugs: shell receipts stranded forever, refused drafts reloaded on every start, agent `pending` rows polled forever, and agent draft directories never deleted.
 
 ### 6.6 compositor
 
@@ -484,7 +500,7 @@ good content:
 5. a refusal says what would fix it: `mac-mini is offline · pick another machine`.
 6. receipts only for invisible effects, three words at most plus the subject.
 7. never: y/n, "are you sure", `!`, title case, "please".
-8. one verb per act, everywhere: new, resume, restore, close, rename, move, put, delete, remove, stop, discard, grant, trust, run, use, switch, attach, find, export, open.
+8. one verb per act, everywhere: new, resume, restore, close, rename, move, finish, delete, remove, stop, discard, trust, run, use, switch, attach, find, export, open.
 
 ## 9. hard cut
 
@@ -530,15 +546,15 @@ each cut is one PR to `main`, small, and net negative in lines except cut 0. not
 | 1 | `bar-rows`: three rows always; diff popup on the stage rect | compositor, `layout.go`, `rail.go` | `@skid_caption`, footer branches | 0 |
 | 2 | `bar`: component, `choice.go`, the global version, the latch; rename, group, parent, parent-cancel, interrupt (`close_status.go:115`), quota (`:142`) | bar, `metadata.go`, `parent.go`, `lifecycle_parent.go`, `close_status.go`, `usage_details.go` | the metadata, parent and confirm folds; those `statusQuestion` producers | 1 |
 | 3 | `foreground`: host field | host files of §6.1 | `ActiveCommand` | 0 |
-| 4 | `close` in the bar: list, stage chord, chat and drawer chords, managed direct. direct native keeps `d` | `branch.go`, `lifecycle_close.go`, `close_review.go`, `pane_input.go`, `terminalclient/*`, `agentcli/lifecycle.go`, compositor | raw review, the y grant, the close arms of the browser park, `closed N` | 2, 3 |
+| 4 | `close` in the bar: list, stage chord, chat and drawer chords, managed direct. direct native keeps `d`; its `x`, `n` and `c` go. the provider-binary pin (O17) | `branch.go`, `lifecycle_close.go`, `close_review.go`, `pane_input.go`, `terminalclient/*`, `agentcli/lifecycle.go`, `sessions/lifecycle_close.go`, compositor | raw review, the y grant, the close arms of the browser park, `closed N` | 2, 3 |
 | 5 | `create-trim`: drop the prompt, attachments, fan-out, base, layout approval, window capture. adds `docs/issues/layout-approval-desktop.md` and `docs/issues/attachments-at-birth.md` | `create_*` | `create_prompt.go`, `create_layout_commands.go` | 0 |
 | 6 | `launch-receipt` + `LaunchReceipt.tla` | `launch_receipt.go`, `create_background.go`, `create_shell.go`, `fleetclient/start.go` | two journals | 5 |
 | 7 | `create` in the bar: `N n c`, `ctrl+] n/c`, saved resume, trust slot | `create*.go`, `workspace_trust.go`, `browser_saved_open.go`, `pane_input.go`, compositor | `visit_launch.go`, `create_paint.go`, the draft fold, the rest of the browser park | 2, 4, 6 |
 | 8 | worktrees place | `place.go`, `create.go`, `close_status.go` | `create_worktrees.go`, the worktree-removal `statusQuestion` (`close_status.go:125`) | 7 |
 | 9 | defaults place (`D`) | `place.go`, new `defaults.go` | `create_defaults.go` | 7 |
-| 10 | browser places and which-key: `? f2 U R`, details, `a`, `ctrl+]`. agent history's confirms: native history delete (`close_status.go:131`), bulk delete (`:133`), saved actions and discard recovery slot (`browser_saved_actions.go`) | `place.go`, `keys.go`, `view.go`, `close_status.go`, `browser_saved_actions.go` | `fold.go`, `leaveStatusQuestion` | 4, 8, 9 |
+| 10 | browser places and which-key: `? f2 U`, the saved preview, `a`, `ctrl+]`. agent history's folds (O16): its confirms (native history delete, `close_status.go:131`; bulk delete, `:133`; saved actions and the discard recovery slot, `browser_saved_actions.go`) and the browser half of the lifecycle menu (D22) | `place.go`, `keys.go`, `view.go`, `close_status.go`, `browser_saved_actions.go`, `browser_saved_open.go`, `conversation_lifecycle.go` | `fold.go`, `leaveStatusQuestion` | 4, 8, 9 |
 | 11 | chat page frame | `passages_paint.go`, `passages_view.go`, place owners | `paintModalFooter`, the `stage()` chain, per-place scroll | 10 |
-| 12 | chat questions to the bar, including `passages_status.go`, `passages_stash.go`, `passages_listeners.go`, and the shared `lifecycleMenu` (`conversation_lifecycle.go`) from both its chat (`ctrl+l`) and browser entries | `passages_*` question owners, `conversation_lifecycle.go`, `browser_saved_open.go` | per-surface key and paint arms; `statusQuestion` and the old `statusCanConfirm` | 11 |
+| 12 | chat questions to the bar, including `passages_status.go`, `passages_stash.go`, `passages_listeners.go`, and the chat entry (`ctrl+l`) of the lifecycle menu | `passages_*` question owners, `conversation_lifecycle.go` | per-surface key and paint arms; `statusQuestion` and the old `statusCanConfirm` | 11 |
 | 13 | child form on create's slots | `passages_child.go` | the duplicate selection | 7, 12 |
 | 14 | docs: supersede the clauses listed in the status line | docs | — | 13 |
 | 15 | final journey run, then delete every journey; delete §10–11 here | evidence dir, this file | journeys | 14 |
@@ -607,7 +623,7 @@ new code counts against its scope: the foreground field and the defaults and wor
    - a plan or evidence change between a paint and an enter blocks that enter until the next paint.
    - at a width where the subject or evidence would be elided, enter refuses with `widen to VERB` (for close, `widen to close`).
    - a pane focus change from `select-pane` cancels nothing. losing the outer client's focus cancels.
-   - f2 and clicks in `%0` cancel, then act. a stage click goes to the guest, and the question stays open.
+   - f2 and clicks in `%0` cancel, then act. a stage click goes to the guest with the keys, and the question cancels (D18).
    - if the origin visit retires mid-question, the keys land on the list.
 5. every input kind in the journeys stays under 400 ms on all 10 samples.
 6. close, against fixtures:
@@ -649,10 +665,10 @@ new code counts against its scope: the foreground field and the defaults and wor
 - narrow layouts with a stage lose one row permanently (O9). in exchange: one geometry, and no resize when a question opens.
 - a burst enter typed before the paint is dropped, not queued. it is safe, but very fast typists will sometimes press enter twice.
 - an enter within 750 ms of an enter that opened or performed a question is ignored, unless another key came between. a deliberate fast double enter has to be pressed again. so does opening the new row right after creating it.
-- a click on the stage while asking reaches the guest, and the question stays. reporting it to the browser would need a new stage mode.
+- a click on the stage while asking hands the keys to the guest and cancels the question. you cannot click into the guest to look while keeping a question open (D18).
 - opening a browser place retires a native visit, and coming back reattaches it. the guest is not resized, but you see a reopen.
 - esc on create drops a typed name. recall keeps the rest.
-- evidence is as fresh as the inventory watch, not the instant of the preview (O13).
+- evidence is as fresh as the inventory watch (the gateway's tick), not the instant of enter (O13, O15).
 - desktop new worktree no longer approves layout commands. projects that declare one refuse, and the refusal names `skid worktree-layout approve`.
 - per-launch model and effort overrides are gone. set the default, or change the model after birth.
 - create's decision arms likely land near 1/4, not 1/5. validation rules are intrinsic. a dependency table could reach 1/5 but would cost clarity.
