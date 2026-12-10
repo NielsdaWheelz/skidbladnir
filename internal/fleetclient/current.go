@@ -288,11 +288,6 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 			session.Open = api.SessionOpen{Kind: "terminal", PaneID: native.PaneID, Generation: native.Generation}
 			session.RawPanes = []api.RawPane{{PaneID: native.PaneID, Generation: native.Generation, CWD: row.Workspace, ForegroundUnknown: true}}
 		}
-	} else if managed, ok := target.Binding.(api.ManagedBinding); ok {
-		session.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
-		session.Ref = Ref{Reference{Machine: target.Address.Host, ConversationID: managed.Conversation}}
-		target := session.Ref.Reference.Target()
-		session.Open = api.SessionOpen{Kind: "managed", Target: &target}
 	} else {
 		return Session{}, false
 	}

@@ -136,7 +136,7 @@ internal fun currentDisplay(
             shell.copy(tmuxId = id, identityToken = binding.session, activePaneId = binding.pane, foregroundUnknown = true,
                 open = SessionOpen("direct", BranchTarget(id, binding.session, binding.pane, binding.birth)))
         }
-        is LifecycleBinding.Managed -> shell.copy(open = SessionOpen("managed", BranchTarget(conversationId = binding.conversation)))
+        is LifecycleBinding.Managed -> return null
     })
 }
 

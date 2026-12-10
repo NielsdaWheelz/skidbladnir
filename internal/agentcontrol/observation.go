@@ -54,6 +54,10 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		}
 		return inspected
 	}
+	if epoch == "" {
+		inspected.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
+		return inspected
+	}
 	op := "status"
 	eligible := review && target != nil && target.Profile != ""
 	if eligible {
@@ -94,14 +98,10 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		}
 		controls.Editor = value.Editor
 		controls.PendingInteraction, controls.PendingInteractions = value.PublicInteractions()
-		if value.SessionProtocol == api.ManagedSessionProtocol || managedworker.CheckSessionProtocol(ctx, socket) == nil {
-			controls.SessionProtocol = api.ManagedSessionProtocol
-		}
+		controls.SessionProtocol = value.SessionProtocol
 		controls.Work = value.PublicWork()
-		if controls.SessionProtocol == api.ManagedSessionProtocol {
-			controls.AvailableActions = value.AvailableActions
-			controls.OrchestrationModes = value.OrchestrationModes
-		}
+		controls.AvailableActions = value.AvailableActions
+		controls.OrchestrationModes = value.OrchestrationModes
 		if api.ValidUUID(controls.Epoch) {
 			controls.Commands = value.Commands
 		}
