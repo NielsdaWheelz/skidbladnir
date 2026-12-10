@@ -495,7 +495,7 @@ func TestSpendLinesFit(t *testing.T) {
 	today := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	long := fleetclient.Machine{Label: "a-machine-with-a-label-past-any-cell", Handle: "long"}
 	macbook, devServer := fleetclient.Machine{Label: "macbook", Handle: "macbook"}, fleetclient.Machine{Label: "dev-server", Handle: "dev-server"}
-	labels := []string{long.Label, "a-model-name-past-the-label-cell", "gpt-5.3-codex-spark", "work-account-with-a-long-label"}
+	labels := []string{long.Label, "a-model-name-past-the-label-cell", "gpt-5.3-codex-spark", "work-account-with-a-long-label", "gpt-5.5-codex"}
 	row := func(provider, label string, tokens int64, cost float64) api.UsageHistoryRow {
 		t := api.UsageHistoryTotals{Input: tokens / 2, Output: tokens / 4, Reasoning: tokens / 8, CacheRead: tokens / 8, CacheWrite: tokens / 8,
 			Tokens: tokens, Sessions: 3, Records: 390_000, Reported: 300_000, PremiumUSD: 74.4}
@@ -1411,7 +1411,11 @@ func (w *usageWalk) checkTotals(blocks []usageBlock) {
 		}
 		values := want[b.row]
 		l := b.lines[0]
-		if len(values) == 0 || len(l) < 2+len(values) || !slices.EqualFunc(l[2:2+len(values)], values,
+		start := 1
+		if w.width >= 68 {
+			start++ // the wide row has a bar between its name and counts
+		}
+		if len(values) == 0 || len(l) < start+len(values) || !slices.EqualFunc(l[start:start+len(values)], values,
 			func(s span, want string) bool { return strings.TrimSpace(s.text) == want }) {
 			w.fail("totals: row %q draws %q, want cells %q", b.row, usageLineText(l), values)
 		}
