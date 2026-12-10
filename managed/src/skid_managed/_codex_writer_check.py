@@ -25,9 +25,11 @@ async def check(executable: Path) -> None:
     ):
         raise ValueError("writer check requires an absolute executable and an empty private home")
     config = CodexAppServerConfig(
-        endpoint=CodexStdioEndpoint(executable, {
-            "HOME": str(home), "CODEX_HOME": str(home), "PATH": os.defpath,
-        }),
+        endpoint=CodexStdioEndpoint(
+            executable,
+            {"HOME": str(home), "CODEX_HOME": str(home), "PATH": os.defpath},
+            config_overrides=("features.plugins=false", "features.apps=false", "features.remote_plugin=false"),
+        ),
         client_name="skid",
         experimental_api=True,
     )
