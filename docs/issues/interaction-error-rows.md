@@ -12,4 +12,4 @@ reproduce in the rig (see its `USAGE.md`): `up`, then `edit 0 end rig:approve`, 
 
 resolved when those steps show no `error ·` row, and the picker either sends or refuses the file-only png up front.
 
-current candidate `dee729d9` pins ledger inspection to the exact conversation, epoch, and writer. decoded-reader checks passed for a current request, a replaced pane, and a stale answer. an acknowledged answer now reports its receipt as information. the clipboard callback refuses a file-only image before adding it to the question. the real pasteboard and provider round trip still need verification.
+the candidate pins ledger inspection to the exact conversation, epoch, and writer. decoded-reader checks passed for a current request, a replaced pane, and a stale answer. an acknowledged answer now reports its receipt as information. the mac callback test passed for a real png prepared as file-only, including snapshot cleanup and an unchanged answer. the real pasteboard and provider round trip still need verification.

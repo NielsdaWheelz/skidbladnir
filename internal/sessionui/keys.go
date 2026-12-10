@@ -30,14 +30,6 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if pressed == "ctrl+c" {
 		return m.cancelBrowserInput()
 	}
-	if m.view.kind == viewResume && m.fold.kind == foldNone {
-		if cmd, handled := m.savedBrowserInput(message); handled {
-			return cmd
-		}
-	}
-	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter") {
-		return nil
-	}
 	if field, changed := m.activeBrowserField(); field != nil {
 		if input := field.key(tea.Key(message)); input.handled {
 			command := m.fieldEffect(field, input)
@@ -46,6 +38,14 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 			}
 			return command
 		}
+	}
+	if m.view.kind == viewResume && m.fold.kind == foldNone {
+		if cmd, handled := m.savedBrowserInput(message); handled {
+			return cmd
+		}
+	}
+	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter") {
+		return nil
 	}
 
 	for _, entry := range m.keys() {

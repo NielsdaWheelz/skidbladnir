@@ -18,13 +18,6 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	}
 	k := msg.String()
 	if b.typing {
-		if input := b.query.key(tea.Key(msg)); input.handled {
-			command := m.fieldEffect(&b.query, input)
-			if input.changed {
-				command = tea.Batch(command, m.savedSearchChanged())
-			}
-			return command, true
-		}
 		switch k {
 		case "esc":
 			return m.leaveSavedBrowser(), true
