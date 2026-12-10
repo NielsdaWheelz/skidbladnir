@@ -482,12 +482,14 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 expired.values.flatMap { it.allFiles }.forEach { File(attachmentDir, it.id).delete() }
             }
         }
-        val target = next.target
-        if (target != null && next.conversation != null && !next.epoch.isNullOrBlank() &&
-            target.objectAt("foreground")?.word("provider") == next.conversation.provider &&
-            target.word("account") == next.conversation.account && target.word("thread") == next.conversation.thread &&
-            pane.matches(target) && next.session == pane.lifetime &&
-            MANAGED_SESSION_PROTOCOL in next.capabilities) {
+        val target = next.target?.takeIf { actor ->
+            val conversation = next.conversation
+            conversation != null && !next.epoch.isNullOrBlank() &&
+                actor.objectAt("foreground")?.word("provider") == conversation.provider &&
+                actor.word("account") == conversation.account && actor.word("thread") == conversation.thread &&
+                pane.matches(actor) && next.session == pane.lifetime && MANAGED_SESSION_PROTOCOL in next.capabilities
+        }
+        if (target != null) {
             // Keep only the facts needed to compose for this account and thread after a cold start.
             val context = ConversationPage(next.session, target = target, epoch = next.epoch,
                 conversation = next.conversation, environmentId = next.environmentId, capabilities = next.capabilities,
@@ -496,9 +498,11 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             if (context != journal.queueContext) persist { copy(queueContext = context) }
         }
         val editor = next.editor ?: return
+        val old = journal.base
         if (journal.mainSend == null && !flushing && journal.edit?.request?.attach == null) {
-            val files = editorFiles(editor, journal.mainAttachments)
-            if (files != journal.mainAttachments) persist { copy(mainAttachments = files) }
+            val live = target?.takeIf { next.activity != "offline" &&
+                (old == null || old.id != editor.id || journal.epoch != next.epoch || editor.revision >= old.revision) }
+            adoptEditorFiles(editor, journal.mainAttachments, live)
         }
         val recalled = editor.recalledInput
         if (recalled?.freshContext == true && recalled.actionId.isNotEmpty() && FRESH_CONTEXT_CAPABILITY in next.capabilities) {
@@ -509,7 +513,6 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 }
             }
         }
-        val old = journal.base
         if (journal.edit != null || flushing) return
         if (old == null || journal.epoch != next.epoch || old.id != editor.id) {
             if (old != null) preserve(old.revision, old.segments)
@@ -982,6 +985,23 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 }
             }
         }
+    }
+
+    private fun adoptEditorFiles(editor: ReviewEditor, local: List<PickedAttachment>, target: JsonObject?,
+        commit: (DraftJournal.() -> DraftJournal)? = null) {
+        val files = editorFiles(editor, local)
+        val transferred = if (target == null) emptyList() else journal.queuedAttachments.filter { entry ->
+            entry.scope == "main" && entry.target.sameComposerAs(target) && recalledActionId.matches(entry.action) &&
+                editor.restoredFiles.any { group ->
+                    group.edit == entry.action && group.source == entry.action && group.files == entry.files.map { it.descriptor }
+                }
+        }
+        if (commit == null && files == journal.mainAttachments && transferred.isEmpty()) return
+        persist {
+            val changed = commit?.invoke(this) ?: this
+            changed.copy(mainAttachments = files, queuedAttachments = changed.queuedAttachments - transferred.toSet())
+        }
+        transferred.flatMap { it.files }.filter { it.source == null }.forEach { File(attachmentDir, it.id).delete() }
     }
 
     fun attachments(note: Boolean) = if (note) journal.noteAttachments else journal.mainAttachments
@@ -1628,6 +1648,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                     }
                     throw failure
                 }
+                val live = active.takeIf { page?.target == active && page?.epoch == request.epoch && page?.activity != "offline" }
                 when (result.state) {
                     "applied" -> {
                         val units = old.segments.units()
@@ -1646,16 +1667,19 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                             main.reset(result.editor.segments)
                         }
                         val local = journal.mainAttachments.filterNot { it.id in pending.localFiles }
-                        val files = editorFiles(result.editor, local)
-                        persist { copy(base = result.editor, target = active, epoch = page?.epoch ?: epoch, edit = null,
-                            mainAttachments = files, mainThreadReferences = if (changed) emptyList() else mainThreadReferences) }
+                        adoptEditorFiles(result.editor, local, live) {
+                            copy(base = result.editor, target = active, epoch = page?.epoch ?: epoch, edit = null,
+                                mainThreadReferences = if (changed) emptyList() else mainThreadReferences)
+                        }
                     }
                     "conflict" -> {
                         preserve(pending.request.expectedRevision, old.segments)
                         main.reset(result.editor.segments)
                         val local = journal.mainAttachments.map { if (it.id in pending.localFiles) it.copy(shareWith = null) else it }
-                        persist { copy(base = result.editor, target = active, epoch = page?.epoch ?: epoch, edit = null,
-                            mainAttachments = editorFiles(result.editor, local), mainThreadReferences = emptyList()) }
+                        adoptEditorFiles(result.editor, local, live) {
+                            copy(base = result.editor, target = active, epoch = page?.epoch ?: epoch, edit = null,
+                                mainThreadReferences = emptyList())
+                        }
                         if (request.attach != null || request.removeAttachment != null)
                             throw ReviewCallFailure(409, "Shared draft changed · review the attachments")
                         return
