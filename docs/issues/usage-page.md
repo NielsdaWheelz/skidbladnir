@@ -34,7 +34,7 @@ one page, two views. `quota` is what is left; `spend` is what was used.
 ▌     7d    ━━━━╾────────────┴──────  19%   5d 4h    mon 19:10
 ▌     2 banked resets · next expires dec 30
 ▌     › weekly limit reset · resets your weekly usage now · expires dec 30 15:10
-▌       5-hour limit reset · expires jan 14 09:00
+▌       5-hour limit reset · expires jan 14 2027 09:00
 ▌     GPT-5.3-Codex-Spark
 ▌       5h  ━━━━━━━━━━━━━━━━━━━━━━━┷ 100%   5h 0m    20:10
 
@@ -103,9 +103,13 @@ at 23 cells of text the quota row is `5h ━━━┷━───  62% 2h 13m`.
   (`pointerUsageTab`, values `quota`, `spend`).
 - `←→` and a click on a view name do nothing while a reset is being asked or
   sent, or while the price fold is open (as `openUsageTab` refuses now).
-- a blank line separates blocks and sections, always. a page taller than the
-  body follows the cursor: the cursor's block whole when it fits, else its top.
-  `↑ n more` and `↓ n more` take the first and last body line.
+- a blank line separates blocks and sections, always. the title stays; all
+  under it scrolls, the legend too. a cursor move brings the cursor's block
+  into view: whole when it fits, else its top. `pgup` and `pgdown` scroll half
+  a body without moving the cursor, so a block taller than the body can be
+  read. one scroll position, reset by a view step; a resize keeps the cursor's
+  block in view. `↑ n more` and `↓ n more` take the first and last line under
+  the title and count the lines hidden.
 - `?` swaps the body for the view's keys, one per line, generated from the
   view's key table. `?` or `esc` returns.
 - spend keeps its range and filters while the browser runs, as now. it reads
@@ -115,10 +119,10 @@ at 23 cells of text the quota row is `5h ━━━┷━───  62% 2h 13m`.
 | key | quota | spend |
 |---|---|---|
 | `↑↓` `jk` | account | row |
-| `pgup` `pgdown` | half a body | half a body |
+| `pgup` `pgdown` | scroll half a body | scroll half a body |
 | `←→` | step view | step view |
-| `enter` | use a banked reset… · open claude usage settings | set price (model rows) |
-| `tab` | next reset (two or more) | — |
+| `enter` | use a banked reset… · open claude usage settings | set price… (model rows) |
+| `tab` | next banked reset (two or more) | — |
 | `x` | — | clear price (a model row with one) |
 | `1–4` | — | 24h/7d/30d/90d |
 | `m` `p` `a` | — | machine · provider · account, each a cycle |
@@ -126,7 +130,10 @@ at 23 cells of text the quota row is `5h ━━━┷━───  62% 2h 13m`.
 | `?` | keys | keys |
 | `esc` `U` `q` | close | close |
 
-a hint appears only while its key acts. `enter` leads the row.
+a hint appears only while its key acts. hints are `keyHints` as it stands
+(`keys.go:756`): `?` and `esc` are kept, `enter` is first of the rest, and each
+shows while it fits; no selector of the page's own. `esc` reads `close` on the
+page, `back` while `?` shows, `cancel` while a price is typed.
 
 ## quota view
 
@@ -138,7 +145,7 @@ the band reads only them. the report keeps its own formatters.
 |---|---|---|
 | codex | `FiveHour`, `SevenDay` | every `Meters[i]`, its windows shortest first. the meter labelled `codex` is left out when each of its windows equals an own window in length, percent and refill |
 | claude | `FiveHour`, `SevenDay`. a window with a `Reset` and no amount is kept (the band's `claudeWindow` drops it) | `fable`: `FableSevenDay` |
-| antigravity | — | one per bucket, no length |
+| antigravity | — | one per bucket in the host's order, no length. a fraction rounds to the nearest percent |
 
 **block**, top to bottom: name line · identity lines (cursor only, when the name
 line cannot hold it whole) · own windows, shortest first · banked line ·
@@ -160,18 +167,19 @@ italic, every width.
 
 | cell | wide (≥ 62) | 40–61 | < 40 | content |
 |---|---|---|---|---|
-| indent | 2 | 2 | 0 | |
-| label | 6 | 3 | 3 | `5h`, `7d` (`quotaDuration`); blank without a length. wide: a named meter's rows indent 2 inside the cell. narrower: its heading indents 1 |
+| indent | 2 | 2 | 0 | the name line turns wide at the same 62 |
+| label | 6 | 3 | 3 | `5h`, `7d` (`quotaDuration`); blank without a length. wide: a named meter's rows indent 2 inside the cell. narrower: its heading indents 1. a page with a longer label (`30d`, `150m`) widens the cell for every row to that label plus one blank, and the gauge gives up the difference |
 | gauge | 24 | `min(24, w−17)` | `min(24, w−15)` | below |
-| percent | 5 | 5 | 5 | `62%`; `—` unknown; the amount for a balance without a scale; `disabled` |
-| countdown | 3 + 7 | 1 + 6 | 1 + 6 | `displaytext.Countdown`; ink at 0% unless quiet |
+| percent | 5 | 5 | 5 | `62%`; `—` unknown; the amount for a balance without a scale; `disabled`, which overhangs left into its blank track |
+| countdown | 3 + 7 | 1 + 6 | 1 + 6 | `displaytext.Countdown`; ink at 0% unless quiet. in six cells a longer one keeps its first unit (`12d`) and a passed refill reads `passed` |
 | clock | 2 + 9 | — | — | `17:23` today · `mon 19:10` within 7 days · `jan 2` later; blank once passed |
-| note | 2 + text | own line under the row | own line | `28% usable` |
+| note | 2 + text | own line under the row | own line | `28% usable`. on the row only when it fits after it (70 cells), else its own line |
 
 **gauge**: the band's cell rule, extracted and shared: `scaled`, heavy `━`, half
 `╾`, light `─`, stem `┷ ┵ ┴` at `clamp(⌈time left ÷ length × cells⌉ − 1)`, the
 plain path (`═`, `╧`, whole cells). no stem without a length or after the
-refill passed. unknown amount: blank track. fable only: cells between `usable`
+refill passed. unknown amount: a blank track, its stem kept, as the band
+draws it. fable only: cells between `usable`
 and `left` draw `╌` quiet. the band keeps its reveal and underline on top.
 
 **states**:
@@ -184,13 +192,16 @@ and `left` draw `╌` quiet. the band keeps its reveal and underline on top.
 | refill unknown | `—` |
 | reading an hour old, or refill passed | gauge and percent quiet, values kept. the page's own rule; the band's `faded` is not touched |
 | fable left > 2 × week left | `usable = 2 × week left`; the note |
+| ready, no window read | a quiet `—` at the gauge column, as the band |
 | no accounts declared | `no quota profiles` (`usageDeclarationState`) |
 | nothing read yet | title only; rows arrive with the first read |
 
 **banked line** (codex, ready): none at a count of 0 · `banked resets unknown`
 without a count · else `2 banked resets · next expires dec 30`, or
 `· no expiry`, or `· expiry not read yet` (not known, or passed). the count is
-ink. ` · 3h old` when the count's stale age differs from the account's.
+ink. ` · 3h old` when its reading (the older of the count's and, while an
+expiry shows, the expiry's) is an hour or more old and older than the
+account's.
 
 **facts**: the band is not drawn under the fold, so the page supplies the
 demand itself: one `quotaDemand` per codex account not in conflict, built by
@@ -225,41 +236,48 @@ the failure text is unchanged.
 ## spend view
 
 - **range line**: `30d  nov 10 – dec 9`, then only the filters that narrow:
-  ` · only dev-server` · ` · only claude` · ` · only me@work.example on macbook`.
-  24h reads `24h  dec 8 15:00 – dec 9 15:00`.
+  ` · only dev-server` · ` · only claude`. an account is the host's profile
+  label and implies its machine and provider: ` · only work on macbook`, alone.
+  24h reads to the minute, `24h  dec 8 15:10 – dec 9 15:10`. `as of` shows
+  from the first frame.
 - **total**: cost, bold, to the cent · `35,040,000,000 tokens · 750 sessions`
   quiet (narrow: its own line, compact). ` · reading…` while a machine is unread.
 - **sections**, in order: `by machine` (two or more counted or marked) ·
   `by model` · `by kind` · notes · `by day` (`by hour` for 24h), newest first.
-- no records: `no usage in this range`, or `no usage in the history that is
-  kept` when retention cuts the range. no sections.
+- no records: the range line, then `no usage in this range`, or `no usage in
+  the history that is kept` when retention cuts the range. no total, no
+  sections.
+- nothing counted: the total reads `reading…` while a machine reads, else
+  `no answer`; only `by machine` follows.
 
-| cell | wide (≥ 62) | narrow | content |
+| cell | wide (≥ 68) | narrow | content |
 |---|---|---|---|
-| label | 22 | `w − 9` | `…` when cut. a model's provider is prefixed only when two rows share a label |
-| bar | 2 + 24 | — | cost ÷ the section's largest cost; `━`, half `╸`; at least a half for any cost |
+| label | 22 | what the value leaves, `w − 1 − value` | `…` when cut. a model's provider is prefixed only when two rows share a label |
+| bar | 2 + 24 | — | cost ÷ the section's largest cost, to the nearest half cell; `━`, half `╸`; at least a half for any cost |
 | tokens | 2 + 7 | — | three significant digits: `5.74B`, `784M`, `92.4M` |
-| cost | 2 + 9 | 1 + 8 | `$18.66` under $100, whole dollars with separators above, `<$0.01` (`usageDollars` keeps its rounding); `≈` when part is estimated (`Reported < Records − Unpriced`); `no price` with records and no cost; `—` with no records |
-| note | 2 + text | — | below |
+| cost | 2 + 9 | at the right edge | `$18.66` under $100, whole dollars with separators above, `<$0.01` (`usageDollars` keeps its rounding); `≈` when part is estimated (`Reported < Records − Unpriced`); `no price` with records and no cost; `—` with no records |
+| note | 2 + text | own line, indented 2 | below. on the row only when it fits after it |
 
 | row | marks |
 |---|---|
 | machine | `reading…` quiet · `no answer` ember, with the status issue as now · `not counted` ember when its window differs |
 | model | `your price` · `your price on 2 of 3` (from each counted machine's `PriceOverrides`) |
 | kind | `input`, `output`, `  of it reasoning`, `cache read`, `cache write`; counts only |
-| day | `partial` · `not kept` (`usageCoverage.bucket`). a run of empty days with equal coverage is one row, `dec 03 – dec 04` |
+| day | `partial` · `not kept` (`usageCoverage.bucket`). a day reads `wed dec 09`; an hour its bucket's start, `14:10`. a run of two or more empty days with equal coverage is one row, oldest first, `dec 03 – dec 04` |
 
-- **counted**: a machine is counted when it answered, its window equals the
-  first answered machine's (recomputed on every reply, as `accept` does now),
+- **counted**: a machine is counted when it answered, its window equals that
+  of the first answered machine the filter counts (recomputed on every reply,
+  as `accept` does now),
   and, under an account filter, it is that account's machine. only counted
   machines add to totals. every machine in the filter is still read, so `a`
   can cycle.
 - **order**: machines in fleet order · models by cost, largest first; unpriced
   last by tokens · days newest first.
-- **notes**, each once, only when true: `≈ partly estimated from token counts` ·
-  `cost leaves out 7,500 of 390,000 records with no price` · `includes $74.40
-  speed premium` · `dev-server keeps history from nov 19` · `macbook is missing
-  me@work.example` · `desktop answered for a different time window`.
+- **notes**, each once, one a line, in this order, only when true: `≈ partly
+  estimated from token counts` · `cost leaves out 7,500 of 390,000 records
+  with no price` · `includes $74.40 speed premium` · `dev-server keeps history
+  from nov 19` · `macbook could not read all history for work` · `desktop
+  answered for a different range`.
 - **filters**: `m` steps all → each machine → all, and clears the account
   filter when it leaves that account's machine. a machine no longer in the
   fleet falls back to all. `p` all → codex → claude. `a` all → each account of
@@ -285,15 +303,18 @@ the failure text is unchanged.
 ```
 
 - four fields. a field holds the value its target machines share; `mixed` when
-  they differ; `unread` when a machine's prices were not read. an untouched
-  field keeps each machine's own value (`usagePriceSave.change`, unchanged).
+  they differ; every field reads `unread` when a machine's prices were not
+  read. typing adds to a value; the first character replaces `mixed` or
+  `unread`. a focused empty field is the caret alone. an untouched field keeps
+  each machine's own value (`usagePriceSave.change`, unchanged).
 - targets are the machines in the filter, as now.
 - while the fold is open its keys are the only keys: `0–9 . ,` type ·
   `backspace` · `tab` `↓` next, `shift-tab` `↑` previous · `ctrl-u` clear field
   · `enter` save · `esc`. `editText` (`keys.go:46`) takes only those characters.
 - a refusal (`input needs a nonnegative price`) is the fold's problem line
-  (`fold.go:280`), as now.
-- saving replaces the fields with one line per target: `macbook  saved` ·
+  (`fold.go:280`), as now, naming the field as the fold labels it (`cache read`,
+  without today's ` (optional)`).
+- saving replaces the fields, under the head, with one line per target: `macbook  saved` ·
   `dev-server  saving…` · `desktop  not sent · <reason>` ember (`failure`'s
   three outcomes: rejected, not sent, unconfirmed).
 - all saved: the fold closes, the page reads again, the status row reads
@@ -306,7 +327,9 @@ the failure text is unchanged.
   the row then says what each machine holds (`your price on 2 of 3`). a late
   reply is dropped.
 - `x` clears the model's price on the targets: the fold opens straight on the
-  saving lines. no question.
+  saving lines under `clear price · saves to …`. no question. all saved reads
+  `price cleared · <model>`.
+- narrow: the fold starts at the body's first cell, under the row's note line.
 - gone: the price list, the results screen, resume draft, the model-name field.
 
 ## state
@@ -396,40 +419,260 @@ two table tests on the model:
 - **spends what was shown.** each of profile, account labels, count, order,
   machine, seat and grant, changed between `enter` and `y`, makes `y` refuse
   with `reset offer changed`; unchanged, the request equals the confirmation.
-- **band.** the band and summary line equal bytes captured from the baseline
-  for fixed fixtures at 69, 78, 100 and 120 columns, the two heads aside.
+- **gauge.** `gaugeCells` drawn as strings for a handful of cases: whole and
+  half cells, the stem's cell, the plain ground, an unknown amount, the dashed
+  usable cells.
+
+the band's byte comparison with the baseline is a temporary test: after merge
+there is no baseline to compare with. it goes with the journeys and its hashes
+stay in the evidence.
 
 ## content
 
-the content designer completes this sheet before red: every string either view
-prints, at 120 and at 23 cells. journeys assert the sheet. good copy here is
-lowercase, literal, the user's word and not the code's, a number with its
-unit, and no sentence where a cell will do.
+the content designer's sheet, 2026-12-09. journeys assert it: every string
+either view prints, wide and at a 23-cell body.
 
-| surface | good | not |
-|---|---|---|
-| view names | `quota` · `spend` | `now` · `history` |
-| legend | `━ quota left ┴ time left` · heads `refills`, `at`; two lines at 23 cells | a legend per row |
-| row | `5h ━━━┷━───  62% 2h 13m` | `5h · 62% left · refills 2026-12-09 17:23:00 -08:00 PST · in 2h 13m · 2m old` |
-| empty allowance | `work  used up until 15:51` · narrow `work  used up` | a 0% row under a healthy-looking one, unexplained |
-| fable cap | `28% usable` | `the week funds 28%` |
-| age | `2m old` once · `3h old` muted | an age on every line |
-| banked | `2 banked resets · next expires dec 30`; narrow: two lines | `banked resets: 2 · 3m old` then a timestamp line |
-| reset | `› weekly limit reset · resets your weekly usage now · expires dec 30 15:10`; narrow: one part a line, indented 2 under the mark | a second screen to read the details |
-| question | `use this reset for <account>? [y/n]`, as now | a new question |
-| receipts | `reset confirmed · <account>` and the rest, as now | new outcome words |
-| total | `≈$32,625.00   35,040,000,000 tokens · 750 sessions` | `35040000000 tokens` |
-| cost | `≈$2,474` · `no price` · `—` | `$2474.22 priced subtotal · reported + estimated · no known rate for 0 of 27600 records` |
-| machine | `huawei   no answer` | a page that waits for it |
-| notes | `cost leaves out 7,500 of 390,000 records with no price`; narrow: wrapped by words | the same words on every row |
-| filters | `30d  nov 10 – dec 9 · only dev-server` | `all providers · all accounts` |
-| price | `price · usd per million tokens · saves to macbook, dev-server` | a list screen, then a form screen |
-| price row | `your price` · `your price on 2 of 3` | a results screen |
-| hints | `enter use a banked reset…  tab next reset  ↑↓ jk account  ←→ step view` | a legend in the body |
+**good copy here** is read at a glance and acted on.
+- a fact sits in a cell a legend or head names; a row carries values only: `5h`, `62%`, `2h 13m`, `$2,474`, `784M`.
+- the user's words, not the code's or the wire's: `refills`, `used up`, `your price`; no field names, raw integers, seconds or zones.
+- said once: one age per account, a caveat in one note, a mark (`≈`, `no price`, `partial`) on each row it touches.
+- only what was read, or arithmetic on one reading; absence and staleness are said (`—`, `no answer`, `3h old`), never filled in.
+- `refill` is the scheduled event, `banked reset` the credit; neither stands in for the other.
+- a narrow form drops whole parts or wraps between them, then between words; only a label ending in `…` is cut; a key keeps one label at every width.
 
-roles follow design language §17: bold names and keys, quiet labels and
-identity, ink values, muted italic staleness, gold lip and marks, ember for
-failures. the status row draws its question as now.
+**reading the sheet.** wide is a 120-column window: a 115-cell body whose
+age and `as of` end at cell 78. 23 cells is the body of a 28-column window, or
+a narrow body beside a session. a string starts at the body's first cell, so
+leading spaces are indents; `a` / `b` are separate lines; accounts, machines
+and models are the frames' made-up ones. the status and keys rows take the
+window's width (`desktop-frame.md`): their narrow column is a 28-column window,
+and a status line too long for it is cut at `…` as now (`status.go:442`),
+whole under `f2 issues`. roles are §17's; bold and italic add to a role.
+
+**page**
+
+| surface | wide | 23 cells | role |
+|---|---|---|---|
+| title, quota | `usage   ‹quota›   spend` | `usage   ‹quota›   spend` | `usage` bold; `quota` bold, `‹›` gold; `spend` quiet, a pointer target |
+| title, spend | `usage   quota   ‹spend›                                            as of 15:10` | `usage   quota   ‹spend›` | as quota; `as of 15:10` quiet, wide only |
+| scroll marks | `↑ 3 more` / `↓ 26 more` | `↑ 3 more` / `↓ 26 more` | quiet; lines hidden above and below |
+| `?` shown | title, a blank line, then the list | title, a blank line, then the list | the list replaces the view below the title |
+
+**quota**
+
+| surface | wide | 23 cells | role |
+|---|---|---|---|
+| legend | `        ━ quota left ┴ time left        refills  at` | `   ━ quota left` / `   ┴ time left` | samples as on a gauge (`━` `┴` ink); words and heads quiet. plain: `═ quota left ┴ time left` |
+| name, plain | `personal  codex · pro · me@example.com · Personal                       2m old` | `personal  codex · pro …` | name bold ink; identity and ` …` quiet; age quiet |
+| name, plain, cursor | `personal  codex · pro · me@example.com · Personal                       2m old` | `personal  codex · pro` / `me@example.com` / `Personal` | as plain; identity lines quiet |
+| name, used up until | `work  used up until 15:51  codex · team · me@work.example · Solid      <1m old` | `work  used up  codex …` | `used up` and its clock ink |
+| name, used up, stale, cut | `work2  used up until sat 11:10  codex · team · me2@work.example …       3h old` | `work2  used up   3h old` | `3h old` muted italic |
+| name, no part fits | `claude-work2  claude · max · me2@work.example · Solid                   2h old` | `claude-work2     2h old` | nothing follows the name when no identity part fits |
+| name, used up, stale, long name | `claude-work2  used up until 17:00  claude · max · me2@work.example …    2h old` | `claude-work2  used up` / `                 2h old` | the age wraps to the next line's right edge |
+| name, unavailable | `spare  unavailable` | `spare  unavailable` | state muted italic; no rows follow |
+| name, account conflict | `work  account conflict` | `work  account conflict` | state muted italic; no rows follow |
+| ages under an hour | `<1m old` / `2m old` / `59m old` | dropped | quiet, at the name line's right edge |
+| ages an hour or more | `1h old` / `3h old` / `2d old` / `1y old` | `1h old` / `3h old` / `2d old` / `1y old` | muted italic |
+| ready, no window read | `        —` | `   —` | quiet, at the gauge column |
+| row, refill today | `  5h    ━━━━━━━━━━┷━━━━─────────  62%   2h 13m   17:23` | `5h ━━━┷━───  62% 2h 13m` | label quiet; heavy and stem ink, light quiet; percent ink; countdown and clock quiet |
+| row, refill within 7 days | `  7d    ━━━━╾────────────┴──────  19%   5d 4h    mon 19:10` | `7d ━╾───┴──  19% 5d 4h` | as above |
+| row, refill later (a codex meter's 30d window) | `    30d ━━━━━━━━━━━━━━━━━━━━┷━━─  96%   26d 3h   jan 4` | `30d ━━━━━━┵  96% 26d 3h` | as above; the label cell is four wide on every row of this page and the gauge seven (18 below) |
+| row, used up | `  5h    ───┴────────────────────   0%   41m      15:51` | `5h ─┴──────   0% 41m` | countdown ink |
+| row, refill passed | `  5h    ━━━━━━━━━━━━━━━─────────  62%   12m ago` | `5h ━━━━━───  62% passed` | gauge, percent and countdown quiet; no stem; clock blank |
+| row, none pending | `  5h    ━━━━━━━━━━━━━━━─────────  62%` | `5h ━━━━━───  62%` | refill cells blank |
+| row, refill unknown | `  5h    ━━━━━━━━━━━━━━━─────────  62%   —` | `5h ━━━━━───  62% —` | `—` quiet |
+| row, amount unknown | `  7d               ┴                —   3d 6h    sat 21:10` | `7d    ┴        — 3d 6h` | blank track, stem ink; `—` quiet |
+| row, an hour old | `  5h    ━━━━━━━━━━┷━━━━─────────  62%   2h 13m   17:23` | `5h ━━━┷━───  62% 2h 13m` | same words; gauge and percent quiet |
+| meter heading | `  GPT-5.3-Codex-Spark` | ` GPT-5.3-Codex-Spark` | quiet; the provider's words |
+| meter row | `    5h  ━━━━━━━━━━━━━━━━━━━━━━━┷ 100%   5h 0m    20:10` | `5h ━━━━━━━┷ 100% 5h 0m` | as an own row |
+| fable heading | `  fable` | ` fable` | quiet |
+| fable row and note | `    7d  ━━━━━━╌╌╌╌╌┴╌───────────  55%   3d 6h    sat 21:10  28% usable` | `7d ━━╌┴╌───  55% 3d 6h` / `             28% usable` | `╌` quiet; `28%` ink, `usable` quiet. narrow: own line, its percent under the row's |
+| bucket heading | `  gemini-3-pro` | ` gemini-3-pro` | quiet; the provider's words |
+| bucket row, no length | `        ━━━━━━━━━━━━━━━─────────  62%   3h 0m    18:10` | `   ━━━━━───  62% 3h 0m` | label blank |
+| bucket, amount without a scale | `                                1.50K   3h 0m    18:10` | `           1.50K 3h 0m` | blank track; amount ink, three significant digits |
+| bucket, disabled | `                             disabled` | `        disabled` | blank track; `disabled` quiet, its last cell on the percent's |
+| banked, expiry known | `  2 banked resets · next expires dec 30` | `2 banked resets` / `next expires dec 30` | count ink; rest quiet |
+| banked, one | `  1 banked reset · next expires dec 30` | `1 banked reset` / `next expires dec 30` | as above |
+| banked, no expiry | `  2 banked resets · no expiry` | `2 banked resets` / `no expiry` | as above |
+| banked, expiry unread or passed | `  1 banked reset · expiry not read yet` | `1 banked reset` / `expiry not read yet` | as above |
+| banked, another year | `  2 banked resets · next expires jan 14 2027` | `2 banked resets` / `next expires` / `jan 14 2027` | as above |
+| banked, count or expiry staler than account | `  2 banked resets · next expires dec 30 · 3h old` | `2 banked resets` / `next expires dec 30` / `3h old` | `3h old` muted italic |
+| banked, no count | `  banked resets unknown` | `banked resets unknown` | quiet |
+| resets, reading | `  › reading reset details…` | `› reading reset` / `  details…` | quiet |
+| resets, chosen | `  › weekly limit reset · resets your weekly usage now · expires dec 30 15:10` | `› weekly limit reset` / `  resets your weekly` / `  usage now` / `  expires dec 30 15:10` | `›` gold; words ink; the provider's title and description |
+| resets, other | `    5-hour limit reset · expires dec 31 09:00` | `  5-hour limit reset` / `  expires dec 31 09:00` | quiet |
+| resets, words missing | `  › banked reset · coverage unavailable · no expiry` | `› banked reset` / `  coverage unavailable` / `  no expiry` | as chosen |
+| resets, another year | `    5-hour limit reset · expires jan 14 2027 09:00` | `  5-hour limit reset` / `  expires` / `  jan 14 2027 09:00` | as other |
+| resets, none selectable or failed | `  reset details unavailable` | `reset details` / `unavailable` | quiet |
+| claude address | `  › https://claude.ai/settings/usage` | `› https://claude.ai/` / `  settings/usage` | `›` gold; address ink |
+| no accounts | `no quota profiles` | `no quota profiles` | muted italic, as the band draws it (`usage.go:426`) |
+| before the first read | title only | title only | rows arrive with the first read |
+
+**spend**
+
+| surface | wide | 23 cells | role |
+|---|---|---|---|
+| range, 24h | `24h  dec 8 15:10 – dec 9 15:10` | `24h  dec 8 15:10 –` / `dec 9 15:10` | range ink; dates quiet |
+| range, 7d | `7d  dec 3 – dec 9` | `7d  dec 3 – dec 9` | as above |
+| range, 30d | `30d  nov 10 – dec 9` | `30d  nov 10 – dec 9` | as above |
+| range, 90d | `90d  sep 11 – dec 9` | `90d  sep 11 – dec 9` | as above |
+| range, another year | `90d  oct 18 2026 – jan 15` | `90d  oct 18 2026 –` / `jan 15` | as above |
+| range, machine | `30d  nov 10 – dec 9 · only dev-server` | `30d  nov 10 – dec 9` / `only dev-server` | `only …` ink |
+| range, provider | `30d  nov 10 – dec 9 · only claude` | `30d  nov 10 – dec 9` / `only claude` | as above |
+| range, account | `30d  nov 10 – dec 9 · only work on macbook` | `30d  nov 10 – dec 9` / `only work on macbook` | as above |
+| range, machine and provider | `30d  nov 10 – dec 9 · only dev-server · only codex` | `30d  nov 10 – dec 9` / `only dev-server` / `only codex` | as above |
+| total | `≈$32,625.00   35,040,000,000 tokens · 750 sessions` | `≈$32,625.00` / `35.0B tokens` / `750 sessions` | cost bold ink; counts quiet |
+| total, one session, exact | `$18.66   56,340,000 tokens · 1 session` | `$18.66` / `56.3M tokens` / `1 session` | as above |
+| total, a machine reading | `≈$18,139.50   19,482,240,000 tokens · 410 sessions · reading…` | `≈$18,139.50` / `19.5B tokens` / `410 sessions · reading…` | as above; `reading…` quiet |
+| total, no price | `no price   92,400,000 tokens · 12 sessions` | `no price` / `92.4M tokens` / `12 sessions` | `no price` quiet |
+| total, none counted yet | `reading…` | `reading…` | quiet |
+| total, none answered | `no answer` | `no answer` | ember |
+| section heads | `by machine                                         tokens       cost` / `by model                                           tokens       cost` / `by kind                                            tokens` / `by day                                             tokens       cost` / `by hour                                            tokens       cost` | `by machine` / `by model` / `by kind` / `by day` / `by hour` | head bold; `tokens` `cost` quiet, wide only |
+| machine | `macbook                 ━━━━━━━━━━━━━━━━━━━━━━━━    19.5B   ≈$18,140` | `macbook        ≈$18,140` | name ink; bar, tokens, cost ink |
+| machine, reading | `dev-server                                                  reading…` | `dev-server     reading…` | `reading…` quiet |
+| machine, no answer | `huawei                                                     no answer` | `huawei        no answer` | `no answer` ember |
+| machine, other range | `desktop                                                  not counted` | `desktop     not counted` | `not counted` ember |
+| model | `claude-fable-5-2        ━━━━━━━━━━━━━━━━━━━━━━━━     784M     $3,011` | `claude-fable-5-2 $3,011` | as machine |
+| model, estimated, your price | `gpt-5.5-codex           ━━━━━━━━━━━━━━━━━━━╸        5.74B    ≈$2,474  your price` | `gpt-5.5-codex   ≈$2,474` / `  your price` | `your price` quiet |
+| model, your price on some | `gpt-5.5-codex           ━━━━━━━━━━━━━━━━━━━╸        5.74B    ≈$2,474  your price on 2 of 3` | `gpt-5.5-codex   ≈$2,474` / `  your price on 2 of 3` | as above |
+| model, no price | `gpt-5.3-codex-spark                                 92.4M   no price` | `gpt-5.3-codex… no price` | `no price` quiet |
+| model, under $100 | `claude-haiku-5-5        ╸                           56.3M     $18.66` | `claude-haiku-5-5 $18.66` | as machine |
+| model, under a cent | `claude-haiku-5-5        ╸                           1.20K     <$0.01` | `claude-haiku-5-5 <$0.01` | as machine |
+| model, shared label | `codex · auto            ━━━━━━━━                     412M    ≈$96.40` / `claude · auto           ━━╸                         88.0M     $31.20` | `codex · auto    ≈$96.40` / `claude · auto    $31.20` | provider quiet |
+| model, long label | `a-model-name-past-the…  ━━                          3.10M      $4.12` | `a-model-name-pas… $4.12` | cut with `…` |
+| kind | `input                                               1.12B` / `output                                               165M` / `  of it reasoning                                   52.5M` / `cache read                                          33.0B` / `cache write                                          750M` | `input             1.12B` / `output             165M` / `  of it reasoning 52.5M` / `cache read        33.0B` / `cache write        750M` | labels ink; counts ink |
+| day | `wed dec 09              ━━━━                         561M      ≈$522` | `wed dec 09        ≈$522` | as machine |
+| day, partial | `wed nov 18              ━━━━━━━━━━━━                1.68B    ≈$1,566  partial` | `wed nov 18      ≈$1,566` / `  partial` | `partial` quiet |
+| days, not kept | `nov 10 – nov 12                                         —          —  not kept` | `nov 10 – nov 12       —` / `  not kept` | `—` and `not kept` quiet |
+| days, empty | `dec 03 – dec 04                                         —          —` | `dec 03 – dec 04       —` | `—` quiet |
+| hour | `14:10                   ━━━━━━                       312M      ≈$290` | `14:10             ≈$290` | as machine |
+| hours, empty | `03:10 – 05:10                                           —          —` | `03:10 – 05:10         —` | as above |
+| note, estimated | `≈ partly estimated from token counts` | `≈ partly estimated from` / `token counts` | faint; `≈` ink |
+| note, unpriced | `cost leaves out 7,500 of 390,000 records with no price` | `cost leaves out 7,500` / `of 390,000 records with` / `no price` | faint |
+| note, premium | `includes $74.40 speed premium` | `includes $74.40 speed` / `premium` | faint |
+| note, retention | `dev-server keeps history from nov 19` | `dev-server keeps` / `history from nov 19` | faint |
+| note, retention in 24h | `dev-server keeps history from dec 8 21:00` | `dev-server keeps` / `history from` / `dec 8 21:00` | faint |
+| note, partial read | `macbook could not read all history for work` | `macbook could not read` / `all history for work` | faint |
+| note, partial read, two | `macbook could not read all history for work, personal` | `macbook could not read` / `all history for work,` / `personal` | faint |
+| note, other range | `desktop answered for a different range` | `desktop answered for a` / `different range` | faint |
+| empty | `no usage in this range` | `no usage in this range` | ink; no sections follow |
+| empty, retention | `no usage in the history that is kept` | `no usage in the history` / `that is kept` | as above |
+
+**price fold**
+
+| surface | wide | 23 cells | role |
+|---|---|---|---|
+| price head | `  price · usd per million tokens · saves to macbook, dev-server, desktop` | `price` / `usd per million tokens` / `saves to macbook,` / `dev-server, desktop` | `price` bold; rest quiet |
+| price head, one machine | `  price · usd per million tokens · saves to macbook` | `price` / `usd per million tokens` / `saves to macbook` | as above |
+| clear head | `  clear price · saves to macbook, dev-server, desktop` | `clear price` / `saves to macbook,` / `dev-server, desktop` | `clear price` bold; rest quiet |
+| field, shared | `    input        1.25` | `input        1.25` | label quiet; value ink |
+| field, focused | `    input        1.25▏` | `input        1.25▏` | label and value bold; `▏` quiet |
+| field, typed | `    output       10.5▏` | `output       10.5▏` | typed text bold |
+| field, machines differ | `    output       mixed` | `output       mixed` | `mixed` quiet |
+| field, prices not read | `    output       unread` | `output       unread` | `unread` quiet |
+| field, empty | `    input        —` | `input        —` | `—` quiet |
+| field, cache empty | `    cache read   —  uses the input price` | `cache read   —` / `  uses the input price` | `—` quiet; note faint |
+| field, cache write empty | `    cache write  —  uses the input price` | `cache write  —` / `  uses the input price` | as above |
+| saving, saved | `    macbook  saved` | `macbook  saved` | machine ink; `saved` ink |
+| saving, waiting | `    dev-server  saving…` | `dev-server  saving…` | `saving…` quiet |
+| saving, rejected | `    desktop  rejected · machine unavailable` | `desktop  rejected` / `  machine unavailable` | outcome and reason ember |
+| saving, not sent | `    desktop  not sent · input needs a nonnegative price` | `desktop  not sent` / `  input needs a` / `  nonnegative price` | as above |
+| saving, not sent, unread | `    desktop  not sent · could not read current prices: machine unavailable` | `desktop  not sent` / `  could not read` / `  current prices:` / `  machine unavailable` | as above |
+| saving, unconfirmed | `    desktop  unconfirmed · request outcome unknown` | `desktop  unconfirmed` / `  request outcome` / `  unknown` | as above |
+| saving, unconfirmed, echo | `    desktop  unconfirmed · price acknowledgement differs from request` | `desktop  unconfirmed` / `  price acknowledgement` / `  differs from request` | as above |
+
+**status row**
+
+| surface | wide | 28-column window | role |
+|---|---|---|---|
+| question (close_status.go:142, status.go:31) | `use this reset for me@example.com · Personal · pro? [y/n]` | never fits: the refusal below | gold |
+| question refused (status.go:264) | `enlarge to confirm [n cancels]` | `enlarge to confirm [n cance…` | gold |
+| sending (close_status.go:145) | `using reset for me@example.com · Personal · pro…` | `using reset for me@example.…` | quiet |
+| receipt (usage_details.go:263, :273) | `reset confirmed · me@example.com · Personal · pro` | `reset confirmed · me@exampl…` | ink |
+| receipt (usage_details.go:265, :273) | `no banked reset available · me@example.com · Personal · pro` | `no banked reset available ·…` | ink |
+| receipt (usage_details.go:267, :273) | `no allowance eligible for reset · me@example.com · Personal · pro` | `no allowance eligible for r…` | ink |
+| receipt, other outcome (usage_details.go:255, :273) | `reset outcome unknown · me@example.com · Personal · pro` | `reset outcome unknown · me@…` | ink; not reachable today, since the client refuses any other outcome and a failure reads `error · reset outcome unknown · …` in ember |
+| failure, sent (usage_details.go:255, :271) | `error · reset outcome unknown · me@example.com · Personal · pro` | `error · reset outcome unkno…` | ember |
+| failure, not sent (usage_details.go:258, :271) | `error · nothing was sent · review fresh details · me@example.com · Personal · pro` | `error · nothing was sent · …` | ember |
+| failure, offer changed (usage_details.go:238) | `error · reset offer changed` | `error · reset offer changed` | ember |
+| failure, claude handoff (session.go:571) | `error · could not open claude usage settings · use the address shown` | `error · could not open clau…` | ember |
+| issue (status_sources.go:149) | `error · reset details unavailable` | `error · reset details unava…` | ember |
+| issue (status_sources.go:101) | `error · usage unavailable` | `error · usage unavailable` | ember |
+| issue (status_sources.go:134) | `error · huawei · usage history unavailable · machine unavailable` | `error · huawei · usage hist…` | ember |
+| issue, price write (status_sources.go:141, usage_prices.go:276-285) | `error · desktop · price change rejected · machine unavailable` | `error · desktop · price cha…` | ember |
+| issue, price write | `error · desktop · price change not sent · input needs a nonnegative price` | `error · desktop · price cha…` | ember |
+| issue, price write | `error · desktop · price change unconfirmed · request outcome unknown` | `error · desktop · price cha…` | ember |
+| refusal, price field (usage_prices.go:127, fold.go:280) | `error · input needs a nonnegative price` | `error · input needs a nonne…` | ember |
+| refusal, price field | `error · output needs a nonnegative price` | `error · output needs a nonn…` | ember |
+| refusal, price field (changed: 22 below) | `error · cache read needs a nonnegative price` | `error · cache read needs a …` | ember |
+| refusal, price field (changed: 22 below) | `error · cache write needs a nonnegative price` | `error · cache write needs a…` | ember |
+| receipt, price saved (new) | `price saved · gpt-5.3-codex-spark` | `price saved · gpt-5.3-codex…` | ink |
+| receipt, price cleared (new) | `price cleared · gpt-5.5-codex` | `price cleared · gpt-5.5-cod…` | ink |
+
+**keys row**
+
+| surface | wide | 28-column window | role |
+|---|---|---|---|
+| quota, codex, two or more resets | `enter use a banked reset…  tab next banked reset  ←→ step view  ↑↓ jk account  ctrl-r refresh  ? keys  esc close` | `? keys  esc close` | keys bold, labels quiet |
+| quota, codex, one reset | `enter use a banked reset…  ←→ step view  ↑↓ jk account  ctrl-r refresh  ? keys  esc close` | `? keys  esc close` | keys bold, labels quiet |
+| quota, claude | `enter open claude usage settings  ←→ step view  ↑↓ jk account  ctrl-r refresh  ? keys  esc close` | `? keys  esc close` | keys bold, labels quiet |
+| quota, nothing to enter | `←→ step view  ↑↓ jk account  ctrl-r refresh  ? keys  esc close` | `? keys  esc close` | keys bold, labels quiet |
+| quota, one account, nothing to enter | `←→ step view  ctrl-r refresh  ? keys  esc close` | `? keys  esc close` | keys bold, labels quiet |
+| quota, codex, two or more resets, an issue | `enter use a banked reset…  tab next banked reset  ←→ step view  ↑↓ jk account  ? keys  esc close  f2 issues` | `? keys  esc close  f2 issues` | keys bold, labels quiet; `f2 issues` quiet |
+| quota, reset details unavailable (its issue) | `←→ step view  ↑↓ jk account  ctrl-r refresh  ? keys  esc close  f2 issues` | `? keys  esc close  f2 issues` | as above |
+| quota, asking (usage_details.go:288-289, keys.go:756-787) | `n cancel  y use reset` | `n cancel  y use reset` | unchanged |
+| quota, asking, an issue | `n cancel  y use reset  f2 issues` | `y use reset  f2 issues` | unchanged |
+| quota, sending (usage_details.go:283-285) | (none) | (none) | no key acts |
+| quota, sending, an issue | `f2 issues` | `f2 issues` | quiet; `f2` is the status row's (`status.go:380-392`) |
+| spend, model row with a price | `enter set price…  x clear price  1–4 24h/7d/30d/90d  m machine  p provider  a account  ←→ step view  ? keys  esc close` | `m machine  ? keys  esc close` | keys bold, labels quiet |
+| spend, model row | `enter set price…  1–4 24h/7d/30d/90d  m machine  p provider  a account  ←→ step view  ↑↓ jk row  ? keys  esc close` | `m machine  ? keys  esc close` | keys bold, labels quiet |
+| spend, other row | `1–4 24h/7d/30d/90d  m machine  p provider  a account  ←→ step view  ↑↓ jk row  ctrl-r refresh  ? keys  esc close` | `m machine  ? keys  esc close` | keys bold, labels quiet |
+| spend, one machine, no account read, no rows | `1–4 24h/7d/30d/90d  p provider  ←→ step view  ctrl-r refresh  ? keys  esc close` | `? keys  esc close` | keys bold, labels quiet |
+| spend, model row with a price, an issue | `enter set price…  x clear price  1–4 24h/7d/30d/90d  m machine  p provider  a account  ? keys  esc close  f2 issues` | `? keys  esc close  f2 issues` | keys bold, labels quiet; `f2 issues` quiet |
+| spend, model row, an issue | `enter set price…  1–4 24h/7d/30d/90d  m machine  p provider  a account  ←→ step view  ? keys  esc close  f2 issues` | `? keys  esc close  f2 issues` | as above |
+| spend, other row, an issue | `1–4 24h/7d/30d/90d  m machine  p provider  a account  ←→ step view  ↑↓ jk row  ? keys  esc close  f2 issues` | `? keys  esc close  f2 issues` | as above |
+| price fold, editing | `enter save  tab next field  ctrl-u clear field  esc cancel` | `enter save  esc cancel` | keys bold, labels quiet |
+| price fold, editing, a refusal | `enter save  tab next field  ctrl-u clear field  esc cancel  f2 issues` | `esc cancel  f2 issues` | as above; `f2 issues` quiet |
+| price fold, waiting | `esc close` | `esc close` | keys bold, labels quiet |
+| price fold, waiting, a machine already failed | `esc close  f2 issues` | `esc close  f2 issues` | as above; `f2 issues` quiet |
+| price fold, a machine failed (its issue) | `enter retry  esc close  f2 issues` | `esc close  f2 issues` | as above |
+| `?` shown | `esc back` | `esc back` | keys bold, labels quiet |
+| `?` shown, an issue | `esc back  f2 issues` | `esc back  f2 issues` | as above; `f2 issues` quiet |
+
+**`?` lists**
+
+| surface | wide | 23 cells | role |
+|---|---|---|---|
+| quota | `enter use a banked reset…` / `tab next banked reset` / `←→ step view` / `↑↓ jk account` / `pgup pgdown scroll` / `ctrl-r refresh` | `enter use a banked` / `      reset…` / `tab next banked reset` / `←→ step view` / `↑↓ jk account` / `pgup pgdown scroll` / `ctrl-r refresh` | key bold, label quiet |
+| quota, claude cursor | `enter open claude usage settings` | `enter open claude usage` / `      settings` | as above |
+| spend | `enter set price…` / `x clear price` / `1–4 24h/7d/30d/90d` / `m machine` / `p provider` / `a account` / `←→ step view` / `↑↓ jk row` / `pgup pgdown scroll` / `ctrl-r refresh` | `enter set price…` / `x clear price` / `1–4 24h/7d/30d/90d` / `m machine` / `p provider` / `a account` / `←→ step view` / `↑↓ jk row` / `pgup pgdown scroll` / `ctrl-r refresh` | as above |
+
+**where the sheet settled the plan** (accepted by the parent 2026-12-09; the
+sections above now say the same):
+
+1. below 62 cells the countdown has six cells: a passed refill reads `passed`, not `12m ago`; a countdown over six cells keeps its first unit (`12d`).
+2. `disabled` is eight cells; it overhangs the five-cell percent cell into its blank track.
+3. a row's note takes its own line when it does not fit after the row: quota below 70 cells (58 + `  28% usable`), spend when 68 + the note exceeds the body, and at 23 always. spend keeps `your price`, `partial` and `not kept` at 23, as rule 5 needs.
+4. a narrow spend label takes the cells its value leaves (`w − 1 − value`) and is cut with `…`, so the value ends at the body's right edge and `  of it reasoning` and most models stay whole. the plan's `w − 9` label and `1 + 8` cost cell hold only values of eight cells or fewer; `no answer` is nine and `not counted` eleven.
+5. heads `refills` and `at` show at 62 and wider; from 40 to 61 the legend is one line without heads.
+6. ` …` follows the last identity part kept; with none kept nothing follows the name, which would read as cut. an age that cannot share the name line wraps to the next line's right edge.
+7. the banked line states its age only when staler than the account's (rule 4). its age is the older of the count's reading (`CountAt`) and, while an expiry or `no expiry` is shown, the expiry's (`ExpiryAt`); the band ages each (`usage.go:558`, `:572`). the plan's banked line names only the count.
+8. the year joins a date outside this year on the banked and range lines too. a date with its clock wraps as one word. a row's clock never takes one: `jan 4 2027` is ten cells against the clock's nine, and the countdown beside it fixes the date.
+9. hints are `keyHints` as it stands (`keys.go:756-787`), fed by the one `usageKeys` case the plan allows: `?` and `esc` are kept, reserved first and drawn last; `enter` is the first ranked hint and the rest follow in the key table's order, each while it fits in what the kept pair leaves. an issue's `f2 issues` takes its eleven cells first (`layout.go:61-66`, `status.go:505-513`). `←→ step view` precedes `↑↓` so spend keeps it at 120 without an issue. at 28 columns the kept pair leaves nine cells: `enter` shows from 44 columns for a banked reset and 35 for a price, and only `m machine` joins the pair, on spend without an issue.
+10. `esc` reads `close` on the page, `back` while `?` is shown, `cancel` while a price is typed. `enter set price…` carries §17's ellipsis: it opens a form before anything is sent.
+11. `x` heads its lines `clear price · saves to …`; all saved reads `price cleared · <model>`.
+12. the `?` list shows the keys that act now, one per line in the key table's order, which is also the hints' rank, drawn as a hint is (`appendHint`, `keys.go:789-794`), plus `pgup pgdown scroll`, which no hint row carries (`page` is the plan's word for the whole surface). it leaves out `?` and `esc`: the keys row names them while the list is shown (`esc back`), and `esc close` beside it would give one key two labels on one screen. a pair of arrows shows its letters (`↑↓ jk`, as `keys.go:404`); the leaving key shows `esc` alone (`keys.go:259`, `usage_details.go:297`). the title stays above it.
+13. nothing counted: the total reads `reading…` while a machine reads, else `no answer`, and no section but `by machine` follows. under an account filter `by machine` holds one machine, so it is not drawn. that machine sets the window it is compared with, since `accept` passes over every other machine before it takes the first window (`usage_history_sources.go:168-185`): it is never `not counted`, and `no answer` means it did not answer.
+14. an account is the host's profile label (`work`; `gateway/usage_history.go:62-66`), not an address. it implies its machine and provider, so with one set the range line shows only `only <account> on <machine>`.
+15. `could not read all history for`: `Incomplete` marks an account read in part (`usagehistory/store.go:132-148`), not a missing one. the mismatch note says `range`, spend's word; `window` is quota's.
+16. an hour row reads its bucket's start (`14:10`); the host cuts the 24h range to the minute (`gateway/usage_history.go:175-177`).
+17. a ready account with no window draws a quiet `—` at the gauge column, as the band does.
+18. settled by the parent: a page with a label longer than two characters (`30d`, `90m`, `150m`, `100d`; `quotaDuration`, `usage_report.go:102-113`) widens the label cell on every row to that label plus one blank, and the gauge gives up the difference, so the gauge keeps one column and no label touches it or is cut.
+19. the narrow price fold starts at the body's first cell, its notes and reasons at 2. a saving line puts two spaces after the machine, as the plan writes it.
+20. a bar is rounded to the nearest half cell, and is at least a half for any cost: 19.7 cells draws 19½ (`━━━━━━━━━━━━━━━━━━━╸`), 2.59 draws 2½ (`━━╸`).
+21. a single day reads `wed dec 09`: the weekday and the padded day keep the day column ten cells wide, as the approved frames draw it. a run keeps the padding and drops the weekday (`dec 03 – dec 04`, as the plan writes it), so two weekdays never crowd the 22-cell label. the range line and notes read `dec 9`.
+22. a refusal names its field as the fold labels it: `cache read` and `cache write` lose ` (optional)` (`usage_prices.go:25`, `:127`), which the fold's `uses the input price` replaces. `input` and `output` read as now.
+23. `tab` reads `next banked reset`: rule 6 keeps a bare `reset` from standing for the credit beside `refills`. the plan's key table says `next reset`. `y use reset` and the question keep theirs; that code moves untouched.
 
 ## structure
 
@@ -449,11 +692,11 @@ failures. the status row draws its question as now.
 delete, with no successor: `usage_details.go`, `usage_detail_view.go` and
 `usage_history.go` as files · `quotaText`, `codexQuotaText`, `quotaGrantTerms`,
 `quotaWindow` (the func), `quotaDetailsHeader`, `scrollQuotaDetails`,
-`moveQuotaProfile`, `openUsageTab`, `quotaDetails.offset` · `usageCost`,
+`moveQuotaProfile`, `openUsageTab` · `usageCost`,
 `window`, `usageMachineKeys`, `picking`, `allMachines`, `byTime`, `showKeys`,
-`windowMismatch` as a stored field · `usageWindowLines`, `offset`,
-`priceScreen`, `priceModels`, `priceModel`, `priceWindow`, `existing`, the name
-field, `e`, `r`, `n` on the price screens (pr 4) · the keys `h`, `n`, `c`,
+`windowMismatch` as a stored field · `usageWindowLines`, `priceScreen`, `priceModels`, `priceModel`, `priceWindow`, `existing`, the name
+field, `e`, `r`, `n` on the price screens (pr 4) · `quotaDetails.offset` and
+the history `offset` become the page's one scroll position · the keys `h`, `n`, `c`,
 `tab` as a toggle · the two fold kinds.
 
 docs, after green: architecture "Desktop usage" (the `shift-u` paragraph and
@@ -520,12 +763,12 @@ peer for the redeem machine · `usageFleet` and `usageRevision` set ·
 2. **green.** all journeys and the permanent tests pass. `scripts/check` passes.
 3. **preservation**, passing before and after: the `u` band below its head
    row, and its reveal ·
-   the summary line · the `/usage` report · the reset question's words and its
+   the summary line (the temporary byte test) · the `/usage` report · the reset question's words and its
    refusal after a changed offer · the receipts and their status issues · the
    claude address and its handoff · usage-history status issues · the pointer
    on the view names · android's usage history (untouched wire).
-4. **timing.** the built binary in a private tmux server
-   (`scripts/rehearse-worktree`) against the same fixture fleet. input to first
+4. **timing.** the built binary in a private `tmux -L` server against the
+   same fixture fleet (dev-server's `scripts/rehearse-worktree` was retired). input to first
    matching frame, ten samples each, monotonic clock, ≤ 10 ms polling:
    `shift-u`, `↓`, `→`, `3`, `m`, `enter` on a model, a typed digit, `enter` to
    `saving…`. the maximum plus sampling uncertainty is under 400 ms.
@@ -557,6 +800,16 @@ guards are moved untouched · `x` asks nothing · `?` lists keys from the key
 table · the `codex` meter shows only when it differs from the own windows ·
 the mark falls to the first selectable reset when its own expires.
 
+build rulings, 2026-12-09, mine, open to veto. the content designer and the
+journey authors found gaps; each is settled in the section it belongs to and
+listed under the content sheet: the scroll rule and `pgup`/`pgdown` · hints
+through `keyHints` unchanged, so `enter` is not shown in a 28-column window ·
+`passed` in the six-cell countdown · the label cell widening for long lengths
+· notes on their own line when they do not fit · spend's wide form from 68
+cells · an account named by its profile label · the reworded notes · typing
+rules in the price fold · the band byte test made temporary and a gauge table
+test made permanent.
+
 ## trade-offs
 
 - `m` cannot pick a subset. an absent machine costs one row instead.
@@ -567,6 +820,12 @@ the mark falls to the first selectable reset when its own expires.
 - the undercount from unpriced records is one note, not a mark on every row.
   a day made mostly of unpriced records looks cheap until the note is read.
 - a machine that did not answer no longer marks every day `partial`.
+- below 62 cells a passed refill reads `passed` and loses how long ago; a
+  countdown over six cells loses its second unit.
+- in a 28-column terminal the keys row has room for `?`, `esc` and little
+  else; `enter` still acts and the `?` list names it.
+- `usable` is twice the week's last reading even when that week's refill has
+  passed, as the band's underline is.
 - `esc` during a price save loses the failure reasons, and a write that lands
   late shows only on the next refresh.
 - a price whose model has no records in 90 days cannot be seen or cleared on
