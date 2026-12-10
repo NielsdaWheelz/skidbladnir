@@ -122,13 +122,16 @@ import androidx.compose.ui.unit.dp
         fields.isNotEmpty() && fields.all { field -> answers[field.id]?.let(field::fits) ?: !field.required } -> NativeAnswer.Fields(answers)
         else -> null
     }
-    val fullCommand = request.fullCommandLine()
-    val title: (@Composable () -> Unit)? = if (fullCommand == null) ({ Text(request.display.summary) }) else null
+    val fullOperation = request.fullOperationLine()
+    val title: (@Composable () -> Unit)? = if (fullOperation == null) ({ Text(request.display.summary) }) else null
     AlertDialog(onDismissRequest = close, title = title, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (fullCommand != null) SelectionContainer { Text(fullCommand, fontFamily = FontFamily.Monospace) }
+            if (fullOperation != null) {
+                Text(request.display.summary)
+                SelectionContainer { Text(fullOperation, fontFamily = FontFamily.Monospace) }
+            }
             Text(request.display.context, color = Muted)
-            if (fullCommand == null) for (line in request.display.preview) Text(line)
+            if (fullOperation == null) for (line in request.display.preview) Text(line)
             if (request.display.details.isNotEmpty()) {
                 TextButton(onClick = { details = !details }) { Text(if (details) "Hide details" else "Details") }
                 if (details) SelectionContainer { Text(request.display.details) }

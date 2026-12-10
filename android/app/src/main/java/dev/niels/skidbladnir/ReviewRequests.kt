@@ -81,15 +81,21 @@ internal sealed interface RequestBody {
 @Serializable(with = ReviewRequestCodec::class)
 internal data class ReviewRequest(val handle: String, val requester: Requester, val display: RequestDisplay, val body: RequestBody)
 
-/** Command data may exceed the display summary limit. Bring it into the scrollable card. */
-internal fun ReviewRequest.fullCommandLine(): String? {
+/** Native command and input text belongs in the scrollable card, not a compact summary. */
+internal fun ReviewRequest.fullOperationLine(): String? {
     val op = (body as? RequestBody.Approval)?.operation ?: return null
-    if (op.word("kind") != "command") return null
-    val text = (op.objectAt("command")?.get("text") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+    val kind = op.word("kind") ?: return null
+    val key = when (kind) {
+        "command", "stdin" -> "text"
+        "network" -> "command"
+        else -> return null
+    }
+    val text = (op.objectAt(kind)?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+    if (text.isEmpty()) return null
     val line = buildString {
-        append("run ")
+        if (kind == "command") append("run ")
         text.codePoints().forEachOrdered { c ->
-            if (displayControl(c) && c != '\n'.code && c != '\t'.code) append("\\u{").append(c.toString(16)).append('}')
+            if (displayControl(c) && c != '\n'.code) append("\\u{").append(c.toString(16)).append('}')
             else appendCodePoint(c)
         }
     }
@@ -347,13 +353,14 @@ internal sealed interface NativeFieldAnswer {
         RequestReceiptState.Closed, RequestReceiptState.Refused -> when (requireNotNull(reason)) {
             RequestReceiptReason.Settled -> requireNotNull(winner).let {
                 val where = when {
+                    it.actor.kind == "harness" -> "by the skid standing grant"
                     it.actor.kind != "owner" -> "by ${it.actor.name}"
                     it.actor.device == "phone" -> "on android"
                     else -> "on ${it.actor.name}"
                 }
-                "already answered $where" + (it.option?.let { option -> ": ${option.label}" } ?: "")
+                "already answered $where" + (it.option?.let { option -> " · ${option.label}" } ?: "")
             }
-            RequestReceiptReason.Withdrawn -> "not sent · $provider withdrew the request"
+            RequestReceiptReason.Withdrawn -> "request withdrawn · check the current options"
             RequestReceiptReason.Ended -> "not sent · $provider no longer has this request"
             RequestReceiptReason.Invalid -> if (field == null) "not sent · the answer doesn't fit the request"
                 else "not sent · field $field doesn't fit the request"
