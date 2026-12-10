@@ -11,6 +11,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 // terminalStatus handles inventory rows that have no local managed worker.
@@ -32,7 +33,7 @@ func terminalStatus(session sessions.Session) (api.TerminalStatus, bool) {
 	}
 }
 
-func (service *Service) observe(ctx context.Context, session sessions.Session, target *api.ReviewTarget, review, explain bool) api.Inspect {
+func (service *Service) observe(ctx context.Context, session sessions.Session, target *api.ReviewTarget, review, explain bool, epoch string) api.Inspect {
 	var inspected api.Inspect
 	if review && target != nil {
 		inspected.Review = &api.ReviewControls{Target: *target, Activity: "unknown", AvailableModes: []string{}}
@@ -53,15 +54,24 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		}
 		return inspected
 	}
+	if epoch == "" {
+		inspected.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
+		return inspected
+	}
 	op := "status"
 	eligible := review && target != nil && target.Profile != ""
 	if eligible {
 		op = "review-controls"
 	}
 	socket := session.Agent.WorkerSocket
-	value, err := managedworker.Call(ctx, socket, managedworker.Request{Op: op})
+	value, err := managedworker.CallWriter(ctx, socket, session.Agent.PID, session.Agent.StartIdentity, managedworker.Request{Op: op})
 	if err != nil {
 		inspected.TerminalStatus = workerObservationFailure(ctx, err)
+		return inspected
+	}
+	if value.SessionProtocol != api.ManagedSessionProtocol || value.ExecutionBackend != managedworker.ExecutionBackend ||
+		value.Epoch != epoch || value.Thread != session.ConversationID {
+		inspected.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
 		return inspected
 	}
 	var composition managedworker.ReviewComposition
@@ -91,16 +101,11 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 			Summary: api.RequestName(pending.Display.Summary), Requester: api.RequestName(pending.Requester.Label),
 		}
 	}
-	inspected.TerminalStatus = workerStatus(value, predates)
-	if request := value.Request; serves && target != nil && request != nil && inspected.TerminalStatus.Interaction.Request() {
-		decision := api.RequestDecision{
-			Account: target.Account, Thread: value.Thread, Handle: request.Handle,
-			Summary: request.Summary, Requester: request.Requester,
-		}
-		if decision.Valid() {
-			inspected.TerminalStatus.Decision = decision
-		}
+	var account string
+	if serves && target != nil {
+		account = target.Account
 	}
+	inspected.TerminalStatus = workerStatus(value, account, predates)
 	available := inspected.TerminalStatus.Source != api.SourceUnavailable
 	if explain && (available || inspected.TerminalStatus.Attention.Kind != "") {
 		inspected.Diagnostics.Rules = []string{"worker.status"}
@@ -111,28 +116,23 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 
 	controls := inspected.Review
 	controls.UnavailableModes = value.UnavailableModes
+	controls.Epoch = value.Epoch
 	if available && value.Thread != "" {
 		controls.Activity, controls.Target.Thread = value.State, value.Thread
 		controls.CurrentRoot, controls.EditorRevision = value.CurrentRoot, value.EditorRevision
-		controls.Epoch = value.Epoch
 		if value.EnvironmentID != "" {
 			controls.EnvironmentID = value.EnvironmentID
 			controls.Capabilities = []string{api.ReviewSideChatCapability, api.ReviewThreadReferencesCapability}
 		}
 		controls.Editor = value.Editor
 		controls.Awaiting = value.Awaiting
-		current := handshakeOK && composition.Protocol == api.ManagedSessionProtocol && composition.ExecutionBackend == managedworker.ExecutionBackend
 		if serves {
 			controls.Capabilities = append(controls.Capabilities, api.RequestsCapability)
 		}
-		if value.SessionProtocol == api.ManagedSessionProtocol || current {
-			controls.SessionProtocol = api.ManagedSessionProtocol
-		}
+		controls.SessionProtocol = value.SessionProtocol
 		controls.Work = value.PublicWork()
-		if controls.SessionProtocol == api.ManagedSessionProtocol {
-			controls.AvailableActions = value.AvailableActions
-			controls.OrchestrationModes = value.OrchestrationModes
-		}
+		controls.AvailableActions = value.AvailableActions
+		controls.OrchestrationModes = value.OrchestrationModes
 		if api.ValidUUID(controls.Epoch) {
 			controls.Commands = value.Commands
 		}
@@ -144,12 +144,50 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 }
 
 func (service *Service) readNative(ctx context.Context, session sessions.Session) (reading, api.TerminalStatus) {
-	frame, err := service.sessions.ObserveNativeScreen(ctx, session)
+	target := service.claudeTarget(ctx, session)
+	var entries []claudeEntry
+	if target.thread != "" {
+		entries = service.claudeList(ctx, target.profile)
+	}
+	read, _, err := service.readNativeFrame(ctx, session, target, entries, false)
 	if err != nil {
 		return reading{}, api.UnknownStatus(api.ReasonProcessFailed)
 	}
-	read := readProvider(session.Agent.Provider, frame)
 	return read, read.status()
+}
+
+// Capture the screen after the provider query. The capture revalidates the original
+// pane and foreground, including its birth. A conversation switch also invalidates the join.
+func (service *Service) readNativeFrame(ctx context.Context, session sessions.Session, target claudeTarget, entries []claudeEntry, screenOnly bool) (reading, tmux.PaneObservation, error) {
+	frame, err := service.sessions.ObserveNativeScreen(ctx, session)
+	if session.Agent.Provider != agentruntime.ProviderClaude {
+		if err != nil {
+			return reading{}, frame, err
+		}
+		return readProvider(session.Agent.Provider, frame), frame, nil
+	}
+	entry := claudeSession(entries, session.Agent.PID, target.thread)
+	read := unknownReading(causeUnrecognized)
+	if err == nil {
+		read = readProvider(agentruntime.ProviderClaude, frame)
+	} else {
+		// The provider request can survive a failed capture only if the exact
+		// target still owns the pane. No editor or notice can be inferred.
+		if entry.Status == "" || errors.Is(err, sessions.ErrTerminalTargetChanged) {
+			return reading{}, frame, err
+		}
+		if err := service.sessions.ConfirmNativeForeground(ctx, session); err != nil {
+			return reading{}, frame, err
+		}
+		frame = tmux.PaneObservation{}
+	}
+	if target != service.claudeTarget(ctx, session) {
+		return reading{}, frame, sessions.ErrTerminalTargetChanged
+	}
+	if !screenOnly {
+		read.applyClaude(entry)
+	}
+	return read, frame, nil
 }
 
 func workerObservationFailure(ctx context.Context, err error) api.TerminalStatus {
@@ -207,24 +245,25 @@ func (service *Service) TerminalInspect(parent context.Context, target sessions.
 		bound, accountErr = service.ReviewTarget(machine, session)
 		actor = &bound
 	}
-	return service.observe(ctx, session, actor, review, explain), accountErr
+	observed := service.observe(ctx, session, actor, review, explain, "")
+	if a := session.Agent; a != nil && a.WorkerSocket == "" && session.Connection == nil {
+		if observed.TerminalStatus.Reason == api.ReasonProcessFailed {
+			if err := service.sessions.ConfirmNativeForeground(ctx, session); errors.Is(err, sessions.ErrTerminalTargetChanged) {
+				return api.Inspect{}, err
+			}
+		} else if observed.TerminalStatus.Source != api.SourceUnavailable {
+			observed.Agent = &api.Agent{PaneID: session.ActivePaneID, PID: int64(a.PID), StartIdentity: string(a.StartIdentity),
+				Provider: a.Provider.String(), Profile: string(a.Profile), Label: session.AgentLabel}
+		}
+	}
+	return observed, accountErr
 }
 
-// ManagedInspect reads the current conversation writer's controls by app address.
-func (service *Service) ManagedInspect(parent context.Context, thread, machine string) (api.Inspect, error) {
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
-	defer cancel()
-	session, err := service.sessions.ResolveManaged(ctx, thread)
-	if err != nil {
-		return api.Inspect{}, err
-	}
+// ManagedInspect reads controls from the process owning the admitted session.
+func (service *Service) ManagedInspect(ctx context.Context, session sessions.Session, binding api.ManagedBinding, machine string) (api.Inspect, error) {
 	target, err := service.ReviewTarget(machine, session)
-	if err != nil {
-		return api.Inspect{}, err
-	}
-	out := service.observe(ctx, session, &target, true, true)
-	if out.Review.Target.Thread != thread {
+	if err != nil || target.Account != binding.Account.Scope() || target.Thread != binding.Conversation {
 		return api.Inspect{}, sessions.ErrTerminalTargetChanged
 	}
-	return out, nil
+	return service.observe(ctx, session, &target, true, true, binding.Epoch), nil
 }

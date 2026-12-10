@@ -23,7 +23,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 
 internal const val CURRENT_HEADER = "X-Skid-Current"
-internal const val CURRENT_PROTOCOL = "current/3"
+internal const val CURRENT_PROTOCOL = "current/4"
 internal const val LIFECYCLE_HEADER = "Skidbladnir-Lifecycle-Protocol"
 internal const val LIFECYCLE_PROTOCOL = "lifecycle/4"
 internal const val LIFECYCLE_TARGET_HEADER = "Skidbladnir-Target"
@@ -294,6 +294,7 @@ internal sealed interface RecoveryState {
 @Serializable internal data class LifecycleCurrentRow(
     val slot: RecoverySlot, val state: RecoveryState, val scope: RecoveryScope? = null,
     @SerialName("observed_at") @Serializable(with = InstantSerializer::class) val observedAt: Instant,
+    @Serializable(with = InstantSerializer::class) val statusObservedAt: Instant? = null,
     val name: String, val display: TmuxSession? = null, val group: String? = null, val workspace: String? = null,
     val parent: LifecycleLiveTarget? = null, val parentRevision: String? = null, val parentUnresolved: Boolean = false,
     val family: LifecycleCurrentFamily? = null, val detached: Boolean = false, val candidate: RecoveryCandidate? = null,
@@ -305,6 +306,7 @@ internal sealed interface RecoveryState {
             else -> scope?.provider in setOf("Codex", "Claude")
         })
         val live = (state as? RecoveryState.Open)?.value?.target
+        require(statusObservedAt == null || live != null && display?.terminalStatus != null)
         require(!detached || live?.binding is LifecycleBinding.Owned)
         require(live != null || display == null && parent == null && parentRevision == null && !parentUnresolved && family == null)
         require(parentRevision == null || parentRevision.isNotBlank())

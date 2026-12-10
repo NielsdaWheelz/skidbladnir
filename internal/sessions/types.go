@@ -111,6 +111,7 @@ type Session struct {
 	ParentUnresolved    bool
 	Previous            []api.SessionRef
 
+	ObservedClaudeThread string // selected conversation bracketed with the native observation
 	ObservedImportedRoot string // birth root of an observed ordinary pane, independent of direct-open eligibility
 	Foreground           string // foreground evidence for an imported pane, which has no RawPane
 	ForegroundUnknown    bool

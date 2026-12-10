@@ -116,8 +116,7 @@ output and exit
   ordinary output uses short handles and machine labels
   --json emits one full structured envelope, including captured refs, and
   preserves structured results and errors; -- separates literal operands
-  session commands accept --json=screen/1 for independent native activity,
-  interaction and notices. plain --json keeps the v0.38 status contract.
+  --json and --json=screen/2 both include activity, interaction and notices.
   exact wait exits 0 on verified success, 1 on failure, 3 for attention,
   and 4 on timeout. invalid arguments or a missing tty exit 2.
   confirmed terminal input earns exit 0. a partial start, list or close exits 1.
@@ -859,7 +858,7 @@ func parse(args []string) (command, error) {
 				return result, fmt.Errorf("terminal %s does not take %s", result.request.Operation, key)
 			}
 		}
-		if result.screenStatus || len(result.attachments) != 0 || len(result.request.AdditionalDirectories) != 0 ||
+		if result.screenStatus && result.request.Operation != "wait" || len(result.attachments) != 0 || len(result.request.AdditionalDirectories) != 0 ||
 			result.request.WorktreeRepositories != nil || len(result.request.PullRequests) != 0 || len(result.request.ThreadReferences) != 0 {
 			return result, errors.New("use only the documented terminal options")
 		}
@@ -1849,7 +1848,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.subject != nil {
 		return runSubject(ctx, client, parsed, stdout, stderr)
 	}
-	client.LegacyStatus = parsed.json && !parsed.screenStatus
 	if parsed.request.Operation == "" {
 		return launchBrowser(ctx, config, stdin.(*os.File), stdout.(*os.File), stderr)
 	}
@@ -2435,8 +2433,6 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 					}
 				}
 			}
-			// info resolves a complete inventory, so its status is fresh; the cli
-			// keeps no notification store, so it is never ready.
 			view := fleetview.ProjectStatus(row, true, false, time.Now())
 			fmt.Fprintln(stdout, "state: "+view.State)
 			if value.Diagnostics == nil {
@@ -2447,7 +2443,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			} else if row.LaunchProfile != "" {
 				fmt.Fprintf(stdout, "started with key: %s\n", row.LaunchProfile)
 			}
-			fmt.Fprintf(stdout, "observed: %s\n", value.ObservedAt)
+			if !row.StatusObservedAt.IsZero() {
+				fmt.Fprintf(stdout, "status observed: %s\n", row.StatusObservedAt.Format(time.RFC3339Nano))
+			}
 			if diagnostics := value.Diagnostics; diagnostics != nil {
 				status, rules := row.TerminalStatus, "none"
 				if len(diagnostics.Rules) > 0 {

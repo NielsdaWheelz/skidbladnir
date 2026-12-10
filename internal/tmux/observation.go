@@ -35,7 +35,7 @@ const (
 	// paneScreenFormat is read once and then required unchanged by the capture.
 	paneScreenFormat = "#{pane_width} #{pane_height} #{alternate_on}"
 	// The same stamp is read with the rows and compared in the paste queue.
-	editorFormat = paneScreenFormat + " #{pane_output_generation} #{cursor_x} #{cursor_y} #{cursor_flag} #{bracket_paste_flag} #{pane_in_mode} #{pane_input_off} #{pane_synchronized}|#{pane_codex_status}"
+	editorFormat = paneScreenFormat + " #{pane_output_generation} #{cursor_x} #{cursor_y} #{cursor_flag} #{bracket_paste_flag} #{pane_in_mode} #{pane_input_off} #{pane_synchronized}|#{version}|#{pane_codex_status}"
 )
 
 // PaneRegion is a contiguous run of physical visible rows: Rows covers rows
@@ -54,8 +54,9 @@ type PaneRegion struct {
 // CodexPaneStatus carries the two foreground-bound OSC 7501 records.
 // The parser admits only the main states and scoped dialogs the fork exports.
 type CodexPaneStatus struct {
-	Main   CodexState
-	Dialog CodexState
+	Main       CodexState
+	Dialog     CodexState
+	Diagnostic string
 }
 
 type CodexState string
@@ -70,7 +71,12 @@ const (
 	CodexAuth       CodexState = "auth"
 )
 
-func ParseCodexPaneStatus(wire string) CodexPaneStatus {
+const invalidCodexReport = "invalid codex pane report"
+
+func ParseCodexPaneStatus(version, wire string) CodexPaneStatus {
+	if wire == "" && version == RetainedBasePaneVersion {
+		return CodexPaneStatus{Diagnostic: "running tmux lacks codex status (" + version + ")"}
+	}
 	main, dialog, _ := strings.Cut(wire, ",")
 	status := CodexPaneStatus{Main: CodexState(main), Dialog: CodexState(dialog)}
 	switch status.Main {
@@ -78,14 +84,17 @@ func ParseCodexPaneStatus(wire string) CodexPaneStatus {
 	case "unknown":
 		status.Main = ""
 	default:
-		return CodexPaneStatus{}
+		return CodexPaneStatus{Diagnostic: invalidCodexReport}
 	}
 	switch status.Dialog {
 	case CodexPermission, CodexQuestion:
 	case "none":
 		status.Dialog = ""
 	default:
-		return CodexPaneStatus{}
+		return CodexPaneStatus{Diagnostic: invalidCodexReport}
+	}
+	if status.Main == "" {
+		status.Diagnostic = "waiting for a codex report"
 	}
 	return status
 }
@@ -152,8 +161,9 @@ func (client Client) ObservePane(ctx context.Context, target PaneTarget) (PaneOb
 	}
 	observation, err := rows.observation()
 	// Older tmux and panes without bracketed paste cannot guard this screen.
-	editor, report, _ := strings.Cut(stamp, "|")
-	observation.Codex = ParseCodexPaneStatus(report)
+	editor, server, _ := strings.Cut(stamp, "|")
+	version, report, _ := strings.Cut(server, "|")
+	observation.Codex = ParseCodexPaneStatus(version, report)
 	fields = strings.Split(editor, " ")
 	if len(fields) == 11 && fields[7] == "1" && fields[8] == "0" && fields[9] == "0" && fields[10] == "0" {
 		output, parseErr := strconv.ParseUint(fields[3], 10, 64)

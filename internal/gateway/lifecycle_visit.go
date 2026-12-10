@@ -8,10 +8,12 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -205,17 +207,17 @@ func (g *Gateway) readLifecycleCurrent(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	recoverySweep := time.NewTicker(30 * time.Second)
-	defer recoverySweep.Stop()
-	selectionTick := time.NewTicker(250 * time.Millisecond)
-	defer selectionTick.Stop()
 	started := make(chan struct{})
 	changed := make(chan struct{}, 1)
 	maintenance := make(chan nativeCurrentSample, 1)
 	recheck := make(chan struct{}, 1)
 	var workers sync.WaitGroup
 	var opening sync.Map
-	workers.Go(func() { g.sessions.WatchNativePanes(ctx, started, changed) })
+	workers.Go(func() {
+		g.sessions.WatchNativePanes(ctx, started, changed, func(report string) {
+			g.logger.Info("Terminal.CodexStatus", "server", report)
+		})
+	})
 	// A late provider confirmation may need a catalog read and a pane census.
 	// Its time budget is independent of live display and new recovery admissions.
 	workers.Go(func() {
@@ -279,13 +281,128 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 		return
 	case <-started:
 	}
+	var latest atomic.Pointer[nativeCurrentSample]
+	var selection atomic.Pointer[sessions.RecoverySelectionBatch]
+	recoveryWake := make(chan struct{}, 1)
+	wake := func(signal chan<- struct{}) {
+		select {
+		case signal <- struct{}{}:
+		default:
+		}
+	}
+	workers.Go(func() {
+		hint := time.NewTicker(75 * time.Millisecond)
+		defer hint.Stop()
+		var files map[string]os.FileInfo
+		var lastRead time.Time
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hint.C:
+			}
+			sample := latest.Load()
+			if sample == nil || len(sample.claude) == 0 {
+				if !lastRead.IsZero() {
+					g.current.PublishClaude(nil, time.Time{})
+					files, lastRead = nil, time.Time{}
+				}
+				continue
+			}
+			current := make(map[string]os.FileInfo, len(sample.claude))
+			for _, row := range sample.claude {
+				profile, ok := g.sessions.Profile(row.Agent.Profile)
+				if !ok {
+					continue
+				}
+				path := agentruntime.ClaudeRegistryPath(map[string]string{"CLAUDE_CONFIG_DIR": profile.Home}, row.Agent.PID)
+				if _, seen := current[path]; path != "" && !seen {
+					current[path], _ = os.Lstat(path)
+				}
+			}
+			changedFiles := !maps.EqualFunc(files, current, func(a, b os.FileInfo) bool {
+				if a == nil || b == nil {
+					return a == nil && b == nil
+				}
+				return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+			})
+			now := time.Now()
+			if !changedFiles && now.Sub(lastRead) < 2*time.Second {
+				continue
+			}
+			files, lastRead = current, now
+			read, cancel := context.WithTimeout(ctx, 2*time.Second)
+			replaced := g.publishClaudeCurrent(read, sample)
+			cancel()
+			if replaced {
+				wake(changed)
+			}
+		}
+	})
+	workers.Go(func() {
+		tick := time.NewTicker(125 * time.Millisecond)
+		defer tick.Stop()
+		for ctx.Err() == nil {
+			read, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			g.publishManagedCurrent(read)
+			cancel()
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	})
+	workers.Go(func() {
+		sweep := time.NewTicker(30 * time.Second)
+		defer sweep.Stop()
+		var settlements sync.Map
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-recoveryWake:
+			case <-sweep.C:
+			}
+			read, cancel := context.WithTimeout(ctx, 5*time.Second)
+			batch, jobs, err := g.lifecycle.ObserveRecovery(read, g.sessions)
+			cancel()
+			if err != nil && !errors.Is(err, lifecycle.ErrCurrentChanged) {
+				if !errors.Is(err, lifecycle.ErrGated) && ctx.Err() == nil {
+					g.logger.Debug("Recovery.ObservationFailed", "error", err)
+				}
+				continue
+			}
+			selection.Store(&batch)
+			if sample := latest.Load(); sample != nil {
+				detached := make(map[api.SessionBinding]bool)
+				for _, row := range sample.existing {
+					if binding, ok := row.Target.Binding.(api.OwnedBinding); ok {
+						if _, found := sample.observed[binding]; !found && batch.OwnsRaw(binding) {
+							detached[binding] = true
+						}
+					}
+				}
+				g.current.PublishDetached(detached)
+			}
+			for _, job := range jobs {
+				key := job.Ref()
+				if _, active := settlements.LoadOrStore(key, struct{}{}); active {
+					continue
+				}
+				workers.Go(func() {
+					defer settlements.Delete(key)
+					if err := g.lifecycle.SettleRecovery(ctx, g.sessions, job); err != nil && ctx.Err() == nil {
+						g.logger.Debug("Recovery.SelectionDeferred", "slot", key.SessionID, "revision", key.Revision, "error", err)
+					}
+				})
+			}
+		}
+	})
 	var previousError string
-	var recovery sessions.RecoverySelectionBatch
-	var settlements sync.Map
-	var detached map[api.SessionBinding]bool
-	recoveryDue := true
-	// These background censuses walk every terminal. The public current view
-	// serves the last committed snapshot while a busy host completes the next.
+	var notified *sessions.RecoverySelectionBatch
+	check := time.NewTicker(250 * time.Millisecond)
+	defer check.Stop()
 	for maintain := true; ctx.Err() == nil; {
 		read, cancel := context.WithTimeout(ctx, 5*time.Second)
 		sample, err := g.reconcileLifecycleCurrent(read)
@@ -293,45 +410,14 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 			sample, err = g.reconcileLifecycleCurrent(read)
 		}
 		cancel()
-		if recoveryDue {
-			read, cancel := context.WithTimeout(ctx, 5*time.Second)
-			batch, jobs, observeErr := g.lifecycle.ObserveRecovery(read, g.sessions)
-			changedDuringRead := errors.Is(observeErr, lifecycle.ErrCurrentChanged)
-			recoveryDue = changedDuringRead || errors.Is(read.Err(), context.DeadlineExceeded)
-			if observeErr == nil || changedDuringRead {
-				recovery = batch
-				if err == nil {
-					detached = make(map[api.SessionBinding]bool)
-					for _, row := range sample.existing {
-						binding, owned := row.Target.Binding.(api.OwnedBinding)
-						if owned && !sample.observed[binding] && batch.OwnsRaw(binding) {
-							detached[binding] = true
-						}
-					}
-				}
-				for _, job := range jobs {
-					key := job.Ref()
-					if _, active := settlements.LoadOrStore(key, struct{}{}); active {
-						continue
-					}
-					workers.Go(func() {
-						defer settlements.Delete(key)
-						if err := g.lifecycle.SettleRecovery(ctx, g.sessions, job); err != nil && ctx.Err() == nil {
-							g.logger.Debug("Recovery.SelectionDeferred", "slot", key.SessionID, "revision", key.Revision, "error", err)
-						}
-					})
-				}
-			}
-			cancel()
-			if observeErr != nil && !recoveryDue && !errors.Is(observeErr, lifecycle.ErrGated) && ctx.Err() == nil {
-				g.logger.Debug("Recovery.ObservationFailed", "error", observeErr)
-			}
-		}
 		if err == nil {
-			g.current.PublishNative(detached, sample.observed)
+			latest.Store(&sample)
+			g.current.PublishNative(sample.observed, sample.native.ObservedAt)
 			previousError = ""
+			wake(recoveryWake)
 		} else if ctx.Err() == nil {
-			g.current.PublishNative(detached, nil)
+			latest.Store(nil)
+			g.current.PublishNative(nil, time.Time{})
 			if message := err.Error(); message != previousError {
 				g.logger.Warn("Current.ReconciliationFailed", "error", message)
 				previousError = message
@@ -349,16 +435,14 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-changed:
-				recoveryDue = true
 			case <-tick.C:
 				maintain = true
-			case <-recoverySweep.C:
-				recoveryDue = true
-			case <-selectionTick.C:
-				if !recoveryDue && !recovery.Changed() {
+			case <-check.C:
+				batch := selection.Load()
+				if batch == nil || batch == notified || !batch.Changed() {
 					continue
 				}
-				recoveryDue = true
+				notified = batch
 			}
 			break
 		}
@@ -368,9 +452,9 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 type nativeCurrentSample struct {
 	native   sessions.NativeSample
 	existing []lifecycle.LiveRow
-	observed map[api.SessionBinding]bool
+	observed map[api.SessionBinding]sessions.NativeObservation
+	claude   map[api.SessionBinding]sessions.Session
 	agy      map[api.SessionBinding]sessions.Session
-	agents   map[api.SessionBinding]api.Agent
 }
 
 func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentSample, error) {
@@ -380,30 +464,40 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 	}
 	inventory, sampleErr := g.sessions.ObserveCurrentNative(ctx)
 	var rows []lifecycle.LiveRow
-	sample := nativeCurrentSample{native: inventory, existing: existing, observed: make(map[api.SessionBinding]bool),
-		agy: make(map[api.SessionBinding]sessions.Session), agents: make(map[api.SessionBinding]api.Agent)}
+	sample := nativeCurrentSample{native: inventory, existing: existing, observed: make(map[api.SessionBinding]sessions.NativeObservation),
+		claude: make(map[api.SessionBinding]sessions.Session), agy: make(map[api.SessionBinding]sessions.Session)}
 	appendObserved := func(row lifecycle.LiveRow, session sessions.Session) {
 		if target, valid := row.Target.BindingTarget(); valid {
-			sample.observed[row.Target.Binding] = true
-			if agent := row.Display.Agent; agent != nil && agent.PaneID == target.PaneID && row.Display.Connection == nil {
-				if session.Agent.Provider == agentruntime.ProviderAntigravity {
+			display := *row.Display
+			if display.ActivePaneID != target.PaneID {
+				display.Agent, display.Connection = nil, nil
+				display.TerminalStatus = api.UnknownStatus(api.ReasonObservationMissing)
+				display.Status = api.PresentStatus(display.TerminalStatus, false, display.Open, time.Time{})
+			} else if display.Agent != nil {
+				switch session.Agent.Provider {
+				case agentruntime.ProviderAntigravity:
 					sample.agy[row.Target.Binding] = session
-				} else if session.Selection != (sessionselection.Selection{}) {
-					projection := *agent
-					projection.Selection = session.Selection
-					sample.agents[row.Target.Binding] = projection
+				case agentruntime.ProviderClaude:
+					sample.claude[row.Target.Binding] = session
+					fallthrough
+				default:
+					agent := *display.Agent
+					agent.Selection = session.Selection
+					display.Agent = &agent
 				}
 			}
+			if display.TerminalStatus.Reason == api.ReasonProcessFailed {
+				display.Agent = nil
+			}
+			sample.observed[row.Target.Binding] = sessions.NativeObservation{Display: display, Thread: session.ObservedClaudeThread}
+			saved := display.WithoutObservation()
+			row.Display = &saved
 			rows = append(rows, row)
 		} else {
 			g.logger.Debug("Current.InvalidNativeBinding", "session", row.Name)
 		}
 	}
-	var probes sync.WaitGroup
-	for i := range inventory.Sessions {
-		probes.Go(func() { inventory.Sessions[i] = g.agents.ObserveNative(ctx, inventory.Sessions[i]) })
-	}
-	probes.Wait()
+	g.agents.ObserveNativeScreens(ctx, inventory.Sessions)
 	for _, session := range inventory.Sessions {
 		open := session.Open()
 		target := api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID, Root: session.ObservedImportedRoot}
@@ -417,7 +511,7 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 		row := lifecycle.LiveRow{
 			UpdateOnly: updateOnly,
 			CurrentRow: api.CurrentRow{
-				Name: display.TmuxName, Group: display.Group, Workspace: display.CWD, Status: &display.TerminalStatus,
+				Name: display.TmuxName, Group: display.Group, Workspace: display.CWD,
 				ObservedAt: inventory.ObservedAt, Display: &display,
 			},
 		}
@@ -448,37 +542,68 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 	return sample, nil
 }
 
+func (g *Gateway) publishClaudeCurrent(ctx context.Context, sample *nativeCurrentSample) (replaced bool) {
+	at := time.Now()
+	bindings := slices.Collect(maps.Keys(sample.claude))
+	rows := make([]sessions.Session, len(bindings))
+	for i, binding := range bindings {
+		rows[i] = sample.claude[binding]
+	}
+	g.agents.ObserveNativeBatch(ctx, rows)
+	current := make(map[api.SessionBinding]sessions.NativeObservation, len(rows))
+	for i, row := range rows {
+		binding := bindings[i]
+		base := sample.observed[binding]
+		replaced = replaced || base.Thread != row.ObservedClaudeThread || row.TerminalStatus.Reason == api.ReasonProcessFailed
+		display := apiSession(row, base.Display.Open)
+		current[binding] = sessions.NativeObservation{Display: display, Thread: row.ObservedClaudeThread}
+	}
+	g.current.PublishClaude(current, at)
+	return replaced
+}
+
+func (g *Gateway) publishManagedCurrent(ctx context.Context) {
+	targets, err := g.lifecycle.ActiveManagedTargets(ctx)
+	if err != nil {
+		g.current.PublishManaged(nil)
+		return
+	}
+	managed := make(map[api.LiveTarget]sessions.ManagedObservation)
+	var probes sync.WaitGroup
+	var mu sync.Mutex
+	for _, target := range targets {
+		probes.Go(func() {
+			if observed, ok := g.currentManagedObservation(ctx, target, target.Binding.(api.ManagedBinding)); ok {
+				mu.Lock()
+				managed[target] = observed
+				mu.Unlock()
+			}
+		})
+	}
+	probes.Wait()
+	g.current.PublishManaged(managed)
+}
+
 // Slow settings and exit proofs run on the ordinary maintenance cadence.
 func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCurrentSample) error {
 	settings, cancelSettings := context.WithTimeout(parent, 200*time.Millisecond)
 	defer cancelSettings()
-	agents := make(map[api.SessionBinding]sessions.CurrentAgentSample, len(sample.agents))
-	for binding, agent := range sample.agents {
-		agents[binding] = sessions.CurrentAgentSample{Agent: agent}
-	}
+	agents := make(map[api.SessionBinding]api.Agent)
 	var probes sync.WaitGroup
 	var mu sync.Mutex
-	publish := func(binding api.SessionBinding, sample sessions.CurrentAgentSample) {
+	publish := func(binding api.SessionBinding, agent api.Agent) {
 		mu.Lock()
-		agents[binding] = sample
+		agents[binding] = agent
 		mu.Unlock()
 	}
-	for _, row := range sample.existing {
-		if binding, managed := row.Target.Binding.(api.ManagedBinding); managed {
-			probes.Go(func() {
-				if observed := g.currentManagedAgent(settings, row.Target.Address.Instance, binding); observed != nil {
-					publish(binding, *observed)
-				}
-			})
-		}
-	}
+
 	for binding, session := range sample.agy {
 		probes.Go(func() {
 			selection := g.agents.ObserveAgySelection(settings, session)
 			if selection != (sessionselection.Selection{}) {
 				agent := apiSession(session, session.Open()).Agent
 				agent.Selection = selection
-				publish(binding, sessions.CurrentAgentSample{Agent: *agent})
+				publish(binding, *agent)
 			}
 		})
 	}
@@ -488,7 +613,8 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 	defer cancel()
 	var result error
 	for _, row := range sample.existing {
-		if _, native := row.Target.BindingTarget(); !native || sample.observed[row.Target.Binding] {
+		_, observed := sample.observed[row.Target.Binding]
+		if _, native := row.Target.BindingTarget(); !native || observed {
 			continue
 		}
 		proof, err := g.sessions.ObserveNativeExit(ctx, row.Target.Binding)
@@ -502,25 +628,31 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 	return errors.Join(result, g.sessions.MaintainNativeNames(names, sample.native))
 }
 
-func (g *Gateway) currentManagedAgent(ctx context.Context, instance api.InstanceID, binding api.ManagedBinding) *sessions.CurrentAgentSample {
-	conversation, err := g.lifecycle.Writer(ctx, instance)
-	if err != nil || conversation.Thread != binding.Conversation || conversation.Account != binding.Account.Scope() {
-		return nil
-	}
-	session, err := g.sessions.ResolveLifecycleManaged(ctx, conversation)
+func (g *Gateway) currentManagedObservation(ctx context.Context, live api.LiveTarget, binding api.ManagedBinding) (sessions.ManagedObservation, bool) {
+	session, err := g.boundManagedSession(ctx, live, binding)
 	if err != nil {
-		return nil
+		return sessions.ManagedObservation{}, false
 	}
 	observed, bound := g.agents.ObserveManaged(ctx, session, binding)
 	if !bound {
-		return nil
+		return sessions.ManagedObservation{}, false
+	}
+	current, err := g.lifecycle.Target(ctx, live.Address.Instance)
+	if err != nil || current != live {
+		return sessions.ManagedObservation{}, false
 	}
 	agent := observed.Agent
-	return &sessions.CurrentAgentSample{
-		Agent: api.Agent{Provider: agent.Provider.String(), PID: int64(agent.PID), StartIdentity: string(agent.StartIdentity),
-			Profile: string(agent.Profile), Label: observed.AgentLabel, SessionProtocol: api.ManagedSessionProtocol, Selection: observed.Selection},
-		Status: observed.TerminalStatus,
+	return sessions.ManagedObservation{Agent: api.Agent{Provider: agent.Provider.String(), PID: int64(agent.PID), StartIdentity: string(agent.StartIdentity),
+		Profile: string(agent.Profile), Label: observed.AgentLabel, SessionProtocol: api.ManagedSessionProtocol, Selection: observed.Selection},
+		Status: observed.TerminalStatus, ObservedAt: time.Now()}, true
+}
+
+func (g *Gateway) boundManagedSession(ctx context.Context, live api.LiveTarget, binding api.ManagedBinding) (sessions.Session, error) {
+	conversation, err := g.lifecycle.Writer(ctx, live.Address.Instance)
+	if err != nil || conversation.Thread != binding.Conversation || conversation.Account != binding.Account.Scope() {
+		return sessions.Session{}, sessions.ErrTerminalTargetChanged
 	}
+	return g.sessions.ResolveLifecycleManaged(ctx, conversation)
 }
 
 func (g *Gateway) watchLifecycleCurrent(w http.ResponseWriter, r *http.Request) {

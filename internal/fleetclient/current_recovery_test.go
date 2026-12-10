@@ -25,7 +25,7 @@ func TestCurrentRecoveryKeepsCheckoutAuthoritySeparate(t *testing.T) {
 	}{
 		{name: "same snapshot", protocol: api.CurrentProtocol},
 		{name: "missing current capability", failure: "LifecycleProtocolMismatch"},
-		{name: "older host", protocol: "current/2", failure: "LifecycleProtocolMismatch"},
+		{name: "older host", protocol: "current/3", failure: "LifecycleProtocolMismatch"},
 		{name: "repeated authority", protocol: api.CurrentProtocol, repeat: true, failure: "protocol_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -33,9 +33,9 @@ func TestCurrentRecoveryKeepsCheckoutAuthoritySeparate(t *testing.T) {
 				if r.URL.Path != "/v2/current" || r.Header.Get(api.CurrentProtocolHeader) != api.CurrentProtocol {
 					t.Error("missing current protocol on inventory request")
 				}
-				if tc.protocol == "current/2" {
+				if tc.protocol == "current/3" {
 					w.Header().Set("Content-Type", "application/json")
-					w.Write([]byte(`{"currentProtocol":"current/2","rows":[{"legacyState":"recovering"}]}`))
+					w.Write([]byte(`{"currentProtocol":"current/3","rows":[{"legacyState":"recovering"}]}`))
 					return
 				}
 				row := api.CurrentRow{

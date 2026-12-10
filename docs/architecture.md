@@ -684,15 +684,16 @@ panes. each shell’s permanent tmux anchor contributes zero. a profile
 is `{key, label, provider?, accountScope?}`; inventories carry `profiles: []`,
 never null.
 
-clients request `Skidbladnir-Status-Protocol: screen/1` to read independent
-activity, interaction and notices. native codex uses source `codex_pane`.
-a request can coexist with known activity. an error or interruption
-describes the displayed turn. a clipped or conflicting sample retains the facts
-it establishes. these observations carry no managed decision id.
-inventory, creation and inspection default to the v0.38 status contract for
-older clients. the desktop browser, human cli output and android request
-the screen facts. scripts opt in with `--json=screen/1`. an older gateway
-returns the status it supports.
+terminal inspection requires `Skidbladnir-Status-Protocol: screen/2`. plain
+`--json` and `--json=screen/2` return the same activity, interaction and notice.
+native codex reads the owning tmux pane's report. native claude uses its enrolled
+session list for activity and human requests. the pane still provides layout,
+editable prompt and notice evidence. a clipped or conflicting sample keeps the
+facts it establishes. native observations carry no managed decision id.
+
+`current/4` carries raw status and the gateway's rendered presentation in the
+same display as the observed agent. the status sample has its own timestamp.
+only fresh, bound observations contribute live facts. [session status contract](session-status.md)
 
 inventory only displays objectives that meet the creation rules below. reading an
 invalid objective leaves its original tmux option intact.
