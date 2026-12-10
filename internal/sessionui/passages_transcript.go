@@ -188,10 +188,18 @@ func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 	}
 	switch key.String() {
-	case "esc", "ctrl+c":
-		if key.String() == "ctrl+c" && input != nil && state.mode != "find" && input.clear() {
+	case "ctrl+c":
+		if input != nil && state.mode != "find" && input.clear() {
+			p.browser.selectField(nil)
+			p.receipt("cleared · cmd+z restores")
 			return nil
 		}
+		if state.mode == "feedback path" && len(state.feedbackReport.doc) != 0 {
+			p.receipt("esc closes")
+			return nil
+		}
+		fallthrough
+	case "esc":
 		if state.cancel != nil {
 			state.cancel()
 		}
