@@ -129,7 +129,7 @@ wire: `fleetclient` and android enforce the [inventory agent identity contract](
 
 ## owners
 
-go: `internal/fleetview/identity.go`. pure; no i/o, no state.
+go: `internal/fleetview/identity/identity.go`, package `identity`, which host code (automatic session names) may import too. pure; no i/o, no state.
 
 ```go
 type Identity struct{ /* unexported union */ }
@@ -185,7 +185,7 @@ android:
 the prs split by runtime, so no file belongs to two of them.
 
 1. **contract** (hub and docs): hostconfig uniqueness and reserved-label refusals, `render.go` label, gateway usage-history label, design-language amendments (§2 ledger, §4 lanes vs sentences, §5 mark table, §17 replaces "no … icons" with marks as text glyphs), architecture §5.
-2. **desktop** (go clients): `fleetview/identity.go`, `fleetclient` row validation, and every desktop and cli row above. net growth of about 80 lines. the owner module outweighs the deletions.
+2. **desktop** (go clients): `fleetview/identity/identity.go`, `fleetclient` row validation, and every desktop and cli row above. net growth of about 80 lines. the owner module outweighs the deletions.
 3. **android**: `AgentIdentity.kt`, android row validation, and every android row above. net growth of about 80 lines. the owner module outweighs the deletions.
 4. **dev-server** (other repo, after the release): `assets/skidbladnir/config.yaml` labels per the guide.
 
