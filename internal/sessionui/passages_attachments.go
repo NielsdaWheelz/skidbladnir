@@ -154,7 +154,7 @@ func (p *passageView) setPickerFiles(picker *passageAttachmentPicker, files []pa
 		if !p.saveQuestion(d) {
 			return false
 		}
-		p.answerChoice, p.answerText = d.Choice, d.Text
+		p.answerChoice = d.Choice
 		return true
 	}
 	existing := p.composerAttachments(picker.note)

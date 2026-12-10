@@ -178,6 +178,14 @@ func (p *passageView) commands() []passageCommand {
 		}
 		list = append(list, native...)
 	}
+	if p.answer != nil {
+		add("skip", "skip without answering", p.answer.ResponseMode != "message" && p.answer.AllowsSkip, func() tea.Cmd {
+			return p.confirmAnswer(true)
+		})
+		add("dismiss", "dismiss without answering", p.answer.ResponseMode == "message" && p.messageQuestionWritable(), func() tea.Cmd {
+			return p.sendMessageQuestion("dismiss", "")
+		})
+	}
 	return list
 }
 
@@ -283,7 +291,7 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			p.commandsMenu = nil
 			return p.detach()
 		}
-		if p.answer != nil && (p.answerForm != nil || p.answerText != "" || p.answerFeedback != "") {
+		if p.answer != nil && c.id != "skip" && c.id != "dismiss" && (p.answerForm != nil || p.answerHasText() || p.answerFeedback != "") {
 			p.fail("answer still open · esc returns to it")
 			return nil
 		}
@@ -305,8 +313,9 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			return nil
 		}
 		p.commandsMenu = nil
-		if c.id != "model" {
-			p.answer, p.answerForm = nil, nil
+		if c.id != "model" && c.id != "skip" && c.id != "dismiss" {
+			p.closeAnswer()
+			p.answerForm = nil
 		}
 		cmd := c.run(arg)
 		if arg != "" && c.takesArgs && cmd == nil && (c.offer == nil || p.work == nil || p.work.confirm == nil || !reflect.DeepEqual(p.work.confirm.offer, *c.offer)) {

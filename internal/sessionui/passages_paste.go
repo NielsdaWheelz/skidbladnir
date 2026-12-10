@@ -229,12 +229,14 @@ func (p *passageView) pasteAnswer(text string) {
 		return
 	}
 	message := p.answer.ResponseMode == "message"
+	if message && !p.messageQuestionWritable() {
+		return
+	}
 	draft := p.questionDraft()
 	value := draft.value(p.answerField)
-	size := len(p.answerText)
-	if message {
-		size = len(value.Text)
-	}
+	f := p.answerEditor()
+	from, to := min(f.at.Anchor, f.at.Caret), max(f.at.Anchor, f.at.Caret)
+	size := len(f.text()) - len(f.doc[from:to].String(nil))
 	if p.questionAllowsFiles() && (message || p.editingAnswerText() && !p.editingChoiceNote()) && text != "" &&
 		(len(text) >= 32<<10 || size+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
 		part := p.pastedTextFile(text, p.answer.ID, draft.allFiles())
@@ -248,21 +250,15 @@ func (p *passageView) pasteAnswer(text string) {
 			return
 		}
 	}
-	if message {
-		if p.messageQuestionWritable() {
-			p.writeMessageQuestionText(draft, text)
+	before, focused := p.answerChoice, p.noteField
+	if message || p.focusCallbackText() {
+		input := p.editAnswerValue(func(f *field) fieldInput {
+			return fieldInput{handled: true, changed: f.paste(text)}
+		})
+		if input.changed {
+			p.browser.selectField(nil)
+			return
 		}
-		return
-	}
-	previous := p.answerText
-	p.insertAnswerText(text)
-	if p.answer.AllowsAttachments && previous != p.answerText {
-		d := p.questionDraft()
-		d.Text = p.answerText
-		if !p.saveQuestion(d) {
-			p.answerText = previous
-		}
-	} else if text != "" && p.editingAnswerText() && previous == p.answerText {
-		p.fail("pasted text does not fit this answer")
+		p.answerChoice, p.noteField = before, focused
 	}
 }

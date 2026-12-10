@@ -158,7 +158,7 @@ type passageView struct {
 	answerEpoch                      string
 	answerManaged                    bool
 	answerForm                       *passageActionForm
-	answerText                       string
+	answerEditors                    []field
 	answerField                      int
 	answerChoice                     int
 	answerTop                        int

@@ -120,7 +120,11 @@ func (p *passageView) bottomPanel() *passagePanel {
 			lead = "› "
 			panel.cursor = len(panel.rows)
 		}
-		panel.rows = append(panel.rows, line{{text: lead + label + "  ", role: quietRole}, {text: displaytext.SingleLine(p.answerText)}})
+		var focus func()
+		if writable {
+			focus = func() { p.focusCallbackText() }
+		}
+		panel.rows = appendAnswerRows(panel.rows, p.answerEditor(), lead+label+"  ", p.textW, 1, writable && p.editingAnswerText(), focus)
 	}
 	if files := p.questionDraft().Files; len(files) > 0 {
 		panel.rows = append(panel.rows, line{{text: "  files · " + displaytext.SingleLine(questionFileNames(files))}})
@@ -151,7 +155,7 @@ func (p *passageView) bottomPanel() *passagePanel {
 			if q.Form == nil {
 				hints = append(hints, "digit answers")
 			}
-			hints = append(hints, "↑↓ choice")
+			hints = append(hints, "↑↓ choose")
 		}
 		if q.Form != nil {
 			if actionFormSupported(p.answerFormOffer()) {
@@ -165,16 +169,16 @@ func (p *passageView) bottomPanel() *passagePanel {
 		if len(q.Choices) > 0 && (q.AllowsNote || q.Form == nil && q.AllowsText) {
 			hints = append(hints, "tab field")
 		}
-		hints = append(hints, "enter confirms")
+		hints = append([]string{"enter confirms"}, hints...)
 		if p.questionAllowsFiles() {
 			hints = append(hints, ""+attachmentChord+" files")
 		}
 		if q.AllowsSkip {
-			hints = append(hints, "option+s skip")
+			hints = append(hints, "ctrl+g then skip")
 		}
 	}
 	panel.status = status
-	panel.statusFailed = panel.statusFailed || p.answerFailed && p.answerFeedback != "" || q.AnswerUnavailableReason != "" || !p.answerManaged || attempt != nil && p.answerBusy == ""
+	panel.statusFailed = panel.statusFailed || p.answerFailed && p.answerFeedback != "" || q.AnswerUnavailableReason != "" || !p.answerManaged || attempt != nil && !attempt.Recorded && p.answerBusy == ""
 	if attempt != nil && p.answerBusy == "" && p.receiptInReader(attempt.Answer.Target) {
 		hints = append(hints, "r check result")
 	}

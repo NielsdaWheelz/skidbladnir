@@ -30,6 +30,7 @@ func (f *field) text() string { return f.doc.String(nil) }
 type fieldInput struct {
 	handled, changed bool
 	copy             string
+	edge             int
 }
 
 func (f *field) key(key tea.Key) fieldInput {
@@ -83,7 +84,10 @@ func (f *field) apply(memory textedit.Memory, result textedit.Result) fieldInput
 		input.copy = result.Text.String(nil)
 		return input
 	case textedit.Edge:
-		f.memory = memory
+		f.memory, input.edge = memory, -1
+		if result.Down {
+			input.edge = 1
+		}
 		return input
 	case textedit.Edited:
 		edit = result
