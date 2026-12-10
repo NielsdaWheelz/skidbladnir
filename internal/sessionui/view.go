@@ -317,9 +317,9 @@ func (m *model) paintBody() paintedBrowser {
 func (m *model) settleBar() {
 	width, height := m.windowSize()
 	p := m.chat()
-	if q := m.bar; q != nil && (q.page != m.page() || !m.rail.moving && (m.keysOwner() != keysList || q.origin != nil && !m.closeOriginCurrent(q.origin)) || !m.outerFocused() ||
+	if q := m.bar; q != nil && (q.place == nil || !q.place.current(m) || !m.rail.moving && q.origin != nil && !m.closeOriginCurrent(q.origin) || !m.outerFocused() ||
 		m.rail.err != nil || m.side.popup != popupNone ||
-		m.navOpening != nil || m.rail.waitingReader != nil || p != nil && p.diff != nil) {
+		m.navOpening != nil || m.rail.waitingReader != nil) {
 		m.bar = nil
 	}
 	var next barFrame
@@ -425,7 +425,7 @@ func (m *model) View() tea.View {
 				statusHintRoom(width, m.screen.status.issueCount))
 			diffPaint.pointer = diff.stagePointer(diffPaint.pointer)
 		} else if m.chatPaint.rows == nil {
-			owns := m.keysOwner() == keysTenant && !m.rail.moving &&
+			owns := m.keysOwner() == keysTenant && m.bar == nil && !m.rail.moving &&
 				m.side.popup == popupNone
 			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
 		}
@@ -434,7 +434,7 @@ func (m *model) View() tea.View {
 		}
 	}
 	painted := m.paintBody()
-	if p != nil && m.keysOwner() == keysTenant && m.side.popup != popupShown {
+	if p != nil && m.bar == nil && m.keysOwner() == keysTenant && m.side.popup != popupShown {
 		count := 0
 		if m.ownsStatusKeys() {
 			count = m.screen.status.issueCount
@@ -506,11 +506,11 @@ func (m *model) View() tea.View {
 		content = m.stageContent(painted, chat)
 	}
 	view := tea.View{Content: content, AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
-	if chat.caret != nil && m.keysOwner() == keysTenant {
+	if chat.caret != nil && m.bar == nil && m.keysOwner() == keysTenant {
 		caret := *chat.caret
 		caret.X, caret.Y = caret.X+left, caret.Y+top
 		view.Cursor = &caret
-	} else if m.keysOwner() == keysList && !m.rail.moving && m.outerFocused() {
+	} else if (m.bar != nil || m.keysOwner() == keysList) && !m.rail.moving && m.outerFocused() {
 		hits := painted.fields
 		if m.bar != nil {
 			hits = slices.DeleteFunc(slices.Clone(hits), func(hit fieldHit) bool {

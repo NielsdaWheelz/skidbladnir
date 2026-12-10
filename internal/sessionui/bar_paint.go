@@ -94,7 +94,7 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 			}
 		}
 		fits = fits && ansi.StringWidth(evidence) <= width-2
-		if len(caption) == 0 && evidence != "" {
+		if evidence != "" && (len(caption) == 0 || f.evidence[len(f.evidence)-1] != "") {
 			caption = line{{text: " " + evidence}}
 		}
 	}

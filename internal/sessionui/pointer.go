@@ -293,12 +293,12 @@ func (m *model) fieldPointer(message tea.MouseMsg, painted fieldHit, fields []fi
 }
 
 func (m *model) browserFieldPointer(message tea.MouseMsg, painted fieldHit) bool {
-	if m.keysOwner() != keysList || m.rail.moving || !m.outerFocused() || m.busy ||
+	if m.bar == nil && m.keysOwner() != keysList || m.rail.moving || !m.outerFocused() || m.busy ||
 		painted.marker == nil && m.fieldDrag == nil {
 		return false
 	}
 	if q := m.bar; q != nil {
-		if q.slot == nil || q.slot.input == nil {
+		if q.place == nil || !q.place.current(m) || q.slot == nil || q.slot.input == nil {
 			return false
 		}
 		if painted.marker != nil && painted.marker.owner != q.slot.input {

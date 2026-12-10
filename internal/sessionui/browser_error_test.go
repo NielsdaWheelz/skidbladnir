@@ -62,7 +62,7 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 		t.Fatalf("a window below the minimum height painted more than enlarge: %q", got)
 	}
 	m.width = 80
-	m.bar = &question{verb: "use", check: func(*model) barFacts { return barFacts{} }}
+	m.ask(&question{verb: "use", check: func(*model) barFacts { return barFacts{} }})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.browserNavigated || m.bar == nil {
 		t.Fatal("enlarge dispatched an enter for the hidden question")
@@ -208,10 +208,10 @@ func TestRegrowRequiresFreshStatusFrame(t *testing.T) {
 			client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"})}
 		m.rebuild()
 		performed := 0
-		m.bar = &question{verb: "use", check: func(*model) barFacts {
+		m.ask(&question{verb: "use", check: func(*model) barFacts {
 			return barFacts{subject: "a reset", evidence: []string{"account details"}}
 		},
-			perform: func(*model) tea.Cmd { performed++; return nil }}
+			perform: func(*model) tea.Cmd { performed++; return nil }})
 		m.settleBar()
 		writeBarFrame(t, &m)
 		m.height = minimumHeight - 1

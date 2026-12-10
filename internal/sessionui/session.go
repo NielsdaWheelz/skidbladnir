@@ -314,11 +314,19 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		p, name := m.chat(), k.String()
 		if !enterKey(name) {
 			m.enterUntil = time.Time{}
-		} else if m.keysOwner() != keysTenant || p != nil && p.focus == passagePending && name == "enter" || m.now.Before(m.enterUntil) {
-			held := m.now.Before(m.enterUntil)
-			m.enterUntil = m.now.Add(enterQuiet)
-			if held {
-				return m, nil
+		} else {
+			before := m.bar
+			defer func() {
+				if m.bar != nil && m.bar != before {
+					m.enterUntil = m.now.Add(enterQuiet)
+				}
+			}()
+			if before != nil || m.keysOwner() != keysTenant || p != nil && p.focus == passagePending && name == "enter" || m.now.Before(m.enterUntil) {
+				held := m.now.Before(m.enterUntil)
+				m.enterUntil = m.now.Add(enterQuiet)
+				if held {
+					return m, nil
+				}
 			}
 		}
 	}
