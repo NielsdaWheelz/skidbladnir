@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -23,7 +22,7 @@ type passageThreadPicker struct {
 	note         bool
 	recalledFrom string
 	epoch        string
-	query        string
+	query        field
 	loaded       string
 	loading      bool
 	threads      []api.ReviewThreadRef
@@ -93,7 +92,7 @@ func (p *passageView) openThreadPicker() tea.Cmd {
 		return nil
 	}
 	p.sendAfterEdit = nil
-	p.threadPicker = &passageThreadPicker{target: *p.latest.Target, epoch: p.latest.Epoch, note: p.note, environment: p.latest.EnvironmentID}
+	p.threadPicker = &passageThreadPicker{target: *p.latest.Target, epoch: p.latest.Epoch, note: p.note, environment: p.latest.EnvironmentID, query: readerQuery("", 256)}
 	if source := p.recalledMainInput(p.note); source != nil {
 		p.threadPicker.recalledFrom = source.ActionID
 	}
@@ -102,7 +101,7 @@ func (p *passageView) openThreadPicker() tea.Cmd {
 
 func (p *passageView) searchThreadPicker() tea.Cmd {
 	picker := p.threadPicker
-	query := picker.query
+	query := picker.query.text()
 	picker.loading = true
 
 	if picker.pulls != nil {
@@ -134,7 +133,7 @@ func (p *passageView) receiveThreadPicker(event passageThreadResponse) {
 	if picker != event.picker {
 		return
 	}
-	if picker.pulls != nil && event.query != picker.query {
+	if picker.pulls != nil && event.query != picker.query.text() {
 		return
 	}
 	if !p.threadPickerCurrent() {
@@ -167,17 +166,13 @@ func (p *passageView) receiveThreadPicker(event passageThreadResponse) {
 	}
 }
 
-func (p *passageView) threadPickerText(text string) {
-	picker := p.threadPicker
-	if len(picker.query)+len(text) <= 256 && utf8.ValidString(text) && !strings.ContainsFunc(text, displaytext.IsControl) {
-		picker.query += text
-	}
-}
-
 func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.threadPicker
 	if picker.pulls != nil {
 		return p.pullPickerKey(key)
+	}
+	if input := picker.query.key(tea.Key(key)); input.handled {
+		return p.browser.fieldEffect(&picker.query, input)
 	}
 	switch key.String() {
 	case "esc", "ctrl+c":
@@ -187,9 +182,6 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		picker.row = max(0, picker.row-1)
 	case "down":
 		picker.row = max(0, min(picker.row+1, len(picker.threads)-1))
-	case "backspace":
-		_, n := utf8.DecodeLastRuneInString(picker.query)
-		picker.query = picker.query[:len(picker.query)-n]
 	case "enter":
 		if !p.threadPickerCurrent() {
 			p.threadPicker = nil
@@ -199,7 +191,7 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		if picker.loading {
 			return nil
 		}
-		if picker.query != picker.loaded {
+		if picker.query.text() != picker.loaded {
 			return p.searchThreadPicker()
 		}
 		if len(picker.threads) == 0 {
@@ -248,8 +240,6 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		p.threadPicker = nil
 
 		return cmd
-	default:
-		p.threadPickerText(key.Key().Text)
 	}
 	return nil
 }
@@ -261,7 +251,7 @@ func (p *passageView) paintThreadPicker(stage func(int, string)) {
 		return
 	}
 	stage(2, "conversation reference")
-	stage(3, "search conversations  "+displaytext.SingleLine(picker.query))
+	p.paintReaderField(stage, 3, "search conversations  ", &picker.query, 1, true)
 	count := max(1, p.height-7)
 	start := min(max(0, picker.row-count+1), len(picker.threads))
 	for i, row := range picker.threads[start:min(start+count, len(picker.threads))] {

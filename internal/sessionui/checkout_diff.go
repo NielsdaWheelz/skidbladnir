@@ -249,8 +249,26 @@ func (m *checkoutDiff) Update(message tea.Msg) (view tea.Model, next tea.Cmd) {
 	if handled, cmd := m.ground.observe(m.ctx, message); handled || cmd != nil {
 		return m, cmd
 	}
-	if k, ok := message.(tea.KeyPressMsg); ok && m.basePicker != nil {
-		return m, m.basePicker.key(m, k)
+	if picker := m.basePicker; picker != nil {
+		switch input := message.(type) {
+		case tea.KeyPressMsg:
+			return m, picker.key(m, input)
+		case tea.PasteMsg:
+			if !m.loading && picker.query.paste(input.Content) {
+				picker.at = 0
+			}
+			return m, nil
+		case tea.MouseMsg:
+			click, ok := input.(tea.MouseClickMsg)
+			if ok && click.Button == tea.MouseLeft && !m.loading && click.Y >= 2 && click.Y < m.height-2 {
+				matches := picker.matches()
+				at := max(0, picker.at-m.height+5) + click.Y - 2
+				if at < len(matches) {
+					return m, m.fetchBase(matches[at], "")
+				}
+			}
+			return m, nil
+		}
 	}
 	if m.quote != nil {
 		switch msg := message.(type) {
@@ -293,7 +311,7 @@ func (m *checkoutDiff) Update(message tea.Msg) (view tea.Model, next tea.Cmd) {
 			return m, nil
 		}
 		if msg.base == "list" {
-			m.basePicker = &diffBasePicker{refs: append([]string{"", "automatic"}, msg.page.DiffRefs...)}
+			m.basePicker = &diffBasePicker{refs: append([]string{"", "automatic"}, msg.page.DiffRefs...), query: readerQuery("", 0)}
 			m.basePicker.at = max(0, slices.Index(m.basePicker.refs, m.request.DiffBase))
 
 			return m, nil
@@ -483,9 +501,14 @@ func (m *checkoutDiff) render(editor bool, shown statusPresentation) tea.View {
 	lines[0] = " " + displaytext.SingleLine(m.book.page.TabLabel) + " · git diff"
 	if m.request.Kind == "workspace-diff" {
 		lines[0] = " checkout changes · esc back"
-		if m.basePicker != nil {
-			m.basePicker.paint(lines)
-			return m.frame(lines, shown)
+		if picker := m.basePicker; picker != nil {
+			hits := picker.paint(m, lines)
+			view := m.frame(lines, shown)
+			if m.windowStatus().inspection == nil {
+				view.Cursor = m.ground.fieldCaret(hits)
+				view.OnMouse = func(message tea.MouseMsg) tea.Cmd { return picker.pointer(m, message, hits) }
+			}
+			return view
 		}
 		if slices.Contains(m.book.page.Capabilities, api.ReviewDiffBaseCapability) || m.request.DiffBase != "" {
 			base := diffBaseLabel(m.request.DiffBase)

@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/clipperhouse/uax29/v2/graphemes"
@@ -34,7 +35,10 @@ func pullTriggerStart(segments []api.ReviewSegment, at int) bool {
 
 func (p *passageView) openPullPicker(typed bool, query string) tea.Cmd {
 	_, caret := p.editorText()
-	picker := &passageThreadPicker{target: *p.latest.Target, epoch: p.latest.Epoch, note: p.note, environment: p.latest.EnvironmentID, pulls: &api.ThreadPullRequests{}, typedPull: typed, query: query, pullStart: *caret}
+	picker := &passageThreadPicker{target: *p.latest.Target, epoch: p.latest.Epoch, note: p.note, environment: p.latest.EnvironmentID, pulls: &api.ThreadPullRequests{}, typedPull: typed, pullStart: *caret,
+		query: newField(query, textedit.Line, func(value string) bool {
+			return utf8.RuneCountInString(value) <= 2048 && validReaderQuery(value)
+		})}
 	if typed {
 		picker.pullStart--
 	}
@@ -47,7 +51,7 @@ func (p *passageView) openPullPicker(typed bool, query string) tea.Cmd {
 }
 
 func (p *passageView) queryPullPicker(picker *passageThreadPicker, op, address, until string) tea.Cmd {
-	req := api.ReviewPullRequestQuery{Target: picker.target, Epoch: picker.epoch, Query: picker.query, Until: until}
+	req := api.ReviewPullRequestQuery{Target: picker.target, Epoch: picker.epoch, Query: picker.query.text(), Until: until}
 	if op != "" {
 		req.Operation, req.Reference, req.ID = op, address, newUUID()
 	}
@@ -81,36 +85,24 @@ func (p *passageView) pullRange(picker *passageThreadPicker) (int, int, bool) {
 	}
 	_, right := passageSplit(*segments, start)
 	typed, _ := passageSplit(right, *caret-start)
-	if len(typed) != 1 || typed[0].Text == nil || *typed[0].Text != "#"+picker.query {
+	if len(typed) != 1 || typed[0].Text == nil || *typed[0].Text != "#"+picker.query.text() {
 		return 0, 0, false
 	}
 	return start, *caret, true
 }
 
-func (p *passageView) editPullQuery(text string, back bool) tea.Cmd {
+func (p *passageView) applyPullQuery(next field, input fieldInput) tea.Cmd {
 	picker := p.threadPicker
-	if picker.history != nil || picker.watchPull != "" {
-		return nil
+	if !input.changed {
+		picker.query = next
+		return p.browser.fieldEffect(&picker.query, input)
 	}
 	start, end, ok := p.pullRange(picker)
 	if !ok {
 		p.threadPicker = nil
 		return nil
 	}
-	query := picker.query
-	if back {
-		if query == "" {
-			p.threadPicker = nil
-			if picker.typedPull {
-				return p.changeEditor(start, end, nil)
-			}
-			return nil
-		}
-		_, n := utf8.DecodeLastRuneInString(query)
-		query = query[:len(query)-n]
-	} else {
-		query += text
-	}
+	query := next.text()
 	var edit tea.Cmd
 	if picker.typedPull {
 		var applied bool
@@ -124,12 +116,8 @@ func (p *passageView) editPullQuery(text string, back bool) tea.Cmd {
 			return edit
 		}
 	}
-	if utf8.RuneCountInString(query) > 2048 {
-		p.threadPicker = nil
-		return edit
-	}
-	picker.query = query
-	return tea.Batch(edit, p.searchThreadPicker())
+	picker.query = next
+	return tea.Batch(p.browser.fieldEffect(&picker.query, input), edit, p.searchThreadPicker())
 }
 
 // Missing metadata leaves an address that can still be unlinked or watched.
@@ -172,14 +160,26 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 				until = "merged"
 			}
 			return p.queryPullPicker(picker, "watch", address, until)
-		case "esc":
+		case "esc", "ctrl+c":
 			picker.watchPull = ""
 		}
 		return nil
 	}
-	rows := pullChoices(picker.pulls, picker.query)
+	if picker.typedPull && picker.query.text() == "" && key.String() == "backspace" {
+		start, end, ok := p.pullRange(picker)
+		p.threadPicker = nil
+		if ok {
+			return p.changeEditor(start, end, nil)
+		}
+		return nil
+	}
+	next := picker.query
+	if input := next.key(tea.Key(key)); input.handled {
+		return p.applyPullQuery(next, input)
+	}
+	rows := pullChoices(picker.pulls, picker.query.text())
 	switch key.String() {
-	case "esc", "alt+#":
+	case "esc", "ctrl+c", "alt+#":
 		p.threadPicker = nil
 		return nil
 	case "up":
@@ -188,8 +188,6 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	case "down":
 		picker.row = min(max(0, len(rows)-1), picker.row+1)
 		return nil
-	case "backspace":
-		return p.editPullQuery("", true)
 	case "ctrl+r":
 		if !p.threadPickerCurrent() {
 			return nil
@@ -197,24 +195,24 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		draft, caret := p.editorText()
 		picker.history = &pullCommentHistory{draft: slices.Clone(*draft), caret: *caret}
 		return p.readPullHistory(nil)
-	case "enter", "ctrl+l", "ctrl+w":
+	case "enter", "ctrl+l", compactChord:
 		start, end, ok := p.pullRange(picker)
 		if !ok {
 			p.threadPicker = nil
 			return nil
 		}
-		if picker.loading || picker.loaded != picker.query {
+		if picker.loading || picker.loaded != picker.query.text() {
 			return nil
 		}
 		if len(rows) == 0 {
-			if _, n := api.GitHubPullRequest(picker.query); n != 0 && key.String() == "ctrl+l" {
-				return p.queryPullPicker(picker, "link", picker.query, "")
+			if _, n := api.GitHubPullRequest(picker.query.text()); n != 0 && key.String() == "ctrl+l" {
+				return p.queryPullPicker(picker, "link", picker.query.text(), "")
 			}
 			return nil
 		}
 		choice := rows[picker.row]
 		switch key.String() {
-		case "ctrl+w":
+		case compactChord:
 			picker.watchPull = choice.URL
 			return nil
 		case "ctrl+l":
@@ -230,9 +228,6 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		p.threadPicker = nil
 		return p.changeEditor(start, end, []api.ReviewSegment{{PullRequest: choice.Snapshot}, {Text: new(" ")}})
-	}
-	if text := key.Key().Text; text != "" {
-		return p.editPullQuery(text, false)
 	}
 	return nil
 }
@@ -257,9 +252,9 @@ func (p *passageView) paintPullPicker(stage func(int, string)) {
 		heading += " · " + displaytext.SingleLine(picker.pulls.Repository)
 	}
 	stage(2, heading)
-	stage(3, "search  "+displaytext.SingleLine(picker.query))
-	rows := pullChoices(picker.pulls, picker.query)
-	hints := keyHintRows(p.textW, "ctrl+r comments", "enter attach", "ctrl+w watch", "ctrl+l link", "esc back")
+	p.paintReaderField(stage, 3, "search  ", &picker.query, 1, true)
+	rows := pullChoices(picker.pulls, picker.query.text())
+	hints := keyHintRows(p.textW, "enter attach", compactChord+" watch", "ctrl+l link", "ctrl+r comments", "esc back")
 	count := max(1, p.height-5-len(hints))
 	start := min(max(0, picker.row-count+1), len(rows))
 	for i, choice := range rows[start:min(start+count, len(rows))] {
@@ -312,7 +307,7 @@ func (p *passageView) readPullHistory(key *api.PullWatchSelection) tea.Cmd {
 		req.History, req.Cursor = true, h.next
 	}
 	h.loading, h.notice = true, ""
-	query := picker.query
+	query := picker.query.text()
 	return func() tea.Msg {
 		page, err := p.client.ReviewPullRequests(p.ctx, req)
 		return passageThreadResponse{view: p, picker: picker, query: query, history: h, selection: key, pulls: &page, err: err}

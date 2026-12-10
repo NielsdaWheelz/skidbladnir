@@ -525,11 +525,8 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
 			if p.diff.basePicker != nil {
-				if value.String() == "ctrl+c" {
-					p.diff.basePicker = nil
-					return p, nil
-				}
-				return p, p.diff.basePicker.key(p.diff, value)
+				_, command := p.diff.Update(msg)
+				return p, command
 			}
 			if p.diff.quote != nil {
 				_, cmd := p.diff.Update(msg)
@@ -568,21 +565,10 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			_, command := p.diff.Update(msg)
 			return p, command
 		case tea.MouseMsg:
-			if picker := p.diff.basePicker; picker != nil {
-				click, ok := value.(tea.MouseClickMsg)
-				if ok && click.Button == tea.MouseLeft && !p.diff.loading && click.Y >= 2 && click.Y < p.diff.height-2 {
-					matches := picker.matches()
-					at := max(0, picker.at-p.diff.height+5) + click.Y - 2
-					if at < len(matches) {
-						return p, p.diff.fetchBase(matches[at], "")
-					}
-				}
-				return p, nil
-			}
 			_, command := p.diff.Update(msg)
 			return p, command
 		case tea.PasteMsg:
-			if p.diff.quote != nil {
+			if p.diff.basePicker != nil || p.diff.quote != nil {
 				_, cmd := p.diff.Update(msg)
 				return p, cmd
 			}
@@ -963,26 +949,38 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 		if p.detail != nil {
 			if plan := p.detail.plan; plan != nil && plan.editing {
-				plan.typePath(event.Content)
+				plan.path.paste(event.Content)
 			}
 			return p, nil
 		}
-		if p.threadPicker != nil {
-			if picker := p.threadPicker; picker.pulls != nil {
-				return p, p.editPullQuery(event.Content, false)
+		if picker := p.threadPicker; picker != nil {
+			if picker.pulls != nil {
+				if picker.history != nil || picker.watchPull != "" {
+					return p, nil
+				}
+				next := picker.query
+				input := fieldInput{handled: true, changed: next.paste(event.Content)}
+				return p, p.applyPullQuery(next, input)
 			}
-			p.threadPickerText(event.Content)
+			picker.query.paste(event.Content)
 			return p, nil
 		}
-		if p.inputHistory != nil {
-			return p, p.typeInputHistory(event.Content)
-		}
-		if p.workspacePicker != nil {
-			p.workspaceType(event.Content)
+		if h := p.inputHistory; h != nil {
+			if !h.saving && h.query.paste(event.Content) {
+				return p, p.readInputHistory()
+			}
 			return p, nil
 		}
-		if p.transcript != nil && p.transcript.mode != "" {
-			p.transcriptInsert(event.Content)
+		if picker := p.workspacePicker; picker != nil {
+			if !picker.chooseSource {
+				picker.path.paste(event.Content)
+			}
+			return p, nil
+		}
+		if state := p.transcript; state != nil && state.mode != "" {
+			if input := state.activeField(); input != nil {
+				input.paste(event.Content)
+			}
 			return p, nil
 		}
 		if picker := p.attachmentPicker; picker != nil {
