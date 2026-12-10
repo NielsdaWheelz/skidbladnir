@@ -213,27 +213,21 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 				processinfo.InteractiveShellProcess(root, settings.shellPath) {
 				session.directPID = row.PanePID
 				session.directRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
-				session.Foreground = foregroundProgram(processinfo.PID(row.PanePID), settings.shellPath)
+				if !processinfo.InteractiveRootShell(root.PID, foreground, settings.shellPath) {
+					session.Foreground = foreground.ExecutableBase()
+				}
 			}
 		}
 	}
 	for _, owner := range owners {
-		pane := owner.RawPane
-		pane.Foreground = foregroundProgram(processinfo.PID(owner.ShellPID), settings.shellPath)
+		pane, shell := owner.RawPane, processinfo.PID(owner.ShellPID)
+		if fg, err := paneForeground(shell); err == nil && fg != nil && !processinfo.InteractiveRootShell(shell, *fg, settings.shellPath) {
+			pane.Foreground = fg.ExecutableBase()
+		}
 		session.RawPanes = append(session.RawPanes, pane)
 		session.AttachedClients += owner.Viewers
 	}
 	return session
-}
-
-// foregroundProgram is api.RawPane.Foreground for the pane whose root is shell.
-// A sample that fails or finds no group leader reads as the prompt.
-func foregroundProgram(shell processinfo.PID, configured string) string {
-	fg, err := paneForeground(shell)
-	if err != nil || fg == nil || processinfo.InteractiveRootShell(shell, *fg, configured) {
-		return ""
-	}
-	return fg.ExecutableBase()
 }
 
 // enrichSession projects one inventory row of server and one foreground sample
