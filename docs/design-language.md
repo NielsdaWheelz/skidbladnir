@@ -62,6 +62,7 @@ on near-black stone. The name appears in docs only; UI text stays literal
 | Bind-runes on a shared stave | Runestone/coin monograms ([Bind rune](https://en.wikipedia.org/wiki/Bind_rune)) | Dwarf-seal maker's mark (§11) |
 | Younger Futhark | Viking-age script, c. 800–1100, Unicode U+16A0–16FF ([Runic block](https://en.wikipedia.org/wiki/Runic_(Unicode_block))) | The only runes that appear, ornament-only (§8) |
 | Diminuendo | Insular initial-to-text size decay, Kells/Lindisfarne (Nordenfalk 1947) | Typographic hierarchy rule (§9) |
+| Masons' marks | Banker marks on medieval dressed stone, cut so the paymaster knew which mason had prepared stone paid by measure ([Mason's mark](https://en.wikipedia.org/wiki/Mason%27s_mark)) | Provider marks (§5): the mark says whose hand did the work, the word beside it whose account pays |
 
 Rulings, decided once:
 
@@ -104,6 +105,12 @@ Destructive and error copy names the tmux session and its machine. This section
 governs product copy; public prose may quote, with attribution, the primary
 sources the provenance ledger (§2) cites, and uses the canonical copy in the
 [README](../README.md).
+
+An agent's identity takes the mark form in attribute lanes: the provider's mark
+(§5), then the account label, as in `✻ work 2`. Sentences and human CLI output
+take the words form, `claude · work 2`; a provider named in a sentence stays a
+word. A profile key is not a label: keys stay in `--json` and `skid info`, and
+the create fold carries no `(key)` suffix.
 
 Public prose (README, docs, AGENTS.md, the site, release notes) uses correct
 capitalization, with product names as their owners spell them: Tailscale, macOS,
@@ -166,6 +173,18 @@ operator's font in the browser.
 The work line is two Frost strokes at the foot of a sign. It marks work
 continuing under a request, error, interruption or menu. See
 [status presentation](../internal/api/status.go).
+
+Provider marks are one text glyph each, in attribute lanes only (§4), never in
+the sign cell. A mark takes its span's role and has no ink of its own; colour
+belongs to state. Android draws the marks as Unicode text through system font
+fallback, since the bundled JetBrains Mono has none of them. Antigravity is the
+only Google provider.
+
+| Provider | Mark | Word |
+| --- | --- | --- |
+| codex | `⬡` U+2B21 | `codex` |
+| claude | `✻` U+273B | `claude` |
+| antigravity | `✦` U+2726 | `agy` |
 
 Pressure history and detail rows keep Normal Moss · Warm Gold ·
 Hot Ember · Unknown/missing Muted · Informational Frost. The collapsed pressure
@@ -666,8 +685,8 @@ other lines to its width. Words and signs survive stripping every style. The
 work line, the Fable underline, the pointer's underline and usage readings'
 staleness are style-only.
 The caption can repeat `work continues` for the cursor row, and the
-Fable column keeps Fable's number. The signs are text glyphs.
-The browser has no boxes, fret, runes or icons. Its one motion is the usage
+Fable column keeps Fable's number. The signs and provider marks are text glyphs.
+The browser has no boxes, fret or runes. Its one motion is the usage
 band's reveal, a gold chomper that crosses each weekly gauge's spent part once
 when `u` shows the band. This exception applies to §1.4, §1.6, §12, §14, §15
 and gold's row. See the [usage band](architecture.md#desktop-usage).

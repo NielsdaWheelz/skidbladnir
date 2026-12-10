@@ -439,7 +439,7 @@ the hub only (`internal/hostconfig`):
 version: 1
 profiles:                    # ordered; [] is valid and the installed default
   - name: work               # profile key
-    label: "codex · work"    # defaults to name
+    label: work              # the account; defaults to name
     command: codex-work      # alias accepted by the installed agent router
     provider: codex          # codex or claude for an agent launch
     home: ~/.codex-work      # optional; requires provider
@@ -471,6 +471,9 @@ profiles:                    # ordered; [] is valid and the installed default
    as JSON, not YAML bytes. profile labels default to the profile key. an explicit
    label must contain 1–64 unicode scalars in plain nfc and some non-whitespace
    text. control characters, bidi controls and line or paragraph separators are refused.
+   a label names the profile's account; skid shows the provider beside it. two
+   profiles may not share a provider and case-folded label. a provider-less
+   profile may not be labelled `terminal`, nor any profile `unknown` or `unverified`.
 4. `default_machine` is checked against the fleet's machine names
    case-insensitively at acceptance. A removed machine still named there makes the
    next apply `ConfigInvalid`; until then a default naming no member resolves to
