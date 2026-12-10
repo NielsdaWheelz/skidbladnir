@@ -350,6 +350,15 @@ func (m *Manager) ResolveRecoverySelection(parent context.Context, s RecoverySel
 	if !ok || profile.Provider != s.Provider {
 		return out, ErrRetainedUnavailable
 	}
+	// Catalog reads and executable checks start provider subprocesses. At gateway
+	// startup a busy account can have many panes. Queue before the read deadline
+	// so those panes cannot exhaust one another's time or process budget.
+	select {
+	case m.recoveryLookups <- struct{}{}:
+		defer func() { <-m.recoveryLookups }()
+	case <-parent.Done():
+		return out, parent.Err()
+	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	// A native identity belongs to the observed account even if the original
