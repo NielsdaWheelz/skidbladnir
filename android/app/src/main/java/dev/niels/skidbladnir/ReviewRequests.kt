@@ -20,8 +20,10 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 
 internal const val REQUESTS_CAPABILITY = "requests/1"
-private const val REQUEST_LIMIT = 64 * 1024
+private const val REQUEST_LIMIT = 256 * 1024
+internal const val REQUEST_RECEIPT_LIMIT = 16 * 1024
 private const val LINE_LIMIT = 1024
+private const val CHOICE_LABEL_LIMIT = 4 * 1024
 internal val requestUuid = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 private val requestId = Regex("[a-zA-Z0-9_.-]{1,64}")
 private val requestNumber = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
@@ -61,7 +63,7 @@ internal fun String.numberAnswer(integer: Boolean) = length <= 64 && requestNumb
 }
 
 @Serializable internal data class RequestOption(val id: String, val kind: RequestOptionKind, val label: String, val note: Boolean) {
-    fun valid() = requestId.matches(id) && label.isNotEmpty() && label.displayText(LINE_LIMIT)
+    fun valid() = requestId.matches(id) && label.isNotEmpty() && label.displayText(CHOICE_LABEL_LIMIT)
 }
 
 private fun List<RequestOption>.validOptions() = all(RequestOption::valid) && map { it.id }.toSet().size == size
@@ -101,7 +103,10 @@ internal object ReviewRequestCodec : KSerializer<ReviewRequest> {
     override val descriptor = RequestDocument.serializer().descriptor
     override fun deserialize(decoder: Decoder): ReviewRequest {
         val raw = (decoder as JsonDecoder).decodeJsonElement()
-        require(raw.toString().encodeToByteArray().size <= REQUEST_LIMIT)
+        val compact = raw.toString()
+        val separators = compact.count { it == '\u2028' || it == '\u2029' }
+        // Go's canonical JSON spells these three-byte separators as six-byte escapes.
+        require(compact.encodeToByteArray().size + 3 * separators <= REQUEST_LIMIT)
         val doc = requestJson.decodeFromJsonElement<RequestDocument>(raw)
         require(requestUuid.matches(doc.handle) && doc.requester.valid() && doc.display.valid())
         val body = when (doc.kind) {
@@ -121,7 +126,7 @@ internal object ReviewRequestCodec : KSerializer<ReviewRequest> {
 }
 
 @Serializable internal data class NativeChoice(val id: String, val label: String, val description: String = "") {
-    fun valid() = requestId.matches(id) && label.isNotEmpty() && label.displayText(LINE_LIMIT) && description.displayText(REQUEST_LIMIT, true)
+    fun valid() = requestId.matches(id) && label.isNotEmpty() && label.displayText(CHOICE_LABEL_LIMIT) && description.displayText(REQUEST_LIMIT, true)
 }
 
 internal sealed interface NativeField {
@@ -326,7 +331,7 @@ internal sealed interface NativeFieldAnswer {
             RequestReceiptState.Closed -> winner == null && (reason == RequestReceiptReason.Withdrawn || reason == RequestReceiptReason.Ended)
             RequestReceiptState.Refused -> when (reason) {
                 RequestReceiptReason.Settled -> winner != null && winner.action != action && requestUuid.matches(winner.action) &&
-                    winner.actor.validActor() && winner.option?.let { requestId.matches(it.id) && it.label.isNotEmpty() && it.label.displayText(LINE_LIMIT) } != false
+                    winner.actor.validActor() && winner.option?.let { requestId.matches(it.id) && it.label.isNotEmpty() && it.label.displayText(CHOICE_LABEL_LIMIT) } != false
                 RequestReceiptReason.Withdrawn, RequestReceiptReason.Ended, RequestReceiptReason.Invalid -> winner == null
                 null -> false
             }

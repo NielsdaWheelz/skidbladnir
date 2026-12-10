@@ -396,8 +396,9 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         val editor = path.size in 5..6 && path.first() == "sessions" && path[2] == "managed" && path[3] == "editor"
         val delivery = path.size == 4 && path.first() == "reviews" && path[2] == "deliveries"
         val queueEdit = path.size == 2 && path.first() == "review-input" && body?.objectAt("action")?.word("operation") == "queue.edit"
+        val nativeRequest = path.size == 4 && path[2] == "managed" && (path.last() == "request-answer" || path.last() == "request-observe")
         val requestLimit = when {
-            path.size == 4 && path[2] == "managed" && path.last() == "request-answer" ||
+            nativeRequest && path.last() == "request-answer" ||
                 path.size == 6 && path[2] == "managed" && path[3] == "message-questions" && path.last() == "answer" -> QUESTION_ANSWER_BYTES
             editor || delivery || queueEdit -> PROMPT_REQUEST_BYTES
             else -> REVIEW_REQUEST_BYTES
@@ -406,6 +407,7 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
             throw ReviewCallFailure(413, "Request exceeds the ${requestLimit / 1024} KiB transport limit", "RequestTooLarge", notSent = true)
         }
         val responseLimit = when {
+            nativeRequest -> REQUEST_RECEIPT_LIMIT
             delivery -> DELIVERY_RESPONSE_BYTES
             path == listOf("review-pages") && body?.word("kind") == "attachment-preview" -> 2 * CONTEXT_PAGE_BYTES
             path == listOf("review-pull-requests") && body?.containsKey("selection") == true -> PROMPT_RESPONSE_BYTES
