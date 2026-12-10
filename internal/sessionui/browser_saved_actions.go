@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
@@ -21,22 +20,10 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		case "esc":
 			return m.leaveSavedBrowser(), true
 		case "enter":
-			b.typing = false
-			b.landAfter = &browserRowKey{}
-			m.rebuild()
-			m.landSavedRows(false)
+			m.finishSavedSearch()
 			return nil, true
-		case "backspace":
-			_, n := utf8.DecodeLastRuneInString(b.query)
-			b.query = b.query[:len(b.query)-n]
-		default:
-			if msg.Text == "" || len(b.query)+len(msg.Text) > 256 || strings.ContainsFunc(msg.Text, displaytext.IsControl) {
-				return nil, true
-			}
-			b.query += msg.Text
 		}
-		b.limit = savedPageSize
-		return m.refreshSavedBrowser(), true
+		return nil, true
 	}
 	if m.activationDisarmed && enterKey(k) {
 		return nil, true
@@ -308,5 +295,23 @@ func (m *model) setHistoryFilter(shelf string, closedOnly bool) tea.Cmd {
 	b := &m.savedBrowser
 	b.shelf, b.closedOnly, b.limit = shelf, closedOnly, savedPageSize
 	b.selected, b.landAfter = nil, &browserRowKey{}
+	return m.refreshSavedBrowser()
+}
+
+func acceptConversationSearch(s string) bool {
+	return len(s) <= 256 && !strings.ContainsFunc(s, displaytext.IsControl)
+}
+
+func (m *model) finishSavedSearch() {
+	b := &m.savedBrowser
+	b.typing = false
+	m.selectField(nil)
+	b.landAfter = &browserRowKey{}
+	m.rebuild()
+	m.landSavedRows(false)
+}
+
+func (m *model) savedSearchChanged() tea.Cmd {
+	m.savedBrowser.limit = savedPageSize
 	return m.refreshSavedBrowser()
 }

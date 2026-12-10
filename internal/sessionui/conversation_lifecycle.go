@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type lifecycleMenu struct {
@@ -28,7 +29,8 @@ type lifecycleMenu struct {
 	change                               *api.AppLifecycleChange
 	busy, custom, missing, confirmDelete bool
 	clock, sampled                       time.Time
-	text, notice, problem                string
+	date                                 field
+	notice, problem                      string
 }
 type lifecycleReply struct {
 	operation statusOperation
@@ -169,91 +171,120 @@ func (l *lifecycleMenu) problemText() string {
 	}
 	return l.problem
 }
-func (l *lifecycleMenu) lines() []string {
-	lines := []string{"conversation visibility"}
+func (l *lifecycleMenu) lines(width int) []line {
+	lines := []line{{{text: "conversation visibility"}}}
+	add := func(texts ...string) {
+		for _, text := range texts {
+			lines = append(lines, line{{text: text}})
+		}
+	}
 	if l.current != nil {
-		lines = append(lines, lifecycleLabel(l.current))
+		add(lifecycleLabel(l.current))
 		switch l.current.State {
 		case "deleted":
 		case "archived":
-			lines = append(lines, "restore before reopening or sending.")
+			add("restore before reopening or sending.")
 		case "snoozed":
-			lines = append(lines, "work keeps running.", "agent history → snoozed", "wake now returns it to active.")
+			add("work keeps running.", "agent history → snoozed", "wake now returns it to active.")
 		case "settled":
-			lines = append(lines, "find this chat in the settled section or in agent history.")
+			add("find this chat in the settled section or in agent history.")
 		default:
-			lines = append(lines, "snooze keeps work running.", "settle closes the idle session.", "find both in saved conversations.")
+			add("snooze keeps work running.", "settle closes the idle session.", "find both in saved conversations.")
 		}
 	}
 	if label := l.undo.caption(); label != "" {
-		lines = append(lines, "u   "+label)
+		add("u   " + label)
 	}
 	if message := l.undo.status(); message != "" {
-		lines = append(lines, message)
+		add(message)
 	}
 
 	if l.busy {
-		return append(lines, "checking…")
+		add("checking…")
+		return lines
 	}
 	if l.missing {
-		return append(lines, "r   check again", "esc back")
+		add("r   check again", "esc back")
+		return lines
 	}
 	if l.id != "" || l.current == nil {
-		return append(lines, "r   check again", "esc back")
+		add("r   check again", "esc back")
+		return lines
 	}
 	if l.current.State == "deleted" {
-		return append(lines, "esc back")
+		add("esc back")
+		return lines
 	}
 	if l.confirmDelete {
-		return append(lines, "attached side chats will be deleted. native provider history is kept.")
+		add("attached side chats will be deleted. native provider history is kept.")
+		return lines
 	}
 	if l.custom {
-		return append(lines, "wake at · local date and time", l.text, "yyyy-mm-dd hh:mm · enter to snooze · esc back")
+		add("wake at · local date and time")
+		lines = append(lines, l.date.paint(width, 1, true, nil)...)
+		add("yyyy-mm-dd hh:mm · enter to snooze · esc back")
+		return lines
 	}
 	if l.current.State == "archived" {
-		return append(lines, "a   restore conversation", "d   delete app conversation", "esc back")
+		add("a   restore conversation", "d   delete app conversation", "esc back")
+		return lines
 	}
 	if l.current.Read != nil && l.selection != nil {
 		label := "mark read"
 		if *l.current.Read {
 			label = "mark unread"
 		}
-		lines = append(lines, "m   "+label)
+		add("m   " + label)
 	}
 	auto := "never auto-settle this conversation"
 	if l.current.AutoSettleDisabled {
 		auto = "follow auto-settle settings"
 	}
-	lines = append(lines, "t   "+auto)
+	add("t   " + auto)
 	pin := "pin"
 	if l.current.PinnedAt != "" {
 		pin = "unpin"
 	}
-	lines = append(lines, "p   "+pin, "a   archive conversation", "d   delete app conversation", "g   regenerate title")
+	add("p   "+pin, "a   archive conversation", "d   delete app conversation", "g   regenerate title")
 	if l.current.State == "settled" {
-		lines = append(lines, "s   return to active")
+		add("s   return to active")
 	} else {
-		lines = append(lines, "s   settle when idle")
+		add("s   settle when idle")
 		if l.current.SnoozedUntil != "" {
-			lines = append(lines, "w   wake now")
+			add("w   wake now")
 		}
-		lines = append(lines, "1   snooze for an hour", "9   snooze until tomorrow at 9", "c   choose wake time")
+		add("1   snooze for an hour", "9   snooze until tomorrow at 9", "c   choose wake time")
 	}
-	return append(lines, "esc back")
+	add("esc back")
+	return lines
 }
 func (l *lifecycleMenu) deleteQuestion() statusQuestion {
 	return statusQuestion{text: "delete " + cmp.Or(l.current.Title, l.thread) + " and its side chats?", yes: "enter", bodyFits: true}
 }
-func (l *lifecycleMenu) key(k tea.KeyPressMsg, canConfirm bool) (tea.Cmd, bool) {
+func (l *lifecycleMenu) key(k tea.KeyPressMsg, browser *model) (tea.Cmd, bool) {
 	key := k.String()
-	if key == "esc" || l.confirmDelete && key == "n" {
+	editing := l.custom && !l.busy && (l.undo == nil || !l.undo.busy)
+	if l.custom && !editing && key == "ctrl+c" {
+		return nil, false
+	}
+	if editing {
+		if key == "ctrl+c" && l.date.clear() {
+			browser.selectField(nil)
+			browser.status.publish(statusReceipt{"cleared · cmd+z restores"})
+			return nil, false
+		}
+		if input := l.date.key(tea.Key(k)); input.handled {
+			return browser.fieldEffect(&l.date, input), false
+		}
+	}
+	if key == "esc" || key == "ctrl+c" || l.confirmDelete && key == "n" {
 		if l.confirmDelete {
 			l.confirmDelete = false
 			return nil, false
 		}
 		if l.custom {
 			l.custom = false
-			l.text = ""
+			browser.selectField(nil)
 			return nil, false
 		}
 		return nil, true
@@ -262,33 +293,25 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg, canConfirm bool) (tea.Cmd, bool) 
 		return nil, false
 	}
 	if l.confirmDelete {
-		if key != "enter" || !canConfirm {
+		if key != "enter" || !browser.statusCanConfirm() {
 			return nil, false
 		}
 		l.confirmDelete = false
 		return l.send(&api.AppLifecycleChange{Operation: "delete", Confirm: true}, false), false
 	}
 	if l.custom {
-		switch key {
-		case "enter":
-			t, e := time.ParseInLocation("2006-01-02 15:04", l.text, time.Local)
-			if e != nil || !t.After(time.Now()) {
-				l.problem = "enter a future local date and time"
-				return nil, false
-			}
-			l.custom = false
-			l.notice = ""
-			return l.send(&api.AppLifecycleChange{Operation: "snooze", Until: t.Format(time.RFC3339)}, false), false
-		case "backspace":
-			if len(l.text) > 0 {
-				l.text = l.text[:len(l.text)-1]
-			}
-		default:
-			if len(l.text) < 16 && len(k.Text) == 1 && strings.Contains("0123456789- :", k.Text) {
-				l.text += k.Text
-			}
+		if key != "enter" {
+			return nil, false
 		}
-		return nil, false
+		t, err := time.ParseInLocation("2006-01-02 15:04", l.date.text(), time.Local)
+		if err != nil || !t.After(time.Now()) {
+			l.problem = "enter a future local date and time"
+			return nil, false
+		}
+		l.custom = false
+		browser.selectField(nil)
+		l.notice = ""
+		return l.send(&api.AppLifecycleChange{Operation: "snooze", Until: t.Format(time.RFC3339)}, false), false
 	}
 	if key == "u" && l.undo != nil {
 		return l.undo.reverse(l.ctx, l.client), false
@@ -355,6 +378,11 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg, canConfirm bool) (tea.Cmd, bool) 
 			return nil, false
 		}
 		if key == "c" {
+			l.date = newField("", textedit.Line, func(text string) bool {
+				return len(text) <= 16 && strings.IndexFunc(text, func(r rune) bool {
+					return !strings.ContainsRune("0123456789- :", r)
+				}) < 0
+			})
 			l.custom = true
 			l.notice = ""
 			return nil, false

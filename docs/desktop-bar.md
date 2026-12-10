@@ -86,7 +86,7 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 - rows counted from the bottom: keys at h−1, caption at h−2, status at h−3.
 - this holds in the table (<110), rail (110–161) and wide (162+) layouts, with or without a stage, and in standalone managed `skid enter`.
 - the stage ends at h−4 and its size is fixed for a given window size.
-- the minimum window height is 4. below it skid paints only `enlarge`. `q` and `ctrl+c` quit unless a browser write or a quota redemption is in flight. skid drops other key presses, pastes and mouse events.
+- the minimum window height is 4. below it skid paints only `enlarge`. `q` quits unless a browser write or a quota redemption is in flight. before o18 polish, `ctrl+c` also quits. from polish onward, only the bare list can arm a second `ctrl+c` to quit. skid drops other key presses, pastes and mouse events.
 - direct native `skid enter` has no bar. the guest owns the tty.
 - while idle, every layout shows the same three rows, including a table with a stage and standalone mode.
   - status: notices, by today's priority.
@@ -130,8 +130,8 @@ cut 2 supersedes three paint details in `cut2.md`.
 - the verb is gold bold. destructive verbs (close, delete, remove, discard) are ember bold. `stop moving` and `finish moving` are plain (D16).
 - destructive close marks the affected drawn rows with ember lips. scope changes repaint those lips with the sentence.
 - slot values are ink and prepositions quiet. the focused value is bold inside gold `‹ ›`. typed text is bold.
-- one glyph per job:
-  - `▏` is the caret.
+- one mark per job:
+  - before desktop polish, `▏` is the caret. from o18 polish onward, a focused text field has one real steady terminal bar cursor, not a printed glyph. the golden checks the cursor cell and shape separately from the text and material rows.
   - `›` is the cursor in places.
   - `esc cancel` is the escape word in questions, `esc back` in places.
 

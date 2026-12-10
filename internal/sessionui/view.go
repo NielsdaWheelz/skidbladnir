@@ -85,6 +85,7 @@ type pointerHit struct {
 	target  pointerTarget
 	first   int // the index in its line of the span that carries the control
 	preview *branchDialog
+	field   fieldHit
 }
 
 type pointerControl struct {
@@ -98,6 +99,7 @@ type span struct {
 	link                          string
 	background, foreground        color.Color
 	pointer                       *pointerControl
+	field                         *fieldMarker
 	preview                       *branchDialog
 	text                          string
 	role                          role
@@ -105,6 +107,7 @@ type span struct {
 	underRole                     role
 	bold, italic, strike, inverse bool
 	bare                          bool // the pointer's underline passes over it
+	fieldText                     bool
 }
 
 type line []span
@@ -226,6 +229,7 @@ type paintedBrowser struct {
 	width, rowWidth int
 	selection       selectionPanel
 	footer          windowFooter
+	fields          []fieldHit
 }
 
 func (p paintedBrowser) at(x, y int) pointerHit {
@@ -235,6 +239,9 @@ func (p paintedBrowser) at(x, y int) pointerHit {
 	if p.selection.contains(x, y) {
 		panel := p.selection
 		return (paintedBrowser{lines: panel.rows, width: panel.width}).at(x-panel.x, y-panel.y)
+	}
+	if hit := hitField(p.fields, x, y); hit.marker != nil {
+		return pointerHit{field: hit}
 	}
 	left := 0
 	for index, part := range p.lines[y] {
@@ -257,6 +264,9 @@ func (m *model) currentPointer(x, y int) pointerHit {
 	if p := m.chat(); p != nil {
 		painted.selection = m.narrowSelections(p)
 	}
+	if p := m.page(); p != nil {
+		m.pageFieldHits(&painted, p)
+	}
 	return painted.at(x, y)
 }
 
@@ -265,6 +275,9 @@ func (m *model) paintBody() paintedBrowser {
 	painted := paintedBrowser{lines: lines, width: m.width, footer: m.footer()}
 	copy(lines[painted.footer.status:], m.barFrame.lines[:])
 	if m.standalone {
+		for i, row := range m.barFrame.lines {
+			painted.fields = row.fieldHits(painted.fields, 0, painted.footer.status+i)
+		}
 		return painted
 	}
 	f := m.frame()
@@ -298,6 +311,9 @@ func (m *model) paintBody() paintedBrowser {
 	painted.rowWidth = f.rowWidth
 	if m.hasStage() {
 		m.window(&painted)
+	}
+	for y, row := range painted.lines {
+		painted.fields = row.fieldHits(painted.fields, 0, y)
 	}
 	return painted
 }
@@ -391,7 +407,11 @@ func (m *model) View() tea.View {
 	case screenEnlarge:
 		lines := make([]line, max(0, height))
 		if height > 0 {
-			lines[height-1] = statusLine("enlarge", quietRole, width)
+			text := "enlarge"
+			if slot, armed := m.status.slot.(statusSettled); armed && slot.cancel != nil && m.status.now.Before(slot.expires) {
+				text = "ctrl+c again quits"
+			}
+			lines[height-1] = statusLine(text, quietRole, width)
 		}
 		view := tea.View{Content: m.render(lines), AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
 		return view
@@ -478,8 +498,9 @@ func (m *model) View() tea.View {
 	if page != nil {
 		chat = stagePaint{}
 		c := page.content()
-		cursor, top := page.position(c, stageHeight)
-		for _, row := range pageFrame(c, cursor, top, stageWidth, stageHeight) {
+		cursor, scroll := page.position(c, stageHeight)
+		for y, row := range pageFrame(c, cursor, scroll, stageWidth, stageHeight) {
+			painted.fields = row.fieldHits(painted.fields, left, top+y)
 			chat.rows = append(chat.rows, m.renderLine(row))
 		}
 	}
@@ -497,6 +518,16 @@ func (m *model) View() tea.View {
 		caret := *chat.caret
 		caret.X, caret.Y = caret.X+left, caret.Y+top
 		view.Cursor = &caret
+	} else if m.keysOwner() == keysList && !m.rail.moving && m.outerFocused() {
+		hits := painted.fields
+		if m.bar != nil {
+			hits = slices.DeleteFunc(slices.Clone(hits), func(hit fieldHit) bool {
+				return m.bar.slot == nil || m.bar.slot.input != hit.marker.owner
+			})
+		}
+		if caret := m.ground.fieldCaret(hits); caret != nil && caret.X < painted.width {
+			view.Cursor = caret
+		}
 	}
 	stage := stagePress{shown: m.shown(), reader: p, left: left, top: top, width: stageWidth, height: stageHeight, pointer: chat.pointer}
 	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd { return m.framePointer(painted, stage, msg) }
@@ -589,18 +620,25 @@ func (m *model) header(room int) line {
 		if label, ok := m.savedGroup(); ok {
 			title += " · " + fleetview.GroupHeading(label)
 		}
-		if m.savedBrowser.typing || m.savedBrowser.query != "" {
-			title += "  / " + displaytext.SingleLine(m.savedBrowser.query)
+		b := &m.savedBrowser
+		if b.typing && m.page() == nil && m.bar == nil && !m.busy {
+			label := ansi.Truncate(title+"  / ", max(0, room-1), "…")
+			return b.query.appendRow(line{{text: label, bold: true}}, room-ansi.StringWidth(label), true, nil)
+		}
+		if query := b.query.text(); query != "" {
+			title += "  / " + displaytext.SingleLine(query)
 		}
 		return line{{text: ansi.Truncate(title, room, "…"), role: inkRole, bold: true}}
 	}
 	if m.sessionSearch.typing || m.view.kind == viewSearch {
-		slash, words := span{text: "/", role: quietRole}, span{text: displaytext.SingleLine(m.view.words)}
-		if m.sessionSearch.typing {
-			slash.role, words.bold = goldRole, true
+		focused := m.sessionSearch.typing && m.page() == nil && m.bar == nil && !m.busy
+		box := line{{text: "/", role: quietRole}, {text: "  "}}
+		if focused {
+			box[0].role = goldRole
 		}
-		box := line{slash, {text: "  "}}
 		room -= box.width()
+		words := displaytext.SingleLine(m.view.words)
+		count := ""
 		if m.view.kind == viewSearch {
 			listed := 0
 			for _, node := range m.nodes {
@@ -608,13 +646,18 @@ func (m *model) header(room int) line {
 					listed++
 				}
 			}
-			count := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(len(m.nodes)) + " sessions"
-			if ansi.StringWidth(words.text+count) <= room {
-				return append(box, words, span{text: count, role: quietRole})
+			label := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(len(m.nodes)) + " sessions"
+			if ansi.StringWidth(words+label) < room {
+				count = label
+				room -= ansi.StringWidth(count)
 			}
 		}
-		words.text = trimField(words.text, room, true)
-		return append(box, words)
+		if focused {
+			box = m.sessionSearch.input.appendRow(box, room, true, nil)
+		} else {
+			box = append(box, span{text: trimField(words, room, true)})
+		}
+		return append(box, span{text: count, role: quietRole})
 	}
 	options, current := []stripView{}, 0
 	for index, view := range m.viewOptions() {
@@ -1000,4 +1043,13 @@ func keyHintRows(width int, hints ...string) []string {
 func cell(text string, width int) string {
 	text = ansi.Truncate(displaytext.SingleLine(text), width, "…")
 	return text + strings.Repeat(" ", max(0, width-ansi.StringWidth(text)))
+}
+
+func (m *model) pageFieldHits(painted *paintedBrowser, p *page) {
+	left, top, width, height := m.stage()
+	c := p.content()
+	cursor, scroll := p.position(c, height)
+	for y, row := range pageFrame(c, cursor, scroll, width, height) {
+		painted.fields = row.fieldHits(painted.fields, left, top+y)
+	}
 }

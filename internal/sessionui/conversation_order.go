@@ -80,7 +80,7 @@ func (m *model) readSavedOrder(p *conversationPicker) tea.Cmd {
 	}
 	p.screen, p.planning, p.problem = "order", true, ""
 	p.page, p.cursor = api.AgentConversationPage{}, -1
-	p.cwd, p.query = p.target.row.CWD, m.savedBrowser.query
+	p.cwd, p.query = p.target.row.CWD, m.savedBrowser.query.text()
 	client, ctx, scope, cwd, query := m.client, m.ctx, p.scope, p.cwd, p.query
 	return func() tea.Msg {
 		return savedOrderRead{p, client.SearchConversations(ctx, scope.machine, scope.profile, cwd, query, "active")}

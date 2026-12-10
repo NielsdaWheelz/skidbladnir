@@ -34,6 +34,7 @@ type ledgerInspector struct {
 	step    *stepFacts
 	scope   transcriptScope
 	waiting *api.ReviewInteraction
+	target  *api.ReviewTarget
 	records []api.ReviewItemDetail
 	record  int
 	raw     *api.ReviewRawPage
@@ -71,14 +72,30 @@ func (p *passageView) inspectPending() tea.Cmd {
 
 func (p *passageView) openLedgerDetail(waiting *api.ReviewInteraction, section ledgerSection) tea.Cmd {
 	p.browser.status.begin()
-	scope, _ := p.transcriptScope()
-	r := &ledgerInspector{scope: scope, waiting: waiting, section: section,
-		output: ledgerOutputWindow{older: p.window.OlderCursor, newer: p.window.NewerCursor}}
-	i := p.book.caret.block
+	window, _ := p.transcriptScope()
+	r := &ledgerInspector{scope: window, waiting: waiting, section: section}
 	if waiting != nil {
-		i = slices.IndexFunc(p.book.page.Blocks, func(b api.ReviewBlock) bool {
-			return b.Step != nil && b.Step.RequestID == waiting.RequestID
-		})
+		if waiting == p.answer {
+			t := p.answerTarget
+			r.target = &t
+			r.scope = transcriptScope{
+				conversation: api.ReviewConversation{Provider: t.Foreground.Provider, Account: t.Account, Thread: t.Thread},
+				session:      t.Session, epoch: p.answerEpoch,
+			}
+		} else if page := p.latest; page.Target != nil && page.Conversation != nil {
+			r.target = new(*page.Target)
+			r.scope = transcriptScope{conversation: *page.Conversation, session: page.Session, work: page.WorkID, epoch: page.Epoch}
+		}
+	}
+	i := -1
+	if r.scope == window {
+		r.output = ledgerOutputWindow{older: p.window.OlderCursor, newer: p.window.NewerCursor}
+		i = p.book.caret.block
+		if waiting != nil {
+			i = slices.IndexFunc(p.book.page.Blocks, func(b api.ReviewBlock) bool {
+				return b.Step != nil && b.Step.RequestID == waiting.RequestID
+			})
+		}
 	}
 	if i >= 0 && i < len(p.book.page.Blocks) {
 		r.block = p.book.page.Blocks[i]
@@ -86,8 +103,10 @@ func (p *passageView) openLedgerDetail(waiting *api.ReviewInteraction, section l
 		r.step = e.step
 		if waiting == nil && e.step != nil && e.step.RequestID != "" {
 			for _, q := range p.pageInteractions() {
-				if q.RequestID == e.step.RequestID && p.latest.Epoch == scope.epoch {
+				if q.RequestID == e.step.RequestID && p.latest.Target != nil && p.latest.Conversation != nil &&
+					*p.latest.Conversation == r.scope.conversation && p.latest.Epoch == r.scope.epoch {
 					r.waiting = &q
+					r.target = new(*p.latest.Target)
 					break
 				}
 			}
@@ -104,7 +123,7 @@ func (p *passageView) openLedgerDetail(waiting *api.ReviewInteraction, section l
 	if r.waiting == nil && r.block.ID == "" {
 		return nil
 	}
-	p.detail = &passageDetail{ledger: r}
+	p.detail = &passageDetail{ledger: r, conversation: r.scope.conversation, epoch: r.scope.epoch}
 	return nil
 }
 
@@ -217,11 +236,11 @@ func (p *passageView) ledgerDetailKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return p.browser.status.copy(p.ctx, r.text(), "inspector section")
 	case "enter", "1", "2", "3", "4", "5", "6", "7", "8", "9":
-		if r.waiting == nil || r.section != ledgerInput {
+		if r.waiting == nil || r.target == nil || r.section != ledgerInput || p.detailProblem() != "" {
 			return nil
 		}
 		for _, entry := range p.waitingEntries() {
-			if entry.request == nil || entry.request.ID != r.waiting.ID || entry.epoch != r.scope.epoch {
+			if entry.request == nil || entry.request.ID != r.waiting.ID || entry.target != *r.target || entry.epoch != r.scope.epoch {
 				continue
 			}
 			if key.String() == "enter" {
@@ -368,7 +387,7 @@ func (p *passageView) paintLedgerInspector(width, bottom int, stage func(int, st
 		hint = "tab section · ←→ page · [] record · y copy · esc back"
 	} else if r.section == ledgerOutput && (before || after) {
 		hint = "tab section · ←→ page · ↑↓ read · y copy · esc back"
-	} else if r.waiting != nil {
+	} else if r.waiting != nil && r.target != nil && p.detailProblem() == "" {
 		hint += " · enter answer"
 	}
 	p.paintModalFooter(stage, hint)

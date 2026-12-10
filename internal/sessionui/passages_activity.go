@@ -145,7 +145,7 @@ func (p *passageView) waitingKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	switch key.String() {
 	case "esc", "ctrl+c":
 		p.waiting = nil
-	case "tab", "shift+enter", "alt+c":
+	case "tab", "shift+enter", compactChord:
 		return true, nil
 	case "up":
 		p.waitingRow = max(0, p.waitingRow-1)

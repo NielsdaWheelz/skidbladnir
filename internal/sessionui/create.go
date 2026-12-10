@@ -23,7 +23,8 @@ type createDraft struct {
 	retained     *retainedSelection
 	parentTarget *api.ParentEndpoint
 	trust        *createTrust
-	caret        int
+	editors      [formFieldCount]*field
+	repoEditor   *field
 	id           string
 	refusalField formField
 	setup        *createSetup
@@ -84,7 +85,7 @@ func (m *model) openDraft(d *createDraft, origin navBinding) *question {
 	q.perform = func(m *model) tea.Cmd { return d.perform(m, q) }
 	d.id = newUUID()
 	d.trust = nil
-	d.caret = -1
+	d.editors, d.repoEditor = [formFieldCount]*field{}, nil
 	d.pinHost(m)
 	m.ask(q)
 	return q
@@ -284,6 +285,9 @@ func (d *createDraft) apply(m *model, next createForm) {
 	if changedScope || old.checkout().path != next.checkout().path {
 		d.retained = nil
 	}
+	if changedScope || old.agent().mode != next.agent().mode {
+		d.editors[formPaths], d.repoEditor = nil, nil
+	}
 	d.createForm, d.refusal = next, ""
 	if old.machine.Handle != next.machine.Handle || old.focus == formMachine && (old.text != "" || old.pick.choice != nil) {
 		d.pinHost(m)
@@ -291,7 +295,7 @@ func (d *createDraft) apply(m *model, next createForm) {
 }
 
 func (d *createDraft) focusField(field formField) {
-	d.focus, d.text, d.pick.choice, d.search, d.caret = field, "", nil, searchIdle{}, -1
+	d.focus, d.text, d.pick.choice, d.search = field, "", nil, searchIdle{}
 }
 
 // Exactly one of path, terms or problem is present. This is lexical admission;

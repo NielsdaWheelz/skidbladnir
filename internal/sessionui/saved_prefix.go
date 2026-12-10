@@ -157,7 +157,7 @@ func (m *model) askSavedWake(p *conversationPicker, send func(*model, string) te
 		} else if p.target != nil {
 			facts.subject = p.target.title()
 		}
-		at, err := time.ParseInLocation("2006-01-02 15:04", slot.text, time.Local)
+		at, err := time.ParseInLocation("2006-01-02 15:04", slot.text(), time.Local)
 		if err != nil || !at.After(time.Now()) {
 			facts.why = "enter a future local date and time"
 		} else {

@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -26,7 +28,7 @@ var priceFields = [4]string{"input", "output", "cache read", "cache write"}
 
 type priceFold interface{ priceFold() }
 type priceClosed struct{}
-type priceEditing struct{ draft priceDraft }
+type priceEditing struct{ draft *priceDraft }
 type priceWriting struct{ save *priceSave } // in flight, saved or failed per machine
 
 func (priceClosed) priceFold()  {}
@@ -35,7 +37,9 @@ func (priceWriting) priceFold() {}
 
 type priceDraft struct {
 	model     string
-	fields    [4]string
+	fields    [4]field
+	initial   [4]string
+	useInput  [4]bool
 	touched   [4]bool
 	mixed     [4]bool
 	field     int
@@ -87,10 +91,20 @@ func (v *spendView) editPrice(model string) {
 	}
 	for i, value := range first {
 		if !d.mixed[i] && len(d.originals) == len(d.targets) {
-			d.fields[i] = value
+			d.initial[i] = value
 		}
+		d.fields[i] = newField(d.initial[i], textedit.Line, func(value string) bool {
+			return strings.Trim(value, "0123456789.,eE+-") == ""
+		})
 	}
-	v.price = priceEditing{d}
+	v.price = priceEditing{&d}
+}
+
+func (d *priceDraft) fieldChanged() tea.Cmd {
+	i := d.field
+	d.touched[i] = d.useInput[i] || d.fields[i].text() != d.initial[i]
+	d.error = ""
+	return nil
 }
 
 func (d priceDraft) parseEdits() ([4]*float64, error) {
@@ -99,7 +113,7 @@ func (d priceDraft) parseEdits() ([4]*float64, error) {
 		if !touched {
 			continue
 		}
-		raw := strings.TrimSpace(d.fields[i])
+		raw := strings.TrimSpace(d.fields[i].text())
 		if raw == "" && i >= 2 {
 			continue
 		}
@@ -149,7 +163,7 @@ func (m *model) askPrice(d priceDraft) tea.Cmd {
 	}
 	for i, changed := range d.touched {
 		if changed {
-			values = append(values, priceFields[i]+" "+d.fields[i])
+			values = append(values, priceFields[i]+" "+cmp.Or(d.fields[i].text(), "use input price"))
 		}
 	}
 	evidence := strings.Join(append(values, "on "+strings.Join(targets, ", ")), " · ")
@@ -182,7 +196,7 @@ func (m *model) savePrice(d priceDraft) tea.Cmd {
 	edits, err := d.parseEdits()
 	if err != nil {
 		d.error = err.Error()
-		v.price = priceEditing{d}
+		v.price = priceEditing{&d}
 		return nil
 	}
 	save := &priceSave{draft: d, edits: edits, prepared: make(map[string]api.UsagePriceChange), results: make(map[string]error)}
@@ -294,12 +308,12 @@ func (s *priceSave) failure(machine fleetclient.Machine) (outcome, reason string
 // indents as the row grammar; narrow, it starts at the body's first cell. focus
 // is the line a short body keeps in view: the focused field, else the last.
 func priceLines(p priceFold, width int, wide bool) (lines []line, focus int) {
-	var d priceDraft
+	var d *priceDraft
 	switch p := p.(type) {
 	case priceEditing:
 		d = p.draft
 	case priceWriting:
-		d = p.save.draft
+		d = &p.save.draft
 	default:
 		return nil, 0
 	}
@@ -340,36 +354,32 @@ func priceLines(p priceFold, width int, wide bool) (lines []line, focus int) {
 	}
 	for i, label := range priceFields {
 		focused := i == d.field
-		value, note := span{text: d.fields[i], bold: focused}, ""
+		value, note := "", ""
 		switch {
 		case !d.touched[i] && len(d.originals) < len(d.targets):
-			value = span{text: "unread", role: quietRole, bold: focused}
+			value = "unread"
 		case !d.touched[i] && d.mixed[i]:
-			value = span{text: "mixed", role: quietRole, bold: focused}
-		case d.fields[i] == "":
+			value = "mixed"
+		case d.fields[i].text() == "":
 			if !focused {
-				value.text, value.role = "—", quietRole
+				value = "—"
 			}
 			if i >= 2 {
 				note = "uses the input price"
 			}
 		}
-		room := width - len(indent) - 13
+		l := line{{text: indent}, {text: cell(label, 13), role: quietRole, bold: focused}}
+		l = d.fields[i].appendRow(l, width-l.width(), focused, func() bool { d.field = i; return true })
+		l = append(l, span{text: value, role: quietRole})
 		if focused {
-			room--
-		}
-		value.text = trimField(value.text, room, focused)
-		l := line{{text: indent}, {text: cell(label, 13), role: quietRole, bold: focused}, value}
-		if focused {
-			l, focus = append(l, span{text: "▏", role: quietRole}), len(lines)
+			focus = len(lines)
 		}
 		lines = append(lines, spendRowNote(l, width, wide, "  ", indent+"  ", span{text: note, role: faintRole})...)
 	}
 	return lines, focus
 }
 
-// priceKeys are the fold's keys, the only keys while it is open. Typing
-// reaches the focused field through editText.
+// priceKeys owns the actions beyond the focused rate's text editing.
 func (m *model) priceKeys() []key {
 	v := m.spend
 	// Unbound, ctrl-r would fall through to the browser's refresh.
@@ -387,19 +397,24 @@ func (m *model) priceKeys() []key {
 	}
 	d := v.price.(priceEditing).draft
 	move := func(step int) tea.Cmd {
+		m.selectField(nil)
 		d.field = (d.field + step + len(d.fields)) % len(d.fields)
-		v.price = priceEditing{d}
 		return nil
 	}
+	i := d.field
+	if i >= 2 && d.fields[i].text() == "" && (d.mixed[i] || len(d.originals) < len(d.targets)) {
+		label := "use input price"
+		if d.useInput[i] {
+			label = "keep current prices"
+		}
+		keys = append(keys, key{keys: []string{"ctrl+x"}, show: "ctrl+x", label: label, rank: 3, act: func(*model) tea.Cmd {
+			d.useInput[i] = !d.useInput[i]
+			return d.fieldChanged()
+		}})
+	}
 	return append(keys,
-		key{keys: []string{"enter"}, show: "enter", label: "save", rank: 1, act: func(m *model) tea.Cmd { return m.askPrice(d) }},
+		key{keys: []string{"enter"}, show: "enter", label: "save", rank: 1, act: func(m *model) tea.Cmd { m.selectField(nil); return m.askPrice(*d) }},
 		key{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next field", rank: 2, act: func(*model) tea.Cmd { return move(1) }},
 		key{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return move(-1) }},
-		key{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
-		key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear field", rank: 3, act: func(*model) tea.Cmd {
-			d.fields[d.field], d.touched[d.field], d.error = "", true, ""
-			v.price = priceEditing{d}
-			return nil
-		}},
-		key{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(*model) tea.Cmd { v.price = priceClosed{}; return nil }})
+		key{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(*model) tea.Cmd { m.selectField(nil); v.price = priceClosed{}; return nil }})
 }

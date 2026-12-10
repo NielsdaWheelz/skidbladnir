@@ -15,6 +15,8 @@ Eight files, read in order, carry the ideas the rest of the code follows.
 
 ## Owners
 
+`internal/textedit` owns grapheme and chip splices, key claims, selection, and undo. `internal/sessionui` supplies rendered cell geometry and owns focus, clipboard effects, and draft admission. a composer edit enters the journal through its existing writer before the view keeps the new undo state.
+
 tmux owns session state and process lifetimes. Each gateway owns one host;
 clients compose independent gateways. There is no application database. Every
 private state file (fleet, machine handle, notification observer, workspace

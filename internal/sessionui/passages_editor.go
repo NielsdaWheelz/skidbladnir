@@ -18,7 +18,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
-	"github.com/clipperhouse/uax29/v2/graphemes"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 const promptLengthNotice = "message limit is 120,000 characters after expanding quotes"
@@ -49,8 +49,16 @@ func composerProblem(segments []api.ReviewSegment) string {
 	return ""
 }
 
+type editDispatch uint8
+
+const (
+	observeEdit editDispatch = iota // A reopened journal observes its original ID.
+	sendEdit                        // The owner has proved it never sent this edit.
+	replayEdit                      // The same worker found no receipt for the original request.
+)
+
 type passageLocalEdit struct {
-	unsent  bool                        // Only the reader that prepared this edit may make its first dispatch.
+	next    editDispatch
 	Files   []passageAttachment         `json:"files,omitempty"`
 	StashID string                      `json:"stashId,omitempty"`
 	Threads []api.ReviewThreadReference `json:"threads,omitempty"`
@@ -95,6 +103,7 @@ type passageEditorState struct {
 	Child                *passageChildDraft         `json:"child,omitempty"`
 	Delivery             *api.ReviewDeliveryRequest `json:"delivery,omitempty"`
 	MainAttachments      []passageAttachment        `json:"mainAttachments,omitempty"`
+	FollowAttachments    []passageAttachment        `json:"followAttachments,omitempty"`
 	NoteAttachments      []passageAttachment        `json:"noteAttachments,omitempty"`
 	HandledRecalledNotes []string                   `json:"handledRecalledNotes,omitempty"`
 	QueuedAttachments    []passageQueuedAttachments `json:"queuedAttachments,omitempty"`
@@ -132,72 +141,6 @@ type passageSendResponse struct {
 	err      error
 }
 
-func passageSegmentSize(segment api.ReviewSegment) int {
-	if segment.Citation != nil || segment.PullRequest != nil || segment.ReviewComment != nil {
-		return 1
-	}
-	if segment.Text == nil {
-		return 0
-	}
-	count := 0
-	for g := graphemes.FromString(*segment.Text); g.Next(); {
-		count++
-	}
-	return count
-}
-
-func passageDraftSize(segments []api.ReviewSegment) int {
-	count := 0
-	for _, segment := range segments {
-		count += passageSegmentSize(segment)
-	}
-	return count
-}
-
-func passageSplit(segments []api.ReviewSegment, at int) ([]api.ReviewSegment, []api.ReviewSegment) {
-	var left, right []api.ReviewSegment
-	for i, segment := range segments {
-		size := passageSegmentSize(segment)
-		if at >= size {
-			left = append(left, segment)
-			at -= size
-			continue
-		}
-		if at > 0 && segment.Text != nil {
-			clusters := graphemes.FromString(*segment.Text)
-			for range at {
-				clusters.Next()
-			}
-			index := clusters.End()
-			left = append(left, api.ReviewSegment{Text: new((*segment.Text)[:index])})
-			right = append(right, api.ReviewSegment{Text: new((*segment.Text)[index:])})
-			i++
-		}
-		return left, append(right, segments[i:]...)
-	}
-	return left, nil
-}
-
-func passageJoin(segments []api.ReviewSegment) []api.ReviewSegment {
-	out := make([]api.ReviewSegment, 0, len(segments))
-	var text strings.Builder
-	for _, segment := range segments {
-		if segment.Text != nil {
-			text.WriteString(*segment.Text)
-		} else {
-			if text.Len() != 0 {
-				out = append(out, api.ReviewSegment{Text: new(text.String())})
-				text.Reset()
-			}
-			out = append(out, segment)
-		}
-	}
-	if text.Len() != 0 {
-		out = append(out, api.ReviewSegment{Text: new(text.String())})
-	}
-	return out
-}
-
 type passageEditRange struct {
 	start, end int
 	segments   []api.ReviewSegment
@@ -206,25 +149,12 @@ type passageEditRange struct {
 // passageDelta returns one enclosing replacement in editor coordinates. Chips
 // are indivisible, and shared grapheme clusters are retained as context.
 func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadReference) passageEditRange {
-	atoms := func(segments []api.ReviewSegment) []api.ReviewSegment {
-		out := make([]api.ReviewSegment, 0, passageDraftSize(segments))
-		for _, segment := range segments {
-			if segment.Text == nil {
-				out = append(out, segment)
-				continue
-			}
-			for cluster := graphemes.FromString(*segment.Text); cluster.Next(); {
-				out = append(out, api.ReviewSegment{Text: new(cluster.Value())})
-			}
-		}
-		return out
-	}
-	left, right := atoms(before), atoms(after)
+	left, right := textedit.FromSegments(before), textedit.FromSegments(after)
 	start, end, afterEnd := 0, len(left), len(right)
-	for start < min(end, afterEnd) && passageSameSegment(left[start], right[start]) {
+	for start < min(end, afterEnd) && textedit.Same(left[start:start+1], right[start:start+1]) {
 		start++
 	}
-	for end > start && afterEnd > start && passageSameSegment(left[end-1], right[afterEnd-1]) {
+	for end > start && afterEnd > start && textedit.Same(left[end-1:end], right[afterEnd-1:afterEnd]) {
 		end--
 		afterEnd--
 	}
@@ -240,7 +170,7 @@ func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadR
 					if at < 0 {
 						continue
 					}
-					first := offset + passageSegmentSize(api.ReviewSegment{Text: new((*part.Text)[:at])})
+					first := offset + textedit.SegmentSize(api.ReviewSegment{Text: new((*part.Text)[:at])})
 					last := first + len(token)
 					if start > first && start < last {
 						start = first
@@ -251,10 +181,10 @@ func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadR
 					}
 				}
 			}
-			offset += passageSegmentSize(part)
+			offset += textedit.SegmentSize(part)
 		}
 	}
-	return passageEditRange{start, end, passageJoin(right[start:afterEnd])}
+	return passageEditRange{start, end, right[start:afterEnd].Segments()}
 }
 
 func (p *passageView) conflictEditor(reason string) {
@@ -274,20 +204,20 @@ func (p *passageView) reapplyEditor() tea.Cmd {
 	remote := passageDelta(local.Base, current.Segments, nil)
 	switch {
 	case remote.end <= change.start:
-		shift := passageDraftSize(remote.segments) - (remote.end - remote.start)
+		shift := textedit.SegmentsSize(remote.segments) - (remote.end - remote.start)
 		change.start, change.end = change.start+shift, change.end+shift
 	case change.end <= remote.start:
 	default:
 		p.fail("same words changed elsewhere · your local draft is still here")
 		return nil
 	}
-	left, _ := passageSplit(current.Segments, change.start)
-	_, right := passageSplit(current.Segments, change.end)
+	left, _ := textedit.SplitSegments(current.Segments, change.start)
+	_, right := textedit.SplitSegments(current.Segments, change.end)
 	local.Base, local.ID, local.Revision = slices.Clone(current.Segments), current.ID, current.Revision
 	local.MainThreads = slices.Concat(current.ThreadReferences, local.MainThreads)
-	left = passageJoin(append(left, change.segments...))
-	local.Caret = passageDraftSize(left)
-	local.Draft = passageJoin(append(left, right...))
+	left = textedit.JoinSegments(append(left, change.segments...))
+	local.Caret = textedit.SegmentsSize(left)
+	local.Draft = textedit.JoinSegments(append(left, right...))
 	local.Conflict = false
 	local.Dirty = true
 	p.persist()
@@ -352,7 +282,7 @@ func (p *passageView) readLocal() {
 		}
 		// Older journals were indexed by session alone. The worker's durable
 		// editor id proves which conversation owns an established draft.
-		if err == nil && saved.Store == "" && saved.Recipient == nil && (saved.ID != "" || len(saved.Draft)+len(saved.Note)+len(saved.MainAttachments)+len(saved.NoteAttachments) > 0) {
+		if err == nil && saved.Store == "" && saved.Recipient == nil && (saved.ID != "" || len(saved.Draft)+len(saved.Note)+len(saved.MainAttachments)+len(saved.NoteAttachments) > 0 || saved.hasFollowUp()) {
 			if p.latest.Editor == nil {
 				waitForEditor = true
 			}
@@ -430,6 +360,25 @@ func (p *passageView) persist() bool {
 	return true
 }
 
+// Draft segments are immutable after admission. Keep the parsed field
+// document usable across an acknowledgement of those exact same values.
+func (s *passageEditorState) adoptDraft(segments []api.ReviewSegment) {
+	if !reflect.DeepEqual(s.Draft, segments) {
+		s.Draft = slices.Clone(segments)
+	}
+}
+
+func (s *passageEditorState) hasFollowUp() bool {
+	return len(s.FollowUp)+len(s.FollowAttachments) != 0
+}
+
+func (s *passageEditorState) promoteFollowFiles() {
+	if len(s.FollowAttachments) != 0 {
+		s.MainAttachments = slices.Concat(s.MainAttachments, s.FollowAttachments)
+		s.FollowAttachments = nil
+	}
+}
+
 func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 	if editor == nil || p.local.Edit != nil || p.local.Delivery != nil {
 		return
@@ -446,15 +395,19 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		if editor.Revision <= p.local.WaitRevision {
 			return
 		}
+		previous := p.local
 		p.local.WaitRevision, p.local.WaitUnknown = 0, false
 		p.local.ID, p.local.Revision = editor.ID, editor.Revision
 		p.local.Base = slices.Clone(editor.Segments)
 		p.local.MainThreads = slices.Clone(editor.ThreadReferences)
-		p.local.Caret = passageDraftSize(editor.Segments) + p.local.FollowCaret
-		p.local.Draft = passageJoin(append(slices.Clone(editor.Segments), p.local.FollowUp...))
+		p.local.Caret = textedit.SegmentsSize(editor.Segments) + p.local.FollowCaret
+		p.local.Draft = textedit.JoinSegments(append(slices.Clone(editor.Segments), p.local.FollowUp...))
 		p.local.Dirty = len(p.local.FollowUp) != 0
 		p.local.FollowUp, p.local.FollowCaret = nil, 0
-		p.persist()
+		p.local.promoteFollowFiles()
+		if !p.persist() {
+			p.local = previous
+		}
 		return
 	}
 	if p.local.Dirty {
@@ -474,27 +427,10 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		return
 	}
 	p.local.ID, p.local.Revision = editor.ID, editor.Revision
-	p.local.Draft = slices.Clone(editor.Segments)
+	p.local.adoptDraft(editor.Segments)
 	p.local.MainThreads = slices.Clone(editor.ThreadReferences)
 	p.local.Base = slices.Clone(editor.Segments)
-	p.local.Caret = min(p.local.Caret, passageDraftSize(editor.Segments))
-}
-
-func (p *passageView) editorText() (*[]api.ReviewSegment, *int) {
-	if p.child != nil {
-		return &p.child.Segments, &p.child.Caret
-	}
-	if p.note {
-		return &p.local.Note, &p.local.NoteCaret
-	}
-	if editor := p.latest.Editor; editor != nil && editor.PendingClaimed ||
-		p.local.Delivery != nil && p.local.Delivery.Scope == "main" || p.local.WaitRevision != 0 {
-		return &p.local.FollowUp, &p.local.FollowCaret
-	}
-	if h := p.historyCycle; h != nil && h.draft != nil {
-		return &h.draft, &h.caret
-	}
-	return &p.local.Draft, &p.local.Caret
+	p.local.Caret = min(p.local.Caret, len(p.mainField.document(p.local.Draft)))
 }
 
 func (p *passageView) canOpenNote() bool {
@@ -507,66 +443,6 @@ func (p *passageView) changeEditor(start, end int, insert []api.ReviewSegment) t
 	return cmd
 }
 
-func (p *passageView) replaceEditor(start, end int, insert []api.ReviewSegment) (tea.Cmd, bool) {
-	if p.child != nil && p.child.busy() {
-		return nil, false
-	}
-	current, caret := p.editorText()
-	left, _ := passageSplit(*current, start)
-	_, right := passageSplit(*current, end)
-	left = passageJoin(append(left, insert...))
-	next := passageJoin(append(slices.Clone(left), right...))
-	if p.child == nil && len(insert) != 0 {
-		if problem := composerProblem(next); problem != "" {
-			p.fail(problem)
-			return nil, false
-		}
-	}
-	if h := p.historyCycle; h != nil && current == &h.draft {
-		if !p.adoptPromptHistory(next, passageDraftSize(left)) {
-			return nil, false
-		}
-		p.selection = nil
-		return p.flushEditor(), true
-	}
-	saved, oldCaret, oldDirty := *current, *caret, p.local.Dirty
-	*caret = passageDraftSize(left)
-	*current = next
-	if p.child != nil {
-		p.child.Manifest = nil
-		return nil, p.persist()
-	}
-	if !p.note && current == &p.local.Draft {
-		p.local.Dirty = true
-		if p.sendAfterEdit != nil {
-			p.sendAfterEdit = nil
-			p.fail("draft changed before sending · send again")
-		}
-	}
-	if !p.persist() {
-		*current, *caret, p.local.Dirty = saved, oldCaret, oldDirty
-		return nil, false
-	}
-	p.selection = nil
-	if p.note || current == &p.local.FollowUp {
-		return nil, true
-	}
-	p.editGeneration++
-	generation := p.editGeneration
-	return tea.Tick(140*time.Millisecond, func(time.Time) tea.Msg { return passageFlush{p, generation} }), true
-}
-
-func (p *passageView) insertText(text string) tea.Cmd { cmd, _ := p.tryInsertText(text); return cmd }
-
-func (p *passageView) tryInsertText(text string) (tea.Cmd, bool) {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	if text == "" {
-		return nil, false
-	}
-	start, end := p.editorRange()
-	return p.replaceEditor(start, end, []api.ReviewSegment{{Text: &text}})
-}
-
 func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 	local, page := &p.local, p.latest
 	threads := matchingThreadReferences(local.Draft, local.MainThreads)
@@ -574,7 +450,7 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 		return slices.Contains(page.Editor.ThreadReferences, ref)
 	})
 	change := passageDelta(local.Base, local.Draft, added)
-	edit := &passageLocalEdit{unsent: true, ID: newUUID(), Draft: slices.Clone(local.Draft), Threads: threads, Request: api.ReviewEditorEdit{
+	edit := &passageLocalEdit{next: sendEdit, ID: newUUID(), Draft: slices.Clone(local.Draft), Threads: threads, Request: api.ReviewEditorEdit{
 		Target: *page.Target, Epoch: page.Epoch, Editor: local.ID,
 		RequireIdle: requireIdle, ExpectedRevision: local.Revision, Start: change.start, End: change.end, Caret: local.Caret,
 		Segments: change.segments, ThreadReferences: matchingThreadReferences(change.segments, local.MainThreads),
@@ -583,6 +459,10 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 		edit.Request.Segments = []api.ReviewSegment{}
 	}
 	return edit
+}
+
+func (e *passageLocalEdit) sameBase(epoch string, editor *api.ReviewEditor) bool {
+	return epoch == e.Request.Epoch && editor.ID == e.Request.Editor && editor.Revision == e.Request.ExpectedRevision
 }
 
 func (p *passageView) editorTransferPending() bool {
@@ -601,9 +481,14 @@ func (p *passageView) flushEditor() tea.Cmd {
 		page.Target == nil || page.Epoch == "" {
 		return nil
 	}
-	first := local.Edit == nil || local.Edit.unsent
-	observing := !first
-	if page.Editor.Pending != "" && !observing {
+	dispatch := sendEdit
+	if edit := local.Edit; edit != nil {
+		dispatch = edit.next
+		if dispatch == replayEdit && !edit.sameBase(page.Epoch, page.Editor) {
+			dispatch = observeEdit
+		}
+	}
+	if page.Editor.Pending != "" && dispatch != observeEdit {
 		return nil
 	}
 	if local.Edit == nil {
@@ -643,7 +528,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 	routed := edit.Request
 	routed.Target = target
 	routed.SessionProtocol = api.ManagedSessionProtocol
-	edit.unsent = false
+	edit.next = observeEdit
 	p.editing = true
 	return func() tea.Msg {
 		if edit.StashID != "" {
@@ -657,7 +542,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "taken"}, nil, false}
 			}
 		}
-		if observing {
+		if dispatch == observeEdit {
 			result, err := p.client.ObserveManagedEdit(p.ctx, edit.ID, routed)
 			if edit.StashID != "" && err == nil && result.State == "conflict" {
 				err = errors.New("original stash receipt does not match")
@@ -666,11 +551,11 @@ func (p *passageView) flushEditor() tea.Cmd {
 		}
 		if routed.Attach != nil {
 			if _, err := p.uploadAttachments(target, routed.Epoch, routed.Attach.Upload, edit.Files, false); err != nil {
-				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "unsubmitted"}, err, first}
+				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "unsubmitted"}, err, dispatch == sendEdit}
 			}
 		}
 		result, err := p.client.EditManaged(p.ctx, edit.ID, routed)
-		return passageEditResponse{p, edit, result, err, first}
+		return passageEditResponse{p, edit, result, err, dispatch == sendEdit}
 	}
 }
 
@@ -701,12 +586,12 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	fileEdit := msg.edit.Request.Attach != nil || msg.edit.Request.RemoveAttachment != nil
 	if msg.err != nil {
 		var failure *fleetclient.Failure
-		if msg.edit.Request.ClearAttachments && msg.first && errors.As(msg.err, &failure) && failure.Dispatch == "not_sent" {
+		notSent := errors.As(msg.err, &failure) && failure.Dispatch == "not_sent"
+		if msg.edit.Request.ClearAttachments && msg.first && notSent {
 			p.stopStashEdit(msg.edit, api.ReviewEditor{})
 			return nil
 		}
-		if fileEdit && msg.first && (msg.result.State == "unsubmitted" ||
-			errors.As(msg.err, &failure) && failure.Dispatch == "not_sent") {
+		if fileEdit && msg.first && (msg.result.State == "unsubmitted" || notSent) {
 			if msg.edit.StashID != "" {
 				p.stopStashEdit(msg.edit, api.ReviewEditor{})
 				return nil
@@ -718,7 +603,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			p.persist()
 			return nil
 		}
-		if errors.As(msg.err, &failure) && failure.Code == "RequestTooLarge" && failure.Dispatch == "not_sent" {
+		if notSent && failure.Code == "RequestTooLarge" {
 			if !msg.first {
 				p.fail("earlier edit outcome unconfirmed · checking the original request")
 				return nil
@@ -732,6 +617,11 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			p.persist()
 			return nil
 		}
+		if msg.first && notSent && !fileEdit && !msg.edit.Request.RequireIdle {
+			msg.edit.next = sendEdit
+			p.receipt("draft saved here · waiting for the session")
+			return nil
+		}
 		if msg.edit.StashID != "" {
 			p.fail("stash restore awaiting its original editor receipt · reopen the receiving conversation")
 		} else if !p.closingWriter(msg.edit.Request.Epoch) {
@@ -740,12 +630,17 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return nil
 	}
 	result := msg.result
-	if !msg.first && result.State == "absent" && result.Editor.ID == msg.edit.Request.Editor &&
-		result.Editor.Revision == msg.edit.Request.ExpectedRevision && p.latest.Epoch == msg.edit.Request.Epoch {
-		// The original request can still arrive while its compare-and-swap
-		// precondition holds. Another writer's edit will fence it.
-		p.fail("no editor receipt yet · edit this draft in a second reader to settle it")
-		return nil
+	if !msg.first && result.State == "absent" && msg.edit.sameBase(p.latest.Epoch, &result.Editor) {
+		if fileEdit || msg.edit.Request.RequireIdle {
+			p.fail("no editor receipt yet · edit this draft in a second reader to settle it")
+			return nil
+		}
+		if observation := result.Editor.Observation; observation.Epoch == msg.edit.Request.Epoch && observation.Sequence != 0 {
+			// The worker checks the original request's digest, and commits the
+			// draft and receipt together. Either arrival order applies it once.
+			msg.edit.next = replayEdit
+			return p.flushEditor()
+		}
 	}
 	// The receipt settles this edit. Only the newest exact observation
 	// owns custody, which can change at the same draft revision.
@@ -781,7 +676,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		accepted := (result.State == "applied" || result.State == "same") &&
 			(result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
 			slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) &&
-			slices.EqualFunc(result.Editor.Segments, msg.edit.Draft, passageSameSegment)
+			slices.EqualFunc(result.Editor.Segments, msg.edit.Draft, textedit.SameSegment)
 		if !accepted {
 			if !current {
 				editor = &api.ReviewEditor{}
@@ -797,12 +692,12 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			p.conflictEditor("thread references did not match the saved draft · review the local draft")
 			break
 		}
-		p.local.Dirty = !slices.EqualFunc(p.local.Draft, msg.edit.Draft, passageSameSegment)
+		p.local.Dirty = !slices.EqualFunc(p.local.Draft, msg.edit.Draft, textedit.SameSegment)
 		p.local.ID, p.local.Revision = editor.ID, editor.Revision
 		p.local.Base = slices.Clone(editor.Segments)
 
 		if !p.local.Dirty {
-			p.local.Draft = slices.Clone(editor.Segments)
+			p.local.adoptDraft(editor.Segments)
 			p.local.MainThreads = slices.Clone(editor.ThreadReferences)
 		} else if editor.ID != result.Editor.ID || editor.Observation.Epoch != result.Editor.Observation.Epoch ||
 			result.AppliedRevision != 0 && editor.Revision != result.AppliedRevision {
@@ -843,7 +738,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		if !ready || !contract.stillDelivers(intent.mode, intent.compact) ||
 			p.latest.Target == nil || *p.latest.Target != intent.target || p.latest.Epoch != intent.epoch ||
 			p.latest.CurrentRoot != intent.root || p.note || p.freshArm() != intent.arm ||
-			!slices.EqualFunc(p.local.Draft, intent.draft, passageSameSegment) {
+			!slices.EqualFunc(p.local.Draft, intent.draft, textedit.SameSegment) {
 			p.fail("conversation or draft changed before sending · send again")
 			return nil
 		}
@@ -851,19 +746,6 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return p.dispatchComposer(contract, contract.keyEffect(intent.mode), intent.mode)
 	}
 	return nil
-}
-
-func passageSameSegment(a, b api.ReviewSegment) bool {
-	if a.Text != nil && b.Text != nil {
-		return *a.Text == *b.Text
-	}
-	if a.PullRequest != nil && b.PullRequest != nil {
-		return reflect.DeepEqual(a.PullRequest, b.PullRequest)
-	}
-	if a.ReviewComment != nil && b.ReviewComment != nil {
-		return reflect.DeepEqual(a.ReviewComment, b.ReviewComment) // a chip holds its read by pointer
-	}
-	return a.Citation != nil && b.Citation != nil && a.Citation.ID == b.Citation.ID
 }
 
 func (p *passageView) candidatePage() bool {
@@ -942,7 +824,7 @@ func (p *passageView) dispatchComposer(c contractReady, chosen effect, mode stri
 	if chosen == effectCheckDelivery {
 		return p.inspectDelivery()
 	}
-	if h := p.historyCycle; h != nil && h.draft != nil && !p.adoptPromptHistory(h.draft, h.caret) {
+	if h := p.historyCycle; h != nil && h.draft != nil && !p.adoptPromptHistory(h.draft, h.caret, nil) {
 		return nil
 	}
 	words, _ := p.editorText()
@@ -1034,6 +916,9 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			if command && !resolve && !p.keepRejectedCommand(msg.action, delivery.Segments) {
 				return
 			}
+			if p.local.hasFollowUp() {
+				p.appendResult(" · use /restore-words to recover your follow-up")
+			}
 			p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
 			p.persist()
 		} else {
@@ -1082,7 +967,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		if len(delivery.Attachments) != 0 {
 			*files = nil
 		}
-		if !command && delivery.Scope == "note" && slices.EqualFunc(p.local.Note, delivery.Segments, passageSameSegment) {
+		if !command && delivery.Scope == "note" && slices.EqualFunc(p.local.Note, delivery.Segments, textedit.SameSegment) {
 			p.local.Note, p.local.NoteThreads, p.local.NoteCaret, p.note = nil, nil, 0, false
 		}
 		if p.local.Delivery.Scope == "main" {
@@ -1108,8 +993,8 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		if command && !resolve && !p.keepRejectedCommand(msg.action, delivery.Segments) {
 			return
 		}
-		if len(p.local.FollowUp) > 0 {
-			p.appendResult(" · use /restore-words to add your new words")
+		if p.local.hasFollowUp() {
+			p.appendResult(" · use /restore-words to recover your follow-up")
 		}
 	case "unknown":
 		if command {
@@ -1143,93 +1028,6 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	}
 }
 
-func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
-	segments, caret := p.editorText()
-	size := passageDraftSize(*segments)
-	start, end := p.editorRange()
-	switch key.String() {
-	case "ctrl+v":
-		p.plainPaste = true
-		p.receipt("next paste stays inline")
-		return nil
-	case "shift+left", "shift+right", "shift+home", "shift+end":
-		if p.selection == nil {
-			p.selection = &composerSelection{owner: segments, segments: *segments, anchor: *caret}
-		}
-		switch key.String() {
-		case "shift+left":
-			*caret = max(0, *caret-1)
-		case "shift+right":
-			*caret = min(size, *caret+1)
-		case "shift+home":
-			*caret = 0
-		case "shift+end":
-			*caret = size
-		}
-		p.selection.head = *caret
-		return nil
-	case "left":
-		p.selection = nil
-		*caret = max(0, *caret-1)
-		if start != end {
-			*caret = start
-		}
-	case "right":
-		p.selection = nil
-		*caret = min(size, *caret+1)
-		if start != end {
-			*caret = end
-		}
-	case "home":
-		p.selection = nil
-		*caret = 0
-	case "end":
-		p.selection = nil
-		*caret = size
-	case "backspace":
-		if start != end {
-			return p.changeEditor(start, end, nil)
-		}
-		if *caret > 0 {
-			return p.changeEditor(*caret-1, *caret, nil)
-		}
-	case "delete":
-		if start != end {
-			return p.changeEditor(start, end, nil)
-		}
-		if *caret < size {
-			return p.changeEditor(*caret, *caret+1, nil)
-		}
-	case "shift+enter":
-		return p.insertText("\n")
-	case "enter":
-		return p.submit(composerEnter)
-	case "tab":
-		return p.submit(composerTab)
-	case "up", "down":
-		if p.child == nil && !p.note {
-			if key.String() == "up" {
-				return p.movePrompt(-1)
-			}
-			return p.movePrompt(1)
-		}
-	case "ctrl+r":
-		return p.openInputHistory()
-	default:
-		if text := key.Text; text != "" && !strings.ContainsRune(text, 0) {
-			if text == "/" && !p.note && p.child == nil && size == 0 && len(p.local.MainThreads) == 0 {
-				return p.openCommands()
-			}
-			if text == "#" && p.canPickPull() && start == end && pullTriggerStart(*segments, start) {
-				cmd := p.insertText(text)
-				return tea.Batch(cmd, p.openPullPicker(true, ""))
-			}
-			return p.insertText(text)
-		}
-	}
-	return nil
-}
-
 func (p *passageView) canStartFreshDraft() bool {
 	editor, local := p.latest.Editor, &p.local
 	return p.workCurrent && !p.note && local.WaitUnknown && local.WaitRevision != 0 && local.Delivery == nil &&
@@ -1238,39 +1036,53 @@ func (p *passageView) canStartFreshDraft() bool {
 
 func (p *passageView) freshDraft() tea.Cmd {
 	editor, local := p.latest.Editor, &p.local
+	previous := *local
 	local.WaitUnknown, local.WaitRevision = false, 0
 	local.Base, local.Revision = slices.Clone(editor.Segments), editor.Revision
 	local.MainThreads = nil
 	local.Draft, local.Caret = local.FollowUp, local.FollowCaret
 	local.FollowUp, local.FollowCaret = nil, 0
+	local.promoteFollowFiles()
 	local.Dirty = true
 	if !p.persist() {
+		*local = previous
 		return nil
 	}
 	return p.flushEditor()
 }
 
+func (p *passageView) canRestoreFollowUp() bool {
+	return p.local.hasFollowUp() && !p.note && p.child == nil && p.historyCycle == nil &&
+		p.local.WaitRevision == 0 && p.local.Delivery == nil &&
+		(p.latest.Editor == nil || !p.latest.Editor.PendingClaimed)
+}
+
 func (p *passageView) restoreFollowUp() tea.Cmd {
-	segments, _ := p.editorText()
-	size := passageDraftSize(*segments)
-	if len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil {
-		tail, caret := p.local.FollowUp, p.local.FollowCaret
-		expected := passageJoin(slices.Concat(*segments, tail))
-		p.local.FollowUp, p.local.FollowCaret = nil, 0
-		cmd := p.changeEditor(size, size, tail)
-		if !slices.EqualFunc(*segments, expected, passageSameSegment) {
-			p.local.FollowUp, p.local.FollowCaret = tail, caret
-		}
-		return cmd
+	if !p.canRestoreFollowUp() {
+		return nil
 	}
-	return nil
+	previous := p.local
+	p.local.FollowUp, p.local.FollowCaret = nil, 0
+	p.local.promoteFollowFiles()
+	if textedit.SegmentsSize(previous.FollowUp) == 0 {
+		if !p.persist() {
+			p.local = previous
+		}
+		return nil
+	}
+	size := textedit.SegmentsSize(p.local.Draft)
+	cmd, saved := p.replaceEditor(size, size, previous.FollowUp)
+	if !saved {
+		p.local = previous
+	}
+	return cmd
 }
 
 func (p *passageView) openFeedback(offer api.ReviewAvailableAction, reason string, source *passageFeedbackDraft) tea.Cmd {
 	cmd := p.openOfferedAction(offer)
 	if p.work != nil && p.work.confirm != nil && p.work.confirm.offer.Operation == offer.Operation && p.work.confirm.offer.Target == offer.Target {
 		p.work.confirm.feedback = source
-		p.work.confirm.form = passageActionForm{values: map[string]string{"reason": reason}, caret: len(reason)}
+		p.work.confirm.form.set("reason", reason)
 	}
 	return cmd
 }
