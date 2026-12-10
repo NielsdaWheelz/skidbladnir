@@ -267,6 +267,7 @@ func (m *model) tableKeys() []key {
 				m.sessionSearch.typing = true
 				return nil
 			}},
+		{keys: []string{"D"}, show: "D", label: "defaults", group: "create", rank: 9, act: (*model).openDefaults},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,
 			act: func(m *model) tea.Cmd { m.openNewDraft(false, nil); return nil }},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,

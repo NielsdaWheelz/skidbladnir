@@ -636,6 +636,12 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.onSearch(message)
 	case worktreesReadMsg:
 		m.settleWorktrees(message)
+	case defaultsRead:
+		m.settleDefaults(message)
+	case compactionRead:
+		m.settleCompaction(message)
+	case defaultsSaved:
+		command = m.settleDefaultsSave(message)
 	case worktreeRemovalMsg:
 		command = m.settleWorktreeRemoval(message)
 	case triageBatch:

@@ -21,6 +21,19 @@ func (c *Client) lifecyclePeer(host, enrollment string) (peer, bool) {
 	return c.peers[i], true
 }
 
+// enrolledRoute captures the destination and its credentials in the same roster
+// snapshot that checks the observed machine and route.
+func (c *Client) enrolledRoute(authority api.HostIdentity, route string) (peer, *Failure) {
+	if !api.ValidEnrollment(authority.Enrollment) {
+		return peer{}, Failed("machine_enrollment_unconfirmed", "not_sent").Error
+	}
+	p, ok := c.lifecyclePeer(authority.Host, authority.Enrollment)
+	if !ok || p.enrollment != authority.Enrollment || route == "" || p.route != route {
+		return peer{}, Failed("machine_enrollment_changed", "not_sent").Error
+	}
+	return p, nil
+}
+
 func lifecycleCall[T any](ctx context.Context, c *Client, host, enrollment, method, path string, body []byte) (T, error) {
 	var result T
 	p, ok := c.lifecyclePeer(host, "")
