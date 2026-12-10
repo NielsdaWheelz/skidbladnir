@@ -12,7 +12,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
-	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
@@ -58,7 +57,6 @@ const (
 	pointerPassageModel
 	pointerUsePrompt
 	pointerFigure
-	pointerSelection
 	pointerAttachPasted
 	pointerTab
 	pointerCloseTab
@@ -87,6 +85,7 @@ type pointerHit struct {
 	target  pointerTarget
 	first   int // the index in its line of the span that carries the control
 	preview *branchDialog
+	field   fieldHit
 }
 
 type pointerControl struct {
@@ -100,6 +99,7 @@ type span struct {
 	link                          string
 	background, foreground        color.Color
 	pointer                       *pointerControl
+	field                         *fieldMarker
 	preview                       *branchDialog
 	text                          string
 	role                          role
@@ -107,6 +107,7 @@ type span struct {
 	underRole                     role
 	bold, italic, strike, inverse bool
 	bare                          bool // the pointer's underline passes over it
+	fieldText                     bool // an already laid out field glyph
 }
 
 type line []span
@@ -227,17 +228,16 @@ type windowScreen struct {
 type paintedBrowser struct {
 	lines           []line
 	width, rowWidth int
-	selection       selectionPanel
 	footer          windowFooter
+	fields          []fieldHit
 }
 
 func (p paintedBrowser) at(x, y int) pointerHit {
 	if x < 0 || x >= p.width || y < 0 || y >= len(p.lines) {
 		return pointerHit{}
 	}
-	if p.selection.contains(x, y) {
-		panel := p.selection
-		return (paintedBrowser{lines: panel.rows, width: panel.width}).at(x-panel.x, y-panel.y)
+	if hit := hitField(p.fields, x, y); hit.marker != nil {
+		return pointerHit{field: hit}
 	}
 	left := 0
 	for index, part := range p.lines[y] {
@@ -257,9 +257,6 @@ func (m *model) currentPointer(x, y int) pointerHit {
 		return pointerHit{}
 	}
 	painted := m.paintBody()
-	if p := m.chat(); p != nil {
-		painted.selection = m.narrowSelections(p)
-	}
 	return painted.at(x, y)
 }
 
@@ -267,6 +264,9 @@ func (m *model) paintBody() paintedBrowser {
 	lines := make([]line, m.height)
 	painted := paintedBrowser{lines: lines, width: m.width, footer: m.footer()}
 	copy(lines[painted.footer.status:], m.barFrame.lines[:])
+	if m.bar != nil {
+		painted.fields = m.barFrame.fieldHits(painted.footer.status)
+	}
 	if m.standalone {
 		return painted
 	}
@@ -307,6 +307,11 @@ func (m *model) paintBody() paintedBrowser {
 	if m.hasStage() {
 		m.window(&painted)
 	}
+	if m.bar == nil {
+		for y, row := range lines[:painted.footer.body()] {
+			painted.fields = row.fieldHits(painted.fields, 0, y)
+		}
+	}
 	return painted
 }
 
@@ -316,13 +321,13 @@ func (m *model) settleBar() {
 	if q := m.bar; q != nil && (q.place != m.fold.kind || m.keysOwner() != keysList || !m.outerFocused() ||
 		m.rail.err != nil || m.status.inspection != nil || m.launchVisit != nil || m.side.popup != popupNone ||
 		m.navOpening != nil || m.rail.waitingReader != nil || p != nil && p.diff != nil) {
-		m.bar = nil
+		m.closeBar()
 	}
 	var next barFrame
 	if q := m.bar; q != nil {
 		facts := q.check(m)
 		if facts.ended != nil {
-			m.bar = nil
+			m.closeBar()
 			m.enterUntil = m.now.Add(enterQuiet)
 			m.status.publish(facts.ended)
 		} else {
@@ -390,7 +395,11 @@ func (m *model) View() tea.View {
 	case screenEnlarge:
 		lines := make([]line, max(0, height))
 		if height > 0 {
-			lines[height-1] = statusLine("enlarge", quietRole, width)
+			text := "enlarge"
+			if slot, armed := m.status.slot.(statusSettled); armed && slot.cancel != nil && m.status.now.Before(slot.expires) {
+				text = "ctrl+c again quits"
+			}
+			lines[height-1] = statusLine(text, quietRole, width)
 		}
 		view := tea.View{Content: m.render(lines), AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
 		if v := m.launchVisit; v != nil && v.paint != 0 {
@@ -460,7 +469,7 @@ func (m *model) View() tea.View {
 	// misreads one. A press on the sidebar fills its control until release.
 	hit := painted.at(m.touch.x, m.touch.y)
 	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x, m.touch.y)
-	if hit.target.kind != 0 && !painted.selection.contains(m.touch.x, m.touch.y) && (fill || hit.target == m.touch.hovered) {
+	if hit.target.kind != 0 && (fill || hit.target == m.touch.hovered) {
 		l := slices.Clone(painted.lines[m.touch.y])
 		painted.lines[m.touch.y] = l
 		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
@@ -486,7 +495,6 @@ func (m *model) View() tea.View {
 	if p == nil {
 		content = m.render(painted.lines)
 	} else {
-		painted.selection = m.narrowSelections(p)
 		content = m.stageContent(painted, chat)
 	}
 	view := tea.View{Content: content, AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
@@ -494,6 +502,8 @@ func (m *model) View() tea.View {
 		caret := *chat.caret
 		caret.X, caret.Y = caret.X+left, caret.Y+top
 		view.Cursor = &caret
+	} else if m.keysOwner() == keysList && !m.busy && m.status.inspection == nil {
+		view.Cursor = m.ground.fieldCaret(painted.fields)
 	}
 	stage := stagePress{shown: m.shown(), reader: p, left: left, top: top, width: stageWidth, height: stageHeight, pointer: chat.pointer}
 	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd { return m.framePointer(painted, stage, msg) }
@@ -544,11 +554,7 @@ func (m *model) window(list *paintedBrowser) {
 	drawn := m.sideDrawn()
 	var side []line
 	if drawn {
-		section, focused := sideSection{}, -1
-		if p := m.chat(); p != nil {
-			section, focused = p.selections(m.keysOwner() == keysTenant && !m.paneModal() && p.terminalDrawer == nil, compositor.SideColumns)
-		}
-		side = m.sideLines(list.footer.body(), section, focused)
+		side = m.sideLines(list.footer.body())
 	}
 	// Where the terminal's colours are known, the session's keys quiet the
 	// list's default ink as tmux quiets the session's.
@@ -586,18 +592,26 @@ func (m *model) header(room int) line {
 		if label, ok := m.savedGroup(); ok {
 			title += " · " + fleetview.GroupHeading(label)
 		}
-		if m.savedBrowser.typing || m.savedBrowser.query != "" {
-			title += "  / " + displaytext.SingleLine(m.savedBrowser.query)
+		b := &m.savedBrowser
+		if b.typing && m.bar == nil && m.fold.kind == foldNone && !m.busy {
+			label := ansi.Truncate(title+"  / ", max(0, room-1), "…")
+			row := line{{text: label, bold: true}}
+			return b.query.appendRow(row, room-row.width(), true, nil)
+		}
+		if query := b.query.text(); b.typing || query != "" {
+			title += "  / " + displaytext.SingleLine(query)
 		}
 		return line{{text: ansi.Truncate(title, room, "…"), role: inkRole, bold: true}}
 	}
 	if m.sessionSearch.typing || m.view.kind == viewSearch {
-		slash, words := span{text: "/", role: quietRole}, span{text: displaytext.SingleLine(m.view.words)}
-		if m.sessionSearch.typing {
-			slash.role, words.bold = goldRole, true
+		focused := m.sessionSearch.typing && m.bar == nil && m.fold.kind == foldNone && !m.busy
+		box := line{{text: "/", role: quietRole}, {text: "  "}}
+		if focused {
+			box[0].role = goldRole
 		}
-		box := line{slash, {text: "  "}}
 		room -= box.width()
+		words := displaytext.SingleLine(m.view.words)
+		count := ""
 		if m.view.kind == viewSearch {
 			listed := 0
 			for _, node := range m.nodes {
@@ -605,13 +619,18 @@ func (m *model) header(room int) line {
 					listed++
 				}
 			}
-			count := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(len(m.nodes)) + " sessions"
-			if ansi.StringWidth(words.text+count) <= room {
-				return append(box, words, span{text: count, role: quietRole})
+			label := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(len(m.nodes)) + " sessions"
+			if ansi.StringWidth(words+label) < room {
+				count = label
+				room -= ansi.StringWidth(count)
 			}
 		}
-		words.text = trimField(words.text, room, true)
-		return append(box, words)
+		if focused {
+			box = m.sessionSearch.input.appendRow(box, room, true, nil)
+		} else {
+			box = append(box, span{text: trimField(words, room, true)})
+		}
+		return append(box, span{text: count, role: quietRole})
 	}
 	options, current := []stripView{}, 0
 	for index, view := range m.viewOptions() {

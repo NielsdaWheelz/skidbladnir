@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type triageAction struct {
@@ -200,7 +202,7 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 	}
 	if p.bulkCustom {
 		return append(keys, key{keys: []string{"enter"}, show: "enter", label: "snooze at local time", act: func(*model) tea.Cmd {
-			at, err := time.ParseInLocation("2006-01-02 15:04", p.bulkWake, time.Local)
+			at, err := time.ParseInLocation("2006-01-02 15:04", p.bulkWake.text(), time.Local)
 			if err != nil || !at.After(time.Now()) {
 				m.triage.problem = "enter a future local date and time"
 				return nil
@@ -232,7 +234,11 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 		add("s", "settle", "settle", "")
 	}
 	if canSnooze {
-		keys = append(keys, key{keys: []string{"c"}, show: "c", label: "choose wake time", act: func(*model) tea.Cmd { p.bulkCustom, p.choice, p.bulkWake = true, "", ""; return nil }})
+		keys = append(keys, key{keys: []string{"c"}, show: "c", label: "choose wake time", act: func(*model) tea.Cmd {
+			p.bulkCustom, p.choice = true, ""
+			p.bulkWake = newField("", textedit.Line, func(value string) bool { return utf8.RuneCountInString(value) <= 16 })
+			return nil
+		}})
 		add("1", "snooze for an hour", "snooze", "1")
 		add("9", "snooze until tomorrow at 9", "snooze", "9")
 	}

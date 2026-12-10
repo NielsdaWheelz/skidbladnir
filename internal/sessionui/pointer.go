@@ -44,6 +44,10 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	if mouse.Mod != 0 {
 		return nil
 	}
+	if m.keysOwner() == keysList && !m.busy && (painted.field.marker != nil || m.fieldDrag != nil) &&
+		m.fieldPointer(message, painted.field, m.paintBody().fields) {
+		return nil
+	}
 	if _, wheel := message.(tea.MouseWheelMsg); wheel {
 		// Only the list scrolls; beside a visit the wheel also reaches the dividers and the sidebar.
 		if m.busy || m.quotaDetails.pending != nil || mouse.X >= m.width {
@@ -149,6 +153,50 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	return m.click(target)
 }
 
+// fieldPointer handles selection from the field under the press through its
+// release. The current frame must still display that same field.
+func (m *model) fieldPointer(message tea.MouseMsg, painted fieldHit, fields []fieldHit) bool {
+	point := message.Mouse()
+	if point.Button != tea.MouseLeft || point.Mod != 0 {
+		return false
+	}
+	switch message.(type) {
+	case tea.MouseClickMsg:
+		m.fieldDrag = nil
+		if painted.marker == nil {
+			return false
+		}
+		current := hitField(fields, point.X, point.Y)
+		if current.same(painted) {
+			if focus := current.marker.focus; focus != nil && !focus() {
+				return true
+			}
+			current.press(point.X, point.Y, false)
+			m.fieldDrag = current.marker.owner
+			m.selectField(m.fieldDrag)
+		}
+		return true
+	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		drag := m.fieldDrag
+		if drag == nil {
+			return false
+		}
+		if _, release := message.(tea.MouseReleaseMsg); release {
+			m.fieldDrag = nil
+		}
+		for _, hit := range fields {
+			if hit.marker.owner == drag {
+				hit.press(point.X, point.Y, true)
+				m.selectField(drag)
+				return true
+			}
+		}
+		m.fieldDrag = nil
+		return true
+	}
+	return false
+}
+
 // An open browser menu accepts only its own drawn controls.
 func (m *model) foldClick(t pointerTarget) bool {
 	switch m.fold.kind {
@@ -191,17 +239,6 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	m.leaveClose()
 	m.activationDisarmed = false
 	switch target.kind {
-	case pointerSelection:
-		if p := m.chat(); p != nil {
-			for _, picked := range p.shelf {
-				if picked.ID == target.value {
-					m.nav, m.listKeys = nil, false
-					p.focus = passageConversation
-					return p.jump(picked)
-				}
-			}
-		}
-		m.fail(listingChanged)
 	case pointerFigure:
 		if p := m.chat(); p != nil && p.figureButton.figure.Kind == "html" && target.value == p.figureButton.key() {
 			return p.pressFigure(p.figureButton)

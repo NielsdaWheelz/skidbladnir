@@ -234,15 +234,14 @@ func (gateway *Gateway) supplementReviewControls(ctx context.Context, controls *
 	if controls == nil || controls.SessionProtocol != api.ManagedSessionProtocol || !api.ValidUUID(controls.Epoch) || controls.Target.Thread == "" {
 		return nil
 	}
-	offers, err := gateway.currentQuestionOffers(ctx, controls.Target, controls.PendingInteractions)
-	if err != nil {
-		return err
-	}
 	tasks, err := gateway.scheduledTasks(ctx, controls.Target)
 	if err != nil {
 		return err
 	}
-	controls.PendingInteractions = offers
+	controls.Awaiting, err = gateway.currentAwaiting(ctx, controls.Target, controls.Awaiting)
+	if err != nil {
+		return err
+	}
 	work, actions := scheduleOffers(controls.Target, tasks)
 	menu := gateway.workflowOffers(ctx, controls.Target)
 	controls.Work = append(controls.Work, work...)

@@ -250,7 +250,21 @@ func currentSession(row api.CurrentRow, target api.LiveTarget) (Session, bool) {
 
 func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, bool) {
 	if row.Display != nil {
-		session, ok := clientSession(*row.Display, target.Address.Host)
+		display := *row.Display
+		status := display.TerminalStatus
+		decision := status.Decision
+		if binding, managed := target.Binding.(api.ManagedBinding); managed {
+			// A request handle belongs to the account and conversation of this writer.
+			qualified := display.Agent != nil && display.Agent.SessionProtocol == api.ManagedSessionProtocol && !row.StatusObservedAt.IsZero()
+			if status.Source != api.SourceUnavailable && (status.Source != api.SourceTerminal || !qualified) ||
+				decision != (api.RequestDecision{}) && (decision.Account != binding.Account.Scope() || decision.Thread != binding.Conversation) {
+				display.Agent, display.LaunchProfile = nil, ""
+				display.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
+			}
+		} else if decision != (api.RequestDecision{}) {
+			display.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
+		}
+		session, ok := clientSession(display, target.Address.Host)
 		if !ok {
 			return Session{}, false
 		}

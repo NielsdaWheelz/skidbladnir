@@ -28,12 +28,34 @@ type barFrame struct {
 	lines [3]line
 }
 
+func (f *barFrame) fieldHits(top int) []fieldHit {
+	var hits []fieldHit
+	for y, row := range f.lines {
+		hits = row.fieldHits(hits, 0, top+y)
+	}
+	return hits
+}
+
 func (m *model) ask(q *question) {
 	if m.bar == nil {
 		q.place = m.fold.kind
+		if q.slot != nil {
+			q.slot.input.escaped = true
+		}
+		m.fieldDrag = nil
+		m.selectField(nil)
 		m.touch = touch{}
 		m.bar = q
 	}
+}
+
+func (m *model) closeBar() {
+	if m.bar == nil {
+		return
+	}
+	m.fieldDrag = nil
+	m.selectField(nil)
+	m.bar = nil
 }
 
 func (m *model) outerFocused() bool {
@@ -50,13 +72,16 @@ func enterKey(key string) bool { return key == "enter" || key == "shift+enter" }
 func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	key, pressed := message.(tea.KeyPressMsg)
 	paste, pasted := message.(tea.PasteMsg)
-	_, mouse := message.(tea.MouseMsg)
+	pointer, mouse := message.(tea.MouseMsg)
 	if m.bar == nil || !pressed && !pasted && !mouse {
 		return nil, false
 	}
-	click, clicked := message.(tea.MouseClickMsg)
-	if mouse && (!clicked || click.Button != tea.MouseLeft) {
-		return nil, true
+	_, clicked := message.(tea.MouseClickMsg)
+	if mouse {
+		point := pointer.Mouse()
+		if point.Button != tea.MouseLeft || point.Mod != 0 {
+			return nil, true
+		}
 	}
 	k := key.String()
 	var observed tea.Cmd
@@ -69,22 +94,63 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	if q == nil || m.rail.moving || m.height < minimumHeight {
 		return observed, true
 	}
+	f := &m.barFrame
+	if mouse {
+		painted := m.paintedPointer.field
+		if clicked && painted.marker != nil && !m.statusPainted() {
+			m.paintedPointer = pointerHit{}
+			return observed, true
+		}
+		if (painted.marker != nil || m.fieldDrag != nil) && m.fieldPointer(pointer, painted, f.fieldHits(m.footer().status)) {
+			m.paintedPointer = pointerHit{}
+			return observed, true
+		}
+		if !clicked {
+			return observed, true
+		}
+	}
 	if clicked || k == "f2" {
-		m.bar = nil
+		m.closeBar()
 		return observed, false
 	}
-	if k == "esc" || k == "ctrl+c" {
-		m.bar = nil
+	if k == "esc" {
+		if s := q.slot; s != nil && s.input.collapse() {
+			m.selectField(nil)
+			return observed, true
+		}
+		m.closeBar()
 		return observed, true
 	}
-	f := &m.barFrame
+	if k == "ctrl+c" {
+		if s := q.slot; s != nil && s.input.clear() {
+			s.edited(f.facts.options)
+			m.selectField(nil)
+			q.said = ""
+			return observed, true
+		}
+		m.closeBar()
+		return observed, true
+	}
 	facts := f.facts
 	if pasted || !enterKey(k) {
 		q.said = ""
-		if pasted {
-			q.edit("", paste.Content, facts)
-		} else {
-			q.edit(k, key.Text, facts)
+		if s := q.slot; s != nil {
+			switch {
+			case pasted:
+				if s.input.paste(paste.Content) {
+					s.edited(facts.options)
+					m.selectField(nil)
+				}
+			case k == "up" || k == "down":
+				s.cycle(facts.options, k == "up")
+				m.selectField(&s.input)
+			default:
+				result := s.input.key(tea.Key(key))
+				if result.changed {
+					s.edited(facts.options)
+				}
+				return tea.Batch(observed, m.fieldEffect(&s.input, result)), true
+			}
 		}
 		return observed, true
 	}
@@ -101,7 +167,7 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 			q.said = ""
 			break
 		}
-		m.bar = nil
+		m.closeBar()
 		return tea.Batch(observed, q.perform(m)), true
 	}
 	return observed, true

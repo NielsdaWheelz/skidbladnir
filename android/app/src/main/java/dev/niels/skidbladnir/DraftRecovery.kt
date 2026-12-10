@@ -129,7 +129,7 @@ internal fun DraftRecoveryEntry(recovery: DraftRecovery, priorVisit: Boolean = f
                         journal.child?.takeIf { it.confirmed }?.let { "Child question ${it.aside} · ${it.action}" }) +
                         journal.queuedAttachments.filter { !it.recoverable }.map { "Queued delivery ${it.action}" } +
                         journal.outbox.map { "Outbox delivery ${it.send.id}" }
-                    if (pending.isNotEmpty() || journal.answers.isNotEmpty()) {
+                    if (pending.isNotEmpty() || journal.messageAnswers.isNotEmpty()) {
                         Text(if (priorVisit) "These actions belong to the original provider visit. Their outcomes remain unresolved."
                             else "Check these outcomes with the previous release before using their words again.")
                         pending.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -161,10 +161,8 @@ internal fun DraftRecoveryEntry(recovery: DraftRecovery, priorVisit: Boolean = f
                         Text("Original private note · ${entry.action}", style = MaterialTheme.typography.bodySmall)
                         RecoveryWords("original private note", segments.recoveryWords(), copy)
                     }
-                    for (answer in journal.answers.values) {
+                    for (answer in journal.messageAnswers.values) {
                         Text("Saved answer ${answer.actionId}", style = MaterialTheme.typography.bodySmall)
-                        RecoveryWords("saved answer", answer.answer, copy)
-                        RecoveryWords("answer note", answer.note, copy)
                     }
                     journal.fork?.let { fork ->
                         Text(AgentIdentity.provider(fork.conversation.provider).mark(), style = MaterialTheme.typography.bodySmall)

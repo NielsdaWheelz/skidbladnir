@@ -64,9 +64,6 @@ type Request struct {
 	Epoch                    string                        `json:"epoch,omitempty"`
 	EditID                   string                        `json:"edit_id,omitempty"`
 	Edit                     *EditorEdit                   `json:"edit,omitempty"`
-	InteractionID            string                        `json:"interaction_id,omitempty"`
-	Answer                   *string                       `json:"answer,omitempty"`
-	Note                     string                        `json:"note,omitempty"`
 	Latest                   bool                          `json:"latest,omitempty"`
 	Delta                    bool                          `json:"delta,omitempty"`
 	Account                  string                        `json:"account,omitempty"`
@@ -111,6 +108,7 @@ type CloseReceipt struct {
 }
 
 type Response struct {
+	Request          *api.PendingRequest         `json:"request"`
 	DispatchEpoch    string                      `json:"dispatch_epoch"`
 	Selection        *sessionselection.Selection `json:"selection"`
 	ExecutionBackend string                      `json:"execution_backend"`
@@ -136,7 +134,6 @@ type Response struct {
 	Workspace               string                   `json:"workspace"`
 	Effort                  string                   `json:"effort"`
 
-	InteractionID string `json:"interaction_id"`
 	WorkView
 	api.ReviewInputHistory
 	Attention struct {
@@ -167,10 +164,10 @@ type Response struct {
 	State           string            `json:"state"`
 	Reason          string            `json:"reason"`
 	Draft           bool              `json:"draft"`
-	Interaction     string            `json:"interaction"`
 }
 
 type WorkView struct {
+	Awaiting           api.Awaiting                    `json:"awaiting"`
 	OrchestrationModes []api.OrchestrationDeliveryMode `json:"orchestration_modes"`
 	ResumeCompaction   *api.ReviewResumeCompaction     `json:"resume_compaction"`
 	PromptSuggestion   *api.ReviewPromptSuggestion     `json:"prompt_suggestion"`
@@ -187,44 +184,8 @@ type WorkView struct {
 		State    string `json:"state"`
 		Label    string `json:"label"`
 	} `json:"work"`
-	AvailableActions    []api.ReviewAvailableAction `json:"available_actions"`
-	Commands            []api.ReviewCommand         `json:"commands"`
-	PendingInteraction  *wireInteraction            `json:"pending_interaction"`
-	PendingInteractions []wireInteraction           `json:"pending_interactions"`
-}
-
-type wireInteraction struct {
-	ResponseMode            string                     `json:"response_mode"`
-	Form                    *api.ReviewActionForm      `json:"form"`
-	Fields                  []api.ReviewQuestionField  `json:"fields"`
-	Status                  string                     `json:"status"`
-	Answers                 []api.ReviewQuestionAnswer `json:"answers"`
-	AnswerRoot              string                     `json:"answer_root"`
-	ID                      string                     `json:"id"`
-	Kind                    string                     `json:"kind"`
-	Message                 string                     `json:"message"`
-	Instructions            string                     `json:"instructions"`
-	RequestID               string                     `json:"request_id"`
-	WorkID                  string                     `json:"work_id"`
-	Choices                 []string                   `json:"choices"`
-	AllowsAttachments       bool                       `json:"allows_attachments"`
-	AllowsText              bool                       `json:"allows_text"`
-	AllowsNote              bool                       `json:"allows_note"`
-	AllowsSkip              bool                       `json:"allows_skip"`
-	AnswerUnavailableReason string                     `json:"answer_unavailable_reason"`
-}
-
-func (v WorkView) PublicInteractions() (*api.ReviewInteraction, []api.ReviewInteraction) {
-	var current *api.ReviewInteraction
-	if v.PendingInteraction != nil {
-		row := api.ReviewInteraction(*v.PendingInteraction)
-		current = &row
-	}
-	var pending []api.ReviewInteraction
-	for _, row := range v.PendingInteractions {
-		pending = append(pending, api.ReviewInteraction(row))
-	}
-	return current, pending
+	AvailableActions []api.ReviewAvailableAction `json:"available_actions"`
+	Commands         []api.ReviewCommand         `json:"commands"`
 }
 
 func (v WorkView) PublicWork() []api.ReviewWork {
@@ -588,46 +549,9 @@ func call(ctx context.Context, path string, request, result any, limit int64) er
 }
 
 func exchange(ctx context.Context, path string, request, result any, limit int64, worker *process.Observation) error {
-	dialer := net.Dialer{Timeout: time.Second}
-	connection, err := dialer.DialContext(ctx, "unix", path)
-	if err != nil {
-		return err
-	}
-	defer connection.Close()
-	if worker != nil {
-		raw, err := connection.(*net.UnixConn).SyscallConn()
-		if err != nil {
-			return err
-		}
-		var pid int
-		var peerErr error
-		if err := raw.Control(func(fd uintptr) { pid, peerErr = peerPID(int(fd)) }); err != nil {
-			return err
-		}
-		if peerErr != nil {
-			return peerErr
-		}
-		expected := *worker
-		*worker, err = process.Observe(process.PID(pid))
-		if err != nil {
-			return err
-		}
-		if expected.PID != 0 && (worker.PID != expected.PID || worker.StartIdentity != expected.StartIdentity) {
-			return process.ErrForegroundMismatch
-		}
-	}
-	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
-	defer stop()
-	// Marshal once, checking the encoded bound before the worker receives any bytes.
-	encoded, err := api.EncodeJSON(request)
-	if err != nil {
-		return err
-	}
 	maximum := 6*api.ReviewPageSize + 1024
 	if cmd, ok := request.(Request); ok {
 		switch {
-		case cmd.Op == "interaction-answer" || cmd.Op == "interaction-answer-observe":
-			maximum = api.QuestionAnswerWireLimit
 		case cmd.Op == "managed-editor" || cmd.Op == "managed-editor-receipt" || cmd.Op == "review-action" && cmd.Operation == "queue.edit" ||
 			cmd.Op == "review-input" && cmd.Automatic == "" && (cmd.Scope == "main" || cmd.Scope == "note"):
 			maximum = api.PromptWorkerWireLimit
@@ -635,21 +559,61 @@ func exchange(ctx context.Context, path string, request, result any, limit int64
 			maximum = api.WorktreeContinuationWireLimit
 		}
 	}
-	if len(encoded)+1 > maximum {
-		return io.ErrShortBuffer
+	// Legacy limits include the line delimiter.
+	_, err := exchangeBounded(ctx, path, request, result, maximum-1, limit, worker)
+	return err
+}
+
+func exchangeBounded(ctx context.Context, path string, request, result any, requestLimit int, replyLimit int64, worker *process.Observation) (bool, error) {
+	dialer := net.Dialer{Timeout: time.Second}
+	connection, err := dialer.DialContext(ctx, "unix", path)
+	if err != nil {
+		return false, err
 	}
-	encoded = append(encoded, '\n')
-	if _, err := connection.Write(encoded); err != nil {
-		return err
+	defer connection.Close()
+	if worker != nil {
+		raw, err := connection.(*net.UnixConn).SyscallConn()
+		if err != nil {
+			return false, err
+		}
+		var pid int
+		var peerErr error
+		if err := raw.Control(func(fd uintptr) { pid, peerErr = peerPID(int(fd)) }); err != nil {
+			return false, err
+		}
+		if peerErr != nil {
+			return false, peerErr
+		}
+		expected := *worker
+		*worker, err = process.Observe(process.PID(pid))
+		if err != nil {
+			return false, err
+		}
+		if expected.PID != 0 && (worker.PID != expected.PID || worker.StartIdentity != expected.StartIdentity) {
+			return false, process.ErrForegroundMismatch
+		}
 	}
-	if err := json.NewDecoder(io.LimitReader(connection, limit)).Decode(result); err != nil {
-		return err
+	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+	defer stop()
+	// Marshal once, checking the encoded bound before the worker receives any bytes.
+	encoded, err := api.EncodeJSON(request)
+	if err != nil {
+		return false, err
+	}
+	if len(encoded) > requestLimit {
+		return false, io.ErrShortBuffer
+	}
+	if n, err := connection.Write(append(encoded, '\n')); err != nil {
+		return n > 0, err
+	}
+	if err := json.NewDecoder(io.LimitReader(connection, replyLimit)).Decode(result); err != nil {
+		return true, err
 	}
 	if worker != nil {
 		after, err := process.Observe(worker.PID)
 		if err != nil || after != *worker {
-			return process.ErrForegroundMismatch
+			return true, process.ErrForegroundMismatch
 		}
 	}
-	return nil
+	return true, nil
 }

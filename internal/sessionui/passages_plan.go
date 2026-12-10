@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -19,7 +18,7 @@ import (
 type passagePlan struct {
 	selected api.ReviewItemDetail
 	export   *api.ReviewPlanExport
-	path     string
+	path     field
 	editing  bool
 }
 
@@ -103,28 +102,8 @@ func (p *passageView) paintPlan(stage func(int, string)) {
 			row++
 		}
 		row++
-		columns := max(1, width-2)
-		field := []string{""}
-		for component := range strings.SplitAfterSeq(displaytext.SingleLine(plan.path), "/") {
-			last := len(field) - 1
-			if field[last] != "" && ansi.StringWidth(field[last]+component) > columns {
-				field = append(field, "")
-				last++
-			}
-			pieces := strings.Split(ansi.Hardwrap(component, columns, true), "\n")
-			field[last] += pieces[0]
-			field = append(field, pieces[1:]...)
-		}
-		prefix := "> "
-		if available := max(1, p.height-3-row); len(field) > available {
-			field = field[len(field)-available:]
-			prefix = "… "
-		}
-		for i, line := range field {
-			stage(row+i, prefix+line)
-			prefix = "  "
-		}
-		hint = "enter save · ctrl+u clear · esc cancel"
+		p.paintReaderField(stage, row, "> ", &plan.path, 1, true)
+		hint = "enter save · esc cancel"
 	default:
 		p.paintDetailText(plan.export.Markdown, stage)
 		hint = "c copy plan · d download markdown"
@@ -140,29 +119,25 @@ func (p *passageView) paintPlan(stage func(int, string)) {
 	p.paintModalFooter(stage, hints...)
 }
 
-func (plan *passagePlan) typePath(text string) {
-	if !strings.ContainsFunc(text, displaytext.IsControl) && len(plan.path)+len(text) <= 4096 {
-		plan.path += text
-	}
-}
-
 func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	detail, plan := p.detail, p.detail.plan
 	if !p.planCurrent() || plan.export == nil {
 		return false, nil
 	}
 	if plan.editing {
+		if input := plan.path.key(tea.Key(key)); input.handled {
+			return true, p.browser.fieldEffect(&plan.path, input)
+		}
 		switch key.String() {
 		case "esc":
 			plan.editing = false
 
-		case "ctrl+u":
-			plan.path = ""
-		case "backspace":
-			_, size := utf8.DecodeLastRuneInString(plan.path)
-			plan.path = plan.path[:len(plan.path)-size]
+		case "ctrl+c":
+			if !plan.path.clear() {
+				plan.editing = false
+			}
 		case "enter":
-			path := strings.TrimSpace(plan.path)
+			path := strings.TrimSpace(plan.path.text())
 			if path == "" {
 				p.fail("enter a relative workspace path")
 				return true, nil
@@ -181,8 +156,6 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			cmd := p.startWorkControl(*p.latest.Target, p.detail.epoch, api.ReviewAction{Operation: "plan.save", Arguments: map[string]json.RawMessage{"detail": selected, "path": destination}})
 			p.result(p.workNotice, p.workNoticeFailed)
 			return true, cmd
-		default:
-			plan.typePath(key.Key().Text)
 		}
 		return true, nil
 	}
@@ -203,8 +176,8 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 				return true, nil
 			}
 			plan.editing = true
-			if plan.path == "" {
-				plan.path = plan.export.Filename
+			if plan.path.text() == "" {
+				plan.path = readerQuery(plan.export.Filename, 4096)
 			}
 
 		}

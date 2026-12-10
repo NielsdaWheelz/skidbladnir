@@ -87,6 +87,7 @@ type readingTranscript struct {
 	chunks       []scrollChunk
 	seam         scrollSeam
 	liveRevision string
+	newBelow     int // -1 when the latest window no longer overlaps
 }
 
 type scrollChunk struct {
@@ -149,6 +150,7 @@ func (p *passageView) holdTop(rows []transcriptRow, i int) {
 		if sameTranscript(p.window, latest) && p.window.Revision == latest.Revision {
 			p.reading.liveRevision = latest.Revision
 		}
+		p.countNewBelow()
 	}
 	if len(rows) != 0 {
 		at := p.book.anchorRow(rows, max(0, min(i, len(rows)-1)))
@@ -173,12 +175,14 @@ func (p *passageView) restoreReader(saved *passageReturn) {
 	p.book, p.window, p.focus, p.reading, p.copy = saved.book, saved.window, saved.focus, saved.reading, saved.copy
 	if p.following() {
 		p.showLive(p.latestSnapshot())
+	} else {
+		p.countNewBelow()
 	}
 }
 
 func (p *passageView) canGoLive() bool {
-	return p.window.WorkID == "" && p.answer == nil &&
-		(p.focus == passageConversation || p.focus == passageEditor && p.child == nil && !p.note)
+	return p.window.WorkID == "" && p.answer == nil && p.local.Switch == nil &&
+		(p.focus == passageConversation || p.focus == passagePending || p.focus == passageEditor && p.child == nil && !p.note)
 }
 
 func (p *passageView) goLive() {
@@ -206,11 +210,35 @@ func (p *passageView) latestSnapshot() api.ReviewPage {
 	return p.latest
 }
 
+func (p *passageView) countNewBelow() {
+	r := p.reading
+	if r == nil {
+		return
+	}
+	r.newBelow = 0
+	latest := p.latestSnapshot()
+	if latest.Revision == "" || !sameTranscript(p.window, latest) ||
+		p.window.Revision == latest.Revision && p.window.NewerCursor == "" && !p.window.ClippedAfter {
+		return
+	}
+	suffix, ok := scrollOverlap(p.window, latest)
+	if !ok {
+		r.newBelow = -1
+		return
+	}
+	for _, block := range suffix {
+		// The suffix may begin with the rest of a reply already on screen.
+		if block.StartByte == 0 && (block.Role == api.ReviewPrompt || block.Role == api.ReviewReply) {
+			r.newBelow++
+		}
+	}
+}
+
 func (p *passageView) readAt(page api.ReviewPage, end bool) {
 	p.cancelScroll()
+	p.reading = &readingTranscript{chunks: []scrollChunk{{page: page}}}
 	p.showPage(page)
 	p.copy = ""
-	p.reading = &readingTranscript{chunks: []scrollChunk{{page: page}}}
 	if end {
 		rows := p.regionRows()
 		p.holdTop(rows, len(rows)-1)
@@ -621,13 +649,13 @@ func (p *passageView) installScrollChunks(chunks []scrollChunk, prepending bool)
 			}
 		}
 	}
-	old, window := p.book, p.window
+	old, window, below := p.book, p.window, p.reading.newBelow
 	p.showPage(page)
 	rows = p.regionRows()
 	if anchor != nil {
 		i, ok := p.book.resolveRow(rows, *anchor)
 		if !ok {
-			p.book, p.window = old, window
+			p.book, p.window, p.reading.newBelow = old, window, below
 			return 0, false
 		}
 		p.holdTop(rows, i-y)

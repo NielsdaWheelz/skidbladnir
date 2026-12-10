@@ -17,7 +17,7 @@ import (
 // The gateway authorizes the source offer. Recheck its durable disposition under
 // the same store lock as every source page and bind.
 func (d *document) requireOpenQuestionUpload(action, group string, target api.ReviewTarget) error {
-	q, err := d.questionWinner(group, api.ReviewInteractionAnswer{ActionID: action, Target: target, ReceiptOnly: true})
+	q, err := d.questionWinner(group, action, target)
 	if err == nil && q.ActionID != "" {
 		return ErrStale
 	}
@@ -55,7 +55,7 @@ func (s *Store) VerifyStagedMessageQuestion(action, group string, target api.Rev
 		if err := d.requireOpenQuestionUpload(action, group, target); err != nil {
 			return err
 		}
-		if err := verifyAttachmentManifests(dir, target, epoch, group, parts); err != nil {
+		if err := verifyAttachmentManifests(dir, target, epoch, messageQuestionFile(group), parts); err != nil {
 			return err
 		}
 		if err := verifyQuestionBytes(dir, parts); err != nil || len(parts) == 0 {
@@ -106,11 +106,12 @@ func (s *Store) BindMessageQuestionAttachments(socket, action, group string, sou
 	if err != nil {
 		return err
 	}
+	question := messageQuestionFile(group)
 	return s.read(func(d *document) (result error) {
 		if err := d.requireOpenQuestionUpload(action, group, source); err != nil {
 			return err
 		}
-		if err := verifyAttachmentManifests(from, source, sourceEpoch, group, parts); err != nil || len(parts) == 0 {
+		if err := verifyAttachmentManifests(from, source, sourceEpoch, question, parts); err != nil || len(parts) == 0 {
 			return err
 		}
 		to := filepath.Join(dir, action)
@@ -130,12 +131,14 @@ func (s *Store) BindMessageQuestionAttachments(socket, action, group string, sou
 					return err
 				}
 				m := &record.Manifest
-				if !record.Sealed || m.InteractionID != group || m.Attachment != a || questionScope(m.Target) != questionScope(target) {
+				if !record.Sealed || record.retiredGroup != "" || m.Question == nil || !m.Question.Valid() ||
+					m.Question.Kind != api.AttachmentMessageQuestion || m.Question.MessageQuestion.ID != group ||
+					m.Attachment != a || questionScope(m.Target) != questionScope(target) {
 					return ErrStale
 				}
 			}
 			for i, a := range parts {
-				want := api.ReviewAttachmentManifest{Target: target, Epoch: targetEpoch, InteractionID: group, Attachment: a}
+				want := api.ReviewAttachmentManifest{Target: target, Epoch: targetEpoch, Question: question, Attachment: a}
 				if err := saveAttachment(filepath.Join(to, strconv.Itoa(i)+".json"), stagedAttachment{Manifest: want, Sealed: true}); err != nil {
 					return err
 				}
@@ -152,7 +155,7 @@ func (s *Store) BindMessageQuestionAttachments(socket, action, group string, sou
 			}
 			defer func() { result = errors.Join(result, os.RemoveAll(tmp)) }()
 			for i, a := range parts {
-				want := api.ReviewAttachmentManifest{Target: target, Epoch: targetEpoch, InteractionID: group, Attachment: a}
+				want := api.ReviewAttachmentManifest{Target: target, Epoch: targetEpoch, Question: question, Attachment: a}
 				if _, err := stageRetainedPart(d, tmp, filepath.Join(from, strconv.Itoa(i)), action, i, want); err != nil {
 					return err
 				}
@@ -170,4 +173,8 @@ func (s *Store) BindMessageQuestionAttachments(socket, action, group string, sou
 		}
 		return errors.Join(parent.Sync(), parent.Close())
 	})
+}
+
+func messageQuestionFile(group string) *api.AttachmentQuestion {
+	return &api.AttachmentQuestion{Kind: api.AttachmentMessageQuestion, MessageQuestion: &api.MessageQuestionFile{ID: group}}
 }

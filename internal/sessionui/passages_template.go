@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 func (p *passageView) useOutputTemplate(t api.ReviewTemplate) tea.Cmd {
@@ -36,7 +37,7 @@ func (p *passageView) useOutputTemplate(t api.ReviewTemplate) tea.Cmd {
 	if last, _ := utf8.DecodeLastRuneInString(draft); draft != "" && !promptSpace(last) {
 		add = " " + add
 	}
-	end := passageDraftSize(*current)
+	end := textedit.SegmentsSize(*current)
 	cmd, ok := p.replaceEditor(end, end, []api.ReviewSegment{{Text: &add}})
 	if ok {
 		p.focus = passageEditor

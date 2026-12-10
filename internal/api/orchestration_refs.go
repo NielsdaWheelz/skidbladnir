@@ -15,15 +15,15 @@ func (t OrchestrationTurn) Ref() (string, error) {
 	}
 	return "turn/" + saved + "/" + t.WriterEpoch + "/" + base64.RawURLEncoding.EncodeToString([]byte(t.ReceivingTurn)), nil
 }
-func (q OrchestrationQuestion) Ref() (string, error) {
-	if !q.valid() {
+func (q MessageQuestionRef) Ref() (string, error) {
+	if !q.Valid() {
 		return "", errOrchestration
 	}
 	saved, err := EncodeLifecycleReference(q.Conversation)
 	if err != nil {
 		return "", err
 	}
-	return "question/" + saved + "/" + q.WriterEpoch + "/" + q.InteractionID, nil
+	return "question/" + saved + "/" + q.WriterEpoch + "/" + q.QuestionID, nil
 }
 func parseControlRef(value, kind string) (SavedAddress, string, string, error) {
 	tail, ok := strings.CutPrefix(value, kind+"/")
@@ -51,14 +51,14 @@ func ParseOrchestrationTurn(value string) (OrchestrationTurn, error) {
 	}
 	return result, nil
 }
-func ParseOrchestrationQuestion(value string) (OrchestrationQuestion, error) {
+func ParseMessageQuestionRef(value string) (MessageQuestionRef, error) {
 	addr, epoch, id, err := parseControlRef(value, "question")
 	if err != nil {
-		return OrchestrationQuestion{}, err
+		return MessageQuestionRef{}, err
 	}
-	result := OrchestrationQuestion{addr, epoch, id}
-	if !result.valid() {
-		return OrchestrationQuestion{}, errOrchestration
+	result := MessageQuestionRef{addr, epoch, id}
+	if !result.Valid() {
+		return MessageQuestionRef{}, errOrchestration
 	}
 	return result, nil
 }

@@ -17,21 +17,7 @@ type TerminalStatus struct {
 	Source      StatusSource    `json:"source"`
 	Reason      StatusReason    `json:"reason"`
 	Attention   Attention       `json:"attention,omitzero"`
-	Decision    PendingDecision `json:"decision,omitzero"`
-}
-
-// PendingDecision addresses one provider request without publishing its prompt or choices.
-type PendingDecision struct {
-	Account   string `json:"account"`
-	Thread    string `json:"thread"`
-	Epoch     string `json:"epoch"`
-	ID        string `json:"id"`
-	RequestID string `json:"requestId,omitempty"`
-}
-
-func (d PendingDecision) Valid() bool {
-	return ValidSHA256(d.Account) && ValidReviewWorkID(d.Thread) && ValidUUID(d.Epoch) &&
-		ValidReviewWorkID(d.ID) && (d.RequestID == "" || ValidReviewWorkID(d.RequestID))
+	Decision    RequestDecision `json:"decision,omitzero"`
 }
 
 type Activity string
@@ -136,7 +122,7 @@ const (
 // Valid checks the closed public status contract before a client acts on it.
 func (status TerminalStatus) Valid() bool {
 	if status.Source == SourceScreen || status.Source == SourceCodexPane || status.Source == SourceClaude {
-		if status.Native != nil || status.Attention != (Attention{}) || status.Decision != (PendingDecision{}) {
+		if status.Native != nil || status.Attention != (Attention{}) || status.Decision != (RequestDecision{}) {
 			return false
 		}
 		switch status.Activity {
@@ -176,7 +162,7 @@ func (status TerminalStatus) Valid() bool {
 		return false
 	}
 	if status.Source == SourceNative {
-		if status.Attention != (Attention{}) || status.Decision != (PendingDecision{}) {
+		if status.Attention != (Attention{}) || status.Decision != (RequestDecision{}) {
 			return false
 		}
 		if status.Reason == ReasonNativeUnobserved {
@@ -192,7 +178,7 @@ func (status TerminalStatus) Valid() bool {
 	}
 	attention := status.Attention
 	workerRequest := status.Interaction == InteractionPermission || status.Interaction == InteractionQuestion
-	if status.Decision != (PendingDecision{}) && (!status.Decision.Valid() || !workerRequest) {
+	if status.Decision != (RequestDecision{}) && (!status.Decision.Valid() || !workerRequest) {
 		return false
 	}
 	switch status.Reason {

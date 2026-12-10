@@ -93,19 +93,19 @@ type ThreadReferencePage struct {
 	OmittedMessages  int                      `json:"omittedMessages,omitempty"`
 }
 type ThreadReferenceMessage struct {
-	LinkedFiles     []LinkedFileLink   `json:"linkedFiles,omitempty"`
-	MessageQuestion *ReviewInteraction `json:"messageQuestion,omitempty"`
-	MCPApp          *ReviewMCPApp      `json:"mcpApp,omitempty"`
-	ID              string             `json:"id"`
-	Role            string             `json:"role"`
-	Text            string             `json:"text"`
-	Provider        string             `json:"provider,omitempty"`
-	Account         string             `json:"account,omitempty"`
-	NativeThreadID  string             `json:"nativeThreadId,omitempty"`
-	NativeTurnID    string             `json:"nativeTurnId,omitempty"`
-	NativeItemID    string             `json:"nativeItemId,omitempty"`
-	Origin          string             `json:"origin,omitempty"`
-	ActionID        string             `json:"actionId,omitempty"`
+	LinkedFiles     []LinkedFileLink `json:"linkedFiles,omitempty"`
+	MessageQuestion *MessageQuestion `json:"messageQuestion,omitempty"`
+	MCPApp          *ReviewMCPApp    `json:"mcpApp,omitempty"`
+	ID              string           `json:"id"`
+	Role            string           `json:"role"`
+	Text            string           `json:"text"`
+	Provider        string           `json:"provider,omitempty"`
+	Account         string           `json:"account,omitempty"`
+	NativeThreadID  string           `json:"nativeThreadId,omitempty"`
+	NativeTurnID    string           `json:"nativeTurnId,omitempty"`
+	NativeItemID    string           `json:"nativeItemId,omitempty"`
+	Origin          string           `json:"origin,omitempty"`
+	ActionID        string           `json:"actionId,omitempty"`
 }
 type HostThreadReferences struct {
 	Machine       string               `json:"machine"`

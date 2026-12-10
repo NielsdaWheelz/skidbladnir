@@ -10,6 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // A code quote picks whole logical lines of one file in a read-only reader and
@@ -23,7 +24,7 @@ type codeQuote struct {
 	caret    bookPos              // first byte of the moving line
 	drag     bool                 // the pointer is extending the lines
 	noting   bool                 // the note field holds the keys
-	text     string               // the note
+	note     field                // the note
 	sent     *api.ReviewCodeQuote // awaiting the source
 }
 
@@ -66,9 +67,10 @@ type codeQuoteResult struct {
 
 type screenLine struct {
 	span     blockSpan // a text row, or the row a note line hangs beneath
-	text     string    // the note line
+	text     string    // a saved note
+	editor   line      // the editable note's painted spans
 	inserted bool
-	field    bool // the last line of the open note field
+	field    bool // the note's caret is visible on this row
 }
 
 // codeLine returns the logical line holding byte at: its first byte and the end
@@ -232,7 +234,10 @@ func (m *checkoutDiff) startQuote(composer codeComposer, note string) {
 		m.windowStatus().fail("a quote covers one file · select lines of one file")
 		return
 	}
-	m.quote = &codeQuote{composer: composer, anchor: lo, caret: hi, text: note}
+	m.quote = &codeQuote{composer: composer, anchor: lo, caret: hi,
+		note: newField(note, textedit.Lines, func(value string) bool {
+			return api.ValidPromptString(value) && api.PromptTextLength(value) <= 16000
+		})}
 	m.copied, m.drag = "", false
 	m.windowStatus().begin()
 	m.reveal()
@@ -262,26 +267,48 @@ func (m *checkoutDiff) quoteKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 
+	if key.String() == "ctrl+c" {
+		switch {
+		case q.noting && len(q.note.doc) != 0:
+			q.note.clear()
+			if m.owner != nil {
+				m.owner.browser.selectField(nil)
+			}
+			m.windowStatus().publish(statusReceipt{"cleared · cmd+z restores"})
+			m.reveal()
+		case len(q.note.doc) != 0:
+			m.windowStatus().publish(statusReceipt{"esc closes"})
+		default:
+			m.quote = nil
+		}
+		return nil
+	}
+
 	if q.noting {
+		result := q.note.key(tea.Key(key))
+		if result.handled {
+			m.reveal()
+			if m.owner != nil {
+				return m.owner.browser.fieldEffect(&q.note, result)
+			}
+			if result.copy != "" {
+				return m.windowStatus().copy(m.ctx, result.copy, "quote note")
+			}
+			return nil
+		}
 		switch key.String() {
 		case "esc":
 			q.noting = false
+			if m.owner != nil {
+				m.owner.browser.selectField(nil)
+			}
 		case "enter":
 			return m.sendQuote()
-		case "shift+enter":
-			q.text += "\n"
-		case "backspace":
-			q.text = q.text[:prevByte(q.text, len(q.text))]
-		default:
-			if !strings.ContainsRune(key.Text, 0) {
-				q.text += key.Text
-			}
 		}
-		m.reveal()
 		return nil
 	}
 	switch key.String() {
-	case "esc", "q", "ctrl+c":
+	case "esc", "q":
 		m.quote = nil
 	case "enter":
 		if q.caret.block >= 0 {
@@ -322,6 +349,11 @@ func (m *checkoutDiff) quoteKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (m *checkoutDiff) quotePointer(message tea.MouseMsg) {
 	q := m.quote
+	if q.noting && q.sent == nil && m.owner != nil {
+		mouse := message.Mouse()
+		m.owner.browser.fieldPointer(message, hitField(m.quoteHits, mouse.X, mouse.Y), m.quoteHits)
+		return
+	}
 	if q.noting || q.sent != nil || len(m.rows) == 0 {
 		return
 	}
@@ -371,7 +403,7 @@ func (m *checkoutDiff) sendQuote() tea.Cmd {
 		}
 		size += api.PromptTextLength(blocks[n].VisibleText[from:to]) + 1
 	}
-	note := strings.TrimSpace(q.text)
+	note := strings.TrimSpace(q.note.text())
 	switch {
 	case size-1 > 32000: // the source's bound on an excerpt
 		q.noting = false
@@ -416,24 +448,14 @@ func (m *checkoutDiff) screen() []screenLine {
 	width, room := max(1, m.width-2), max(1, m.height-4)
 	window := m.book.window(width, m.book.top, room)
 	var out []screenLine
-	note := func(row blockSpan, label, text string, field bool) {
-		role := faintRole
-		if field {
-			role = inkRole
-		}
-		rows := wrapped(label+text, max(1, m.width-6))
-		for i, wrappedRow := range rows {
+	note := func(row blockSpan, label, text string) {
+		for i, wrappedRow := range wrapped(label+text, max(1, m.width-6)) {
 			lead := "  ╰ "
 			if i > 0 {
 				lead = "    "
 			}
-			shown := screenLine{span: row, inserted: true, text: lead + m.ground.renderLine(line{{text: wrappedRow, role: role}})}
-			if field && i == len(rows)-1 {
-				shown.field = true
-				shown.text += m.ground.renderLine(line{{text: " ", inverse: true}})
-			}
 			if len(out) < room {
-				out = append(out, shown)
+				out = append(out, screenLine{span: row, inserted: true, text: lead + m.ground.renderLine(line{{text: wrappedRow, role: faintRole}})})
 			}
 		}
 	}
@@ -449,14 +471,17 @@ func (m *checkoutDiff) screen() []screenLine {
 		line := bookPos{row.block, start}
 		for _, mark := range m.marks {
 			if mark.end == line {
-				note(row, mark.label+" · ", mark.note, false)
+				note(row, mark.label+" · ", mark.note)
 			}
 		}
 		if q := m.quote; q != nil && q.caret.block >= 0 {
 			if _, last := q.lines(); last == line && q.noting {
-				note(row, "note · ", q.text, true)
-			} else if last == line && q.text != "" {
-				note(row, "note kept · ", q.text, false)
+				for _, painted := range appendAnswerRows(nil, &q.note, "  ╰ note · ", m.width, room-len(out), true, nil) {
+					hasCaret := slices.ContainsFunc(painted, func(part span) bool { return part.field != nil && part.field.caret >= 0 })
+					out = append(out, screenLine{span: row, inserted: true, editor: painted, field: hasCaret})
+				}
+			} else if last == line && len(q.note.doc) != 0 {
+				note(row, "note kept · ", q.note.text())
 			}
 		}
 	}
@@ -533,8 +558,8 @@ func (m *checkoutDiff) quoteFooter() string {
 		hint = "enter add to " + q.composer.name() + " · shift+enter new line · esc back to lines"
 	case q.caret.block < 0:
 		hint = "no source lines here · esc discard"
-		if q.text != "" {
-			hint = "note kept · " + displaytext.SingleLine(q.text) + " · " + hint
+		if len(q.note.doc) != 0 {
+			hint = "note kept · " + displaytext.SingleLine(q.note.text()) + " · " + hint
 		}
 	}
 	return hint

@@ -282,6 +282,13 @@ func (client *Client) Paint(quiet string) error {
 	return err
 }
 
+// SetTitle sets the outer window title independently of the pane title used
+// by the renderer to acknowledge a frame.
+func (client *Client) SetTitle(title string) error {
+	_, err := client.run(escapeSemicolons([]string{"set-option", "-s", "@skid_title", displaytext.SingleLine(title)})...)
+	return err
+}
+
 // CheckoutDiff shows a read-only popup over the stage's rectangle without
 // changing the stage's size. tmux expands no formats in -w and -h, so the
 // rectangle is read first. A resize between that read and the popup leaves

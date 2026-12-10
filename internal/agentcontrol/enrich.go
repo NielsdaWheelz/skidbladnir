@@ -106,11 +106,17 @@ func (service *Service) ObserveManaged(ctx context.Context, row sessions.Session
 	reply, err := managedworker.CallWriter(ctx, a.WorkerSocket, a.PID, a.StartIdentity,
 		managedworker.Request{Op: "status", StatusBudgetMS: &budget})
 	if err != nil || reply.SessionProtocol != api.ManagedSessionProtocol ||
-		reply.ExecutionBackend != managedworker.ExecutionBackend || row.ConversationAccount != binding.Account.Scope() ||
+		reply.ExecutionBackend != managedworker.ExecutionBackend ||
 		reply.Thread != binding.Conversation || reply.Epoch != binding.Epoch {
 		return row, false
 	}
-	row.TerminalStatus = workerStatus(reply, row.ConversationAccount)
+	predates := false
+	if reply.State == "needs-input" && reply.Request == nil {
+		version, err := managedworker.BoundSessionHandshake(ctx, a.WorkerSocket, a.PID, a.StartIdentity)
+		predates = err == nil && version.Requests != api.RequestsCapability
+	}
+	row.TerminalStatus = workerStatus(reply, row.ConversationAccount, predates)
+	row.Selection = sessionselection.Selection{}
 	if reply.Selection != nil {
 		row.Selection = *reply.Selection
 	}

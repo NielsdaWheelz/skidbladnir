@@ -93,7 +93,7 @@ record results per host. an offline host or a retained old server stays outstand
 
 ## rehearsal and fleet evidence
 
-the implementation was qualified in detached macbook worktrees. named evidence below is under `~/.local/state/dev-server/evidence` on macbook unless stated otherwise. logs were reopened and hashed. the canonical helper was recovered from dev-server revision `82647221`, sha256 `52d1fcc3684f0757612b06ba2d61e7f8e5ebbd5af2d970f2caa45d37aaba8b70`.
+the implementation was qualified in detached macbook worktrees. the names below identify the macbook rehearsal logs. the logs were reopened and hashed before cleanup. this record preserves the results. the canonical helper was recovered from dev-server revision `82647221`, sha256 `52d1fcc3684f0757612b06ba2d61e7f8e5ebbd5af2d970f2caa45d37aaba8b70`.
 
 | check | result and evidence |
 |---|---|
@@ -109,4 +109,4 @@ the implementation was qualified in detached macbook worktrees. named evidence b
 
 temporary journey sources were removed after the green runs. receipt check results and fixture and checkout cleanup were recorded separately. the bounded model remains in the repository.
 
-the installed fleet still serves the prior release. the december 10 survey found occupied skid1 servers on both desktop sockets (11 panes each) and both dev-server sockets (one pane each). macbook had skid4 running. huawei's gateway answered, but its host shell was unreachable. the coordinated protocol update, guarded quiet window and installed journeys remain open. survey evidence on desktop is `skid-session-status-installed-24085de4/installed.log`, sha256 `41d99f5089d269d9475c3c649562986c5e8b4c955980120db02577160465878b`.
+the installed fleet still serves the prior release. the december 10 survey found occupied skid1 servers on both desktop sockets (11 panes each) and both dev-server sockets (one pane each). macbook had skid4 running. huawei's gateway answered, but its host shell was unreachable. the coordinated protocol update, guarded quiet window and installed journeys remain open. the desktop survey was recorded as `skid-session-status-installed-24085de4/installed.log`, sha256 `41d99f5089d269d9475c3c649562986c5e8b4c955980120db02577160465878b`.

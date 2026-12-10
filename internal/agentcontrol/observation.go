@@ -74,11 +74,38 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		inspected.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
 		return inspected
 	}
+	var composition managedworker.ReviewComposition
+	var handshakeOK bool
+	if value.State == "needs-input" && value.Request == nil || eligible && value.Thread != "" && value.State != "unavailable" {
+		probe, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		version, err := managedworker.BoundSessionHandshake(probe, socket, session.Agent.PID, session.Agent.StartIdentity)
+		cancel()
+		composition, handshakeOK = version, err == nil
+		if err != nil && eligible {
+			inspected.Review = nil
+			inspected.TerminalStatus = workerObservationFailure(ctx, err)
+			return inspected
+		}
+	}
+	serves := handshakeOK && composition.ServesRequests(value.Thread) && composition.Epoch == value.Epoch
+	predates := handshakeOK && composition.Requests != api.RequestsCapability
+	if eligible && handshakeOK && !predates && !serves {
+		inspected.Review = nil
+		inspected.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
+		return inspected
+	}
+	if eligible && serves && value.State == "needs-input" && value.Request == nil && len(value.Awaiting.Requests) != 0 {
+		pending := value.Awaiting.Requests[0]
+		value.Request = &api.PendingRequest{
+			Handle: pending.Handle, Kind: pending.Kind,
+			Summary: api.RequestName(pending.Display.Summary), Requester: api.RequestName(pending.Requester.Label),
+		}
+	}
 	var account string
-	if target != nil {
+	if serves && target != nil {
 		account = target.Account
 	}
-	inspected.TerminalStatus = workerStatus(value, account)
+	inspected.TerminalStatus = workerStatus(value, account, predates)
 	available := inspected.TerminalStatus.Source != api.SourceUnavailable
 	if explain && (available || inspected.TerminalStatus.Attention.Kind != "") {
 		inspected.Diagnostics.Rules = []string{"worker.status"}
@@ -98,7 +125,10 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 			controls.Capabilities = []string{api.ReviewSideChatCapability, api.ReviewThreadReferencesCapability}
 		}
 		controls.Editor = value.Editor
-		controls.PendingInteraction, controls.PendingInteractions = value.PublicInteractions()
+		controls.Awaiting = value.Awaiting
+		if serves {
+			controls.Capabilities = append(controls.Capabilities, api.RequestsCapability)
+		}
 		controls.SessionProtocol = value.SessionProtocol
 		controls.Work = value.PublicWork()
 		controls.AvailableActions = value.AvailableActions

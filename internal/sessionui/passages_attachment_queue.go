@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageQueuedAttachments struct {
@@ -133,7 +134,7 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 					recovery = "message refused · attach file to recover it"
 				}
 			} else if receipt.State == "refused" && (len(entry.Files) != 0 || len(entry.ThreadReferences) != 0) {
-				next[index].Refused, recovery, changed = true, "queue refused · option+f restore input", true
+				next[index].Refused, recovery, changed = true, "queue refused · "+attachmentChord+" restore input", true
 			} else {
 				released = append(released, entry.Files...)
 				next = slices.Delete(next, index, index+1)
@@ -151,7 +152,7 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 					changed = true
 					break
 				} else {
-					recovery = "queue recalled · option+f restore input"
+					recovery = "queue recalled · " + attachmentChord + " restore input"
 				}
 				next[index].Recalled, changed = true, true
 				break
@@ -222,11 +223,7 @@ func (p *passageView) attachmentRecoveries(note bool) []passageQueuedAttachments
 	}
 	var entries []passageQueuedAttachments
 	for _, entry := range p.local.QueuedAttachments {
-		target := entry.Target
-		if entry.recoverable() && (entry.Scope == "note") == note &&
-			target.Session == current.Session && target.PaneID == current.PaneID &&
-			target.Profile == current.Profile && target.Account == current.Account &&
-			target.Thread == current.Thread && target.Foreground.Provider == current.Foreground.Provider {
+		if entry.recoverable() && (entry.Scope == "note") == note && queueRecoveryScope(entry.Target, *current) {
 			if source := p.recalledMainInput(note); source != nil && source.ActionID == entry.Action {
 				if len(entry.Files) == 0 {
 					continue
@@ -237,6 +234,11 @@ func (p *passageView) attachmentRecoveries(note bool) []passageQueuedAttachments
 		}
 	}
 	return entries
+}
+
+func queueRecoveryScope(a, b api.ReviewTarget) bool {
+	return a.Session == b.Session && a.PaneID == b.PaneID && a.Profile == b.Profile &&
+		a.Account == b.Account && a.Thread == b.Thread && a.Foreground.Provider == b.Foreground.Provider
 }
 
 func (p *passageView) removeQueuedAttachments(entry passageQueuedAttachments, restore bool) {
@@ -256,7 +258,7 @@ func (p *passageView) removeQueuedAttachments(entry passageQueuedAttachments, re
 		if entry.Note != nil {
 			p.local.Note = *entry.Note
 			p.local.NoteThreads = matchingThreadReferences(p.local.Note, entry.ThreadReferences)
-			p.local.NoteCaret = passageDraftSize(p.local.Note)
+			p.local.NoteCaret = textedit.SegmentsSize(p.local.Note)
 		}
 	}
 	if entry.Recalled && entry.Note != nil {
