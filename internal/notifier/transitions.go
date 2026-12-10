@@ -97,7 +97,7 @@ func idle(status api.TerminalStatus) bool {
 }
 
 func terminalSource(source api.StatusSource) bool {
-	return source == api.SourceTerminal || source == api.SourceScreen || source == api.SourceCodexPane
+	return source == api.SourceTerminal || source == api.SourceScreen || source == api.SourceCodexPane || source == api.SourceClaude
 }
 
 func (c cause) text() string {

@@ -1826,6 +1826,7 @@ class Worker:
             "additional_directories": self.additional_directories,
             "current_root": root,
             "session_protocol": _SESSION_PROTOCOL,
+            "execution_backend": _EXECUTION_BACKEND,
             "environment_id": self.conversation.environment,
             "workspace": self.provider.review_workspace,
             "model": self.provider.model,

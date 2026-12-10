@@ -32,7 +32,7 @@ internal fun decodeCurrentPage(raw: String, first: Boolean): LifecycleCurrentPag
     if ((first || protocol != null) && protocol != JsonPrimitive(CURRENT_PROTOCOL)) throw LifecycleProtocolMismatch()
     require(first || protocol == null)
     val common = setOf("slot", "state", "scope", "candidate", "name", "group", "workspace", "observed_at")
-    val open = common + setOf("display", "agent", "parent", "status", "parentRevision", "parentUnresolved", "family", "detached")
+    val open = common + setOf("display", "parent", "status", "statusObservedAt", "parentRevision", "parentUnresolved", "family", "detached")
     for (element in requireNotNull(page["rows"]).jsonArray) {
         val row = element.jsonObject
         val state = Json.decodeFromJsonElement<RecoveryState>(requireNotNull(row["state"]))
@@ -82,7 +82,7 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
             }
             val session = currentDisplay(target, row.name, row.group, row.workspace, row.display, row.parent, row.parentRevision, row.parentUnresolved)
                 ?: return GatewayResult.Failure(GatewayFailure.Transport)
-            sessions += session.copy(lifecycleTargets = listOf(target), recoverySlot = row.slot, recoveryReadiness = live.readiness, recoveryReason = live.reason, recoveryCandidate = row.candidate, recoveryScope = row.scope, recoverySurface = live.surface, recoveryFamily = row.family, detached = row.detached)
+            sessions += session.copy(statusObservedAt = row.statusObservedAt, lifecycleTargets = listOf(target), recoverySlot = row.slot, recoveryReadiness = live.readiness, recoveryReason = live.reason, recoveryCandidate = row.candidate, recoveryScope = row.scope, recoverySurface = live.surface, recoveryFamily = row.family, detached = row.detached)
 
         }
         if (page.next == null) return GatewayResult.Success(SessionsResponse(

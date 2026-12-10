@@ -117,7 +117,7 @@ output and exit
   ordinary output uses short handles and machine labels
   --json emits one full structured envelope, including captured refs, and
   preserves structured results and errors; -- separates literal operands
-  session commands accept --json=screen/1 for independent native activity,
+  session commands accept --json=screen/2 for independent native activity,
   interaction and notices. plain --json keeps the v0.38 status contract.
   exact wait exits 0 on verified success, 1 on failure, 3 for attention,
   and 4 on timeout. invalid arguments or a missing tty exit 2.
@@ -1833,7 +1833,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.subject != nil {
 		return runSubject(ctx, client, parsed, stdout, stderr)
 	}
-	client.LegacyStatus = parsed.json && !parsed.screenStatus
 	if parsed.request.Operation == "" {
 		return launchBrowser(ctx, config, stdin.(*os.File), stdout.(*os.File), stderr)
 	}

@@ -47,6 +47,10 @@ func (client *Client) OpenCurrentWatch(ctx context.Context, machine string) (*Cu
 	if !ok {
 		return nil, Failed("machine_unknown", "not_sent").Error
 	}
+	return client.openCurrentWatch(ctx, target)
+}
+
+func (client *Client) openCurrentWatch(ctx context.Context, target peer) (*CurrentWatch, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	idle := time.AfterFunc(currentWatchIdle, cancel)
 	const path = "/v2/current/watch"
@@ -62,7 +66,7 @@ func (client *Client) OpenCurrentWatch(ctx context.Context, machine string) (*Cu
 		defer idle.Stop()
 		defer response.Body.Close()
 		if body, err := io.ReadAll(io.LimitReader(response.Body, MaximumControlBytes)); err == nil {
-			if failure := decodeFailure("current-watch", body, "not_sent", machine); failure != nil {
+			if failure := decodeFailure("current-watch", body, "not_sent", target.Machine); failure != nil {
 				return nil, currentEndpointFailure(response.StatusCode, failure)
 			}
 		}
@@ -140,21 +144,22 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			}
 			return Peer{}, failure
 		}
-		var page api.CurrentPage
-		if json.Unmarshal(body, &page) != nil || page.Rows == nil || len(page.Rows) > api.CurrentPageRows || page.ObservedAt.IsZero() {
-			// Older variants can fail the current row decoder before its header is checked.
-			var header struct {
-				CurrentProtocol string `json:"currentProtocol"`
-			}
-			if cursor == "" && json.Unmarshal(body, &header) == nil && header.CurrentProtocol != api.CurrentProtocol {
-				return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
-			}
+		var envelope struct {
+			api.CurrentPage
+			Rows json.RawMessage `json:"rows"`
+		}
+		if json.Unmarshal(body, &envelope) != nil {
+			return Peer{}, Failed("protocol_error", "not_sent").Error
+		}
+		page := envelope.CurrentPage
+		if cursor == "" && page.CurrentProtocol != api.CurrentProtocol {
+			return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
+		}
+		if json.Unmarshal(envelope.Rows, &page.Rows) != nil || page.Rows == nil ||
+			len(page.Rows) > api.CurrentPageRows || page.ObservedAt.IsZero() {
 			return Peer{}, Failed("protocol_error", "not_sent").Error
 		}
 		if cursor == "" {
-			if page.CurrentProtocol != api.CurrentProtocol {
-				return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
-			}
 			if page.Authority == nil {
 				return Peer{}, Failed("protocol_error", "not_sent").Error
 			}
@@ -197,6 +202,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			}
 			session.Slot, session.Readiness, session.Surface, session.Scope = &row.Slot, row.State.Readiness, row.State.Surface, row.Scope
 			session.RecoveryReason, session.Candidate = row.State.Reason, row.Candidate
+			session.StatusObservedAt = row.StatusObservedAt
 			session.LiveTargets = []api.LiveTarget{live}
 			peer.Sessions = append(peer.Sessions, session)
 		}
@@ -225,11 +231,6 @@ func currentSession(row api.CurrentRow, target api.LiveTarget) (Session, bool) {
 	session, ok := decodeCurrentDisplay(row, target)
 	if !ok {
 		return Session{}, false
-	}
-	if a := row.ManagedAgent; a != nil && session.Open.Kind == "managed" &&
-		a.PaneID == "" && a.Profile != "" && a.SessionProtocol == api.ManagedSessionProtocol &&
-		api.ValidPeerForeground(api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}) {
-		session.Selection, session.LaunchProfile = a.Selection, a.Profile
 	}
 	session.Parent, session.Revision, session.ParentUnresolved = nil, row.ParentRevision, row.ParentUnresolved
 	session.Family, session.Detached = row.Family, row.Detached
@@ -292,6 +293,7 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 			session.RawPanes = []api.RawPane{{PaneID: native.PaneID, Generation: native.Generation, CWD: row.Workspace, ForegroundUnknown: true}}
 		}
 	} else if managed, ok := target.Binding.(api.ManagedBinding); ok {
+		session.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
 		session.Ref = Ref{Reference{Machine: target.Address.Host, ConversationID: managed.Conversation}}
 		target := session.Ref.Reference.Target()
 		session.Open = api.SessionOpen{Kind: "managed", Target: &target}

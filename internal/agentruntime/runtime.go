@@ -56,3 +56,20 @@ func Classify(observation processinfo.Observation) (Agent, bool) {
 	}
 	return Agent{Provider: provider, PID: observation.PID, StartIdentity: observation.StartIdentity}, true
 }
+
+// NativeClaudeExecutable resolves the installed stock Claude binary.
+func NativeClaudeExecutable(home string) string {
+	target, err := filepath.EvalSymlinks(filepath.Join(home, ".local", "bin", "claude"))
+	if err != nil {
+		return ""
+	}
+	versions, err := filepath.EvalSymlinks(filepath.Join(home, ".local", "share", "claude", "versions"))
+	if err != nil || filepath.Dir(target) != versions {
+		return ""
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return ""
+	}
+	return target
+}

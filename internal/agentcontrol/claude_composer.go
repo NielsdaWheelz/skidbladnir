@@ -1,12 +1,9 @@
 package agentcontrol
 
 import (
-	"math/bits"
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
@@ -75,50 +72,15 @@ func claudeComposer(screen *claudeScreen, last int) (reading, bool) {
 		read.rules = []string{layout}
 		return read, true
 	}
-	slot, kind := claudeSlot(screen, top)
 	// Claude draws the usage-limit wait only in its pinned column, between the
 	// bottom rule and the statusline, which the footer reads as opaque rows. Its
 	// items wrap, so the rows below the bottom rule read as one text.
 	waiting := claudeLimitCopy.MatchString(screen.joined(bottom+1, last))
 
-	// The rule is promptBorder-coloured in every theme, so a rule without a
-	// foreground means colour is off and the chevron's style says nothing.
-	live := topRule.cells[0].style.fg.kind != colorDefault
-	ready := !bash && live && head.style.fg.kind == colorDefault && !head.style.dim && !head.style.reverse
-	loading := !bash && (head.style.fg.kind != colorDefault || head.style.dim)
-	interrupt := footer.classes&(1<<claudeInterrupt) != 0
-	corroborator := kind == claudeSlotSpinner || kind == claudeSlotRetry || interrupt
-	// Idle needs the complete ready layout, every region that could show work
-	// or a request read and showing none, and no usage-limit wait.
-	complete := ready && ordinary && footer.kind == claudeFooterOrdinary && !footer.extra && footer.proven &&
-		footer.classes&^claudeTolerated == 0 && (kind == claudeSlotNone || kind == claudeSlotOther) && !waiting
-
 	read := reading{activity: api.ActivityUnknown}
 	if ordinary && footer.kind == claudeFooterOrdinary && !footer.viewed {
 		read.selection = claudeSelection(screen, bottom, footer.mode)
 	}
-	var activity string
-	// The panel, the waiting row and a work pill are independent of the
-	// chevron and the slot, so they decide before any conflict.
-	switch {
-	case footer.work, kind == claudeSlotWait, footer.classes&(1<<claudeWork) != 0:
-		read.activity, activity = api.ActivityWorking, "claude.activity.background"
-	case corroborator && ready:
-		read.activityCause, activity = causeConflict, "claude.activity.conflict"
-	case loading && kind == claudeSlotSpinner:
-		read.activity, activity = api.ActivityWorking, "claude.activity.spinner"
-	case loading && kind == claudeSlotRetry:
-		read.activity, activity = api.ActivityWorking, "claude.activity.retry"
-	case interrupt:
-		read.activity, activity = api.ActivityWorking, "claude.activity.hint"
-	case corroborator:
-		// Spinner chrome under a chevron whose style says nothing: unknown.
-	case kind == claudeSlotClipped:
-		read.activityCause = causeClipped
-	case complete:
-		read.activity, activity = api.ActivityIdle, "claude.activity.idle"
-	}
-
 	var family string
 	switch {
 	case waiting:
@@ -134,11 +96,12 @@ func claudeComposer(screen *claudeScreen, last int) (reading, bool) {
 	}
 
 	var composerRule string
+
 	switch {
 	case read.interaction == "menu":
 		read.composer = composerBlocked
 	case read.interaction == api.InteractionUnknown:
-	case kind == claudeSlotOther && claudeBandLegend.MatchString(screen.lines[slot].plain):
+	case claudeHasInputBand(screen, top):
 		composerRule = "claude.composer.band" // a band sets no composer
 	case bash:
 		read.composer = composerDraft
@@ -155,11 +118,8 @@ func claudeComposer(screen *claudeScreen, last int) (reading, bool) {
 		notice = "claude.notice." + string(read.notice)
 	}
 
-	if read.activityCause == causeClipped {
-		read.rules = append(read.rules, "claude.region.clipped")
-	}
 	read.rules = append(read.rules, layout)
-	for _, rule := range [...]string{family, activity, composerRule, notice} {
+	for _, rule := range [...]string{family, composerRule, notice} {
 		if rule != "" {
 			read.rules = append(read.rules, rule)
 		}
@@ -314,83 +274,6 @@ func claudeInput(screen *claudeScreen, chevron, bottom int) composer {
 	return composerEmpty
 }
 
-type claudeSlotKind uint8
-
-const (
-	claudeSlotNone       claudeSlotKind = iota // nothing above the composer: the pane's top
-	claudeSlotOther                            // a row that is not live spinner chrome
-	claudeSlotSpinner                          // a spinner row
-	claudeSlotRetry                            // a spinner row counting down to a retry
-	claudeSlotWait                             // the end-of-turn row while work the turn launched runs
-	claudeSlotUnreadable                       // an unparseable row, which may be spinner chrome
-	claudeSlotClipped                          // the walk met the cut
-)
-
-var (
-	claudeSpinnerShape = regexp.MustCompile(`^[·✢✳✶✻✽*●] \S.*?(?:…|\.\.\.)(?: \(.*)?$`)
-	claudeRetryShape   = regexp.MustCompile(`^✻ .*(?: · [Rr]etrying in | · will retry in | · next try in |No response from the API after )`)
-	claudeWaitShape    = regexp.MustCompile(`^✻ Waiting for(?: \d+ background agents?)?(?: and)?(?: \d+ dynamic workflows?)? to finish$`)
-)
-
-// claudeSlot walks up from the composer's top rule to the slot row: past the
-// top margin and one spinner child block, which begins `⎿` at column 2 within
-// 12 rows. A live spinner cannot be passed.
-func claudeSlot(screen *claudeScreen, top int) (slot int, kind claudeSlotKind) {
-	slot = claudeMargin(screen, top)
-	if line, ok := screen.line(slot); ok && (line.col >= 5 || line.col == 2 && strings.HasPrefix(line.plain, "  ⎿")) {
-		for child := slot; child > slot-12; child-- {
-			row, ok := screen.line(child)
-			if !ok {
-				if screen.clippedAt(child) {
-					return child, claudeSlotClipped
-				}
-				break
-			}
-			if row.col == 2 && strings.HasPrefix(row.plain, "  ⎿") {
-				slot = child - 1
-				break
-			}
-			if row.col < 5 {
-				break
-			}
-		}
-	}
-	line, ok := screen.line(slot)
-	if !ok {
-		if screen.clippedAt(slot) {
-			return slot, claudeSlotClipped
-		}
-		return slot, claudeSlotNone
-	}
-	// A narrow spinner wraps its details alone onto the row below it.
-	if line.col == 0 && strings.HasPrefix(line.plain, "(") && strings.HasSuffix(line.plain, ")") {
-		above, ok := screen.line(slot - 1)
-		switch {
-		case !ok && screen.clippedAt(slot-1):
-			return slot - 1, claudeSlotClipped
-		case ok && claudeSpinnerShape.MatchString(above.plain) && (strings.HasSuffix(above.plain, "…") || strings.HasSuffix(above.plain, "...")):
-			slot, line = slot-1, above
-		}
-	}
-	plain := line.plain
-	switch {
-	case line.presence != rowParsed:
-		return slot, claudeSlotUnreadable
-	case line.col != 0:
-		return slot, claudeSlotOther
-	case claudeWaitShape.MatchString(plain) && strings.ContainsAny(plain, "0123456789"):
-		return slot, claudeSlotWait
-	case strings.HasPrefix(plain, "✻ ") && claudeCompletion(plain[len("✻ "):]):
-		return slot, claudeSlotOther
-	case claudeSpinnerShape.MatchString(plain):
-		return slot, claudeSlotSpinner
-	case claudeRetryShape.MatchString(plain):
-		return slot, claudeSlotRetry
-	default:
-		return slot, claudeSlotOther
-	}
-}
-
 // claudeCompletion is a turn's duration row: one of claude's fixed past-tense
 // verbs, then ` for `.
 func claudeCompletion(text string) bool {
@@ -417,6 +300,27 @@ var claudeBandLegend = regexp.MustCompile(`^(?:` +
 	`\S.* 1 to review & retry · Esc to dismiss$|` +
 	`Turn off Claude-drafted feedback\? 0 to turn off · Esc to keep$)`)
 
+// A band intercepts composer input. Its legend can sit directly above the
+// margin or above a wrapped child block (the elbow at column two).
+func claudeHasInputBand(screen *claudeScreen, top int) bool {
+	slot := claudeMargin(screen, top)
+	for r := slot; r > slot-12; r-- {
+		line, ok := screen.line(r)
+		if !ok {
+			break
+		}
+		if line.col == 2 && strings.HasPrefix(line.plain, "  ⎿") {
+			slot = r - 1
+			break
+		}
+		if line.col < 5 {
+			break
+		}
+	}
+	line, ok := screen.line(slot)
+	return ok && claudeBandLegend.MatchString(line.plain)
+}
+
 type claudeFooterKind uint8
 
 const (
@@ -428,13 +332,9 @@ const (
 
 // claudeFooter is what the rows below the composer's bottom rule account for.
 type claudeFooter struct {
-	kind    claudeFooterKind
-	mode    int    // the mode row of an ordinary footer
-	classes uint16 // the classes of the mode row's segments, one bit each
-	proven  bool   // the mode row proves that no task pill is hidden
-	work    bool   // a panel row has a running status
-	viewed  bool   // a panel row other than main is viewed
-	extra   bool   // a panel row other than main
+	kind   claudeFooterKind
+	mode   int  // the mode row of an ordinary footer
+	viewed bool // a panel row other than main is viewed
 }
 
 var (
@@ -443,9 +343,6 @@ var (
 	claudePanelMore    = regexp.MustCompile(`^  ↓ \d+ more$`)
 	claudePanelAgent   = regexp.MustCompile(`^(?:  |❯ )(?:(?:  )*[├└] )?([◯⏺●]) \S`)
 	claudePanelPaused  = regexp.MustCompile(`^(?:  |❯ )⏸ \S`)
-	// A running agent or workflow shows its elapsed time, optional progress,
-	// token and queue counts; idle, waiting and paused rows show no time.
-	claudeRunningStatus = regexp.MustCompile(`\s(?:\d+/\d+ · )?\d+[dhms](?: ?\d+[dhms])*(?: · [↑↓] \S+ tokens)?(?: · \d+ queued)?$`)
 )
 
 // claudeReadFooter accounts for the rows below the bottom rule: an ordinary
@@ -481,9 +378,8 @@ func claudeReadFooter(screen *claudeScreen, bottom, last int, bash bool) claudeF
 		return void
 	default:
 		for r := last; r > bottom && footer.mode < 0; r-- {
-			if mode, ok := claudeModeFull(screen.lines[r], screen.width); ok {
+			if claudeModeRow.MatchString(screen.lines[r].plain) {
 				footer.kind, footer.mode, tail = claudeFooterOrdinary, r, r+1
-				footer.classes, footer.proven = claudeModeEvidence(mode)
 			}
 		}
 		if footer.mode < 0 {
@@ -513,14 +409,12 @@ func claudeReadFooter(screen *claudeScreen, bottom, last int, bash bool) claudeF
 		if claudePanelMain.MatchString(plain) {
 			continue
 		}
-		footer.extra = true
 		agent := claudePanelAgent.FindStringSubmatch(plain)
 		switch {
 		case claudePanelSummary.MatchString(plain), claudePanelMore.MatchString(plain):
 		case agent != nil:
 			// An agent row, or a workflow row, which shares the agent's `◯`.
 			footer.viewed = footer.viewed || agent[1] != "◯"
-			footer.work = footer.work || claudeRunningStatus.MatchString(plain)
 		case claudePanelPaused.MatchString(plain):
 			// A workflow paused on a rate limit: no work claim.
 		default:
@@ -530,299 +424,6 @@ func claudeReadFooter(screen *claudeScreen, bottom, last int, bash bool) claudeF
 	return footer
 }
 
-// claudeSegmentClass is a footer segment's class (2.4).
-type claudeSegmentClass uint8
-
-const (
-	claudeUnlisted    claudeSegmentClass = iota // blocks idle
-	claudeInterrupt                             // corroborates work
-	claudeTail                                  // another hint item member
-	claudeAgents                                // other sessions' agents: proves nothing
-	claudeWork                                  // local agents running
-	claudeProcess                               // a surviving task count: not work
-	claudeUnknownPill                           // blocks idle, no work claim
-	claudeIndicator                             // the footer indicator
-	claudeOther                                 // PR status
-)
-
-// claudeTolerated are the segment classes idle allows.
-const claudeTolerated = 1<<claudeTail | 1<<claudeAgents | 1<<claudeProcess | 1<<claudeIndicator | 1<<claudeOther
-
-// claudeFooterLabels is the closed footer vocabulary: a <chord> token is any
-// key and <n> a count. The mode row ends with the hint item, whose members are
-// the interrupt, tail and agents labels and which truncates with `…`; every
-// item before it is a box, cut bare, whose labels are those of every class but
-// interrupt and tail. The agents labels are both, because claude draws the
-// same copy in the bg-detach box.
-var claudeFooterLabels = [...]struct {
-	text  string
-	class claudeSegmentClass
-}{
-	{"<chord> to interrupt", claudeInterrupt},
-	{"<chord> to return to team lead", claudeTail},
-	{"<chord> to hide tasks", claudeTail},
-	{"<chord> to show tasks", claudeTail},
-	{"/tasks to see subagents", claudeTail},
-	{"? for shortcuts", claudeTail},
-	{"← for agents", claudeAgents},
-	{"← <n> agent", claudeAgents},
-	{"← <n> agents", claudeAgents},
-	{"← <n> done", claudeAgents},
-	{"<n> feedback draft", claudeTail},
-	{"<n> feedback drafts", claudeTail},
-	{"keep holding…", claudeTail},
-	{"ctrl+c to copy", claudeTail},
-	{"option+click to native select", claudeTail},
-	{"shift+click to native select", claudeTail},
-	{"set macOptionClickForcesSelection in VS Code settings", claudeTail},
-	{"hold <chord> to speak", claudeTail},
-	{"↓ to manage", claudeTail},
-	{"<chord> to view tasks", claudeTail},
-	{"<chord> to view artifacts", claudeTail},
-	{"<n> local agent", claudeWork},
-	{"<n> local agents", claudeWork},
-	{"<n> shell", claudeProcess},
-	{"<n> shells", claudeProcess},
-	{"<n> shell, <n> monitor", claudeProcess},
-	{"<n> shell, <n> monitors", claudeProcess},
-	{"<n> shells, <n> monitor", claudeProcess},
-	{"<n> shells, <n> monitors", claudeProcess},
-	{"<n> monitor", claudeProcess},
-	{"<n> monitors", claudeProcess},
-	{"<n> Artifact comment monitor", claudeProcess},
-	{"<n> Artifact comment monitors", claudeProcess},
-	{"dreaming", claudeProcess},
-	{"auto-mode scan", claudeProcess},
-	{"memory import", claudeProcess},
-	{"memory import <n>/<n>", claudeProcess},
-	{"<n> MCP task", claudeUnknownPill},
-	{"<n> MCP tasks", claudeUnknownPill},
-	{"<n> team", claudeUnknownPill},
-	{"<n> teams", claudeUnknownPill},
-	{"◇ <n> cloud session", claudeUnknownPill},
-	{"◇ <n> cloud sessions", claudeUnknownPill},
-	{"◇ <n> remote dynamic workflow", claudeUnknownPill},
-	{"◇ <n> remote dynamic workflows", claudeUnknownPill},
-	{"◆ ultraplan ready", claudeUnknownPill},
-	{"◇ ultraplan", claudeUnknownPill},
-	{"◇ ultraplan needs your input", claudeUnknownPill},
-	{"↓ to view", claudeUnknownPill},
-	{"<n> background task", claudeUnknownPill},
-	{"<n> background tasks", claudeUnknownPill},
-	{"↳ <n> background", claudeUnknownPill},
-	{"↳ <n> background (<chord> to manage)", claudeUnknownPill},
-	{"PR #<n>", claudeOther},
-	{"MR !<n>", claudeOther},
-	{"gh auth login for PR status", claudeOther},
-	{"install gh for PR status", claudeOther},
-}
-
-// claudeInstance matches the footer template byte for byte. A chord occupies
-// one nonempty token, and a count is decimal digits or the saturated 99+.
-// Only a cut item may run out of text before the template is exhausted.
-func claudeInstance(label, text string, prefix bool) bool {
-	for text != "" {
-		switch {
-		case strings.HasPrefix(label, "<chord>"):
-			key, _, _ := strings.Cut(text, " ")
-			if key == "" {
-				return false
-			}
-			text, label = text[len(key):], label[len("<chord>"):]
-		case strings.HasPrefix(label, "<n>"):
-			n := claudeDigits(text)
-			if n == 0 {
-				return false
-			}
-			if strings.HasPrefix(text, "99+") {
-				n = len("99+")
-			}
-			text, label = text[n:], label[len("<n>"):]
-		default:
-			if label == "" || label[0] != text[0] {
-				return false
-			}
-			text, label = text[1:], label[1:]
-		}
-	}
-	return prefix || label == ""
-}
-
-// claudeIndicatorShape is `◆ ` and one to six cells: claude cuts the footer
-// indicator itself.
-func claudeIndicatorShape(segment string) bool {
-	text, found := strings.CutPrefix(segment, "◆ ")
-	return found && text != "" && ansi.StringWidth(text) <= 6
-}
-
-// claudeSegment reads a complete label first. Only the final segment can be
-// cut. A hint truncates with an ellipsis and a box truncates bare. An
-// ambiguous cut does not identify a class, but can still prove a hint exists.
-func claudeSegment(segment string, last bool) (class claudeSegmentClass, exact, showsHint bool) {
-	for _, label := range claudeFooterLabels {
-		if claudeInstance(label.text, segment, false) {
-			return label.class, true, label.class == claudeTail
-		}
-	}
-	var classes uint16
-	if last {
-		text, truncated := strings.CutSuffix(segment, "…")
-		if truncated {
-			text = strings.TrimRight(strings.TrimSuffix(strings.TrimRight(text, " "), "·"), " ")
-		}
-		if truncated && text == "" {
-			classes = 1 << claudeTail
-		} else {
-			for _, label := range claudeFooterLabels {
-				hint := label.class == claudeInterrupt || label.class == claudeTail
-				// Agents appear both in a hint and in the bg-detach box.
-				if (hint == truncated || label.class == claudeAgents) && claudeInstance(label.text, text, true) {
-					classes |= 1 << label.class
-				}
-			}
-		}
-		showsHint = truncated && classes != 0
-	}
-	if claudeIndicatorShape(segment) {
-		classes |= 1 << claudeIndicator
-	}
-	if bits.OnesCount16(classes) != 1 {
-		return claudeUnlisted, false, showsHint
-	}
-	return claudeSegmentClass(bits.TrailingZeros16(classes)), false, showsHint
-}
-
-// claudeModeRow is a parsed mode row.
-type claudeModeRow struct {
-	manual   bool
-	cycle    bool // the mode item draws its cycle hint, whole or cut
-	segments []string
-	cut      bool // a trailing ` ·`: a later item was cut away
-	blanks   int  // blank cells after the last item, to the row end or the notification suffix
-	notified bool // a notification suffix ends the row
-}
-
-// claudeModeItem cuts the mode item from the start of text: an optional vim
-// prefix, the mode glyph, the mode and an optional cycle hint. Manual mode
-// never draws the hint; elsewhere the item is one text wrapping in a box one
-// row high, so a narrow row shows only its first line: the hint cut, read like
-// a cut segment (earlier tokens whole, the last a character prefix), or
-// wrapped away whole. That line keeps its trailing space and the box is as wide as the
-// text's widest line, so blank cells, at least two counting the separator's
-// own, precede the next `·`.
-func claudeModeItem(text string) (mode claudeModeRow, rest string, ok bool) {
-	for _, vim := range [...]string{"-- INSERT -- ", "-- VISUAL -- ", "-- VISUAL LINE -- "} {
-		if after, found := strings.CutPrefix(text, vim); found {
-			text = after
-			break
-		}
-	}
-	after, pause := strings.CutPrefix(text, "⏸ ")
-	if !pause {
-		if after, ok = strings.CutPrefix(text, "⏵⏵ "); !ok {
-			return mode, "", false
-		}
-	}
-	text = after
-	for _, name := range [...]string{"manual mode", "plan mode", "accept edits", "auto mode", "bypass permissions", "don't ask"} {
-		after, found := strings.CutPrefix(text, name+" on")
-		if !found {
-			continue
-		}
-		mode.manual = name == "manual mode"
-		hint, hinted := strings.CutPrefix(after, " (")
-		if hinted {
-			chord, tail, spaced := strings.Cut(hint, " ")
-			if rest, complete := strings.CutPrefix(tail, "to cycle)"); spaced && chord != "" && complete {
-				mode.cycle = true
-				return mode, rest, true
-			}
-		}
-		// With no hint showing, it wrapped away whole when blank cells and
-		// then the separator follow `on`. `on` before the separator or a
-		// notification suffix has no hint; `on` at the row end is left to P2.
-		if !hinted && !(strings.HasPrefix(after, "  ") && strings.HasPrefix(strings.TrimLeft(after, " "), "·")) {
-			return mode, after, true
-		}
-		if mode.manual {
-			return claudeModeRow{}, "", false
-		}
-		first, rest := after, ""
-		if blanks := strings.Index(after, "  "); blanks >= 0 {
-			first, rest = after[:blanks], after[blanks:]
-		}
-		if hinted && !claudeInstance("<chord> to cycle)", strings.TrimPrefix(first, " ("), true) {
-			return claudeModeRow{}, "", false
-		}
-		if separator := strings.TrimLeft(rest, " "); strings.HasPrefix(separator, "·") {
-			rest = " " + separator
-		}
-		mode.cycle = true
-		return mode, rest, true
-	}
-	return claudeModeRow{}, "", false
-}
-
-// claudeModeFull parses the fullscreen and classic mode row: two cells of
-// padding, the mode item, ` · `-separated segments, an optional trailing
-// ` ·`, and a right-aligned notification suffix after three or more spaces.
-func claudeModeFull(line claudeLine, width int) (claudeModeRow, bool) {
-	text, padded := strings.CutPrefix(line.plain, "  ")
-	if !padded {
-		return claudeModeRow{}, false
-	}
-	mode, items, ok := claudeModeItem(text)
-	if !ok {
-		return mode, false
-	}
-	items, suffix, notified := strings.Cut(items, "   ")
-	mode.notified = notified
-	if notified {
-		mode.blanks = 3 + len(suffix) - len(strings.TrimLeft(suffix, " "))
-	} else {
-		extent := len(line.cells)
-		for extent > 0 && (line.cells[extent-1].text == " " || line.cells[extent-1].text == "\u00a0") {
-			extent--
-		}
-		mode.blanks = width - extent
-	}
-	items, mode.cut = strings.CutSuffix(items, " ·")
-	if items != "" {
-		body, separated := strings.CutPrefix(items, " · ")
-		if !separated {
-			return mode, false
-		}
-		mode.segments = strings.Split(body, " · ")
-	}
-	return mode, true
-}
-
-// claudeModeEvidence classifies the mode row's segments and decides whether
-// the row proves the pill slot (2.4, P0-P2): a visible task pill is
-// never hidden behind what the row shows.
-func claudeModeEvidence(mode claudeModeRow) (classes uint16, proven bool) {
-	// P0: claude draws the cycle hint in a non-default mode only without a
-	// pill, so any of the hint proves the slot.
-	proven = !mode.manual && mode.cycle
-	lastExact := true // the mode item itself, when no segment follows
-	for index, segment := range mode.segments {
-		last := index == len(mode.segments)-1
-		class, exact, showsHint := claudeSegment(segment, last)
-		classes |= 1 << class
-		// P1: a complete tail or a cut hint proves the hint item was laid
-		// out, after every box before it took its full width.
-		proven = proven || showsHint
-		if last {
-			lastExact = exact && !strings.HasSuffix(segment, "…")
-		}
-	}
-	// P2: a complete label with room after it left no box unshown. The mode
-	// item's separator is a box of its own whose `·` shows once 4 cells
-	// follow a hint-less item to the row end; a hinted item's box may hold
-	// those cells itself, but then its hint proves the slot (P0).
-	room := 6
-	if len(mode.segments) == 0 && !mode.notified {
-		room = 4
-	}
-	return classes, proven || !mode.cut && lastExact && mode.blanks >= room
-}
+// The mode row anchors the footer. Hints and task labels after the mode may
+// change or be clipped to the terminal width.
+var claudeModeRow = regexp.MustCompile(`^  (?:-- (?:INSERT|VISUAL|VISUAL LINE) -- )?(?:⏸|⏵⏵) (?:manual mode|plan mode|accept edits|auto mode|bypass permissions|don't ask) on(?:$| \(| ·|  )`)

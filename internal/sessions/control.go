@@ -134,16 +134,34 @@ func (manager *Manager) readTerminal(ctx context.Context, maxBytes int, observe 
 	return before, api.ReadResult{Text: capture.Text, Source: "terminal", Scope: scope, Truncated: capture.Truncated}, nil
 }
 
-// ObserveNativeScreen captures the selected process and rejects a change of its terminal or foreground during the read.
+func (s Session) nativeTerminalTarget() TerminalTarget {
+	target := TerminalTarget{TmuxID: s.TmuxID, IdentityToken: s.IdentityToken, PaneID: s.ActivePaneID, Root: s.directRoot}
+	if s.activeRawOwner != nil {
+		target.Generation = s.activeRawOwner.Generation
+	}
+	return target
+}
+
+// ConfirmNativeForeground closes the observation bracket around a provider or screen read.
+func (manager *Manager) ConfirmNativeForeground(ctx context.Context, session Session) error {
+	after, err := manager.ResolveTerminal(ctx, session.nativeTerminalTarget())
+	if err != nil {
+		return err
+	}
+	if !sameForeground(session, after) {
+		return ErrTerminalTargetChanged
+	}
+	return nil
+}
+
+// ObserveNativeScreen captures the selected pane and verifies its foreground afterwards.
 func (manager *Manager) ObserveNativeScreen(ctx context.Context, session Session) (tmuxclient.PaneObservation, error) {
-	target := TerminalTarget{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID, Root: session.directRoot}
 	var frame tmuxclient.PaneObservation
 	var err error
 	if owner := session.activeRawOwner; owner != nil {
-		target.Generation = owner.Generation
 		frame, err = manager.tmux.ObserveRawPane(ctx, *owner)
 	} else if session.directPID > 0 {
-		pane := target.paneTarget()
+		pane := session.nativeTerminalTarget().paneTarget()
 		pane.ProcessID = session.directPID
 		frame, err = manager.tmux.ObservePane(ctx, pane)
 	} else {
@@ -152,34 +170,27 @@ func (manager *Manager) ObserveNativeScreen(ctx context.Context, session Session
 	if err != nil {
 		return frame, err
 	}
-	after, err := manager.ResolveTerminal(ctx, target)
-	if err != nil {
-		return frame, err
-	}
-	if !sameForeground(session, after) {
-		return frame, ErrTerminalTargetChanged
-	}
-	return frame, nil
+	return frame, manager.ConfirmNativeForeground(ctx, session)
 }
 
 // WatchNativePanes reports hints. The selected runtime is read separately.
-func (manager *Manager) WatchNativePanes(ctx context.Context, started, changed chan<- struct{}) {
-	manager.tmux.WatchProgramStatus(ctx, started, changed)
+func (manager *Manager) WatchNativePanes(ctx context.Context, started, changed chan<- struct{}, report func(string)) {
+	manager.tmux.WatchProgramStatus(ctx, started, changed, report)
 }
 
 // Owned input goes to the inner generation. Direct input goes to the
 // observed root of the exact original outer pane.
 func (manager *Manager) SendTerminal(ctx context.Context, target TerminalTarget, text string) error {
-	return manager.sendToObservedTerminal(ctx, target, text, nil, "", "")
+	return manager.sendToObservedTerminal(ctx, target, text, nil, "", "", "")
 }
 
-func (manager *Manager) SendToNativeComposer(ctx context.Context, target TerminalTarget, text, workspace string, observed Session, frame tmuxclient.PaneObservation) error {
+func (manager *Manager) SendToNativeComposer(ctx context.Context, target TerminalTarget, text, workspace string, observed Session, frame tmuxclient.PaneObservation, claudeThread string) error {
 	if frame.Stamp == "" {
 		return ErrTerminalTargetChanged
 	}
-	return manager.sendToObservedTerminal(ctx, target, text, &observed, frame.Stamp, workspace)
+	return manager.sendToObservedTerminal(ctx, target, text, &observed, frame.Stamp, workspace, claudeThread)
 }
-func (manager *Manager) sendToObservedTerminal(ctx context.Context, target TerminalTarget, text string, expected *Session, stamp, workspace string) error {
+func (manager *Manager) sendToObservedTerminal(ctx context.Context, target TerminalTarget, text string, expected *Session, stamp, workspace, claudeThread string) error {
 	session, err := manager.writableTerminal(ctx, target)
 	if err != nil {
 		return err
@@ -194,6 +205,19 @@ func (manager *Manager) sendToObservedTerminal(ctx context.Context, target Termi
 		}
 		if workspace != "" && current.CWD != workspace || !sameForeground(session, current) || current.directPID != session.directPID {
 			return ErrTerminalTargetChanged
+		}
+		if claudeThread != "" {
+			if current.Agent == nil || current.Agent.Profile != expected.Agent.Profile {
+				return ErrTerminalTargetChanged
+			}
+			profile, ok := manager.Profile(current.Agent.Profile)
+			if !ok {
+				return ErrTerminalTargetChanged
+			}
+			id, _ := agentruntime.ClaudeProcessSelection(ctx, map[string]string{"CLAUDE_CONFIG_DIR": profile.Home}, current.Agent.PID)
+			if id != claudeThread {
+				return ErrTerminalTargetChanged
+			}
 		}
 		return nil
 	}

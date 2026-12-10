@@ -21,22 +21,6 @@ var (
 	errClaudeUnchanged = errors.New("claude quota measurement did not refresh")
 )
 
-func nativeClaude(home string) string {
-	target, err := filepath.EvalSymlinks(filepath.Join(home, ".local", "bin", "claude"))
-	if err != nil {
-		return ""
-	}
-	versions, err := filepath.EvalSymlinks(filepath.Join(home, ".local", "share", "claude", "versions"))
-	if err != nil || filepath.Dir(target) != versions {
-		return ""
-	}
-	info, err := os.Stat(target)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-		return ""
-	}
-	return target
-}
-
 // Team logins run under their own server-managed policy. Host and hybrid
 // policy are outside the native usage read on both plan types.
 func claudePolicyAllowed(dir, username string, plan claudePlan) bool {
@@ -88,7 +72,7 @@ func refreshClaude(parent context.Context, profile agentruntime.Profile, expecte
 	if err != nil || !claudePolicyAllowed(profile.Home, owner.Username, expected.plan) {
 		return started, false, nil
 	}
-	target := nativeClaude(home)
+	target := agentruntime.NativeClaudeExecutable(home)
 	if target == "" {
 		return started, false, nil
 	}

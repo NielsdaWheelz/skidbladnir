@@ -3,6 +3,7 @@ package agentcontrol
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -13,8 +14,49 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 )
 
-// ObserveNative observes only the captured terminal and its foreground.
-func (service *Service) ObserveNative(ctx context.Context, row sessions.Session) sessions.Session {
+// ObserveNativeScreens updates terminal facts without waiting for profile commands.
+func (service *Service) ObserveNativeScreens(ctx context.Context, rows []sessions.Session) {
+	var group sync.WaitGroup
+	for i, row := range rows {
+		group.Go(func() {
+			target := service.claudeTarget(ctx, row)
+			rows[i] = service.observeNative(ctx, row, target, nil, true)
+		})
+	}
+	group.Wait()
+}
+
+// ObserveNativeBatch shares a provider query across all its panes. The caller
+// can publish each profile independently by passing that profile's rows.
+func (service *Service) ObserveNativeBatch(ctx context.Context, rows []sessions.Session) {
+	targets := make([]claudeTarget, len(rows))
+	var selections sync.WaitGroup
+	for i, row := range rows {
+		selections.Go(func() { targets[i] = service.claudeTarget(ctx, row) })
+	}
+	selections.Wait()
+	lists := make(map[agentruntime.Profile]func() []claudeEntry)
+	for _, target := range targets {
+		if target.thread != "" && lists[target.profile] == nil {
+			lists[target.profile] = sync.OnceValue(func() []claudeEntry { return service.claudeList(ctx, target.profile) })
+		}
+	}
+	var probes sync.WaitGroup
+	for i, row := range rows {
+		probes.Go(func() {
+			target := targets[i]
+			var entries []claudeEntry
+			if target.thread != "" {
+				entries = lists[target.profile]()
+			}
+			rows[i] = service.observeNative(ctx, row, target, entries, false)
+		})
+	}
+	probes.Wait()
+}
+
+func (service *Service) observeNative(ctx context.Context, row sessions.Session, target claudeTarget, entries []claudeEntry, screenOnly bool) sessions.Session {
+	row.ObservedClaudeThread = ""
 	a := row.Agent
 	if a != nil && a.WorkerSocket != "" {
 		return row
@@ -33,8 +75,12 @@ func (service *Service) ObserveNative(ctx context.Context, row sessions.Session)
 			}
 		}
 	default:
-		read, status := service.readNative(ctx, row)
-		row.TerminalStatus, row.Selection = status, read.selection
+		read, _, err := service.readNativeFrame(ctx, row, target, entries, screenOnly)
+		if err != nil {
+			row.TerminalStatus = api.UnknownStatus(api.ReasonProcessFailed)
+		} else {
+			row.TerminalStatus, row.Selection, row.ObservedClaudeThread = read.status(), read.selection, target.thread
+		}
 	}
 	return row
 }
@@ -49,7 +95,7 @@ func (service *Service) ObserveAgySelection(ctx context.Context, row sessions.Se
 	return agySelection(parseScreen(frame))
 }
 
-// ObserveManaged reads the selection from the exact registry writer.
+// ObserveManaged reads status and optional settings from the exact registry writer.
 func (service *Service) ObserveManaged(ctx context.Context, row sessions.Session, binding api.ManagedBinding) (sessions.Session, bool) {
 	deadline, _ := ctx.Deadline()
 	budget := int(max(0, time.Until(deadline).Milliseconds()))
@@ -60,10 +106,13 @@ func (service *Service) ObserveManaged(ctx context.Context, row sessions.Session
 	reply, err := managedworker.CallWriter(ctx, a.WorkerSocket, a.PID, a.StartIdentity,
 		managedworker.Request{Op: "status", StatusBudgetMS: &budget})
 	if err != nil || reply.SessionProtocol != api.ManagedSessionProtocol ||
-		reply.ExecutionBackend != managedworker.ExecutionBackend || reply.Selection == nil ||
+		reply.ExecutionBackend != managedworker.ExecutionBackend || row.ConversationAccount != binding.Account.Scope() ||
 		reply.Thread != binding.Conversation || reply.Epoch != binding.Epoch {
 		return row, false
 	}
-	row.Selection = *reply.Selection
+	row.TerminalStatus = workerStatus(reply, row.ConversationAccount)
+	if reply.Selection != nil {
+		row.Selection = *reply.Selection
+	}
 	return row, true
 }

@@ -144,6 +144,10 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	case "grid":
 		result, err = gateway.sessions.ReadShellGrid(ctx, target, input.Generation)
 	case "inspect":
+		if versions := request.Header.Values(api.StatusProtocolHeader); len(versions) != 1 || versions[0] != api.ScreenStatusProtocol {
+			writeError(writer, errorLifecycleVersion)
+			return
+		}
 		// TerminalInspect resolves the target itself, so a failure's duration includes resolution.
 		startedAt := time.Now()
 		var inspected api.Inspect
@@ -155,7 +159,6 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		if err == nil {
 			err = gateway.supplementReviewControls(ctx, inspected.Review)
 		}
-		inspected.TerminalStatus = inspected.TerminalStatus.ForProtocol(request.Header.Get(api.StatusProtocolHeader))
 		result = inspected
 	case "read":
 		limit := 16384

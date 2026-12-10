@@ -108,6 +108,7 @@ const (
 	SourceNative      StatusSource = "native"
 	SourceScreen      StatusSource = "screen"
 	SourceCodexPane   StatusSource = "codex_pane"
+	SourceClaude      StatusSource = "claude"
 	SourceTerminal    StatusSource = "terminal"
 	SourceUnavailable StatusSource = "unavailable"
 )
@@ -121,6 +122,9 @@ const (
 	ReasonPartial              StatusReason = "partial"
 	ReasonEvidenceClipped      StatusReason = "evidence_clipped"
 	ReasonEvidenceConflict     StatusReason = "evidence_conflict"
+	ReasonProviderConflict     StatusReason = "provider_conflict"
+	ReasonProviderStatusFailed StatusReason = "provider_status_failed"
+	ReasonObservationMissing   StatusReason = "observation_missing"
 	ReasonProviderUnrecognized StatusReason = "provider_unrecognized"
 	ReasonRemoteContext        StatusReason = "remote_context"
 	ReasonObservationTimeout   StatusReason = "observation_timeout"
@@ -131,13 +135,13 @@ const (
 
 // Valid checks the closed public status contract before a client acts on it.
 func (status TerminalStatus) Valid() bool {
-	if status.Source == SourceScreen || status.Source == SourceCodexPane {
+	if status.Source == SourceScreen || status.Source == SourceCodexPane || status.Source == SourceClaude {
 		if status.Native != nil || status.Attention != (Attention{}) || status.Decision != (PendingDecision{}) {
 			return false
 		}
 		switch status.Activity {
 		case ActivityStarting:
-			if status.Source == SourceCodexPane {
+			if status.Source != SourceScreen {
 				return false
 			}
 		case ActivityWorking, ActivityIdle, ActivityUnknown:
@@ -161,6 +165,10 @@ func (status TerminalStatus) Valid() bool {
 			return !activity && !interaction
 		case ReasonEvidenceClipped, ReasonEvidenceConflict:
 			return !activity || !interaction
+		case ReasonProviderConflict:
+			return status.Source == SourceClaude && !activity && status.Interaction == InteractionInput
+		case ReasonProviderStatusFailed:
+			return status.Source == SourceClaude && !activity
 		}
 		return false
 	}
@@ -200,7 +208,7 @@ func (status TerminalStatus) Valid() bool {
 		if status.Source != SourceTerminal {
 			return false
 		}
-	case ReasonObservationTimeout, ReasonProcessFailed, ReasonWorkerStatusFailed:
+	case ReasonObservationMissing, ReasonObservationTimeout, ReasonProcessFailed, ReasonWorkerStatusFailed:
 		if status.Source != SourceUnavailable {
 			return false
 		}
@@ -208,24 +216,6 @@ func (status TerminalStatus) Valid() bool {
 		return false
 	}
 	return status.Activity == ActivityUnknown && status.Interaction == InteractionUnknown && attention == (Attention{})
-}
-
-// ForProtocol preserves native screen facts for negotiated readers. Older
-// readers can represent only a fully identified turn state and interaction.
-func (status TerminalStatus) ForProtocol(protocol string) TerminalStatus {
-	if (status.Source != SourceScreen && status.Source != SourceCodexPane) || protocol == ScreenStatusProtocol {
-		return status
-	}
-	interaction := status.Interaction
-	switch interaction {
-	case InteractionConfirmation, InteractionInput, InteractionSetup:
-		interaction = InteractionQuestion
-	}
-	if (status.Activity == ActivityIdle || status.Activity == ActivityWorking) &&
-		(interaction == InteractionNone || interaction == InteractionPermission || interaction == InteractionQuestion) {
-		return TerminalStatus{Activity: status.Activity, Interaction: interaction, Source: SourceTerminal, Reason: ReasonRecognized}
-	}
-	return UnknownStatus(ReasonLayoutUnknown)
 }
 
 // UnknownStatus records an unknown observation without a worker report.
@@ -236,7 +226,7 @@ func UnknownStatus(reason StatusReason) TerminalStatus {
 		source = SourceNative
 	case ReasonProviderUnrecognized, ReasonRemoteContext, ReasonLayoutUnknown:
 		source = SourceTerminal
-	case ReasonObservationTimeout, ReasonProcessFailed, ReasonWorkerStatusFailed:
+	case ReasonObservationMissing, ReasonObservationTimeout, ReasonProcessFailed, ReasonWorkerStatusFailed:
 		source = SourceUnavailable
 	default:
 		panic("unknown terminal status requires an unclassifying reason") // justify-defect: callers pass a constant reason.
@@ -280,6 +270,9 @@ func PresentStatus(status TerminalStatus, localAgent bool, open SessionOpen, now
 		view.Sign, view.Label, view.Detail, view.WorkContinues = SignError, attentionLabel, attentionDetail, working
 	case status.Source == SourceUnavailable:
 		view.Sign, view.Label = SignUnknown, "status unavailable"
+		if open.Kind == "managed" {
+			view.Label = "worker status unavailable"
+		}
 	case !localAgent:
 		view.Sign, view.Label = SignTerminal, "terminal"
 	case status.Interaction.Request():
@@ -305,7 +298,7 @@ func PresentStatus(status TerminalStatus, localAgent bool, open SessionOpen, now
 		view.Sign, view.Label = SignIdle, "idle"
 	case status.Activity == ActivityIdle && status.Interaction == InteractionUnknown:
 		view.Sign, view.Label, view.Detail = SignUnknown, "idle", "input state unknown"
-	case (status.Source == SourceScreen || status.Source == SourceCodexPane) && status.Interaction == InteractionNone:
+	case (status.Source == SourceScreen || status.Source == SourceCodexPane || status.Source == SourceClaude) && status.Interaction == InteractionNone:
 		view.Sign, view.Label = SignUnknown, "activity unknown"
 	default:
 		view.Sign, view.Label = SignUnknown, "status unknown"
@@ -319,6 +312,9 @@ func PresentStatus(status TerminalStatus, localAgent bool, open SessionOpen, now
 	}
 	if localAgent && status.Source == SourceCodexPane {
 		view.Evidence = "native codex pane"
+	}
+	if localAgent && status.Source == SourceClaude {
+		view.Evidence = "claude session status"
 	}
 	if status.Source == SourceNative {
 		view.Evidence = "native agy"
@@ -361,6 +357,12 @@ func PresentStatus(status TerminalStatus, localAgent bool, open SessionOpen, now
 		view.Reason = "required screen region clipped"
 	case ReasonEvidenceConflict:
 		view.Reason = "current screen signals conflict"
+	case ReasonProviderConflict:
+		view.Reason = "claude and the terminal show different requests"
+	case ReasonProviderStatusFailed:
+		view.Reason = "claude did not report this foreground session"
+	case ReasonObservationMissing:
+		view.Reason = "waiting for a current terminal observation"
 	case ReasonLayoutUnknown:
 		view.Reason = "stock terminal layout unrecognized"
 	case ReasonRecognized:

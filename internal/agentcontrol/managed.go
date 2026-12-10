@@ -8,7 +8,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 )
 
-func workerStatus(value managedworker.Response) api.TerminalStatus {
+func workerStatus(value managedworker.Response, account string) api.TerminalStatus {
 	attention := api.AttentionForReason(value.Attention.Reason)
 	if attention.Kind != value.Attention.Kind {
 		attention = api.Attention{}
@@ -46,5 +46,11 @@ func workerStatus(value managedworker.Response) api.TerminalStatus {
 		return api.UnknownStatus(api.ReasonWorkerStatusFailed)
 	}
 
+	if p := value.PendingInteraction; p != nil && status.Interaction.Request() && p.Kind == value.Interaction {
+		decision := api.PendingDecision{Account: account, Thread: value.Thread, Epoch: value.Epoch, ID: p.ID, RequestID: p.RequestID}
+		if decision.Valid() {
+			status.Decision = decision
+		}
+	}
 	return status
 }

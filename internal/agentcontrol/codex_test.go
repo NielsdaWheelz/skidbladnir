@@ -40,7 +40,7 @@ func TestCodexComposerBorders(t *testing.T) {
 			rows := append(test.transcript, test.top, test.input, test.bottom,
 				"  model · directory", "  context used", "  \x1b[1m?\x1b[0m for shortcuts")
 			frame := tmux.PaneObservation{Width: width, Height: len(rows), Regions: []tmux.PaneRegion{{Rows: rows}}}
-			frame.Codex = tmux.ParseCodexPaneStatus(test.wire)
+			frame.Codex = tmux.ParseCodexPaneStatus(tmux.PinnedVersion, test.wire)
 			read := readProvider(agentruntime.ProviderCodex, frame)
 			status := read.status()
 			if !status.Valid() || status.Source != test.source || status.Activity != test.activity || status.Interaction != test.interaction || read.composer != test.composer {

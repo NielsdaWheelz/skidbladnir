@@ -235,6 +235,29 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 	reviewResult(w, out, err)
 }
 
+func (g *Gateway) managedInspection(parent context.Context, thread string) (api.Inspect, error) {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	live, err := g.lifecycle.ManageTarget(ctx, thread)
+	binding, ok := live.Binding.(api.ManagedBinding)
+	if err != nil || !ok {
+		return api.Inspect{}, review.ErrStale
+	}
+	session, err := g.boundManagedSession(ctx, live, binding)
+	if err != nil {
+		return api.Inspect{}, err
+	}
+	out, err := g.agents.ManagedInspect(ctx, session, binding, g.machine.String())
+	if err != nil {
+		return api.Inspect{}, err
+	}
+	current, err := g.lifecycle.Target(ctx, live.Address.Instance)
+	if err != nil || current != live {
+		return api.Inspect{}, review.ErrStale
+	}
+	return out, nil
+}
+
 func (g *Gateway) inspectManaged(w http.ResponseWriter, r *http.Request) {
 	thread := r.PathValue("session")
 	if !api.ValidUUID(thread) {
@@ -243,7 +266,7 @@ func (g *Gateway) inspectManaged(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	inspected, err := g.agents.ManagedInspect(ctx, thread, g.machine.String())
+	inspected, err := g.managedInspection(ctx, thread)
 	switch {
 	case errors.Is(err, managedworker.ErrSessionProtocol):
 		writeError(w, errorManagedSessionProtocol)

@@ -27,10 +27,34 @@ func (client *Client) wait(parent context.Context, request Request) Result {
 	if failure := client.requireRawTerminal(ctx, resolved); failure != nil {
 		return Result{Error: failure}
 	}
-	captured := resolved.ref
-	result := WaitResult{Target: Ref{captured}, Outcome: "timeout"}
-	// justify-polling: one foreground waiter watches one captured target. Each
-	// sample finishes before the next five-second cadence; no work is mutated.
+	result := WaitResult{Target: Ref{resolved.ref}, Outcome: "timeout"}
+	changed := make(chan struct{}, 1)
+	const retry = 5 * time.Second
+	go func() {
+		for ctx.Err() == nil {
+			watch, err := client.openCurrentWatch(ctx, resolved.peer)
+			if err == nil {
+				for {
+					if _, err := watch.Next(); err != nil {
+						break
+					}
+					select {
+					case changed <- struct{}{}:
+					default:
+					}
+				}
+				_ = watch.Close()
+			}
+			timer := time.NewTimer(retry)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}()
+	// justify-polling: the target remains pinned when the change stream disconnects.
 	for {
 		if parent.Err() != nil {
 			return Failed("cancelled", "not_sent")
@@ -57,9 +81,6 @@ func (client *Client) wait(parent context.Context, request Request) Result {
 		matched := false
 		inspected := sampled.Value.(api.Inspect)
 		status := inspected.TerminalStatus
-		if status.Source == api.SourceUnavailable {
-			return Failed("TerminalUnavailable", "not_sent")
-		}
 		result.TerminalStatus = &status
 		// Each state tests its own dimensions; an unknown tested dimension never matches.
 		switch request.State {
@@ -79,8 +100,10 @@ func (client *Client) wait(parent context.Context, request Request) Result {
 			result.Outcome = "matched"
 			return success(result)
 		}
-		timer := time.NewTimer(5 * time.Second)
+		timer := time.NewTimer(retry)
 		select {
+		case <-changed:
+			timer.Stop()
 		case <-ctx.Done():
 			timer.Stop()
 			if parent.Err() != nil {

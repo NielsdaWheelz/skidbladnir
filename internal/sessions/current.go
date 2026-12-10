@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ var (
 const (
 	currentSnapshotLifetime = 30 * time.Second
 	maximumCurrentSnapshots = 32
+	currentStatusLifetime   = 5 * time.Second
 )
 
 type CurrentSource interface {
@@ -42,18 +44,37 @@ type CurrentService struct {
 	pages             map[string]currentSnapshot
 	durable, revision uint64
 	agents            map[api.SessionBinding]api.Agent
+	managed           map[api.LiveTarget]ManagedObservation
 	detached          map[api.SessionBinding]bool
-	observed          map[api.SessionBinding]bool
+	native            map[api.SessionBinding]NativeObservation
+	claude            map[api.SessionBinding]NativeObservation
+	claudeObservedAt  time.Time
+	nativeObservedAt  time.Time
 	workspace         WorkspaceCoverage
 	changed           chan struct{}
 }
 
+// ManagedObservation binds one worker reply and its optional settings to its live target.
+type ManagedObservation struct {
+	Agent      api.Agent
+	Status     api.TerminalStatus
+	ObservedAt time.Time
+}
+
+// NativeObservation ties a display to the pane named by the map key. Claude
+// also needs the selected conversation because a process can switch threads.
+type NativeObservation struct {
+	Display api.Session
+	Thread  string
+}
+
 type currentSnapshot struct {
-	enrollment string
-	current    api.CurrentRevision
-	observed   time.Time
-	expires    time.Time
-	rows       []api.CurrentRow
+	enrollment    string
+	current       api.CurrentRevision
+	observed      time.Time
+	expires       time.Time
+	statusExpires time.Time
+	rows          []api.CurrentRow
 }
 
 func NewCurrentService(source CurrentSource) *CurrentService {
@@ -63,22 +84,45 @@ func NewCurrentService(source CurrentSource) *CurrentService {
 
 // PublishAgents replaces the host's runtime sample. The caller relinquishes
 // the map. Settings belong to the watch and its snapshots, never to the store.
-func (s *CurrentService) PublishAgents(agents map[api.SessionBinding]api.Agent) {
+func (s *CurrentService) PublishAgents(agents map[api.SessionBinding]api.Agent, managed map[api.LiveTarget]ManagedObservation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if maps.Equal(s.agents, agents) {
-		return
+	unchanged := maps.Equal(s.agents, agents) && maps.EqualFunc(s.managed, managed, func(a, b ManagedObservation) bool {
+		return a.Agent == b.Agent && a.Status == b.Status
+	})
+	s.agents, s.managed = agents, managed
+	if !unchanged {
+		s.publish()
 	}
-	s.agents = agents
-	s.publish()
 }
 
-// PublishNative overlays existing open slots. Both maps must remain immutable.
-func (s *CurrentService) PublishNative(detached, observed map[api.SessionBinding]bool) {
+// PublishNative replaces the last census, including its misses. Publishers
+// relinquish their maps. Current status is never restored from disk.
+func (s *CurrentService) PublishNative(native map[api.SessionBinding]NativeObservation, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !maps.Equal(s.detached, detached) || !maps.Equal(s.observed, observed) {
-		s.detached, s.observed = detached, observed
+	changed := !reflect.DeepEqual(s.native, native)
+	s.native, s.nativeObservedAt = native, at
+	if changed {
+		s.publish()
+	}
+}
+
+func (s *CurrentService) PublishClaude(claude map[api.SessionBinding]NativeObservation, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := !reflect.DeepEqual(s.claude, claude)
+	s.claude, s.claudeObservedAt = claude, at
+	if changed {
+		s.publish()
+	}
+}
+
+func (s *CurrentService) PublishDetached(detached map[api.SessionBinding]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !maps.Equal(s.detached, detached) {
+		s.detached = detached
 		s.publish()
 	}
 }
@@ -150,8 +194,11 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 		s.mu.Unlock()
 		return api.CurrentPage{}, ErrCurrentCursorExpired
 	}
-	agents, workspace, detached, observed := s.agents, s.workspace, s.detached, s.observed
+	agents, managed, workspace, detached := s.agents, s.managed, s.workspace, s.detached
+	native, nativeAt, claude, claudeAt := s.native, s.nativeObservedAt, s.claude, s.claudeObservedAt
 	s.mu.Unlock()
+	now := s.clock().UTC()
+	statusExpires := now.Add(currentStatusLifetime)
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b api.CurrentRow) int {
 		return compareCurrentRow(a, string(b.Slot.SessionID))
@@ -175,27 +222,50 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 				rows[i].State.Reason = "workspace_layout_not_saved"
 			}
 		}
-		if agent, ok := agents[target.Binding]; ok {
-			if _, managed := target.Binding.(api.ManagedBinding); managed {
-				rows[i].ManagedAgent = &agent
-			} else if display := row.Display; display != nil && display.Agent != nil && display.Connection == nil &&
-				display.Agent.PaneID == agent.PaneID && display.Agent.PID == agent.PID &&
-				display.Agent.StartIdentity == agent.StartIdentity && display.Agent.Provider == agent.Provider {
-				enriched, foreground := *display, *display.Agent
+		if binding, ok := target.Binding.(api.ManagedBinding); ok {
+			open := api.SessionOpen{Kind: "managed", Target: &api.Target{ConversationID: binding.Conversation}}
+			display := api.Session{TmuxName: row.Name, NameMode: api.NameAutomatic, CWD: row.Workspace, Group: row.Group, Open: open,
+				TerminalStatus: api.UnknownStatus(api.ReasonWorkerStatusFailed)}
+			if sample, found := managed[*target]; found && now.Before(sample.ObservedAt.Add(currentStatusLifetime)) {
+				display.Agent, display.LaunchProfile, display.TerminalStatus = &sample.Agent, sample.Agent.Profile, sample.Status
+				rows[i].StatusObservedAt = sample.ObservedAt
+				if expiry := sample.ObservedAt.Add(currentStatusLifetime); expiry.Before(statusExpires) {
+					statusExpires = expiry
+				}
+			}
+			display.Status = api.PresentStatus(display.TerminalStatus, display.Agent != nil, open, time.Time{})
+			rows[i].Display, rows[i].Status = &display, &display.TerminalStatus
+			continue
+		}
+		if sample, found := native[target.Binding]; found && now.Before(nativeAt.Add(currentStatusLifetime)) {
+			display := sample.Display
+			at := nativeAt
+			if slow, ok := claude[target.Binding]; ok && now.Before(claudeAt.Add(currentStatusLifetime)) &&
+				sample.Thread == slow.Thread && sameAgent(display.Agent, slow.Display.Agent) {
+				display.TerminalStatus, display.Status = slow.Display.TerminalStatus, slow.Display.Status
+				at = claudeAt
+			}
+			if agent, ok := agents[target.Binding]; ok && display.Agent != nil && display.Connection == nil &&
+				sameAgent(display.Agent, &agent) {
+				foreground := *display.Agent
 				foreground.Selection = agent.Selection
-				enriched.Agent = &foreground
-				rows[i].Display = &enriched
+				display.Agent = &foreground
+			}
+			rows[i].Display, rows[i].Status, rows[i].StatusObservedAt = &display, &display.TerminalStatus, at
+			if expiry := at.Add(currentStatusLifetime); expiry.Before(statusExpires) {
+				statusExpires = expiry
+			}
+		} else {
+			status := api.UnknownStatus(api.ReasonObservationMissing)
+			rows[i].Status = &status
+			if row.Display != nil {
+				display := row.Display.WithoutObservation()
+				rows[i].Display = &display
 			}
 		}
-		if binding, imported := target.Binding.(api.ImportedBinding); imported && !observed[binding] && rows[i].Display != nil {
-			display := *rows[i].Display
-			display.Foreground, display.ForegroundUnknown = "", true
-			rows[i].Display = &display
-		}
 	}
-	now := s.clock().UTC()
 	snapshot := currentSnapshot{enrollment: enrollment, current: revision,
-		observed: now, expires: now.Add(currentSnapshotLifetime), rows: rows}
+		observed: now, expires: now.Add(currentSnapshotLifetime), statusExpires: statusExpires, rows: rows}
 	key := api.NewUUID()
 	page, err := snapshot.page(key, 0)
 	if err != nil || page.Next == "" {
@@ -206,7 +276,7 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 	for existing, held := range s.pages {
 		if !now.Before(held.expires) {
 			delete(s.pages, existing)
-		} else if held.enrollment == enrollment && held.current == snapshot.current {
+		} else if held.enrollment == enrollment && held.current == snapshot.current && now.Before(held.statusExpires) {
 			return held.page(existing, 0)
 		}
 	}
@@ -215,6 +285,11 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 	}
 	s.pages[key] = snapshot
 	return page, nil
+}
+
+func sameAgent(a, b *api.Agent) bool {
+	return a != nil && b != nil && a.PaneID == b.PaneID && a.PID == b.PID &&
+		a.StartIdentity == b.StartIdentity && a.Provider == b.Provider && a.Profile == b.Profile
 }
 
 func compareCurrentRow(row api.CurrentRow, id string) int {
