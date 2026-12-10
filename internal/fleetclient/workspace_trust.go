@@ -40,6 +40,29 @@ func (client *Client) workspaceTrust(ctx context.Context, request Request) Resul
 		return Failed("machine_unknown", "not_sent")
 	}
 
+	return client.workspaceTrustOn(ctx, host, request)
+}
+
+// WorkspaceTrustAt resolves the captured host enrollment and route in the same
+// roster snapshot that supplies the destination and its authentication.
+func (client *Client) WorkspaceTrustAt(ctx context.Context, authority api.HostIdentity, route string, request Request) Result {
+	if !api.ValidEnrollment(authority.Enrollment) || request.MachineID.String() != authority.Host {
+		return Failed("machine_enrollment_unconfirmed", "not_sent")
+	}
+	target, ok := client.lifecyclePeer(authority.Host, authority.Enrollment)
+	if !ok || target.enrollment != authority.Enrollment || route == "" || target.route != route {
+		return Failed("machine_enrollment_changed", "not_sent")
+	}
+	timeout := Timeout
+	if request.TrustVerb == "grant" {
+		timeout = workspaceTrustGrantTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return client.workspaceTrustOn(ctx, target, request)
+}
+
+func (client *Client) workspaceTrustOn(ctx context.Context, host peer, request Request) Result {
 	route := wireRoute{path: api.AgentWorkspaceTrustPath, status: http.StatusOK}
 	var input any
 	var target api.AgentWorkspaceTrustTarget
