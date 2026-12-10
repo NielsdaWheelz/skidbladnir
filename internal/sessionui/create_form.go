@@ -550,9 +550,17 @@ func (f createForm) admitted(machine, text string, revision int, reply directory
 }
 
 func (f createForm) pickValue(w createWorld, field formField, value formValue) createForm {
-	if field == formGroup {
+	switch field {
+	case formGroup:
 		f.groupAccepted = true
+	case formProfile:
+		f.profileSet = true
+	case formInterface:
+		f.interfaceSet = true
+	case formDirectory:
+		f.directorySet = true
 	}
+	worktree := f.isWorktree()
 	if f.current(w, field).key == value &&
 		(field != formProfile || f.agent().enrollment == api.EnrollmentScope(f.profile(w).AccountScope)) {
 		return f
@@ -580,7 +588,6 @@ func (f createForm) pickValue(w createWorld, field formField, value formValue) c
 			f.group = directoryGroup(w, p.Machine, f.checkout().path)
 		}
 	case formProfile:
-		f.profileSet = true
 		f.extraDirs, f.worktreeRepos = directoryDraftList{}, directoryDraftList{}
 		if _, terminal := value.(terminalValue); terminal {
 			f.target = terminalTarget{}
@@ -595,7 +602,6 @@ func (f createForm) pickValue(w createWorld, field formField, value formValue) c
 			f.target = a
 		}
 	case formInterface:
-		f.interfaceSet = true
 		a := f.agent()
 		if mode := api.LaunchMode(value.(textValue)); mode != a.mode {
 			a.mode, a.copiedAccount = mode, api.AccountBinding{}
@@ -605,12 +611,14 @@ func (f createForm) pickValue(w createWorld, field formField, value formValue) c
 		switch value := value.(type) {
 		case scratchValue:
 			f.place = scratch{f.checkout()}
+			if !f.groupAccepted {
+				f.group = directoryGroup(w, f.machine.Handle, "")
+			}
 		case newWorktreeValue:
 			f.place = newWorktree{f.checkout()}
 		case textValue:
 			f = f.setFolder(w, string(value))
 		}
-		f.directorySet = true
 	case formGroup:
 		f.group, _ = group.ParseDraft(string(value.(textValue)))
 	case formParent:
@@ -624,6 +632,9 @@ func (f createForm) pickValue(w createWorld, field formField, value formValue) c
 		if f.pathScope(w).account == "" {
 			f.extraDirs, f.worktreeRepos = directoryDraftList{}, directoryDraftList{}
 		}
+	}
+	if worktree != f.isWorktree() {
+		f.extraDirs, f.worktreeRepos = directoryDraftList{}, directoryDraftList{}
 	}
 	return f
 }
@@ -662,7 +673,7 @@ func (f createForm) choiceProblem() string {
 }
 
 func (f createForm) request(w createWorld) (fleetclient.Request, formField, string) {
-	for _, field := range []formField{formMachine, formProfile, formInterface, formParent} {
+	for _, field := range []formField{formMachine, formProfile, formInterface} {
 		if c := f.current(w, field); f.fieldPresent(w, field) && c.reason != "" {
 			if field == formProfile && f.profile(w).Key == "" {
 				return fleetclient.Request{}, field, c.reason
@@ -705,6 +716,9 @@ func (f createForm) request(w createWorld) (fleetclient.Request, formField, stri
 		} else if len(selected) > 0 {
 			request.AdditionalDirectories = selected
 		}
+	}
+	if parent := f.current(w, formParent); parent.reason != "" {
+		return fleetclient.Request{}, formParent, parent.label + " · " + parent.reason
 	}
 	return request, formMachine, ""
 }

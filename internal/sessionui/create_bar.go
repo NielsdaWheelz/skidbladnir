@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -168,7 +169,7 @@ func (d *createDraft) edit(m *model, q *question, key, insert string) tea.Cmd {
 		if d.focus == formPaths {
 			paths := d.activePaths()
 			if paths.canKeep() {
-				paths.kept = append(paths.kept, paths.pending)
+				paths.kept = append(paths.kept, path.Clean(paths.pending))
 				paths.pending = ""
 				d.caret = -1
 			}
@@ -246,6 +247,9 @@ func (d *createDraft) choose(m *model, previous bool) {
 	m.clearDirectorySearchCommand()
 	f = f.pickValue(w, f.focus, choices[(at+len(choices))%len(choices)].key)
 	f.text, f.pick.choice, f.search = "", nil, searchIdle{}
+	if f.focus == formMachine && d.machine == f.machine {
+		d.pinHost(m)
+	}
 	d.apply(m, f)
 	d.caret = -1
 }

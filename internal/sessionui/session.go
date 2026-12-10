@@ -272,9 +272,13 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}
 	defer func() {
 		m.settleBar()
-		if command := m.prefetchCreateTrust(); command != nil {
-			next = tea.Batch(next, command)
-			m.settleBar()
+		if q := m.bar; q != nil && q.create != nil {
+			draftID := q.create.id
+			command := m.prefetchCreateTrust()
+			if command != nil || draftID != q.create.id {
+				next = tea.Batch(next, command)
+				m.settleBar()
+			}
 		}
 		if m.height >= minimumHeight {
 			next = tea.Batch(next, m.status.wake(m.statusForeground()))
@@ -374,7 +378,11 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case createSetupRead:
 		return m, m.settleCreateSetup(msg)
 	case createTrustRead:
-		return m, m.settleCreateTrust(msg)
+		var observed tea.Cmd
+		if msg.launch != nil && m.rail.client != nil && !m.rail.moving {
+			observed = m.readRail(nil)
+		}
+		return m, tea.Batch(observed, m.settleCreateTrust(msg))
 	}
 	if command, handled := m.updatePaneInput(message); handled {
 		return m, command

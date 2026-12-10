@@ -284,7 +284,7 @@ func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
 	if child.Trust == nil {
 		child.pending = true
 		return func() tea.Msg {
-			trust, problem := inspectWorkspace(ctx, client, host, cp.Profile.Key, cp.Profile.AccountScope, cwd, launchID, false, false)
+			trust, problem := inspectWorkspace(ctx, client.Execute, host, cp.Profile.Key, cp.Profile.AccountScope, cwd, launchID, false, false)
 			return passageChildResponse{view: p, child: child, trust: trust, trustProblem: problem}
 		}
 	}
@@ -301,7 +301,7 @@ func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
 	}
 	child.pending = true
 	return func() tea.Msg {
-		outcome := approval.observe(ctx, client, host, grant)
+		outcome := approval.observe(ctx, client.Execute, host, grant)
 		return passageChildResponse{view: p, child: child, trust: &outcome}
 	}
 }

@@ -33,8 +33,8 @@ func (a workspaceApproval) matches(profile, account, cwd, launchID string) bool 
 		(t.Scope == "project" && t.LaunchID == "" || t.Scope == "session" && t.LaunchID == launchID)
 }
 
-func inspectWorkspace(ctx context.Context, client *fleetclient.Client, host machine.Handle, profile, account, cwd, launchID string, retained, scratch bool) (*workspaceApproval, string) {
-	result := client.Execute(ctx, fleetclient.Request{
+func inspectWorkspace(ctx context.Context, execute func(context.Context, fleetclient.Request) fleetclient.Result, host machine.Handle, profile, account, cwd, launchID string, retained, scratch bool) (*workspaceApproval, string) {
+	result := execute(ctx, fleetclient.Request{
 		Operation: "workspace-trust", TrustVerb: "inspect", Scratch: scratch, MachineID: host, Profile: profile, CWD: cwd, TrustLaunchID: launchID,
 	})
 	if !result.OK {
@@ -55,22 +55,22 @@ func inspectWorkspace(ctx context.Context, client *fleetclient.Client, host mach
 		}
 	} else if view.Scope == "session" {
 		approval.ID = view.LaunchID
-		outcome := approval.observe(ctx, client, host, false)
+		outcome := approval.observe(ctx, execute, host, false)
 		return &outcome, ""
 	}
 	return approval, ""
 }
 
-func (a workspaceApproval) observe(ctx context.Context, client *fleetclient.Client, host machine.Handle, grant bool) workspaceApproval {
+func (a workspaceApproval) observe(ctx context.Context, execute func(context.Context, fleetclient.Request) fleetclient.Result, host machine.Handle, grant bool) workspaceApproval {
 	if grant {
 		body, _ := json.Marshal(a.Target)
 		// A lost or malformed reply is ambiguous. Read back the same decision,
 		// including when the host already returned a successful PUT.
-		client.Execute(ctx, fleetclient.Request{
+		execute(ctx, fleetclient.Request{
 			Operation: "workspace-trust", TrustVerb: "grant", MachineID: host, ID: a.ID, Text: string(body),
 		})
 	}
-	result := client.Execute(ctx, fleetclient.Request{Operation: "workspace-trust", TrustVerb: "observe", MachineID: host, ID: a.ID})
+	result := execute(ctx, fleetclient.Request{Operation: "workspace-trust", TrustVerb: "observe", MachineID: host, ID: a.ID})
 	a.State, a.Reason, a.TrustedBy = "unknown", "", ""
 	if result.OK {
 		receipt := result.Value.(api.AgentWorkspaceTrustView)

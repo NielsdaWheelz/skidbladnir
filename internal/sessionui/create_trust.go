@@ -16,13 +16,13 @@ import (
 )
 
 type createTrustBasis struct {
-	caps              api.HostIdentity
-	profile, account  string
-	mode              api.LaunchMode
-	cwd               string
-	scratch, worktree bool
-	retained          bool
-	repos, dirs       []string
+	caps                    api.HostIdentity
+	route, profile, account string
+	mode                    api.LaunchMode
+	cwd                     string
+	scratch, worktree       bool
+	retained                bool
+	repos, dirs             []string
 }
 
 type createTrust struct {
@@ -50,11 +50,13 @@ func (d *createDraft) trustBasis(m *model, f createForm) (createTrustBasis, bool
 	if caps == nil || f.machine.Handle != caps.Host {
 		return createTrustBasis{}, true
 	}
+	// Parent and name affect the eventual launch, not which workspace needs consent.
+	f.parent = api.SessionRef{}
 	r, _, why := f.request(m.createWorld())
 	if why != "" || !api.ValidSHA256(r.ExpectedAccount) {
 		return createTrustBasis{}, true
 	}
-	return createTrustBasis{caps: *caps, profile: r.Profile, account: r.ExpectedAccount, mode: r.Interface,
+	return createTrustBasis{caps: *caps, route: d.route, profile: r.Profile, account: r.ExpectedAccount, mode: r.Interface,
 		cwd: r.CWD, scratch: r.Scratch, worktree: r.NewWorktree, retained: d.retained != nil,
 		dirs: r.AdditionalDirectories, repos: r.WorktreeRepositories}, true
 }
@@ -94,12 +96,15 @@ func inspectCreateTrust(ctx context.Context, client *fleetclient.Client, b creat
 		return nil, "host state changed · select the machine again"
 	}
 	var roots []workspaceApproval
+	execute := func(ctx context.Context, request fleetclient.Request) fleetclient.Result {
+		return client.WorkspaceTrustAt(ctx, b.caps, b.route, request)
+	}
 	host, err := machine.Parse(b.caps.Host)
 	if err != nil {
 		return nil, "invalid destination machine"
 	}
 	if b.worktree {
-		res := client.Execute(ctx, fleetclient.Request{
+		res := execute(ctx, fleetclient.Request{
 			Operation: "workspace-trust", TrustVerb: "inspect-worktree", MachineID: host,
 			Profile: b.profile, ExpectedAccount: b.account, CWD: b.cwd, TrustLaunchID: id,
 			WorktreeRepositories: b.repos,
@@ -125,7 +130,7 @@ func inspectCreateTrust(ctx context.Context, client *fleetclient.Client, b creat
 		if primary {
 			launchID = id
 		}
-		a, why := inspectWorkspace(ctx, client, host, b.profile, b.account, dir, launchID, primary && b.retained, primary && b.scratch)
+		a, why := inspectWorkspace(ctx, execute, host, b.profile, b.account, dir, launchID, primary && b.retained, primary && b.scratch)
 		if why != "" {
 			return nil, why
 		}
@@ -146,6 +151,9 @@ func (d *createDraft) needsApproval() bool {
 func (d *createDraft) trustFacts(q *question, facts *barFacts) {
 	q.slot = &slot{label: "trust", stepped: true, steps: true}
 	if t := d.trust; t != nil && d.needsApproval() {
+		if t.busy {
+			facts.subject = "· checking approval"
+		}
 		facts.options = []barOption{{key: "no", label: "no"}, {key: "yes", label: "yes"}}
 		q.slot.selected.key = t.choice
 		var roots []string
@@ -175,6 +183,9 @@ func (d *createDraft) trustRefusal(m *model, f createForm) (string, formField) {
 		return "checking trust", f.focus
 	}
 	if t.problem != "" {
+		if d.needsApproval() {
+			return t.problem, formTrust
+		}
 		return t.problem, formDirectory
 	}
 	if d.needsApproval() {
@@ -207,6 +218,9 @@ func (d *createDraft) perform(m *model, q *question) tea.Cmd {
 		ctx, client, roots, b := m.ctx, m.client, slices.Clone(t.roots), t.basis
 		return func() tea.Msg {
 			result := createTrustRead{q: q, trust: t, roots: roots, launch: &r}
+			execute := func(ctx context.Context, request fleetclient.Request) fleetclient.Result {
+				return client.WorkspaceTrustAt(ctx, b.caps, b.route, request)
+			}
 			for i, a := range roots {
 				if a.ready() {
 					continue
@@ -216,7 +230,7 @@ func (d *createDraft) perform(m *model, q *question) tea.Cmd {
 					result.why = "host state changed · select the machine again"
 					break
 				}
-				outcome := a.observe(ctx, client, r.MachineID, a.State == "needs_approval")
+				outcome := a.observe(ctx, execute, r.MachineID, a.State == "needs_approval")
 				roots[i] = outcome
 				if !outcome.ready() {
 					if outcome.State == "refused" {

@@ -3,6 +3,7 @@ package sessionui
 import (
 	"cmp"
 	"context"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -35,13 +36,14 @@ type directoryDraftList struct {
 }
 
 func (paths directoryDraftList) canKeep() bool {
-	return strings.HasPrefix(paths.pending, "/") && !slices.Contains(paths.kept, paths.pending)
+	return path.IsAbs(paths.pending) && utf8.ValidString(paths.pending) && len(paths.pending) <= 4096 &&
+		!strings.ContainsFunc(paths.pending, displaytext.IsControl) && !slices.Contains(paths.kept, path.Clean(paths.pending))
 }
 
 func (paths directoryDraftList) selected() []string {
 	result := slices.Clone(paths.kept)
 	if paths.pending != "" {
-		result = append(result, paths.pending)
+		result = append(result, path.Clean(paths.pending))
 	}
 	return result
 }
@@ -111,7 +113,7 @@ func (m *model) openNewDraft(terminal bool, origin navBinding) {
 	m.createRecall = readCreateRecall(m.createRecallPath())
 	seed := createForm{machine: m.client.DefaultMachine()}
 	if terminal {
-		seed.target, seed.place = terminalTarget{}, folder{path: "~"}
+		seed.target, seed.place, seed.profileSet = terminalTarget{}, folder{path: "~"}, true
 	} else if r := m.createRecall; r.Profile != "" {
 		seed.machine = fleetclient.Machine{Handle: r.Machine.Handle, Label: r.Machine.Label}
 		seed.target = agentTarget{profile: r.Profile, mode: r.Interface}
