@@ -231,12 +231,10 @@ func validateProfiles(profiles []Profile) error {
 			return fmt.Errorf("%s.name: duplicate profile", prefix)
 		}
 		names[p.Name] = true
-		labelPath := prefix + ".label"
 		if p.Label == "" {
 			p.Label = p.Name
-			labelPath = prefix + ".name"
 		}
-		if !utf8.ValidString(p.Label) || utf8.RuneCountInString(p.Label) > 64 || strings.TrimSpace(displaytext.SingleLine(p.Label)) == "" || nfc.Normalize(p.Label) != p.Label ||
+		if !utf8.ValidString(p.Label) || utf8.RuneCountInString(p.Label) > 64 || strings.TrimSpace(p.Label) == "" || nfc.Normalize(p.Label) != p.Label ||
 			strings.ContainsFunc(p.Label, displaytext.IsControl) {
 			return fmt.Errorf("%s.label: use 1–64 visible nfc characters without display controls", prefix)
 		}
@@ -262,18 +260,18 @@ func validateProfiles(profiles []Profile) error {
 		// account state in either form.
 		label := cases.Fold().String(p.Label)
 		if label == "terminal" && p.Provider == "" {
-			return fmt.Errorf("%s: reserved for the plain terminal", labelPath)
+			return fmt.Errorf("%s.label: reserved for the plain terminal", prefix)
 		}
 		if label == "unknown" || label == "unverified" {
-			return fmt.Errorf("%s: reserved for an account state", labelPath)
+			return fmt.Errorf("%s.label: reserved for an account state", prefix)
 		}
 		account := [2]string{p.Provider, label}
 		if j, seen := accounts[account]; seen {
 			if p.Provider == "" {
-				return fmt.Errorf("%s: same label as profiles[%d]", labelPath, j)
+				return fmt.Errorf("%s.label: same label as profiles[%d]", prefix, j)
 			}
 			// One antigravity profile per fleet, so only codex and claude clash, and each is its own word.
-			return fmt.Errorf("%s: same %s label as profiles[%d]", labelPath, p.Provider, j)
+			return fmt.Errorf("%s.label: same %s label as profiles[%d]", prefix, p.Provider, j)
 		}
 		accounts[account] = i
 		if p.Home != "" && p.Provider == "" {

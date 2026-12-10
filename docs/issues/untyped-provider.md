@@ -3,8 +3,7 @@
 problem: the provider is a plain string. go and the wire use title case
 (`agentruntime.Provider`, roughly 30 `api` fields). config yaml, python's
 internals, several hashes and `writer_claim` use lowercase. android tolerates
-unknown values as `Unsupported`. each boundary repairs the spelling by hand, with
-46 `EqualFold` and 23 `ToLower` in go. for example,
+unknown values as `Unsupported`. boundaries repair the spelling by hand. for example,
 `sessions/agent_conversations.go:431,444` case-folds python's lowercase descriptor
 and respells it title case.
 

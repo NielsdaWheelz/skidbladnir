@@ -18,7 +18,7 @@ measure timestamped provider output, worker-visible partial and first painted gl
 
 ### 2 · account identity and offline notes
 
-in the same reader, derive the account label from the verified machine, target profile and enrolled account. disambiguate duplicate labels with the profile key. reserve space for “needs an answer” and the account before the session name. cached identity says “last used”. in `passages_shortcuts.go` and `passages_editor.go` share one local-note eligibility check between menu and shortcut. editing requires an established reader and writable journal. sending requires a live target.
+in the same reader, derive the account identity from the verified machine, target profile and enrolled account. labels are unique per provider ([architecture §5](architecture.md#5-configuration)). the heading shows the [identity owner's mark form](design-language.md#4-voice). reserve space for “needs an answer” and the account before the session name. cached identity says “last used”. in `passages_shortcuts.go` and `passages_editor.go` share one local-note eligibility check between menu and shortcut. editing requires an established reader and writable journal. sending requires a live target.
 
 **prove** a successful and a refused same-provider account switch. disconnect, start a note, quit, reopen and reconnect. “saved on this device” requires a successful write. zero automatic sends. the main draft stays intact.
 

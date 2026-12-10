@@ -1,6 +1,6 @@
 # provider identity
 
-implementation plan. delete this file when its last pr merges. the durable rules move into [design language](design-language.md) §2, §4, §5 and §17 and [architecture](architecture.md) §5. no code changes until this plan passes review.
+implementation plan. delete this file when its last pr merges. the durable rules live in [design language](design-language.md) §2, §4, §5 and §17 and [architecture](architecture.md) §5.
 
 it shows each agent's provider as one glyph and its account as a short word. the provider retype that once formed part ii is shelved: [untyped provider](issues/untyped-provider.md).
 
@@ -14,7 +14,7 @@ owner decisions, from question replies on 2026-12-09:
 | o2 | marks go in attribute lanes; nouns in sentences stay words. |
 | o3 | the create fold's `(key)` suffix goes. |
 | o4 | android renders marks as unicode text through system font fallback. |
-| o5 | human cli output uses the words form from the same owner; keys stay in `--json` and `skid info`. |
+| o5 | human cli output uses the words form from the same owner and follows the [profile key rules](design-language.md#4-voice). |
 | o6 | the hub refuses two profiles with the same provider and case-folded label. |
 | o7 | ship the marks alone. the provider retype is shelved, because two reviews held its migration. |
 | o8 | delete every test written for this work once it passes. |
@@ -39,7 +39,7 @@ non-goals: provider spelling on the wire and in stores ([untyped provider](issue
 | plain | profile known, no provider | `build` | `build` |
 | unknown profile | codex or claude agent, profile not matched | `⬡ unknown` | `codex · account unknown` |
 | unverified | agy agent without a verified account | `✦ unverified` | `agy · account unverified` |
-| provider | a provider with no account (filters, item owners) | `⬡ codex` | `codex` |
+| provider | a provider with no account ([when](design-language.md#4-voice)) | `⬡ codex` | `codex` |
 | model | a provider and a model, e.g. usage rows, turn authors | `⬡ gpt-5.5` | `codex · gpt-5.5` |
 
 the label slot names an account, so the two exceptional kinds say what is wrong with the account, noun first, as `directory unavailable` does.
@@ -77,9 +77,9 @@ ledger row for §2:
 |---|---|---|
 | masons' marks | banker marks on medieval dressed stone, cut so the paymaster knew which mason had prepared stone paid by measure ([Mason's mark](https://en.wikipedia.org/wiki/Mason%27s_mark)) | provider marks (§5): the mark says whose hand did the work, the word beside it whose account pays |
 
-label guide for the hub yaml: name the account, never the provider, which the mark already says (`codex · work` would read `⬡ codex · work`). lowercase, at most 9 cells so the mark form fits the usage band's 11-cell name, digits spaced (`work 2`). `unknown` and `unverified` read as the states above, so the hub refuses them. fleet labels after the cut: `personal`, `work`, `work 2` for codex; `work`, `work 2` for claude; `personal` for agy.
+see the [label guide](architecture.md#5-configuration). fleet labels after the cut: `personal`, `work`, `work 2` for codex; `work`, `work 2` for claude; `personal` for agy.
 
-legend: the cursor row's caption speaks its words form in quiet, after the status and before `subscriber unverified`, so place yields first. a hidden profile lane adds nothing further. `⬡ codex` and its kin teach the marks wherever providers are filtered. the android session sheet shows the words form for every agent session.
+see the [browser caption](architecture.md#browser) and [phone session sheet](architecture.md#dashboard). `⬡ codex` and its kin teach the marks wherever providers are filtered.
 
 examples, measured in cells, all within 78. browser rows, group lane hidden:
 
@@ -123,13 +123,9 @@ skid apply: ConfigInvalid: profiles[1].label: reserved for an account state
 - refuse a profile whose `(provider, cases.Fold(label))` repeats an earlier one at `j`: `profiles[i].label: same <word> label as profiles[j]`, or `same label as profiles[j]` without a provider. both paths, so the owner finds both lines; "same" is folded, and the guide's lowercase keeps that unsurprising.
 - refuse a provider-less profile whose folded label is `terminal`, since it would read as the plain terminal choice: `profiles[i].label: reserved for the plain terminal`.
 - refuse any profile whose folded label is `unknown` or `unverified`, since `⬡ unknown` would read as the unknown state: `profiles[i].label: reserved for an account state`.
-- when the label defaulted from the key, each refusal names `profiles[i].name`, the yaml path that carries it.
-- the existing blank-label refusal reads the label as it prints (`displaytext.SingleLine`), so a label of only format characters, which would leave the account slot blank, is refused too.
 - `DefaultYAML`'s example label becomes `work`. `render.go`'s agy row gets label `personal`.
 
-[architecture](architecture.md) §5 says the label names the profile's account and skid shows the provider beside it.
-
-wire: inventory `agent.label` is present exactly when `agent.profile` is. `fleetclient` and android row validation enforce it; as with every row error today, a violation fences that machine. `fleetclient/context.go:74`'s `Label = Profile` fallback goes. the gateway's usage-history `accounts[].label` becomes the plain profile label, not `Label (key)`.
+wire: `fleetclient` and android enforce the [inventory agent identity contract](architecture.md#inventory). `fleetclient/context.go:74`'s `Label = Profile` fallback goes. the gateway's usage-history `accounts[].label` carries the plain profile label.
 
 ## owners
 
@@ -168,7 +164,7 @@ desktop and cli:
 | `sessionui/passages_paint.go`, `passages_recipient.go`, `passage_entries.go`, `passages_native_commands.go`, `passages_child.go`, `passages_model.go` | heading identity a, no key fallback; `displayLabel` and `recipientFor`'s `(key)` deleted; switch chooser a; turn author `Model()`; command owner `Provider()`; child launch lines a |
 | `sessionui/browser_saved_catalog.go`, `saved_history.go`, `create_worktrees.go`, `create_conversation_changes.go`, `workspace_trust.go` | profile mentions a or b by position |
 | `fleetclient/context.go` | label fallback deleted |
-| `agentcli/run.go` | `skid list` header `provider/profile` becomes `profile`; agent and pending rows print `Words()` (`claude · work 2`, `codex · account unknown`, `agy · account unverified`), terminals still `terminal`; unavailable line `huawei · agy · personal · native · <reason>`; `skid info` replaces `provider:` and `profile:` with `profile: <words>`, then `profile key: <key>` when a profile matched, and `started with:` prints words |
+| `agentcli/run.go` | `skid list` uses the `profile` heading; agent and pending rows print `Words()` (`claude · work 2`, `codex · account unknown`, `agy · account unverified`), terminals still `terminal`; unavailable line `huawei · agy · personal · native · <reason>`; `skid info` prints `profile: <words>`, then `profile key: <key>` when a profile matched, and `started with:` prints words |
 | `gateway/usage_history.go` | plain label |
 
 android:
@@ -176,7 +172,7 @@ android:
 | file | change |
 |---|---|
 | `ProductModel.kt` | `agentLabel` deleted; callers use `AgentIdentity` |
-| `SessionCard.kt`, `TerminalScreen.kt` | card fact a; sheet words for local and remote (d3) |
+| `SessionCard.kt`, `TerminalScreen.kt` | card fact a and [session sheet identity](architecture.md#dashboard) (d3) |
 | `ForgeSheet.kt`, `ForgeConversationScreen.kt`, `NewThreadSettings.kt` | chips, subheading, summary a; `label (key)` deleted |
 | `ForgeQuota.kt`, `ForgeQuotaScreen.kt`, `PassageReviewScreen.kt` | quota titles, receipts, confirm a; saved-composer header a; receipts and descriptions b |
 | `ProviderSwitch.kt`, `AsidePanel.kt` | `label · key` deleted; a |
@@ -189,15 +185,15 @@ android:
 the prs split by runtime, so no file belongs to two of them.
 
 1. **contract** (hub and docs): hostconfig uniqueness and reserved-label refusals, `render.go` label, gateway usage-history label, design-language amendments (§2 ledger, §4 lanes vs sentences, §5 mark table, §17 replaces "no … icons" with marks as text glyphs), architecture §5.
-2. **desktop** (go clients): `fleetview/identity.go`, `fleetclient` row validation of profile⇔label, and every desktop and cli row above. net negative loc.
-3. **android**: `AgentIdentity.kt`, android row validation of profile⇔label, and every android row above. net negative loc.
+2. **desktop** (go clients): `fleetview/identity.go`, `fleetclient` row validation, and every desktop and cli row above. net growth of about 80 lines. the owner module outweighs the deletions.
+3. **android**: `AgentIdentity.kt`, android row validation, and every android row above. net growth of about 80 lines. the owner module outweighs the deletions.
 4. **dev-server** (other repo, after the release): `assets/skidbladnir/config.yaml` labels per the guide.
 
-1–3 ship in one release, so main is not released between the first of them to merge and the last. ship order is clients then config. an old client with new labels would show `work` without its provider, which breaks i1. a new client with old labels shows `✻ Claude · Work`, which is ugly but correct. codex and claude labels come from the yaml, so they change only when the config does. the agy row's label comes from `render.go`, so it changes when dev-server pins the release and its `skid apply` re-renders: install the apk and every desktop before that pin.
+1–3 ship in one release, so main is not released between the first of them to merge and the last. ship order is clients then config. an old client with new labels would show `work` without its provider, which breaks i1. a new client with old labels repeats the provider until the config changes. codex and claude labels come from the yaml, so they change only when the config does. the agy row's label comes from `render.go`, so it changes when dev-server pins the release and its `skid apply` re-renders: install the apk and every desktop before that pin.
 
 ## acceptance
 
-- a1. browser: every agent row's lane reads `<mark> <label>`; lane width equals the widest mark form, capped at 16. the caption speaks the words form.
+- a1. browser: agent rows show mark forms. the lane width and caption follow [the browser layout](architecture.md#browser).
 - a2. create strip, defaults editor and child launch fields show mark forms; no `(key)` anywhere.
 - a3. usage band, usage detail, usage history, passage heading, switch chooser, saved-chat sources, draft launch status: mark form.
 - a4. `skid list` and `skid info` print words forms; `skid info` names the key.
@@ -213,7 +209,6 @@ red: one go test drives the sessionui model over a fixture fleet with all six id
 ## open
 
 - android system fallback for `✻ ⬡ ✦` on the owner's handset (a5).
-- a label/profile mismatch on one row fences its whole machine, as every row error does today. per-row fencing would be a separate change.
-- labels that read as another identity still pass the hub: [lookalike profile labels](issues/lookalike-profile-labels.md).
+- per-row fencing would be a separate change to the [inventory contract](architecture.md#inventory).
 
-records to write when this ships: `docs/issues/provider-copy-casing.md` (sentences mix `Claude` and `claude`).
+[provider copy casing](issues/provider-copy-casing.md) tracks provider nouns in existing sentences.

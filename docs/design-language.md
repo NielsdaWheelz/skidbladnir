@@ -107,10 +107,9 @@ sources the provenance ledger (§2) cites, and uses the canonical copy in the
 [README](../README.md).
 
 An agent's identity has two forms. Attribute lanes, chips and headings take the
-mark form: the provider's mark (§5), one space, then the account label.
-Sentences, human CLI output and the browser caption take the words form, whose
-provider word is the command the owner types (`codex`, `claude`, `agy`); a
-provider named in a sentence stays a word. Every identity names its provider,
+mark form. Sentences and human CLI output take the words form. Product copy
+names a provider with the lowercase command the owner types (`codex`,
+`claude`, `agy`). Every identity names its provider,
 by mark or by word, unless its profile has none; only the provider kind names
 it twice. Only one owner per runtime composes a provider with a label, model or
 word; every surface takes its forms from that owner.
@@ -121,15 +120,14 @@ word; every surface takes its forms from that owner.
 | plain | profile known, no provider | `build` | `build` |
 | unknown profile | codex or claude agent, profile not matched | `⬡ unknown` | `codex · account unknown` |
 | unverified | agy agent without a verified account | `✦ unverified` | `agy · account unverified` |
-| provider | a provider with no account (filters, item owners) | `⬡ codex` | `codex` |
+| provider | a provider with no account: filters, item owners, a profile key its host does not list | `⬡ codex` | `codex` |
 | model | a provider and a model (usage rows, turn authors) | `⬡ gpt-5.5` | `codex · gpt-5.5` |
 
 The label slot names an account, so the two exceptional kinds say what is wrong
-with the account, noun first, as `directory unavailable` does. A profile key is
-not a label: keys stay in `--json` and `skid info`, and the create fold carries
-no `(key)` suffix. The words form teaches the marks: the phone's session sheet
-speaks it for every agent session, and `⬡ codex` and its kin label provider
-filters.
+with the account, noun first, as `directory unavailable` does. Profile keys stay
+in `--json`, `skid info` and recovery records. The phone's draft recovery shows
+a copyable fork profile key. See the [browser caption](architecture.md#browser)
+and [phone session sheet](architecture.md#dashboard) for their identity fields.
 
 Public prose (README, docs, AGENTS.md, the site, release notes) uses correct
 capitalization, with product names as their owners spell them: Tailscale, macOS,
@@ -193,9 +191,9 @@ The work line is two Frost strokes at the foot of a sign. It marks work
 continuing under a request, error, interruption or menu. See
 [status presentation](../internal/api/status.go).
 
-Provider marks are one text glyph each, in attribute lanes, chips and headings
-only (§4), never in the sign cell. A mark is one terminal cell of East Asian
-width N with no emoji presentation, followed by one U+0020, and shares no shape
+Each [provider mark](#4-voice) stays out of the sign cell. The mark is one text
+glyph and one terminal cell of East Asian width N with no emoji presentation.
+It is followed by one U+0020 and shares no shape
 with a sign above or the browser's chrome (§17). The signs `●` `■` `≡` `·` `—`
 are width A, so the marks are the safer cells; the hexagon is open where `●`
 and `■` are filled, and nothing else skid draws is a star. A mark takes its
@@ -708,7 +706,7 @@ other lines to its width. Words and signs survive stripping every style. The
 work line, the Fable underline, the pointer's underline and usage readings'
 staleness are style-only.
 The caption can repeat `work continues` for the cursor row, and the
-Fable column keeps Fable's number. The signs and provider marks are text glyphs.
+Fable column keeps Fable's number. See [signs and provider marks](#5-color).
 The browser has no boxes, fret or runes. Its one motion is the usage
 band's reveal, a gold chomper that crosses each weekly gauge's spent part once
 when `u` shows the band. This exception applies to §1.4, §1.6, §12, §14, §15

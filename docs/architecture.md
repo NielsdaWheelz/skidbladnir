@@ -469,19 +469,12 @@ profiles:                    # ordered; [] is valid and the installed default
    invalid one answers `ConfigInvalid` and the accepted settings stay. There is no
    file watcher; clients never upload settings; the hub stores accepted settings
    as JSON, not YAML bytes. profile labels default to the profile key. an explicit
-   label must contain 1–64 unicode scalars in plain nfc and some text other than
-   whitespace and format characters. control characters, bidi controls and line
-   or paragraph separators are refused.
-   a label names the profile's account; skid shows the provider beside it as a
-   mark or a word ([identity](design-language.md#4-voice)). two profiles may not
-   share a provider and case-folded label, so clients never add a key to tell
-   them apart. a provider-less label renders bare, so its case-folded form may
-   not be `terminal`, the plain terminal choice. no label may fold to `unknown`
-   or `unverified`, which would read as an unmatched profile (`⬡ unknown`) or
-   an unverified agy account (`✦ unverified`). an error names `label`, or
-   `name` when the label defaulted. the guide: name the account, never the
-   provider; lowercase; at most 9 cells, so the mark form fits the usage band's
-   11-cell name; digits spaced (`work 2`).
+   label must contain 1–64 unicode scalars in plain nfc and some non-whitespace
+   text. control characters, bidi controls and line or paragraph separators
+   are refused. labels are unique per provider after case folding. the hub
+   refuses a provider-less label that folds to `terminal` and any label that
+   folds to `unknown` or `unverified` ([account states](design-language.md#4-voice)).
+   label refusals name `profiles[i].label`.
 4. `default_machine` is checked against the fleet's machine names
    case-insensitively at acceptance. A removed machine still named there makes the
    next apply `ConfigInvalid`; until then a default naming no member resolves to
@@ -501,6 +494,9 @@ profiles:                    # ordered; [] is valid and the installed default
    standalone hub are copied by hand.
 8. A provisioner may own the hub's file through this same contract
    ([consumers](#consumers)); skid has no provisioner mode.
+
+**label guide.** use lowercase account names of at most 9 cells so the mark
+form fits the usage band's 11-cell name. space digits for readability (`work 2`).
 
 ## 6. Host sessions and tmux
 
@@ -808,11 +804,13 @@ pane's cwd sees the anchor's directory after the shell changes directories.
    may have applied.
 5. managed agents have a conversation id and a display name. an explicit launch
    name takes precedence. automatic naming follows the selected conversation's
-   title, with the profile label available until a title arrives. claude writes
-   its own title to the session journal. for a fresh unnamed managed codex
-   conversation, the worker requests one title from the selected thread's
-   model after the first user input is admitted. the saved title is a fallback
-   for an unnamed native thread. a later manual or native rename takes precedence.
+   title. until a title arrives, the automatic name is the [identity owner's
+   words form](design-language.md#4-voice), for example `claude · work`.
+   claude writes its own title to the session journal. for a fresh unnamed
+   managed codex conversation, the worker requests one title from the selected
+   thread's model after the first user input is admitted. the saved title is a
+   fallback for an unnamed native thread. a later manual or native rename takes
+   precedence.
 
 ### Dwarves
 
@@ -928,10 +926,10 @@ across restore.
    TTY on this boot. It records association, never lifetime, status or history.
 3. The source row carries `connection{transport, id?}` and hides cwd and agent.
    `GET /v1/terminal-contexts/{id}` answers `{observedAt, cwd?,
-   agent?{provider,profile?,label?}, connection?}` (at most 64 KiB, `label`
-   exactly when `profile`) or `404 TerminalContextUnavailable`. A further transport reports only its
-   connection; tmux or screen in the foreground is unavailable; every read is
-   bracketed by an equal process sample.
+   agent?{provider,profile?,label?}, connection?}` (at most 64 KiB, with
+   the [inventory's agent identity fields](#inventory)) or `404 TerminalContextUnavailable`.
+   A further transport reports only its connection; tmux or screen in the
+   foreground is unavailable; every read is bracketed by an equal process sample.
 4. Clients resolve a marker across every paired peer in one 2 s pass, following
    onward connections up to 8 hops with a cycle stop; exactly one answering peer
    matches, none or several is `remoteUnknown`. Remote facts describe; the source
@@ -2120,8 +2118,9 @@ none. when several tabs show a session, its row shows the active number
 if applicable, otherwise its lowest number. those two cells leave the
 names' room before any
 lane is admitted, as the shown row's `▐` cell does beside a visit. names and
-groups measure all listed rows, including retained rows. profile measures
-the mark forms of configured profiles and listed agents. `all` and group views
+groups measure all listed rows, including retained rows. the profile lane
+measures the mark forms of profiles with a provider and of listed agents.
+a lane of width zero takes no gap. `all` and group views
 share starts. status, footer and agent exit leave those starts fixed. the name target is the longest listed
 name capped at 40. the lanes are admitted in order while leaving 32 cells for
 names, or the target if smaller. place requires the full target. with no later
@@ -2355,8 +2354,9 @@ claude settings open on the viewing computer and the terminal shows the url.
   the same ordered profile projection. selecting a session selects its
   configured profile. details arrows visit every name once, starting at the
   first if no profile matches. the band clips rows after selection and
-  layout. each name is the profile's mark form, which the hub keeps
-  distinct. a name cut to the band's 11 cells takes `#n` when cuts collide.
+  layout. each name is the profile's mark form. the hub enforces
+  [case-folded label uniqueness per provider](#5-configuration). a name cut to
+  the band's 11 cells takes `#n` when cuts collide.
 - opening either surface requests its facts. the footer requests detail
   for visible codex rows when it can display expiry. one read per seat
   serves shared demand. a passed deadline clears the date and requests a
@@ -3170,7 +3170,8 @@ observed agent. The directory moves whole to a second line and
 start-ellipsizes only when wider than a line. In needs input a last line names
 the group (`group: <label>` or `unassigned`) and the status words wrap in full.
 The terminal's session sheet shows the sign, label, detail and evidence, and
-an agent session's words form, local or remote. Signs stay still. Inventory freshness has a clock.
+the [identity words form](design-language.md#4-voice) for every local or remote
+agent session. Signs stay still. Inventory freshness has a clock.
 
 One body tap opens the terminal directly, without an inventory read; the
 gateway checks the lifetime at attach. the card's overflow always offers `Read` and
