@@ -128,7 +128,7 @@ func (f passageAttachment) stashUsable(environment string, now time.Time) error 
 		return errors.New("stashed files belong to their original environment")
 	}
 	if f.StashExpires <= now.Unix() || !api.ValidUUID(f.CacheID) {
-		return fmt.Errorf("%s expired or unavailable · remove it with option+f or attach it again", f.Descriptor.Name)
+		return fmt.Errorf("%s expired or unavailable · remove it with "+attachmentChord+" or attach it again", f.Descriptor.Name)
 	}
 	return nil
 }
@@ -173,6 +173,49 @@ func (p *passageView) stashReady() bool {
 	return true
 }
 
+type passageCancelStash struct {
+	target    api.ReviewTarget
+	epoch, id string
+	draft     []api.ReviewSegment
+	threads   []api.ReviewThreadReference
+	files     []passageAttachment
+}
+
+func (p *passageView) requestCancelStash() tea.Cmd {
+	if p.canKeepParkedDraft() || !p.local.Dirty && p.local.Edit == nil && !p.editing {
+		return p.promptStash(false)
+	}
+	if !p.candidatePage() || !p.workCurrent || p.latest.Target == nil || p.local.Conflict || p.local.Delivery != nil {
+		return p.promptStash(false)
+	}
+	p.cancelStash = &passageCancelStash{
+		target: *p.latest.Target, epoch: p.latest.Epoch, id: p.local.ID,
+		draft: slices.Clone(p.local.Draft), threads: slices.Clone(p.local.MainThreads), files: slices.Clone(p.local.MainAttachments),
+	}
+	p.receipt("saving draft · then stashing")
+	return p.flushEditor()
+}
+
+func (p *passageView) finishCancelStash() tea.Cmd {
+	s := p.cancelStash
+	if s == nil {
+		return nil
+	}
+	if p.latest.Target == nil || *p.latest.Target != s.target || p.latest.Epoch != s.epoch || p.local.ID != s.id ||
+		p.local.Conflict || p.local.Delivery != nil || p.child != nil || p.note ||
+		!slices.EqualFunc(p.local.Draft, s.draft, passageSameSegment) || !slices.Equal(p.local.MainThreads, s.threads) ||
+		!slices.Equal(p.local.MainAttachments, s.files) {
+		p.cancelStash = nil
+		p.receipt("draft changed · press ctrl+c to stash it")
+		return nil
+	}
+	if p.editing || p.local.Dirty || p.local.Edit != nil {
+		return nil
+	}
+	p.cancelStash = nil
+	return p.promptStash(false)
+}
+
 func (p *passageView) promptStash(browse bool) tea.Cmd {
 	p.browser.status.begin()
 	if p.canKeepParkedDraft() {
@@ -211,7 +254,7 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 		return nil
 	}
 	defer s.lock.Close()
-	if !browse && (passageDraftSize(p.local.Draft) > 0 || len(p.local.MainAttachments) > 0) {
+	if !browse && !p.composerEmpty() {
 		if !p.appendStash(s, newUUID(), p.local.Draft, p.local.MainThreads, p.local.MainAttachments) {
 			return nil
 		}
@@ -447,7 +490,7 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	}
 	p.stashPicker = nil
 	if missing {
-		p.fail("file expired or unavailable · remove or replace it with option+f before sending")
+		p.fail("file expired or unavailable · remove or replace it with " + attachmentChord + " before sending")
 	}
 	return p.flushEditor()
 }

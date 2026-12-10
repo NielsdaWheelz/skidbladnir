@@ -764,7 +764,7 @@ func (p *passageView) fitAddress(contract sendContract, typing bool, width int) 
 		}
 	}
 	if change != toggleNone {
-		bind(0, "option+c", [...]string{
+		bind(0, compactChord, [...]string{
 			toggleKeepFullHistory: "keep full history", toggleCompactFirst: "compact first", toggleCancelFresh: "cancel fresh",
 		}[change])
 	}
@@ -955,23 +955,23 @@ func (p *passageView) recoveryNotice() string {
 	case p.answer != nil:
 		return ""
 	case p.latest.Editor != nil && p.latest.Editor.Pending != "":
-		message = "draft waiting to send · option+enter retry · option+x cancel"
+		message = "draft waiting to send · " + withdrawChord + " withdraw"
 		if p.latest.Editor.PendingClaimed {
 			message = "sending…"
 		}
 	default:
 		var recoveries []string
 		if !p.note && len(p.attachmentRecoveries(false)) != 0 {
-			recoveries = append(recoveries, "queued input kept · option+f to restore")
+			recoveries = append(recoveries, "queued input kept · "+attachmentChord+" to restore")
 		}
 		if notes := p.attachmentRecoveries(true); len(notes) != 0 {
 			state := "recalled"
 			if slices.ContainsFunc(notes, func(e passageQueuedAttachments) bool { return e.Refused }) {
 				state = "refused"
 			}
-			where := "/quick then option+f to restore"
+			where := "/quick then " + attachmentChord + " to restore"
 			if p.note {
-				where = "option+f to restore"
+				where = "" + attachmentChord + " to restore"
 			}
 			recoveries = append(recoveries, state+" note · "+where)
 		}

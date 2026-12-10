@@ -340,7 +340,7 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		}
 	case "alt+i":
 		return true, p.inspectPending()
-	case "alt+f":
+	case attachmentChord:
 		if p.focus == passageEditor && p.child == nil {
 			p.openAttachmentPicker()
 			return true, nil
@@ -370,22 +370,19 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			}
 			return true, p.openTranscriptMatch(p.transcript.index + by)
 		}
-	case "alt+x":
+	case withdrawChord:
 		if p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed {
 			return true, p.cancelPending()
 		}
-	case "alt+enter":
-		if p.local.SideChat != nil {
-			return true, p.checkSideChat(false)
-		}
-		if p.latest.Editor != nil && p.latest.Editor.Pending != "" {
-			return true, p.retryPending()
+	case imagePasteChord:
+		if p.focus == passageEditor && p.child == nil {
+			return true, p.pasteClipboardImage()
 		}
 	case "alt+u":
 		if p.canStartFreshDraft() {
 			return true, p.freshDraft()
 		}
-	case "alt+c":
+	case compactChord:
 		if p.focus != passageEditor {
 			return false, nil
 		}

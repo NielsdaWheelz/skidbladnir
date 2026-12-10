@@ -254,7 +254,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 			return nil
 		case "enter":
 			return p.callbackAnswerKey(key)
-		case "ctrl+n", "alt+i":
+		case "ctrl+n":
 			p.answerForm = nil
 		default:
 			p.answerForm.edit(p.answerFormOffer(), key)
@@ -284,10 +284,9 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	switch key.String() {
-	case "ctrl+v":
-		p.plainPaste = true
-		p.receipt("next paste stays inline")
-	case "alt+f":
+	case imagePasteChord:
+		return p.pasteClipboardImage()
+	case attachmentChord:
 		if p.questionAllowsFiles() && p.answerBusy == "" {
 			picker := &passageAttachmentPicker{question: p.answer, choices: []string{"attach"}, imageReader: viewerImageReader()}
 			if picker.imageReader != "" {
@@ -297,7 +296,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 			p.attachmentPicker = picker
 
 		}
-	case "alt+i":
+	case "esc":
 		p.answer = nil
 		p.answerText, p.answerFeedback = "", ""
 	case "r":
@@ -366,7 +365,7 @@ func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 		if len(choices) != 0 {
 			next := max(0, p.answerChoice-1)
 			if next != p.answerChoice {
-				p.answerText, p.answerChoice = "", next
+				p.answerChoice = next
 			}
 		}
 	case "down":
@@ -377,7 +376,7 @@ func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 			}
 			next := min(last, p.answerChoice+1)
 			if next != p.answerChoice {
-				p.answerText, p.answerChoice = "", next
+				p.answerChoice = next
 			}
 		}
 	case "backspace":

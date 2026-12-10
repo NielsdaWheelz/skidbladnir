@@ -48,7 +48,7 @@ func (p *passageView) activeComposer() composerEditor {
 		return composerEditor{&p.child.Segments, &p.child.Caret, &p.childField}
 	}
 	if p.note {
-		return composerEditor{&p.local.Note, &p.local.NoteCaret, &p.noteField}
+		return composerEditor{&p.local.Note, &p.local.NoteCaret, &p.noteComposer}
 	}
 	if editor := p.latest.Editor; editor != nil && editor.PendingClaimed ||
 		p.local.Delivery != nil && p.local.Delivery.Scope == "main" || p.local.WaitRevision != 0 {

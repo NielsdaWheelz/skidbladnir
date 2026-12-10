@@ -216,7 +216,7 @@ func (p *passageView) messageQuestionPanel() *passagePanel {
 				hints = append(hints, "↑↓ choice")
 			}
 			if p.questionAllowsFiles() {
-				hints = append(hints, "alt+f files")
+				hints = append(hints, ""+attachmentChord+" files")
 			}
 			if len(p.answerPanels()) > 1 {
 				hints = append(hints, "ctrl+n next request")

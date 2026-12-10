@@ -166,7 +166,7 @@ func (p *passageView) bottomPanel() *passagePanel {
 		}
 		hints = append(hints, "enter confirms")
 		if p.questionAllowsFiles() {
-			hints = append(hints, "option+f files")
+			hints = append(hints, ""+attachmentChord+" files")
 		}
 		if q.AllowsSkip {
 			hints = append(hints, "option+s skip")

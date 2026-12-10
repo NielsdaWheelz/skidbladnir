@@ -133,7 +133,7 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 					recovery = "message refused · attach file to recover it"
 				}
 			} else if receipt.State == "refused" && (len(entry.Files) != 0 || len(entry.ThreadReferences) != 0) {
-				next[index].Refused, recovery, changed = true, "queue refused · option+f restore input", true
+				next[index].Refused, recovery, changed = true, "queue refused · "+attachmentChord+" restore input", true
 			} else {
 				released = append(released, entry.Files...)
 				next = slices.Delete(next, index, index+1)
@@ -151,7 +151,7 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 					changed = true
 					break
 				} else {
-					recovery = "queue recalled · option+f restore input"
+					recovery = "queue recalled · " + attachmentChord + " restore input"
 				}
 				next[index].Recalled, changed = true, true
 				break

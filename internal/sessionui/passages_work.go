@@ -216,7 +216,7 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		}
 		if confirm.queue != nil {
 			switch key {
-			case "alt+f":
+			case attachmentChord:
 				p.attachmentPicker = &passageAttachmentPicker{queue: confirm}
 				if len(p.attachmentTypes("queue")) > 0 {
 					p.attachmentPicker.choices = []string{"attach"}
@@ -638,7 +638,7 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		stage(3, "reading the queued message…")
 	} else if panel.confirm != nil {
 		if panel.confirm.queue != nil {
-			stage(end, fmt.Sprintf("alt+f files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
+			stage(end, fmt.Sprintf(""+attachmentChord+" files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
 			end--
 		}
 		panel.confirm.form.paint(panel.confirm.inputOffer(), stage, end, p.textW)

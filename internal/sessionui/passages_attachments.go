@@ -41,6 +41,7 @@ type passageAttachmentPicker struct {
 	mime          string
 	path          string
 	loading       bool
+	clipboardOnly bool
 	choices       []string
 }
 
@@ -339,12 +340,41 @@ func (p *passageView) preparePastedFiles() tea.Cmd {
 	return p.preparePaths(picker, offer.paths)
 }
 
+func (p *passageView) pasteClipboardImage() tea.Cmd {
+	reader := viewerImageReader()
+	if reader == "" {
+		p.fail("paste a clipboard image from a local desktop window")
+		return nil
+	}
+	if p.latest.Target == nil || p.answer == nil && (p.local.Delivery != nil || p.sending || len(p.composerAttachmentTypes()) == 0) ||
+		p.answer != nil && (!p.questionAllowsFiles() || p.answerBusy != "") {
+		p.fail("image attachments unavailable here")
+		return nil
+	}
+	p.attachmentPicker = &passageAttachmentPicker{question: p.answer, note: p.note, imageReader: reader, clipboardOnly: true}
+	return p.readPickerImage(p.attachmentPicker)
+}
+
+func (p *passageView) readPickerImage(picker *passageAttachmentPicker) tea.Cmd {
+	if p.latest.Target == nil || len(p.pickerFiles(picker)) >= api.ReviewAttachmentCount {
+		p.fail("attachment destination unavailable or full")
+		if picker.clipboardOnly {
+			p.attachmentPicker = nil
+		}
+		return nil
+	}
+	picker.loading = true
+	routes, prior := p.pickerAttachmentRoutes(picker), p.pickerPrevious(picker)
+	target, epoch := *p.latest.Target, p.latest.Epoch
+	return func() tea.Msg { return p.pickClipboardImages(picker, target, epoch, routes, prior) }
+}
+
 func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.attachmentPicker
-	if (key.String() == "alt+f" || key.String() == "esc" || key.String() == "ctrl+c") && picker.cancelCapture != nil {
+	if (key.String() == attachmentChord || key.String() == "esc" || key.String() == "ctrl+c") && picker.cancelCapture != nil {
 		picker.cancelCapture()
 	}
-	if key.String() == "alt+f" || key.String() == "ctrl+c" {
+	if key.String() == attachmentChord || key.String() == "ctrl+c" {
 		p.attachmentPicker = nil
 
 		return nil
@@ -384,14 +414,7 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 					return p.pickWindow(picker)
 				}
 				if picker.choices[picker.row] == "clipboard" {
-					if p.latest.Target == nil {
-						p.fail("attachment destination unavailable")
-						return nil
-					}
-					picker.loading = true
-					routes, prior := p.pickerAttachmentRoutes(picker), p.pickerPrevious(picker)
-					target, epoch := *p.latest.Target, p.latest.Epoch
-					return func() tea.Msg { return p.pickClipboardImages(picker, target, epoch, routes, prior) }
+					return p.readPickerImage(picker)
 				}
 				picker.mime = picker.choices[picker.row]
 			} else if index := picker.row - len(picker.choices); index >= 0 && index < len(selected) {
@@ -493,6 +516,9 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 		return nil
 	}
 	picker := event.picker
+	if picker.clipboardOnly {
+		defer func() { p.attachmentPicker = nil }()
+	}
 	offer := picker.paste
 	picker.paste = nil
 	picker.loading = false
