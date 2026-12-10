@@ -161,11 +161,11 @@ def _title_phase(title: str) -> str:
     return title
 
 
-async def _codex_title_thread(client: CodexAppServerClient, title: str, observed_cwd: Path) -> str | None:
+async def _codex_title_thread(client: CodexAppServerClient, title: str, observed_cwd: Path) -> dict[str, str]:
     # The foreground may use a project-only or custom title. A similarly
     # named thread elsewhere in its account cannot supply the missing name.
     if len(title) >= 240:
-        return None  # the whole OSC may already have been cut mid-grapheme
+        return {"reason": "title_unsupported"}  # the whole OSC may already have been cut mid-grapheme
     account = await account_observation(client)
     config = object_value(await client.request("config/read", {"cwd": str(observed_cwd), "includeLayers": True}))
     tui = object_value(object_value(config.get("config")).get("tui") or {})
@@ -177,7 +177,7 @@ async def _codex_title_thread(client: CodexAppServerClient, title: str, observed
     activity = template[:1] in (["activity"], ["spinner"])
     items = template[1:] if activity else template
     if not items or items[0] not in ("thread-name", "thread-title", "thread") or items[1:] not in ([], ["project-name"], ["project"]):
-        return None
+        return {"reason": "title_unsupported"}
     labels = {title}  # a literal indicator is a possible part of the actual thread name
     if activity:
         stripped = title.removeprefix("● ")
@@ -209,11 +209,12 @@ async def _codex_title_thread(client: CodexAppServerClient, title: str, observed
         return projects[cwd]
 
     if items[1:] and await project(observed_cwd) in labels:
-        return None
+        return {"reason": "title_missing"}
     match = None
     supported = False
     seen: set[str] = set()
     ambiguous = False
+    matched_archive = False
     for archived in (False, True):
         found: dict[str, Occurrence] = {}
         async for _ in membership_pages(client, {
@@ -241,12 +242,19 @@ async def _codex_title_thread(client: CodexAppServerClient, title: str, observed
             # A direct literal can veto an indistinguishable composite, but
             # only the configured title shape can establish a destination.
             supported = full in labels
-            if match is not None or archived:
+            matched_archive = archived
+            if match is not None:
                 ambiguous = True
             match = ident
     if await account_observation(client) != account:
         raise ArchiveError("source_conflict")
-    return match if supported and not ambiguous else None
+    if ambiguous:
+        return {"reason": "title_not_unique"}
+    if match is None or not supported:
+        return {"reason": "title_not_found"}
+    if matched_archive:
+        return {"reason": "conversation_archived"}
+    return {"native": match}
 
 
 async def codex_rows(
@@ -838,7 +846,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         if provider != "Codex" or not Path(options.cwd).is_absolute() or not options.recovery_title or len(options.recovery_title) > 240:
             raise ArchiveError("unsupported")
         async with asyncio.timeout_at(deadline), observer as client:
-            return {"native": await _codex_title_thread(client, options.recovery_title, Path(options.cwd))}
+            return await _codex_title_thread(client, options.recovery_title, Path(options.cwd))
     from . import _app_lifecycle, _thread_order
     from ._app_history import AppHistory, _path
     from ._conversations import _current_row, _records, find_conversation

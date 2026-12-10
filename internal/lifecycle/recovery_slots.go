@@ -15,7 +15,7 @@ import (
 
 // One host-local row per logical session. A close overlays the open intent so
 // a proven refusal can restore it. The referenced operation owns exit evidence.
-const recoverySessionSchema = `CREATE TABLE recovery_session (
+const recoveryTableSchema = `CREATE TABLE recovery_session (
  family_parent BLOB CHECK(family_parent IS NULL OR json_type(CAST(family_parent AS TEXT))='object'),
  family_edge TEXT NOT NULL DEFAULT '' CHECK(length(family_edge)<=256 AND (family_parent IS NULL OR family_edge<>'')),
  id TEXT PRIMARY KEY CHECK(length(id)=36 AND id GLOB '????????-????-????-????-????????????' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
@@ -49,16 +49,20 @@ const recoverySessionSchema = `CREATE TABLE recovery_session (
  CHECK((member_root IS NULL AND member_attempt IS NULL) OR (member_root IS NOT NULL AND member_attempt IS NOT NULL AND close_id IS NOT NULL AND instance IS NOT NULL)),
  CHECK((close_incarnation IS NULL)=(close_id IS NULL)),
  CHECK((server='' AND pane='' AND kind='managed') OR (server<>'' AND length(pane)>1 AND substr(pane,1,1)='%' AND substr(pane,2) NOT GLOB '*[^0-9]*')),
- CHECK((kind IN ('shell','unclassified') AND profile='' AND provider='' AND account='' AND settings='' AND settings_data='' AND app_thread='' AND native_thread='' AND evidence=''
+ CONSTRAINT recovery_identity_independent CHECK((kind IN ('shell','unclassified') AND profile='' AND provider='' AND account='' AND settings='' AND settings_data='' AND app_thread='' AND native_thread='' AND evidence=''
         AND ((kind='shell')=(reason='')))
     OR (kind IN ('native','managed') AND (kind!='native' OR lower(provider) IN ('codex','claude')) AND
       ((reason<>'' AND app_thread='' AND native_thread='' AND evidence='') OR
-       (reason='' AND profile<>'' AND provider<>'' AND account<>'' AND (settings<>'' OR settings_data<>'') AND app_thread<>'' AND native_thread<>'' AND
+       (profile<>'' AND provider<>'' AND account<>'' AND app_thread<>'' AND native_thread<>'' AND
+        ((reason='' AND (settings<>'' OR settings_data<>'')) OR
+         (kind='native' AND reason='original_launch_settings_unverified' AND settings='' AND settings_data='')) AND
         (evidence='owner_choice' OR kind='managed' AND evidence='managed_peer' OR
          kind='native' AND lower(provider)='codex' AND evidence='codex_title' OR
          kind='native' AND lower(provider)='claude' AND evidence='claude_registry')))))
 ) STRICT;
-ALTER TABLE writer_claim ADD COLUMN return_wait_key TEXT CHECK(return_wait_key IS NULL OR
+`
+
+const recoverySessionSchema = recoveryTableSchema + `ALTER TABLE writer_claim ADD COLUMN return_wait_key TEXT CHECK(return_wait_key IS NULL OR
  (length(return_wait_key)=64 AND return_wait_key NOT GLOB '*[^0-9a-f]*'));
 -- Each birth owner stores only the other owner's slot. Its local slot comes
 -- from the permanent association with the exact runtime in its admission.
@@ -97,17 +101,19 @@ CREATE VIEW family_closed_instance AS
  EXISTS(SELECT 1 FROM participant p WHERE p.phase IN ('closed','observed_ended') AND
    ((r.id IS NULL AND p.instance=i.id) OR (p.instance=r.instance AND p.root=r.member_root AND p.plan_incarnation=r.close_incarnation
      AND p.plan=r.close_id AND p.attempt=r.member_attempt))));
-CREATE UNIQUE INDEX recovery_placement ON recovery_session(server,pane) WHERE server<>'';
-CREATE TRIGGER recovery_insert AFTER INSERT ON recovery_session BEGIN UPDATE meta SET view_revision=view_revision+1; END;
-CREATE TRIGGER recovery_update AFTER UPDATE ON recovery_session BEGIN UPDATE meta SET view_revision=view_revision+1; END;
-CREATE TRIGGER recovery_launch_view AFTER UPDATE OF phase ON operation
+` + recoveryTableIndexes + `CREATE TRIGGER recovery_launch_view AFTER UPDATE OF phase ON operation
  WHEN NEW.phase!=OLD.phase AND NEW.kind='launch' AND json_extract(CAST(NEW.request AS TEXT),'$.kind')='resolve_recovery'
  BEGIN UPDATE meta SET view_revision=view_revision+1; END;
 `
 
+const recoveryTableIndexes = `CREATE UNIQUE INDEX recovery_placement ON recovery_session(server,pane) WHERE server<>'';
+CREATE TRIGGER recovery_insert AFTER INSERT ON recovery_session BEGIN UPDATE meta SET view_revision=view_revision+1; END;
+CREATE TRIGGER recovery_update AFTER UPDATE ON recovery_session BEGIN UPDATE meta SET view_revision=view_revision+1; END;
+`
+
 // Server and Pane are the physical keys in the existing layout, shared by
 // linked windows. A detached managed session has neither. Settings names an
-// immutable verified birth/settings record. Missing settings permit only unknown.
+// immutable verified birth/settings record. An identified chat may lack settings.
 type recoveryIntent struct {
 	Kind, CWD, Server, Pane    string
 	Profile, Provider, Account string
@@ -169,16 +175,21 @@ func (i recoveryIntent) valid() bool {
 	if (i.Evidence == "codex_title") != (i.Title != "") || len([]rune(i.Title)) > 240 {
 		return false
 	}
-	if i.Reason != "" {
-		return i.AppThread == "" && i.NativeThread == "" && i.Evidence == ""
+	if i.Reason != "" && i.AppThread == "" {
+		return i.NativeThread == "" && i.Evidence == ""
 	}
-	return i.Profile != "" && i.Provider != "" && i.Account != "" && (i.Settings != "" || i.SettingsData != "") && api.ValidUUID(i.AppThread) && api.ValidUUID(i.NativeThread) &&
+	hasSettings := i.Settings != "" || i.SettingsData != ""
+	if i.Reason != "" && (i.Kind != "native" || i.Reason != "original_launch_settings_unverified" || hasSettings) ||
+		i.Reason == "" && !hasSettings {
+		return false
+	}
+	return i.Profile != "" && i.Provider != "" && i.Account != "" && api.ValidUUID(i.AppThread) && api.ValidUUID(i.NativeThread) &&
 		(i.Evidence == "owner_choice" || i.Kind == "managed" && i.Evidence == "managed_peer" ||
 			i.Kind == "native" && (provider == "codex" && i.Evidence == "codex_title" || provider == "claude" && i.Evidence == "claude_registry"))
 }
 
 func (i recoveryIntent) saved(s *Store) (api.SavedAddress, bool) {
-	if i.AppThread == "" {
+	if i.Reason != "" || i.AppThread == "" {
 		return api.SavedAddress{}, false
 	}
 	return api.SavedAddress{Host: s.host, Enrollment: s.enrollment, Conversation: api.AgentConversation{Provider: i.Provider, Account: i.Account, Thread: i.AppThread}}, true

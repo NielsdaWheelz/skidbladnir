@@ -133,6 +133,9 @@ func Open(ctx context.Context, directory, host, enrollment, generation string) (
 	if !recoverySchema {
 		return nil, errors.New("published lifecycle database lacks the current recovery schema")
 	}
+	if err := upgradeRecoveryIdentity(ctx, db); err != nil {
+		return nil, err
+	}
 	if err := closeTx(ctx, db, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, reparentSchema+reviewedShellSchema+nativeFirstInputSchema); err != nil {
 			return err
