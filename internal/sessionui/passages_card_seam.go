@@ -23,36 +23,39 @@ type pendingCard interface {
 
 type cardEffect func(*passageView) tea.Cmd
 
-func (p *passageView) requestCard(request api.Request, index, total int) pendingCard {
-	label := request.Display.Summary
-	if request.Requester.Work != "" {
-		label += " · " + request.Requester.Label
-	}
-	card := summaryCard{label: label}
-	if total > 1 {
-		card.position = fmt.Sprintf("%d of %d", index+1, total)
-	}
-	return card
-}
-
 func (p *passageView) questionCard(question api.MessageQuestion) pendingCard {
 	label := "optional · "
 	if n := len(question.Fields); n > 1 {
 		label += fmt.Sprintf("%d questions · ", n)
 	}
-	return summaryCard{label: label + displaytext.SingleLine(question.Fields[0].Question)}
+	return summaryCard{
+		label: label + displaytext.SingleLine(question.Fields[0].Question),
+		open: func(p *passageView) tea.Cmd {
+			if p.pendingPageCurrent() {
+				p.focusMessageQuestion(question, *p.latest.Target, p.latest.Epoch)
+			}
+			return nil
+		},
+	}
 }
 
-func (p *passageView) answerInFlight() bool { return false }
-
-type summaryCard struct{ label, position string }
+type summaryCard struct {
+	label, position string
+	open            cardEffect
+}
 
 func (c summaryCard) view(width, _ int, focused bool, _ int) ([]cardRow, int) {
 	position := ""
 	if focused {
-		position = c.position
+		position = "enter answer · esc draft"
 	}
 	return []cardRow{{text: frameLine(line{{text: "? ", role: emberRole}, {text: c.label, bold: true}}, position, width), choice: -1}}, 0
 }
 
-func (summaryCard) key(tea.Msg, int) (cardEffect, bool) { return nil, false }
+func (c summaryCard) key(msg tea.Msg, _ int) (cardEffect, bool) {
+	key, ok := msg.(tea.KeyPressMsg)
+	if ok && key.String() == "enter" {
+		return c.open, true
+	}
+	return nil, false
+}

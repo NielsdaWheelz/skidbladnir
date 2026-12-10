@@ -41,8 +41,7 @@ func (p *passageView) readerModal() bool {
 		p.lifecycle != nil || p.stashPicker != nil || p.detail != nil ||
 		len(p.switchChoices) > 0 || p.threadPicker != nil || p.inputHistory != nil ||
 		p.workspacePicker != nil || p.transcript != nil && p.transcript.mode != "" ||
-		p.attachmentPicker != nil || p.answer != nil || p.work != nil ||
-		p.waiting != nil
+		p.attachmentPicker != nil || p.answer != nil || p.work != nil
 }
 
 func (m *model) beginPaneNavigation(binding navBinding) bool {

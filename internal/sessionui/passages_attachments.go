@@ -31,7 +31,7 @@ type passageAttachment struct {
 
 type passageAttachmentPicker struct {
 	queue         *passageWorkConfirmation
-	question      *api.ReviewInteraction
+	question      *api.MessageQuestion
 	imageReader   string
 	windowPicker  string
 	cancelCapture context.CancelFunc
@@ -102,7 +102,7 @@ func (p *passageView) pruneAttachmentCache() {
 			retained[file.CacheID] = true
 		}
 	}
-	for _, draft := range p.local.Questions {
+	for _, draft := range p.local.MessageDrafts {
 		for _, file := range draft.allFiles() {
 			retained[file.CacheID] = true
 		}
@@ -146,14 +146,10 @@ func (p *passageView) setPickerFiles(picker *passageAttachmentPicker, files []pa
 	if picker.question != nil {
 		d := p.questionDraft()
 		v := d.value(p.answerField)
-		if p.answer.ResponseMode != "message" && len(files) > len(v.Files) && d.Choice < len(p.answer.Choices) {
-			d.Choice = len(p.answer.Choices)
-		}
 		v.Files = files
 		if !p.saveQuestion(d) {
 			return false
 		}
-		p.answerChoice, p.answerText = d.Choice, d.Text
 		return true
 	}
 	existing := p.composerAttachments(picker.note)
@@ -259,9 +255,6 @@ func selectedFilePaths(input string) []string {
 func (p *passageView) pickerAttachmentRoutes(picker *passageAttachmentPicker) []fleetclient.AttachmentRoute {
 	if p.latest.Target == nil {
 		return nil
-	}
-	if picker.question != nil && picker.question.ResponseMode != "message" {
-		return []fleetclient.AttachmentRoute{fleetclient.QuestionAttachmentRoute()}
 	}
 	modes := []string{"direct", "queue"}
 	if picker.queue != nil {

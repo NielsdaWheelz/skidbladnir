@@ -97,7 +97,6 @@ func copyComposerControls(to *api.ReviewPage, from api.ReviewPage) {
 	to.CurrentRoot, to.Activity = from.CurrentRoot, from.Activity
 	to.Modes, to.UnavailableModes = from.Modes, from.UnavailableModes
 	to.Editor, to.EditorRevision = from.Editor, from.EditorRevision
-	to.Interaction, to.PendingInteractions = from.Interaction, from.PendingInteractions
 	to.Awaiting = from.Awaiting
 	to.PromptSuggestion, to.ResumeCompaction = from.PromptSuggestion, from.ResumeCompaction
 	to.Model, to.Effort = from.Model, from.Effort

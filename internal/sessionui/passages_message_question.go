@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -14,15 +13,14 @@ import (
 func (p *passageView) currentMessageQuestion() bool {
 	return p.workCurrent && p.latest.Activity != "offline" && p.candidatePage() && p.latest.Target != nil &&
 		*p.latest.Target == p.answerTarget && p.latest.Epoch == p.answerEpoch &&
-		slices.ContainsFunc(p.latest.PendingInteractions, func(q api.ReviewInteraction) bool { return reflect.DeepEqual(q, *p.answer) })
+		slices.ContainsFunc(p.latest.Awaiting.MessageQuestions, func(q api.MessageQuestion) bool { return q.ID == p.answer.ID && q.Status == "" })
 }
 
 func (p *passageView) messageQuestionWritable() bool {
 	// A selected live offer pins the original upload and answer binding even if
 	// the writer closes. The gateway rechecks the saved group before reopening.
-	return p.answerManaged && len(p.answer.Fields) > 0 && p.answer.Status == "" && p.answer.AnswerUnavailableReason == "" &&
-		p.answerBusy == "" && p.answerFeedback == "" && p.answerAttempt() == nil &&
-		(p.currentMessageQuestion() || p.latest.Activity == "offline" || p.latestFailure == "offline")
+	return len(p.answer.Fields) > 0 && p.answer.Status == "" && p.answerBusy == "" && p.answerFeedback == "" &&
+		p.answerAttempt() == nil && (p.currentMessageQuestion() || p.latest.Activity == "offline" || p.latestFailure == "offline")
 }
 
 func messageQuestionStatus(state string) string {
@@ -50,13 +48,13 @@ func questionQueueChanged(state string) bool {
 	return state == "superseded" || state == "removed"
 }
 
-func messageQuestionCardLabel(q *api.ReviewInteraction) string {
+func messageQuestionCardLabel(q *api.MessageQuestion) string {
 	if q.Status == "" {
 		return "optional question"
 	}
-	label := messageQuestionStatus(q.Status)
-	if q.Status == "refused" && q.AnswerUnavailableReason != "" {
-		label += " · " + q.AnswerUnavailableReason
+	label := messageQuestionStatus(string(q.Status))
+	if q.Status == "refused" && q.Reason != "" {
+		label += " · " + q.Reason
 	}
 	return label
 }
@@ -122,16 +120,16 @@ func (p *passageView) messageQuestionKey(key tea.KeyPressMsg) tea.Cmd {
 			v.Text = v.Text[:prevByte(v.Text, len(v.Text))]
 			p.saveQuestion(d)
 		}
-	case "enter", "tab", "alt+d":
-		answer := api.ReviewInteractionAnswer{SessionProtocol: api.ManagedSessionProtocol, Composer: true,
-			Target: p.answerTarget, Epoch: p.answerEpoch, ActionID: newUUID(), ResponseMode: "message", Decision: "dismiss"}
-		attempt := passageAnswerAttempt{InteractionID: q.ID, WorkID: q.WorkID, Label: q.Fields[0].Question, Answer: answer}
-		if key.String() == "alt+d" {
+	case "enter", "tab", "ctrl+d":
+		answer := api.MessageQuestionAnswer{SessionProtocol: api.ManagedSessionProtocol, Composer: true,
+			Target: p.answerTarget, Epoch: p.answerEpoch, ActionID: newUUID(), Decision: api.MessageQuestionDismissDecision}
+		attempt := passageAnswerAttempt{QuestionID: q.ID, Answer: answer}
+		if key.String() == "ctrl+d" {
 			return p.sendAnswer(attempt)
 		}
-		attempt.Answer.Decision, attempt.Answer.Mode = "answer", "direct"
+		attempt.Answer.Decision, attempt.Answer.Mode = api.MessageQuestionAnswerDecision, api.MessageQuestionDirect
 		if key.String() == "tab" {
-			attempt.Answer.Mode = "queue"
+			attempt.Answer.Mode = api.MessageQuestionQueue
 		}
 		for i, field := range q.Fields {
 			v := d.Fields[i]
@@ -175,10 +173,7 @@ func (p *passageView) messageQuestionPanel() *passagePanel {
 		}
 	}
 	status := p.answerFeedback
-	hints := []string{"option+i draft"}
-	if len(p.answerPanels()) > 1 {
-		hints = append(hints, "ctrl+n next request")
-	}
+	hints := []string{"esc pending"}
 	var rows []string
 	selected := 0
 	if p.answerField < len(q.Fields) {
@@ -211,15 +206,12 @@ func (p *passageView) messageQuestionPanel() *passagePanel {
 			if len(v.Files) > 0 {
 				rows = append(rows, wrapped("files · "+questionFileNames(v.Files), p.textW)...)
 			}
-			hints = []string{"enter send answers", "tab queue", "alt+d dismiss without answering", "option+i draft"}
+			hints = []string{"enter send answers", "tab queue", "ctrl+d dismiss", "esc pending"}
 			if len(f.Choices) != 0 {
 				hints = append(hints, "↑↓ choice")
 			}
 			if p.questionAllowsFiles() {
-				hints = append(hints, "alt+f files")
-			}
-			if len(p.answerPanels()) > 1 {
-				hints = append(hints, "ctrl+n next request")
+				hints = append(hints, "ctrl+o files")
 			}
 		} else {
 			answers := q.Answers
@@ -243,10 +235,10 @@ func (p *passageView) messageQuestionPanel() *passagePanel {
 		case p.answerBusy != "":
 			status = "working…"
 		case p.answerAttempt() != nil:
-			if questionQueueChanged(q.Status) {
+			if questionQueueChanged(string(q.Status)) {
 				status = messageQuestionCardLabel(q)
 			} else if status == "" {
-				status = messageQuestionStatus(p.answerAttempt().Status)
+				status = messageQuestionStatus(string(p.answerAttempt().Status))
 			}
 			hints = append([]string{"r check status"}, hints...)
 		case status == "" && q.Status != "":
@@ -254,8 +246,8 @@ func (p *passageView) messageQuestionPanel() *passagePanel {
 			if q.Status == "claimed" || q.Status == "queued" || q.Status == "unknown" {
 				hints = append([]string{"r check status"}, hints...)
 			}
-		case status == "" && q.AnswerUnavailableReason != "":
-			status = q.AnswerUnavailableReason
+		case status == "" && q.Reason != "":
+			status = q.Reason
 		case status == "":
 			status = "question unavailable"
 		}
@@ -268,6 +260,6 @@ func (p *passageView) messageQuestionPanel() *passagePanel {
 		panel.rows = append(panel.rows, line{{text: "  " + text}})
 	}
 	panel.status = status
-	panel.statusFailed = p.answerBusy == "" && (p.answerFeedback != "" && p.answerFailed || q.AnswerUnavailableReason != "" || q.Status == "unknown" || q.Status == "refused")
+	panel.statusFailed = p.answerBusy == "" && (p.answerFeedback != "" && p.answerFailed || q.Reason != "" || q.Status == "unknown" || q.Status == "refused")
 	return panel
 }

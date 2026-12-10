@@ -201,17 +201,6 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	m.leaveClose()
 	m.activationDisarmed = false
 	switch target.kind {
-	case pointerSelection:
-		if p := m.chat(); p != nil {
-			for _, picked := range p.shelf {
-				if picked.ID == target.value {
-					m.nav, m.listKeys = nil, false
-					p.focus = passageConversation
-					return p.jump(picked)
-				}
-			}
-		}
-		m.fail(listingChanged)
 	case pointerFigure:
 		if p := m.chat(); p != nil && p.figureButton.figure.Kind == "html" && target.value == p.figureButton.key() {
 			return p.pressFigure(p.figureButton)

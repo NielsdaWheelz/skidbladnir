@@ -337,7 +337,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 				next = tea.Batch(next, m.leaveVisitLaunch("", key.String() == "esc"))
 			}
 		}
-		m.reconcileShelfRoom()
+		m.reconcileSavedRows()
 		if placeBrowser {
 			m.reconcileQuotaDetails()
 			frame := m.viewport()

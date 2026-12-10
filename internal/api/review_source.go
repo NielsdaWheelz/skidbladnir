@@ -120,27 +120,6 @@ type ReviewQuestionAnswer struct {
 	Attachments []ReviewAttachment `json:"attachments,omitempty"`
 }
 
-type ReviewInteraction struct {
-	ResponseMode            string                 `json:"responseMode,omitempty"`
-	Form                    *ReviewActionForm      `json:"form,omitempty"`
-	Fields                  []ReviewQuestionField  `json:"fields,omitempty"`
-	Status                  string                 `json:"status,omitempty"`
-	Answers                 []ReviewQuestionAnswer `json:"answers,omitempty"`
-	AnswerRoot              string                 `json:"answerRoot,omitempty"`
-	ID                      string                 `json:"id"`
-	Kind                    string                 `json:"kind"`
-	Message                 string                 `json:"message"`
-	Instructions            string                 `json:"instructions,omitempty"`
-	RequestID               string                 `json:"requestId,omitempty"`
-	WorkID                  string                 `json:"workId,omitempty"`
-	Choices                 []string               `json:"choices,omitempty"`
-	AllowsAttachments       bool                   `json:"allowsAttachments,omitempty"`
-	AllowsText              bool                   `json:"allowsText,omitempty"`
-	AllowsNote              bool                   `json:"allowsNote,omitempty"`
-	AllowsSkip              bool                   `json:"allowsSkip,omitempty"`
-	AnswerUnavailableReason string                 `json:"answerUnavailableReason,omitempty"`
-}
-
 // ReviewProjectionVersion identifies the worker's ledger contract, including
 // the bytes and offsets against which a citation was admitted.
 func ReviewProjectionVersion(provider string) int {
@@ -322,7 +301,6 @@ type ReviewStep struct {
 	Output    *ReviewByteRange    `json:"output,omitempty"`
 	Diff      *ReviewByteRange    `json:"diff,omitempty"`
 	Child     string              `json:"child,omitempty"`
-	RequestID string              `json:"requestId,omitempty"`
 	Request   string              `json:"request,omitempty"`
 	Directory string              `json:"directory,omitempty"`
 	Sandbox   string              `json:"sandbox,omitempty"`
@@ -365,7 +343,7 @@ type ReviewBlock struct {
 	AuthoredAction   string                `json:"authoredAction,omitempty"` // Private native user-input binding, removed from the public page.
 	CodeIndex        int                   `json:"codeIndex,omitempty"`      // One-based block in this source revision, including across page windows.
 	CodeFiles        []ReviewCodeFile      `json:"codeFiles,omitempty"`      // Exact provider-supplied patch extents within the original block.
-	MessageQuestion  *ReviewInteraction    `json:"messageQuestion,omitempty"`
+	MessageQuestion  *MessageQuestion      `json:"messageQuestion,omitempty"`
 	MCPApp           *ReviewMCPApp         `json:"mcpApp,omitempty"`
 	Figures          []ReviewFigure        `json:"figures,omitempty"`
 	Figure           *ReviewFigurePage     `json:"figure,omitempty"`
@@ -515,60 +493,58 @@ type ReviewPage struct {
 	ReviewComment      *ReviewComment               `json:"reviewComment,omitempty"`
 	AttachmentPreview  *ReviewAttachmentPreviewPage `json:"attachmentPreview,omitempty"`
 
-	DiffBase            string                   `json:"diffBase,omitempty"`
-	DiffRefs            []string                 `json:"diffRefs,omitempty"`
-	UsageLimits         *QuotaProfileView        `json:"usageLimits,omitempty"`
-	WorktreeHandoff     *WorktreeHandoffOrigin   `json:"worktreeHandoff,omitempty"`
-	FilePreview         *WorkspaceFilePreview    `json:"filePreview,omitempty"`
-	ResumeCompaction    *ReviewResumeCompaction  `json:"resumeCompaction,omitempty"`
-	PromptSuggestion    *ReviewPromptSuggestion  `json:"promptSuggestion,omitempty"`
-	Issues              []WorkflowIssueLink      `json:"issues,omitempty"`
-	Lifecycle           *AppLifecycle            `json:"lifecycle,omitempty"`
-	QueuedMessage       *ReviewQueuedMessage     `json:"queuedMessage,omitempty"`
-	EnvironmentID       string                   `json:"environmentId,omitempty"`
-	WorkInspection      *ReviewWorkInspection    `json:"workInspection,omitempty"`
-	ReadRevision        string                   `json:"readRevision,omitempty"`
-	RecalledNotes       []string                 `json:"recalledNotes,omitempty"`
-	WorkID              string                   `json:"workId,omitempty"`
-	Turn                string                   `json:"turn,omitempty"`
-	AttachmentLimits    []ReviewAttachmentLimits `json:"attachmentLimits,omitempty"`
-	AttachmentTypes     map[string][]string      `json:"attachmentTypes,omitempty"`
-	Work                []ReviewWork             `json:"work,omitempty"`
-	AvailableActions    []ReviewAvailableAction  `json:"availableActions,omitempty"`
-	Commands            []ReviewCommand          `json:"commands,omitempty"`
-	Target              *ReviewTarget            `json:"target,omitempty"`
-	Conversation        *ReviewConversation      `json:"conversation,omitempty"`
-	OlderCursor         string                   `json:"olderCursor,omitempty"`
-	NewerCursor         string                   `json:"newerCursor,omitempty"`
-	Epoch               string                   `json:"epoch,omitempty"`
-	Revision            string                   `json:"revision,omitempty"`
-	BaseRevision        string                   `json:"baseRevision,omitempty"`
-	RetainBlocks        *int                     `json:"retainBlocks,omitempty"`
-	Gaps                []string                 `json:"gaps,omitempty"`
-	Reset               bool                     `json:"reset,omitempty"`
-	Unchanged           bool                     `json:"unchanged,omitempty"`
-	CurrentRoot         string                   `json:"currentRoot,omitempty"`
-	ComposerSequence    uint64                   `json:"composerSequence,omitempty"`
-	Model               string                   `json:"model,omitempty"`
-	Effort              string                   `json:"effort,omitempty"`
-	Activity            string                   `json:"activity,omitempty"`
-	Modes               []string                 `json:"modes,omitempty"`
-	UnavailableModes    map[string]string        `json:"unavailableModes,omitempty"`
-	EditorRevision      int64                    `json:"editorRevision,omitempty"`
-	Editor              *ReviewEditor            `json:"editor,omitempty"`
-	Interaction         *ReviewInteraction       `json:"interaction,omitempty"`
-	PendingInteractions []ReviewInteraction      `json:"pendingInteractions,omitempty"`
-	Awaiting            Awaiting                 `json:"awaiting,omitzero"`
-	SeekState           string                   `json:"seekState,omitempty"`
-	Continuation        string                   `json:"continuation,omitempty"`
-	Citation            *ReviewCitation          `json:"citation,omitempty"`
-	Capabilities        []string                 `json:"capabilities"`
-	Session             SessionRef               `json:"session"`
-	WorkspaceLabel      string                   `json:"workspaceLabel,omitempty"`
-	WorkspaceCWD        string                   `json:"workspaceCwd,omitempty"`
-	TabLabel            string                   `json:"tabLabel"`
-	ClippedBefore       bool                     `json:"clippedBefore"`
-	OmittedBefore       bool                     `json:"omittedBefore,omitempty"` // an unrepresentable grapheme separates this window from the preceding one
-	ClippedAfter        bool                     `json:"clippedAfter"`
-	Blocks              []ReviewBlock            `json:"blocks"`
+	DiffBase         string                   `json:"diffBase,omitempty"`
+	DiffRefs         []string                 `json:"diffRefs,omitempty"`
+	UsageLimits      *QuotaProfileView        `json:"usageLimits,omitempty"`
+	WorktreeHandoff  *WorktreeHandoffOrigin   `json:"worktreeHandoff,omitempty"`
+	FilePreview      *WorkspaceFilePreview    `json:"filePreview,omitempty"`
+	ResumeCompaction *ReviewResumeCompaction  `json:"resumeCompaction,omitempty"`
+	PromptSuggestion *ReviewPromptSuggestion  `json:"promptSuggestion,omitempty"`
+	Issues           []WorkflowIssueLink      `json:"issues,omitempty"`
+	Lifecycle        *AppLifecycle            `json:"lifecycle,omitempty"`
+	QueuedMessage    *ReviewQueuedMessage     `json:"queuedMessage,omitempty"`
+	EnvironmentID    string                   `json:"environmentId,omitempty"`
+	WorkInspection   *ReviewWorkInspection    `json:"workInspection,omitempty"`
+	ReadRevision     string                   `json:"readRevision,omitempty"`
+	RecalledNotes    []string                 `json:"recalledNotes,omitempty"`
+	WorkID           string                   `json:"workId,omitempty"`
+	Turn             string                   `json:"turn,omitempty"`
+	AttachmentLimits []ReviewAttachmentLimits `json:"attachmentLimits,omitempty"`
+	AttachmentTypes  map[string][]string      `json:"attachmentTypes,omitempty"`
+	Work             []ReviewWork             `json:"work,omitempty"`
+	AvailableActions []ReviewAvailableAction  `json:"availableActions,omitempty"`
+	Commands         []ReviewCommand          `json:"commands,omitempty"`
+	Target           *ReviewTarget            `json:"target,omitempty"`
+	Conversation     *ReviewConversation      `json:"conversation,omitempty"`
+	OlderCursor      string                   `json:"olderCursor,omitempty"`
+	NewerCursor      string                   `json:"newerCursor,omitempty"`
+	Epoch            string                   `json:"epoch,omitempty"`
+	Revision         string                   `json:"revision,omitempty"`
+	BaseRevision     string                   `json:"baseRevision,omitempty"`
+	RetainBlocks     *int                     `json:"retainBlocks,omitempty"`
+	Gaps             []string                 `json:"gaps,omitempty"`
+	Reset            bool                     `json:"reset,omitempty"`
+	Unchanged        bool                     `json:"unchanged,omitempty"`
+	CurrentRoot      string                   `json:"currentRoot,omitempty"`
+	ComposerSequence uint64                   `json:"composerSequence,omitempty"`
+	Model            string                   `json:"model,omitempty"`
+	Effort           string                   `json:"effort,omitempty"`
+	Activity         string                   `json:"activity,omitempty"`
+	Modes            []string                 `json:"modes,omitempty"`
+	UnavailableModes map[string]string        `json:"unavailableModes,omitempty"`
+	EditorRevision   int64                    `json:"editorRevision,omitempty"`
+	Editor           *ReviewEditor            `json:"editor,omitempty"`
+	Awaiting         Awaiting                 `json:"awaiting,omitzero"`
+	SeekState        string                   `json:"seekState,omitempty"`
+	Continuation     string                   `json:"continuation,omitempty"`
+	Citation         *ReviewCitation          `json:"citation,omitempty"`
+	Capabilities     []string                 `json:"capabilities"`
+	Session          SessionRef               `json:"session"`
+	WorkspaceLabel   string                   `json:"workspaceLabel,omitempty"`
+	WorkspaceCWD     string                   `json:"workspaceCwd,omitempty"`
+	TabLabel         string                   `json:"tabLabel"`
+	ClippedBefore    bool                     `json:"clippedBefore"`
+	OmittedBefore    bool                     `json:"omittedBefore,omitempty"` // an unrepresentable grapheme separates this window from the preceding one
+	ClippedAfter     bool                     `json:"clippedAfter"`
+	Blocks           []ReviewBlock            `json:"blocks"`
 }

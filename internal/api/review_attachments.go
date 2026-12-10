@@ -45,11 +45,10 @@ type ReviewAttachment struct {
 }
 
 type ReviewAttachmentManifest struct {
-	InteractionID string              `json:"interactionId,omitempty"`
-	Question      *AttachmentQuestion `json:"question,omitempty"`
-	Target        ReviewTarget        `json:"target"`
-	Epoch         string              `json:"epoch"`
-	Attachment    ReviewAttachment    `json:"attachment"`
+	Question   *AttachmentQuestion `json:"question,omitempty"`
+	Target     ReviewTarget        `json:"target"`
+	Epoch      string              `json:"epoch"`
+	Attachment ReviewAttachment    `json:"attachment"`
 }
 
 // ReviewAttachmentSource identifies a part restored to the draft by a withdrawal or prompt edit.
@@ -61,7 +60,6 @@ type ReviewAttachmentSource struct {
 }
 
 type ReviewAttachmentStage struct {
-	InteractionID   string                  `json:"interactionId,omitempty"`
 	Question        *AttachmentQuestion     `json:"question,omitempty"`
 	Source          *ReviewAttachmentSource `json:"source,omitempty"`
 	SessionProtocol string                  `json:"sessionProtocol"`
@@ -78,7 +76,7 @@ func (s *ReviewAttachmentStage) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if stage.Question != nil && !(ReviewAttachmentManifest{
-		InteractionID: stage.InteractionID, Question: stage.Question, Attachment: stage.Attachment,
+		Question: stage.Question, Attachment: stage.Attachment,
 	}).ValidPart() {
 		return errRequests
 	}
@@ -126,10 +124,7 @@ func (a ReviewAttachment) ValidQuestionFile() bool {
 
 func (m ReviewAttachmentManifest) ValidPart() bool {
 	if m.Question != nil {
-		return m.InteractionID == "" && m.Question.Valid() && m.Attachment.ValidQuestionFile()
-	}
-	if m.InteractionID != "" {
-		return ValidUUID(m.InteractionID) && m.Attachment.ValidQuestionFile()
+		return m.Question.Valid() && m.Attachment.ValidQuestionFile()
 	}
 	return m.Attachment.Valid(m.Target.Foreground.Provider)
 }

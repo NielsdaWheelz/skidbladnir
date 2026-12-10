@@ -46,11 +46,12 @@ func (p *passageView) pendingRows() (rows, queued, tasks []pendingRow, moreQueue
 	if p.pendingHidden() {
 		return
 	}
+	requests := p.openCardRequests()
+	for i, request := range requests {
+		rows = append(rows, pendingRow{id: pendingID{kind: pendingRequest, id: request.Handle},
+			card: p.requestCard(request, i, len(requests))})
+	}
 	if p.pendingPageCurrent() {
-		for i, request := range p.latest.Awaiting.Requests {
-			rows = append(rows, pendingRow{id: pendingID{kind: pendingRequest, id: request.Handle},
-				card: p.requestCard(request, i, len(p.latest.Awaiting.Requests))})
-		}
 		for _, question := range p.latest.Awaiting.MessageQuestions {
 			rows = append(rows, pendingRow{id: pendingID{kind: pendingMessageQuestion, id: question.ID}, card: p.questionCard(question)})
 		}
@@ -140,6 +141,10 @@ func pendingOverflow(group []pendingRow, kind pendingKind, label string, open fu
 }
 
 func (p *passageView) runPendingControl(offer api.ReviewAvailableAction) tea.Cmd {
+	if offer.Operation == "draft.restore" && p.local.Dirty {
+		p.fail("draft has unsaved changes · send or stash it first")
+		return nil
+	}
 	if offer.Operation == "queue.recall" && (offer.Reason == "save or clear the current draft first" ||
 		offer.Reason == "" && p.local.Dirty && len(p.local.Draft) > 0 &&
 			!slices.ContainsFunc(p.local.QueuedAttachments, func(entry passageQueuedAttachments) bool {
@@ -172,7 +177,7 @@ func (p *passageView) runPendingControl(offer api.ReviewAvailableAction) tea.Cmd
 	cmd := p.confirmWork(passageWorkConfirmation{offer: offer, target: *p.latest.Target, epoch: p.latest.Epoch}, nil)
 	if cmd == nil {
 		p.result(p.workNotice, p.workNoticeFailed)
-	} else if offer.Operation == "queue.recall" {
+	} else if offer.Operation == "queue.recall" || offer.Operation == "draft.restore" {
 		p.readerFocus = readerFocus{focus: passageEditor}
 	}
 	return cmd
@@ -232,10 +237,12 @@ func (p *passageView) appendRecoveryRows(rows []pendingRow) []pendingRow {
 			}
 			row := pendingRow{
 				id:    pendingID{kind: pendingRecalledDraft, id: offer.Target, scope: p.latest.Epoch},
-				label: "recalled input · draft changed · restore unavailable",
+				label: "recalled input · draft changed",
 			}
 			if offer.Reason != "" {
 				row.label += " · " + displaytext.NativeActionReason(offer.Reason)
+			} else {
+				row.actions = []pendingAction{{"enter", "restore", func() tea.Cmd { return p.runPendingControl(offer) }}}
 			}
 			rows = append(rows, row)
 		}
@@ -421,6 +428,9 @@ func (p *passageView) paintPending(bottom int, stage func(int, string)) int {
 		switch {
 		case focused && len(expanded) > 0:
 			lines = expanded
+			if a := p.local.RequestAttempts[r.id.id]; r.id.kind == pendingRequest && a.receiptFinal() {
+				p.paintedReceipt = r.id.id
+			}
 		case r.card != nil:
 			lines, _ = r.card.view(p.textW-2, 1, false, 0)
 		default:

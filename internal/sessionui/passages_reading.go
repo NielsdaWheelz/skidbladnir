@@ -146,12 +146,9 @@ func (p *passageView) useReadingButton(b readingButton) tea.Cmd {
 		p.toggleEntry(transcriptPos{block: b.block, place: linePlace})
 		return nil
 	case "request":
-		if row.Step != nil {
-			for _, q := range p.pageInteractions() {
-				if q.RequestID == row.Step.RequestID && p.latest.Epoch == b.scope.epoch {
-					return p.openLedgerDetail(&q, ledgerInput)
-				}
-			}
+		if row.Step != nil && p.pendingPageCurrent() && p.latest.Epoch == b.scope.epoch &&
+			slices.ContainsFunc(p.latest.Awaiting.Requests, func(q api.Request) bool { return q.Handle == row.Step.Request }) {
+			p.readerFocus = readerFocus{focus: passagePending, item: pendingID{kind: pendingRequest, id: row.Step.Request}}
 		}
 		return nil
 	}
@@ -296,7 +293,7 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 			if block := p.selectedLiveBlock(); block != nil && block.Step != nil && block.Step.Verb == api.ReviewAsk && block.Step.Child != "" && p.latest.Target != nil {
 				return true, p.inspectTask(*p.latest.Target, p.latest.Epoch, block.Step.Child)
 			}
-			return true, p.openLedgerDetail(nil, ledgerOutput)
+			return true, p.openLedgerDetail(ledgerOutput)
 		}
 		fallthrough
 	case "t":
@@ -307,7 +304,7 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 		}
 		return true, nil
 	case "i":
-		return true, p.openLedgerDetail(nil, ledgerInput)
+		return true, p.openLedgerDetail(ledgerInput)
 	case "d":
 		return true, p.openDetail()
 	case "e":

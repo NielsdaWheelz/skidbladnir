@@ -3,7 +3,6 @@ package sessionui
 import (
 	"context"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -20,7 +19,6 @@ const (
 	passageEditor passageFocus = iota
 	passageConversation
 	passagePending
-	passageShelf
 )
 
 type passageReadKind uint8
@@ -79,15 +77,18 @@ type passageView struct {
 	painted         []paintedRow
 	pendingHits     map[int]pendingHit
 	clickedPending  pendingHit
+	requestFlight   string
+	requestChecking bool
+	paintedReceipt  string
+	requestEdit     requestCardEdit
+	requestFailure  map[string]string
+	requestForms    map[string]*requestForm
 	keysPaint       passageKeys
 	now             func() time.Time
 	heardAt         time.Time
 	clockTicking    bool
 	stoppedRoot     string
 	stopID          string
-	waiting         []passageActivity
-	waitingRow      int
-	noteField       bool
 	panelHits       map[int]answerHit
 	clickedAnswer   answerHit
 	clickedWork     func() tea.Cmd
@@ -111,7 +112,6 @@ type passageView struct {
 	modelPicker                      *passageModelPicker
 	historyCycle                     *passageHistoryCycle
 	historyHint                      *passageHistoryHint
-	lastEscape                       time.Time
 	stashPicker                      *passageStashPicker
 	stashing                         bool
 	rootPainted                      bool
@@ -149,21 +149,16 @@ type passageView struct {
 	seekGeneration                   uint64
 	journal                          string
 	journalSaved                     bool
-	answer                           *api.ReviewInteraction
+	answer                           *api.MessageQuestion
 	answerTarget                     api.ReviewTarget
 	answerEpoch                      string
-	answerManaged                    bool
-	answerForm                       *passageActionForm
-	answerText                       string
 	answerField                      int
-	answerChoice                     int
 	answerTop                        int
 	answerBusy                       string
 	answerFeedback                   string
 	answerFailed                     bool
 	bindings                         map[api.ReviewBindingItem]api.ReviewBinding
 	searching                        bool
-	jumpBack                         bool
 	chips                            []passageChip
 	composerY                        int
 	browser                          *model
@@ -211,8 +206,6 @@ type passageView struct {
 	visitStore                       api.StoreIncarnation
 	visit                            *fleetclient.ManagedVisit
 	latest                           api.ReviewPage
-	shelf                            []api.ReviewCitation
-	row                              int
 	rows                             []transcriptRow
 	startX                           int
 	startY                           int
@@ -444,7 +437,10 @@ func (p *passageView) copyText() tea.Cmd {
 }
 
 func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	defer p.clearMissingPendingFocus()
+	defer func() {
+		p.clearPaintedRequest()
+		p.clearMissingPendingFocus()
+	}()
 	// A late reply still settles its domain state. The original operation alone
 	// can publish the result into the window shared by the reader and checkout.
 	if r, ok := msg.(interface{ receiptOperation() statusOperation }); ok {
@@ -736,6 +732,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if event.view == p {
 			return p, p.finishQuestionUpload(event)
 		}
+	case requestResult:
+		if event.view == p {
+			p.settleRequestCard(event)
+		}
 	case passageAnswerResult:
 		if event.view == p {
 			p.settleAnswer(event)
@@ -866,12 +866,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p.modelOpen() {
 			return p, nil
 		}
-		if p.waiting != nil {
-			if left && panel.activity.kind != "" {
-				return p, p.openActivity(panel.activity)
-			}
-			return p, nil
-		}
 		if p.terminalDrawer != nil {
 			p.shellPointer(event, p.shellHit)
 			return p, nil
@@ -895,9 +889,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if p.answer != nil {
-			if left && panel.offer == p.answer {
-				return p, p.instantChoice(panel.choice)
-			}
 			return p, nil
 		}
 		if p.work != nil {
@@ -920,9 +911,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		if p.modelOpen() {
-			return p, nil
-		}
-		if p.waiting != nil {
 			return p, nil
 		}
 		if p.attachmentPreview != nil {
@@ -1041,11 +1029,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if p.modelOpen() {
 		return p.modelKey(key)
 	}
-	if p.waiting != nil {
-		if handled, cmd := p.waitingKey(key); handled {
-			return cmd
-		}
-	}
 	// Each overlay handles escape at its own depth. A live raw terminal receives
 	// the original key. Only a cancel that reaches the composer may stop a turn.
 	cancel := key.String() == "ctrl+c" && (p.terminalDrawer == nil || p.terminalDrawer.mode != "live")
@@ -1155,13 +1138,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if p.attachmentPicker != nil {
 		return p.attachmentKey(key)
 	}
-	if p.answer != nil && p.answerForm == nil && key.String() == "alt+i" {
-		return p.inspectPending()
-	}
-	if p.answer != nil && p.answerForm == nil && key.String() == "esc" {
-		return p.answerKey(tea.KeyPressMsg{Code: 'i', Mod: tea.ModAlt})
-	}
-	if p.answer != nil && (key.String() != "esc" || p.answerForm != nil) && key.String() != "ctrl+g" && key.String() != "ctrl+c" {
+	if p.answer != nil && key.String() != "ctrl+g" && key.String() != "ctrl+c" {
 		return p.answerKey(key)
 	}
 	if p.work != nil && p.answer == nil {
@@ -1298,14 +1275,6 @@ func (p *passageView) observeWriter(previous api.ReviewPage) {
 	if previous.CurrentRoot != p.latest.CurrentRoot {
 		p.stoppedRoot = ""
 	}
-	if p.answer != nil {
-		if p.answer.ResponseMode != "message" {
-			p.answerManaged = p.workScope(p.answerTarget, p.answerEpoch) && p.candidatePage() &&
-				slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return reflect.DeepEqual(q, *p.answer) })
-		} else if p.answerManaged && p.latest.Activity != "offline" {
-			p.answerManaged = p.currentMessageQuestion()
-		}
-	}
 	if picker := p.attachmentPicker; picker != nil && picker.cancelCapture != nil &&
 		(!p.workCurrent || p.latest.Target == nil || previous.Target == nil || *p.latest.Target != *previous.Target ||
 			previous.Epoch != p.latest.Epoch || picker.question != nil && !p.questionAllowsFiles()) {
@@ -1377,7 +1346,7 @@ func (p *passageView) stopLabel(s string) string {
 // receipt and an accepted queued delivery already have known outcomes.
 func (p *passageView) unsettledAction() bool {
 	local := &p.local
-	return p.workBusy || local.WorkReceipt != nil || p.answerBusy != "" || len(local.AnswerAttempts) > 0 ||
+	return p.workBusy || local.WorkReceipt != nil || p.answerBusy != "" || len(local.MessageAnswers) > 0 ||
 		p.sending || local.Delivery != nil || local.WaitUnknown || local.Edit != nil && local.Edit.Request.RequireIdle ||
 		local.Switch != nil || local.SideChat != nil || local.Child != nil && local.Child.Confirmed
 }

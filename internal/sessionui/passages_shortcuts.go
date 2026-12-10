@@ -128,7 +128,6 @@ func (p *passageView) commands() []passageCommand {
 	add("stash", "prompt stash", p.stashCommandAvailable(), func() tea.Cmd { return p.promptStash(true) })
 	add("visibility", "visibility", chat && p.latest.Conversation != nil && p.latest.Lifecycle != nil, p.openVisibility)
 	add("queue", "queued inputs", main, p.openQueue)
-	add("waiting", "waiting for you", p.hasWaiting(), p.openWaiting)
 	add("history", "prompt history", main && !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability), p.openInputHistory)
 	add("switch", "check provider switch", p.local.Switch != nil, p.openSwitch)
 	check := func(name, label, action string, run func() tea.Cmd) {
@@ -251,7 +250,7 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			p.commandsMenu = nil
 			return p.detach()
 		}
-		if p.answer != nil && (p.answerForm != nil || p.answerText != "" || p.answerFeedback != "") {
+		if p.answer != nil {
 			p.fail("answer still open · esc returns to it")
 			return nil
 		}
@@ -274,7 +273,7 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 		}
 		p.commandsMenu = nil
 		if c.id != "model" {
-			p.answer, p.answerForm = nil, nil
+			p.answer = nil
 		}
 		cmd := c.run(arg)
 		if arg != "" && c.takesArgs && cmd == nil && (c.offer == nil || p.work == nil || p.work.confirm == nil || !reflect.DeepEqual(p.work.confirm.offer, *c.offer)) {
@@ -352,10 +351,6 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		if p.canGoLive() {
 			p.goLive()
 			return true, p.cancelSeek()
-		}
-	case "alt+i":
-		if p.focus != passagePending {
-			return true, p.inspectPending()
 		}
 	case "alt+f":
 		if p.focus == passageEditor && p.child == nil {

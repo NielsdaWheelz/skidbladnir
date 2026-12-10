@@ -197,6 +197,9 @@ func RequestReceiptWords(receipt api.Receipt, provider, selected string) string 
 		case api.ReasonSettled:
 			winner := receipt.Winner
 			where := "by " + displaytext.SingleLine(winner.Actor.Name)
+			if winner.Actor.Kind == api.ReviewHarness {
+				where = "by the skid standing grant"
+			}
 			if winner.Actor.Kind == api.ReviewOwner {
 				if winner.Actor.Device == "phone" {
 					where = "on android"
@@ -209,7 +212,7 @@ func RequestReceiptWords(receipt api.Receipt, provider, selected string) string 
 			}
 			return "already answered " + where
 		case api.ReasonWithdrawn:
-			return "not sent · " + provider + " withdrew the request"
+			return "request withdrawn · check the current options"
 		case api.ReasonEnded:
 			return "not sent · " + provider + " no longer has this request"
 		case api.ReasonInvalid:

@@ -75,7 +75,7 @@ func (p *passageView) clearProblem() string {
 	if p.freshArm().thread.ThreadID == "" || !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
 		return "fresh context unavailable in this conversation"
 	}
-	if p.hasBlockingInteraction() || p.recalledMainInput(false) != nil {
+	if p.hasOpenRequest() || p.recalledMainInput(false) != nil {
 		return "finish the pending question or queue edit first"
 	}
 	if p.latest.CurrentRoot == "" && p.latest.OlderCursor == "" &&
@@ -92,7 +92,7 @@ func (p *passageView) clearForNextMessage(words []api.ReviewSegment) tea.Cmd {
 	}
 	if words == nil || len(p.local.Draft) == 0 {
 		p.armFresh("")
-		p.receipt("next message starts a fresh context · option+c cancels")
+		p.receipt("next message starts a fresh context · shift+tab to cancel")
 	}
 	return cmd
 }

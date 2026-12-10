@@ -65,25 +65,26 @@ type passageEditorState struct {
 	Store          api.StoreIncarnation `json:"storeIncarnation,omitempty"`
 	VisitReference string               `json:"visitReference,omitempty"`
 
-	Recipient      *passageRecipient               `json:"recipient,omitempty"`
-	StashReceipt   *passageStashReceipt            `json:"stashReceipt,omitempty"`
-	ReceivedSwitch string                          `json:"receivedSwitch,omitempty"`
-	Switch         *passageSwitch                  `json:"switch,omitempty"`
-	MainThreads    []api.ReviewThreadReference     `json:"mainThreads,omitempty"`
-	SideChat       *passageSideChat                `json:"sideChat,omitempty"`
-	Questions      map[string]passageQuestionDraft `json:"questions,omitempty"`
-	AnswerAttempts map[string]passageAnswerAttempt `json:"answerAttempts,omitempty"`
-	NoteThreads    []api.ReviewThreadReference     `json:"noteThreads,omitempty"`
-	WorkReceipt    *passageWorkReceipt             `json:"workReceipt,omitempty"`
-	Fork           *passageForkResult              `json:"fork,omitempty"`
-	WaitUnknown    bool                            `json:"waitUnknown,omitempty"`
-	LastChild      *passageChildDraft              `json:"lastChild,omitempty"`
-	Base           []api.ReviewSegment             `json:"base,omitempty"`
-	FollowUp       []api.ReviewSegment             `json:"followUp,omitempty"`
-	FollowCaret    int                             `json:"followCaret,omitempty"`
-	WaitRevision   int64                           `json:"waitRevision,omitempty"`
-	ID             string                          `json:"id"`
-	Revision       int64                           `json:"revision"`
+	Recipient       *passageRecipient               `json:"recipient,omitempty"`
+	StashReceipt    *passageStashReceipt            `json:"stashReceipt,omitempty"`
+	ReceivedSwitch  string                          `json:"receivedSwitch,omitempty"`
+	Switch          *passageSwitch                  `json:"switch,omitempty"`
+	MainThreads     []api.ReviewThreadReference     `json:"mainThreads,omitempty"`
+	SideChat        *passageSideChat                `json:"sideChat,omitempty"`
+	MessageDrafts   map[string]passageQuestionDraft `json:"messageDrafts,omitempty"`
+	MessageAnswers  map[string]passageAnswerAttempt `json:"messageAnswers,omitempty"`
+	RequestAttempts requestAttempts                 `json:"requestAttempts,omitempty"`
+	NoteThreads     []api.ReviewThreadReference     `json:"noteThreads,omitempty"`
+	WorkReceipt     *passageWorkReceipt             `json:"workReceipt,omitempty"`
+	Fork            *passageForkResult              `json:"fork,omitempty"`
+	WaitUnknown     bool                            `json:"waitUnknown,omitempty"`
+	LastChild       *passageChildDraft              `json:"lastChild,omitempty"`
+	Base            []api.ReviewSegment             `json:"base,omitempty"`
+	FollowUp        []api.ReviewSegment             `json:"followUp,omitempty"`
+	FollowCaret     int                             `json:"followCaret,omitempty"`
+	WaitRevision    int64                           `json:"waitRevision,omitempty"`
+	ID              string                          `json:"id"`
+	Revision        int64                           `json:"revision"`
 
 	Draft                []api.ReviewSegment        `json:"draft"`
 	Caret                int                        `json:"caret"`

@@ -87,7 +87,7 @@ func (e entry) essential() bool {
 	if e.step == nil {
 		return false
 	}
-	return e.step.RequestID != "" || e.state() == "running" || e.state() == "failed"
+	return e.step.Request != "" || e.state() == "running" || e.state() == "failed"
 }
 
 func entries(page api.ReviewPage) []entry {
@@ -187,8 +187,8 @@ func entries(page api.ReviewPage) []entry {
 		if s.Removed != nil {
 			f.Removed = s.Removed
 		}
-		if s.RequestID != "" {
-			f.RequestID = s.RequestID
+		if s.Request != "" {
+			f.Request = s.Request
 		}
 		if s.Child != "" {
 			f.Child = s.Child
@@ -268,7 +268,7 @@ func (e entry) heading() (line, string) {
 	case "declined", "stopped", "unknown":
 		figure = append(figure, e.state())
 	}
-	if s.RequestID != "" {
+	if s.Request != "" {
 		verb.role = emberRole
 		return line{verb, object}, "needs you"
 	}

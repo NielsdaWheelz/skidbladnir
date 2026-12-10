@@ -276,7 +276,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		(p.child == nil || p.child.field == childQuestion && !p.child.busy() && !p.child.Confirmed)
 	if panel != nil {
 		bottom, footer = p.paintPanel(panel, bottom, stage)
-		if p.commandsMenu == nil && p.waiting == nil && p.answer != nil {
+		if p.commandsMenu == nil && p.answer != nil {
 			draft := p.composerDraft()
 			if len(draft.words)+len(draft.files)+len(draft.refs) != 0 {
 				n := 1
@@ -299,13 +299,12 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			footer = "shift+tab pending · ctrl+g switch to check · ctrl+] d leave"
 		} else if typing && p.child == nil {
 			destination := "messages"
-			if len(p.painted) > 0 {
+			if p.hasOpenRequest() {
+				destination = "answer"
+			} else if len(p.painted) > 0 {
 				destination = "pending"
 			}
 			footer = "shift+tab " + destination + " · "
-			if p.workCurrent && p.hasBlockingInteraction() {
-				footer += "ctrl+g waiting · "
-			}
 			footer += "shift+enter newline · ctrl+g commands · ctrl+f find · "
 			if p.previous != nil {
 				footer += "ctrl+] b back · "

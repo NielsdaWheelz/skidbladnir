@@ -91,7 +91,7 @@ package api
 //
 // The cut adds ReviewPage.Awaiting, ReviewControls.Awaiting, ReviewStep.Request,
 // ReviewAttachmentStage.Question, ReviewAttachmentManifest.Question and
-// HostCapabilities.Requests in P0b, alongside the legacy members. Later packages
+// HostAdvertisement.Requests in P0b, alongside the legacy members. Later packages
 // swap TerminalStatus.Decision to RequestDecision, swap OrchestrationWait's
 // waitAttention to needsAnswer, retype ReviewBlock.MessageQuestion and
 // ThreadReferenceMessage.MessageQuestion to *MessageQuestion, and make every
@@ -112,7 +112,7 @@ import (
 
 // RequestsCapability is listed in a managed page's and controls'
 // capabilities when the session's worker advertises "requests": "requests/1"
-// in its session-protocol reply, and in HostCapabilities.Requests when the
+// in its session-protocol reply, and in HostAdvertisement.Requests when the
 // host relays both routes. A live worker without it predates this contract,
 // and the gateway refuses both routes with RequestsUnsupported.
 const RequestsCapability = "requests/1"
@@ -705,8 +705,8 @@ const (
 )
 
 // Field is one question field. Prompt carries the provider's question and
-// its hints (format, bounds, default) as text. Required fields must be
-// answered.
+// its format and bounds as text. Default is a displayed initial value, never
+// an implicit answer. A required field must still be supplied.
 type Field struct {
 	ID       string        `json:"id" required:"true"`
 	Prompt   string        `json:"prompt" required:"true"`
@@ -716,6 +716,7 @@ type Field struct {
 	Text     *TextField    `json:"text,omitempty"`
 	Number   *NumberField  `json:"number,omitempty"`
 	Boolean  *BooleanField `json:"boolean,omitempty"`
+	Default  *FieldAnswer  `json:"default,omitempty"`
 }
 
 func (f Field) valid() bool {
@@ -725,11 +726,67 @@ func (f Field) valid() bool {
 	}
 	switch f.Kind {
 	case FieldChoice:
-		return f.Choice != nil && f.Choice.valid()
+		if f.Choice == nil || !f.Choice.valid() {
+			return false
+		}
 	case FieldText:
-		return f.Text != nil
+		if f.Text == nil {
+			return false
+		}
 	case FieldNumber:
-		return f.Number != nil
+		if f.Number == nil {
+			return false
+		}
+	case FieldBoolean:
+		if f.Boolean == nil {
+			return false
+		}
+	default:
+		return false
+	}
+	d := f.Default
+	return d == nil || f.Fits(*d) &&
+		(d.Choice == nil || d.Choice.Note == "" && len(d.Choice.Attachments) == 0) &&
+		(d.Text == nil || len(d.Text.Attachments) == 0)
+}
+
+// Fits checks the typed field boundary. Provider-specific bounds are checked
+// by the worker's adapter before the answer can win.
+func (f Field) Fits(a FieldAnswer) bool {
+	if a.Kind != f.Kind || !a.valid() {
+		return false
+	}
+	switch f.Kind {
+	case FieldChoice:
+		q, c := f.Choice, a.Choice
+		if q == nil || c.Other != "" && !q.Other || c.Note != "" && !q.Note ||
+			len(c.Attachments) != 0 && !q.Attachments {
+			return false
+		}
+		count := len(c.Chosen)
+		if c.Other != "" {
+			count++
+		}
+		if !q.Multi && count != 1 {
+			return false
+		}
+		for _, id := range c.Chosen {
+			found := false
+			for _, choice := range q.Choices {
+				if choice.ID == id {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	case FieldText:
+		return f.Text != nil && (len(a.Text.Attachments) == 0 || f.Text.Attachments)
+	case FieldNumber:
+		return f.Number != nil && (!f.Number.Integer || !strings.ContainsAny(a.Number.Value, ".eE"))
 	case FieldBoolean:
 		return f.Boolean != nil
 	default:
@@ -821,7 +878,7 @@ const (
 //     --json requires it; otherwise a send without --id mints one and prints
 //     the observe command first. --use-selected-login rides on a send to an
 //     antigravity stock-login session.
-//   - Before sending, the cli reads the host's HostCapabilities and fails
+//   - Before sending, the cli reads the host's advertisement and fails
 //     RequestsUnsupported without RequestsCapability, as it does when the
 //     session's worker lacks it; the listing is never silently empty.
 //   - A request send or observe prints result Receipt, or error {code,
@@ -888,8 +945,8 @@ func (fields FieldAnswers) valid() bool {
 
 // FieldAnswer answers one field; its kind is the field's. A choice answer
 // names choice ids in byte order, other text, or both where the field is
-// multi; a single choice takes exactly one of one id or other text. A text
-// answer is empty only beside files. A number is a JSON number literal,
+// multi; a single choice takes exactly one of one id or other text. An empty
+// text or multi choice is distinct from no field. A number is a JSON literal,
 // without fraction or exponent for an integer field. Choice and text answers
 // carry files (AttachmentQuestion).
 type FieldAnswer struct {
@@ -927,7 +984,7 @@ func (f FieldAnswer) valid() bool {
 	switch f.Kind {
 	case FieldChoice:
 		c := f.Choice
-		if c == nil || len(c.Chosen) == 0 && c.Other == "" || !validData(c.Other, ReviewTextLimit) ||
+		if c == nil || len(c.Chosen) == 0 && c.Other == "" && (c.Note != "" || len(c.Attachments) != 0) || !validData(c.Other, ReviewTextLimit) ||
 			!validData(c.Note, ReviewTextLimit) || !validQuestionFiles(c.Attachments) {
 			return false
 		}
@@ -939,7 +996,7 @@ func (f FieldAnswer) valid() bool {
 		return true
 	case FieldText:
 		t := f.Text
-		return t != nil && (t.Value != "" || len(t.Attachments) != 0) && validData(t.Value, ReviewTextLimit) &&
+		return t != nil && validData(t.Value, ReviewTextLimit) &&
 			validQuestionFiles(t.Attachments)
 	case FieldNumber:
 		return f.Number != nil && validNumber(f.Number.Value)
@@ -1169,11 +1226,13 @@ func (w Winner) valid() bool {
 		(o == nil || validRequestID(o.ID) && o.Kind.valid() && o.Label != "" && validLine(o.Label, LineLimit))
 }
 
-// Only people and agents send actions; the harness never reaches a receipt.
+// A harness stamps only an automatic answer inside the worker.
 func validRequestActor(a ReviewActor) bool {
 	switch {
 	case a.Kind == ReviewOwner && a.Device == "phone":
 		return a.Name == ""
+	case a.Kind == ReviewHarness:
+		return a.Device == "" && a.Name == "skid standing grant"
 	case a.Kind == ReviewOwner && a.Device == "desktop", a.Kind == ReviewAuthor && a.Device == "computer":
 		return validName(a.Name)
 	default:

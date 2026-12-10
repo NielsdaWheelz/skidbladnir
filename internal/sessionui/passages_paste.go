@@ -240,23 +240,17 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 }
 
 func (p *passageView) pasteAnswer(text string, plain bool) {
-	if p.answerForm != nil {
-		p.answerForm.insert(p.answerFormOffer(), text)
+	if !p.messageQuestionWritable() {
 		return
 	}
-	message := p.answer.ResponseMode == "message"
 	draft := p.questionDraft()
 	value := draft.value(p.answerField)
-	size := len(p.answerText)
-	if message {
-		size = len(value.Text)
-	}
-	if !plain && p.questionAllowsFiles() && (message || p.editingAnswerText() && !p.editingChoiceNote()) && text != "" &&
-		(len(text) >= 32<<10 || size+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
+	if !plain && p.questionAllowsFiles() && text != "" &&
+		(len(text) >= 32<<10 || len(value.Text)+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
 		part := p.pastedTextFile(text, p.answer.ID, draft.allFiles())
 		if p.questionFilesFit([]passageAttachment{part}) {
 			if err := privatefile.WriteFile(p.attachmentPath(part), []byte(text)); err != nil {
-				p.fail("could not save pasted text · answer kept")
+				p.fail("could not save pasted attachment")
 				return
 			}
 			picker := passageAttachmentPicker{question: p.answer}
@@ -264,21 +258,5 @@ func (p *passageView) pasteAnswer(text string, plain bool) {
 			return
 		}
 	}
-	if message {
-		if p.messageQuestionWritable() {
-			p.writeMessageQuestionText(draft, text)
-		}
-		return
-	}
-	previous := p.answerText
-	p.insertAnswerText(text)
-	if p.answer.AllowsAttachments && previous != p.answerText {
-		d := p.questionDraft()
-		d.Text = p.answerText
-		if !p.saveQuestion(d) {
-			p.answerText = previous
-		}
-	} else if text != "" && p.editingAnswerText() && previous == p.answerText {
-		p.fail("pasted text does not fit this answer")
-	}
+	p.writeMessageQuestionText(draft, text)
 }
