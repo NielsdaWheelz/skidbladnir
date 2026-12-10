@@ -193,7 +193,7 @@ func rawForeground(row tmuxclient.InventoryRow, owners []tmuxclient.RawOwner) (t
 	for i := range owners {
 		owner := &owners[i]
 		if owner.PaneID == row.PaneID && owner.OuterPID == row.PanePID {
-			row.PanePID, row.CWD, row.Command = owner.ShellPID, owner.CWD, owner.Command
+			row.PanePID, row.CWD = owner.ShellPID, owner.CWD
 			return row, owner
 		}
 	}
@@ -213,14 +213,27 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 				processinfo.InteractiveShellProcess(root, settings.shellPath) {
 				session.directPID = row.PanePID
 				session.directRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
+				session.Foreground = foregroundProgram(processinfo.PID(row.PanePID), settings.shellPath)
 			}
 		}
 	}
 	for _, owner := range owners {
-		session.RawPanes = append(session.RawPanes, owner.RawPane)
+		pane := owner.RawPane
+		pane.Foreground = foregroundProgram(processinfo.PID(owner.ShellPID), settings.shellPath)
+		session.RawPanes = append(session.RawPanes, pane)
 		session.AttachedClients += owner.Viewers
 	}
 	return session
+}
+
+// foregroundProgram is api.RawPane.Foreground for the pane whose root is shell.
+// A sample that fails or finds no group leader reads as the prompt.
+func foregroundProgram(shell processinfo.PID, configured string) string {
+	fg, err := paneForeground(shell)
+	if err != nil || fg == nil || processinfo.InteractiveRootShell(shell, *fg, configured) {
+		return ""
+	}
+	return fg.ExecutableBase()
 }
 
 // enrichSession projects one inventory row of server and one foreground sample
@@ -235,7 +248,7 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 		TmuxID: row.ID, TmuxName: row.Name, NameMode: effectiveNameMode(row.Name, row.LocalSession.AutoName),
 		IdentityToken: server.SessionToken(row.ID), Character: character,
 		ActivePaneID: row.PaneID, AttachedClients: row.AttachedClients,
-		CWD: row.CWD, ActiveCommand: row.Command, Group: group.DecodeMetadata(row.LocalSession.Group),
+		CWD: row.CWD, Group: group.DecodeMetadata(row.LocalSession.Group),
 	}
 	key := agentruntime.ProfileKey(row.LocalSession.Profile)
 	launchProfile, valid := settings.byKey[key]

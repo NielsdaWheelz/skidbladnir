@@ -64,7 +64,7 @@ func (manager *Manager) observeBoundRawTerminal(ctx context.Context, binding api
 	if err != nil {
 		return Session{}, nil, err
 	}
-	row := tmuxclient.InventoryRow{ID: bound.TmuxID, PaneID: bound.PaneID, PanePID: raw.ShellPID, CWD: raw.CWD, Command: raw.Command}
+	row := tmuxclient.InventoryRow{ID: bound.TmuxID, PaneID: bound.PaneID, PanePID: raw.ShellPID, CWD: raw.CWD}
 	session := enrichSession(server, row, manager.settings.Load())
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
 		return Session{}, nil, managedworker.ErrSessionProtocol

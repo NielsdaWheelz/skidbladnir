@@ -249,6 +249,7 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 			}
 			if native.Root == "" {
 				session.RawPanes = slices.DeleteFunc(session.RawPanes, func(p api.RawPane) bool { return p.PaneID != native.PaneID || p.Generation != native.Generation })
+				session.Foreground = session.RawPanes[0].Foreground
 				if session.ActivePaneID != native.PaneID {
 					session.Agent, session.Connection = nil, nil
 				}
@@ -330,10 +331,10 @@ func (row Session) WithoutClosedTargets(closed []api.LiveTarget) (Session, bool)
 			row.Ref, row.Open, row.ActivePaneID, row.TerminalHandle = next.Ref, next.Open, next.ActivePaneID, next.TerminalHandle
 			row.Agent, row.unqualifiedAgent, row.Selection, row.TerminalStatus = nil, false, next.Selection, next.TerminalStatus
 			if pane := slices.IndexFunc(row.RawPanes, func(p api.RawPane) bool { return p.PaneID == next.ActivePaneID }); pane >= 0 {
-				row.CWD, row.ActiveCommand = row.RawPanes[pane].CWD, row.RawPanes[pane].Command
+				row.CWD, row.Foreground = row.RawPanes[pane].CWD, row.RawPanes[pane].Foreground
 			} else {
 				row.RawPanes = append(row.RawPanes, next.RawPanes...)
-				row.CWD, row.ActiveCommand = "", ""
+				row.CWD, row.Foreground = "", ""
 			}
 		}
 	}

@@ -136,7 +136,7 @@ func apiSession(session sessions.Session, statusProtocol string) api.Session {
 		Objective:       session.Objective,
 		Group:           session.Group.String(),
 		CWD:             session.CWD,
-		ActiveCommand:   session.ActiveCommand,
+		Foreground:      session.Foreground,
 		AttachedClients: session.AttachedClients,
 		Status:          api.PresentStatus(status, session.Agent != nil, open, time.Time{}),
 	}

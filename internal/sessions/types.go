@@ -105,7 +105,7 @@ type Session struct {
 	Group               group.Label
 	Character           catalog.Entry
 	CWD                 string
-	ActiveCommand       string
+	Foreground          string // a direct pane's api.RawPane.Foreground; owned panes carry theirs in RawPanes
 	AttachedClients     int
 	Parent              *api.SessionRef
 	ParentRevision      string

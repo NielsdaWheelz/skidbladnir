@@ -376,11 +376,13 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 
 ### 6.4 foreground
 
-- `api.Session.ActiveCommand` becomes `Foreground string`. it holds the program in the foreground of a terminal pane when that program is not the pane's interactive shell, and is empty when the shell is at its prompt. hard cut: no `ActiveCommand` remains. raw-pane `Command` (the raw rows) is a separate concept and stays.
+- `Foreground string` holds the program in the foreground of a terminal pane when that program is not the pane's interactive shell, and is empty when the shell is at its prompt. hard cut: no `ActiveCommand` remains, on the host, the desktop or the phone. raw-pane `Command` (tmux's `pane_current_command`) is a separate concept and stays.
+- it lives on the unit a close member names. a member's target is one pane (`OwnedBinding` or `ImportedBinding`), while every pane of a session shares one display. so an owned pane carries it on `api.RawPane.Foreground`, and a direct pane, which has no raw pane, on `api.Session.Foreground`. owned sessions leave the session field empty, so no pane's value can be read as a sibling's. `fleetclient.Session.Foreground` is its row's pane's.
 - terminal-profile panes are nested. the outer `pane_pid` is the `terminal-own` anchor, and the shell is `owner.ShellPID` (`sessions/manager.go:190-199`).
-- the host reuses `process.ObserveForeground(owner.ShellPID)` and `process.InteractiveRootShell` (`process/process.go:50-68`). these read the foreground group from the kernel on darwin and linux, and tell a shell at its prompt apart from `exec vim` or a running script.
-- `Foreground = ""` iff `InteractiveRootShell(owner.ShellPID, fg, loginShell)`. otherwise it is `fg.ExecutableBase()`.
-- no new host-to-host call. freshness is the inventory watch's.
+- the host samples every pane with `process.ObserveForeground(root)` and `process.InteractiveRootShell` (`process/process.go:50-68`), where root is `owner.ShellPID` for an owned pane and the pane root for a direct one. these read the foreground group from the kernel on darwin and linux, and tell a shell at its prompt apart from `exec vim` or a running script.
+- `Foreground = ""` iff the sample fails, finds no group leader, or `InteractiveRootShell(root, fg, shellPath)`. otherwise it is `fg.ExecutableBase()`: the image's base name, not the command line. `python3 x.py` reads `python3.12`, and claude reads its version directory's name.
+- known false idles: a pipeline whose group leader exited (`cat f | less`), and a foreground the host cannot read (`sudo` on linux).
+- no new host-to-host call. the gateway re-samples every 2 s (`lifecycle_visit.go:208`). tmux's `pane-program-status` fires only when a codex status report changes or retires, never on a shell's foreground change. so evidence is up to one tick, plus sample and watch latency, old.
 
 ### 6.5 create
 
@@ -668,7 +670,7 @@ new code counts against its scope: the foreground field and the defaults and wor
 - a click on the stage while asking hands the keys to the guest and cancels the question. you cannot click into the guest to look while keeping a question open (D18).
 - opening a browser place retires a native visit, and coming back reattaches it. the guest is not resized, but you see a reopen.
 - esc on create drops a typed name. recall keeps the rest.
-- evidence is as fresh as the inventory watch (the gateway's tick), not the instant of enter (O13, O15).
+- evidence is as fresh as the gateway's 2 s sample, not the instant of enter (O13, O15).
 - desktop new worktree no longer approves layout commands. projects that declare one refuse, and the refusal names `skid worktree-layout approve`.
 - per-launch model and effort overrides are gone. set the default, or change the model after birth.
 - create's decision arms likely land near 1/4, not 1/5. validation rules are intrinsic. a dependency table could reach 1/5 but would cost clarity.
@@ -682,4 +684,4 @@ new code counts against its scope: the foreground field and the defaults and wor
 - two claims need a journey: that a same-size `resize-pane` is a tmux no-op, and that no SIGWINCH fires on an unchanged pty size.
 - how a new claude worktree root gets trusted is unclear (`sessions/agent_launch.go:996-1006`). cut 7's red run must show the trust slot covering new roots, or file an issue.
 - the 750 ms latch assumes the delay before the first autorepeat is under 750 ms. x11's default is 660 ms. idk macOS's default, and its slower settings exceed 750 ms. a slower setting re-opens the held-enter hazard (`BarSlowRepeatWeak`).
-- the inventory watch wakes on the tmux fork's `pane-program-status` event (`status_watch.go:49`). nothing in this repo shows that event firing when the foreground program changes. cut 3's red run must show it does, on darwin and linux, or the evidence goes stale until the 5 s tick.
+- the inventory watch's `pane-program-status` hint (`status_watch.go:49`) fires only on codex status reports (dev-server's `lib/tmux-3.8-skid4.patch`, `input_codex_clear` and `input_osc_7501`). a shell's foreground change waits for the gateway's 2 s tick. a tighter bound needs a tmux patch that fires on a tpgid change, and idk how to detect one without polling.

@@ -121,7 +121,10 @@ type RawPane struct {
 	WindowIndex int    `json:"windowIndex"`
 	PaneIndex   int    `json:"paneIndex"`
 	CWD         string `json:"cwd"`
-	Command     string `json:"command"`
+	Command     string `json:"command"` // tmux's pane_current_command
+	// Foreground names the program holding the pane's tty, or "" while the
+	// pane's interactive shell holds it (process.InteractiveRootShell).
+	Foreground string `json:"foreground,omitempty"`
 }
 
 // SessionOpen names the surface the gateway can actually open for this row.
@@ -152,7 +155,7 @@ type Session struct {
 	ParentUnresolved bool           `json:"parentUnresolved,omitempty"`
 	Previous         []SessionRef   `json:"previous,omitempty"`
 	CWD              string         `json:"cwd,omitempty"`
-	ActiveCommand    string         `json:"activeCommand,omitempty"`
+	Foreground       string         `json:"foreground,omitempty"` // a direct pane's, as RawPane.Foreground; empty for owned panes
 	AttachedClients  int            `json:"attachedClients"`
 
 	// Status is the host's copy of TerminalStatus, PresentStatus, for the phone; go clients
