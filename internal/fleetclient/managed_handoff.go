@@ -60,12 +60,28 @@ func (client *Client) appHistory(ctx context.Context, request Request) Result {
 }
 
 func (client *Client) ReadAppHistory(ctx context.Context, machine string, q api.AppHistoryRequest) (api.ThreadReferencePage, error) {
+	p, ok := client.peerByMachine(machine)
+	if !ok {
+		return api.ThreadReferencePage{}, Failed("machine_unknown", "not_sent").Error
+	}
+	return client.readAppHistory(ctx, p, q)
+}
+
+func (client *Client) ReadSavedHistoryAt(ctx context.Context, host api.HostIdentity, route string, q api.AppHistoryRequest) (api.ThreadReferencePage, error) {
+	p, ok := client.lifecyclePeer(host.Host, host.Enrollment)
+	if !ok || p.enrollment != host.Enrollment || route == "" || p.route != route {
+		return api.ThreadReferencePage{}, Failed("machine_enrollment_changed", "not_sent").Error
+	}
+	return client.readAppHistory(ctx, p, q)
+}
+
+func (client *Client) readAppHistory(ctx context.Context, p peer, q api.AppHistoryRequest) (api.ThreadReferencePage, error) {
 	var out api.ThreadReferencePage
-	if err := client.Review(ctx, machine, http.MethodPost, "/v1/app-history", q, &out); err != nil {
+	if err := client.reviewAt(ctx, p, http.MethodPost, "/v1/app-history", q, &out); err != nil {
 		return out, err
 	}
 	nativePreview := q.Selection != nil && out.Source == "native" && q.Item == "" && q.LinkedFile == nil
-	if (!nativePreview && out.Source != "app") || out.Messages == nil || out.Thread.ThreadID != q.Thread || out.Thread.EnvironmentID != machine {
+	if (!nativePreview && out.Source != "app") || out.Messages == nil || out.Thread.ThreadID != q.Thread || out.Thread.EnvironmentID != p.Machine {
 		return out, Failed("protocol_error", "not_sent").Error
 	}
 	return out, nil

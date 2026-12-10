@@ -30,21 +30,19 @@ type conversationPicker struct {
 	search     *conversationSearch
 	problem    string
 
-	anchor                        browserRowKey
-	target                        *retainedSelection
-	screen                        string
-	choice                        string
-	history                       *savedHistoryView
-	lifecycle                     *lifecycleMenu
-	changes                       *savedChangeMenu
-	changeResult                  *savedChangeResult
-	changeOperation               statusOperation
-	sendingChange, planning       bool
-	confirmDelete                 *api.AgentConversationRow
-	page                          api.AgentConversationPage
-	selected                      []retainedSelection
-	bulk, bulkConfirm, bulkCustom bool
-	bulkWake                      string
+	anchor                  browserRowKey
+	target                  *retainedSelection
+	screen                  string
+	choice                  string
+	lifecycle               *lifecycleMenu
+	changes                 *savedChangeMenu
+	changeResult            *savedChangeResult
+	changeOperation         statusOperation
+	sendingChange, planning bool
+	page                    api.AgentConversationPage
+	selected                []retainedSelection
+	bulk, bulkCustom        bool
+	bulkWake                string
 }
 type conversationSearch struct{ cancel context.CancelFunc }
 
@@ -76,8 +74,6 @@ func (m *model) finishSavedVisibility() tea.Cmd {
 func (m *model) conversationKeys() []key {
 	p := m.fold.conversations
 	switch {
-	case p.history != nil:
-		return m.savedHistoryKeys(p)
 	case p.changes != nil:
 		return m.savedChangeKeys(p)
 	default:
@@ -88,11 +84,6 @@ func (m *model) conversationKeys() []key {
 func (m *model) conversationLines(capacity, width int) []line {
 	p := m.fold.conversations
 	switch {
-	case p.history != nil:
-		if reason := m.savedScopeProblem(p.scope); reason != "" {
-			return []line{{{text: "saved history", bold: true}}}
-		}
-		return p.history.lines(*p.target, m.profileIdentity(p.target.scope.machine, p.target.scope.provider, p.target.scope.profile), capacity, width)
 	case p.changes != nil:
 		return m.savedChangeLines(p, capacity)
 	case p.lifecycle != nil:

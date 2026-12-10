@@ -51,14 +51,30 @@ func (client *Client) ObserveConversationChange(ctx context.Context, machine, id
 	return client.savedConversationReceipt(ctx, machine, id, http.MethodGet, nil)
 }
 
+func (client *Client) ChangeConversationAt(ctx context.Context, host api.HostIdentity, route, id string, in api.AgentConversationAction) (api.AgentConversationActionReceipt, error) {
+	p, ok := client.lifecyclePeer(host.Host, host.Enrollment)
+	if !ok || p.enrollment != host.Enrollment || route == "" || p.route != route {
+		return api.AgentConversationActionReceipt{}, Failed("machine_enrollment_changed", "not_sent").Error
+	}
+	return client.savedConversationReceiptAt(ctx, p, id, http.MethodPut, in)
+}
+
 func (client *Client) savedConversationReceipt(ctx context.Context, machine, id, method string, in any) (api.AgentConversationActionReceipt, error) {
+	p, ok := client.peerByMachine(machine)
+	if !ok {
+		return api.AgentConversationActionReceipt{}, Failed("machine_unknown", "not_sent").Error
+	}
+	return client.savedConversationReceiptAt(ctx, p, id, method, in)
+}
+
+func (client *Client) savedConversationReceiptAt(ctx context.Context, p peer, id, method string, in any) (api.AgentConversationActionReceipt, error) {
 	var receipt api.AgentConversationActionReceipt
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	if !api.ValidUUID(id) {
 		return receipt, Failed("invalid_input", "not_sent").Error
 	}
-	err := client.Review(ctx, machine, method, api.AgentConversationActionsPath+id, in, &receipt)
+	err := client.reviewAt(ctx, p, method, api.AgentConversationActionsPath+id, in, &receipt)
 	// Earlier gateways reject this well-formed GET as InvalidRequest. A host with
 	// observation returns ConversationActionNotFound only for an absent claim.
 	var failure *Failure

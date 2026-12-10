@@ -61,8 +61,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 			m.activationDisarmed = false
 		}
 		m.editSearch(change(m.view.words))
-	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
-		return nil
 	case m.fold.kind == foldConversations && m.fold.conversations.bulkCustom:
 		p := m.fold.conversations
 		value := change(p.bulkWake)
@@ -667,6 +665,13 @@ func visibleBindings(entries []key) []key {
 }
 
 func (m *model) keyHints(width int) line {
+	if p := m.savedBrowser.prefix; p != nil && p.current(m) {
+		row := line{{text: " " + p.name + " then", role: quietRole}}
+		for _, entry := range p.choices(m) {
+			row = appendHint(row, entry)
+		}
+		return barClip(appendHint(row, key{show: "esc", label: "cancel"}), width)
+	}
 	if m.keysOwner() == keysTenant {
 		return appendHint(nil, key{show: "ctrl+] then d", label: "return to sessions"})
 	}

@@ -58,11 +58,17 @@ func (m *model) changeSavedConversation(row api.AgentConversationRow, operation 
 	if p == nil || p.target == nil || p.sendingChange || m.conversationScopeProblem() != "" {
 		return nil
 	}
-	selected := p.target.row
-	if selected.Conversation != row.Conversation || selected.CWD != row.CWD {
+	host, why := m.currentSavedHost(p.scope.machine)
+	if why != "" {
+		m.fail(why)
 		return nil
 	}
-	if operation == "thread.delete_archived" && (!confirm || p.screen != "delete" || !selected.Archived || !selected.DeleteArchived) {
+	return m.sendSavedConversation(p, host, row, operation, confirm)
+}
+
+func (m *model) sendSavedConversation(p *conversationPicker, host savedHost, row api.AgentConversationRow, operation string, confirm bool) tea.Cmd {
+	if p.target == nil || p.sendingChange || host.refusal(m) != "" ||
+		p.target.row.Conversation != row.Conversation || p.target.row.CWD != row.CWD {
 		return nil
 	}
 	input := api.AgentConversationAction{Profile: p.scope.profile, CWD: row.CWD, Conversation: row.Conversation, Operation: operation, Confirm: confirm}
@@ -81,7 +87,7 @@ func (m *model) changeSavedConversation(row api.AgentConversationRow, operation 
 	p.sendingChange, p.changeResult = true, nil
 	client, ctx := m.client, m.ctx
 	return tea.Batch(m.readSavedReminders(), func() tea.Msg {
-		receipt, err := client.ChangeConversation(ctx, change.Machine, change.ID, change.Request)
+		receipt, err := client.ChangeConversationAt(ctx, host.authority, host.route, change.ID, change.Request)
 		return savedConversationActionMsg{operation: op, picker: p, change: change, receipt: receipt, err: err}
 	})
 }
@@ -168,7 +174,7 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 			})
 		}
 		if op, ok := strings.CutPrefix(q.Operation, "app."); ok && msg.menu == nil {
-			m.triage.remember(triageAction{msg.change.Machine, q.Conversation.Thread, msg.change.ID, api.AppLifecycleChange{Operation: op, Selection: &api.SavedConversationScope{Profile: q.Profile, Account: q.Conversation.Account, CWD: q.CWD}}, nil, q.Conversation.Provider})
+			m.triage.remember(triageAction{msg.change.Machine, q.Conversation.Thread, msg.change.ID, api.AppLifecycleChange{Operation: op, Selection: &api.SavedConversationScope{Profile: q.Profile, Account: q.Conversation.Account, CWD: q.CWD}}, nil, q.Conversation.Provider, savedHost{}})
 		}
 	}
 	if p == m.fold.conversations && (msg.menu == nil || msg.menu == p.changes) {

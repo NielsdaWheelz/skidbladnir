@@ -310,6 +310,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			return m, nil
 		}
 	}
+	if command, handled := m.savedPrefixInput(message); handled {
+		return m, command
+	}
 	if command, handled := m.closeReturnInput(message); handled {
 		return m, command
 	}
@@ -445,9 +448,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, nil
 	}
 	if r, ok := message.(savedHistoryRead); ok {
-		if p := m.fold.conversations; p != nil && r.view == p.history {
-			r.view.accept(r)
-		}
+		m.acceptSavedHistory(r)
 		return m, nil
 	}
 	if r, ok := message.(attachmentPreviewRead); ok {

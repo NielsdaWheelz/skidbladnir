@@ -316,17 +316,6 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			m.rebuild()
 		}
 		return nil, true
-	case savedHistoryRead:
-		if p := m.fold.conversations; p != nil && p.history == r.view {
-			if reason := m.savedScopeProblem(p.scope); reason != "" {
-				r.view.loading = false
-				r.view.page = api.ThreadReferencePage{}
-				r.view.problem = reason
-			} else {
-				r.view.accept(r)
-			}
-		}
-		return nil, true
 	case recoverySubmitted:
 		if r.err != nil {
 			m.fail(reviewError(r.err))

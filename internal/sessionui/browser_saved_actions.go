@@ -8,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
@@ -86,7 +85,7 @@ func (m *model) savedBrowserKeys() []key {
 				m.rebuild()
 				return nil
 			}},
-			key{keys: []string{"f"}, show: "f", label: "filters", group: "browser", rank: 2, act: func(m *model) tea.Cmd { m.openSavedDetail(m.selectedEntry(), "filters"); return nil }})
+			key{keys: []string{"f"}, show: "f", label: "filters", group: "browser", rank: 2, act: (*model).openSavedFilters})
 	}
 	r := m.selectedEntry()
 	if r == nil {
@@ -103,11 +102,8 @@ func (m *model) savedBrowserKeys() []key {
 			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "choose a conversation", rank: 1, act: func(m *model) tea.Cmd { return m.openRecoveryChoice(row) }})
 		}
 		if row.recovery.State.Kind == "choose" || row.recovery.State.Kind == "blocked" {
-			keys = append(keys, key{keys: []string{"d"}, show: "d", label: "discard slot…", rank: 2, act: func(m *model) tea.Cmd {
-				p := m.openSavedDetail(&row, "discard recovery")
-				p.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, m.peers[i].LifecycleAuthority.HostIdentity}
-				return nil
-			}})
+			keys = append(keys, key{keys: []string{"d"}, show: "d", label: "discard slot…", rank: 2,
+				act: func(m *model) tea.Cmd { return m.askDiscardRecovery(row) }})
 		}
 	case browserSaved:
 		if b.recovery != nil {
@@ -196,7 +192,7 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 		case "more":
 			return m.moreSaved()
 		case "filters":
-			m.openSavedDetail(&row, "filters")
+			return m.openSavedFilters()
 		case "search":
 			m.savedBrowser.typing = true
 		case "empty":
@@ -219,9 +215,7 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 		return m.openSavedActions(row)
 	}
 	if preview {
-		p := m.openSavedDetail(&row, "preview")
-		p.history = &savedHistoryView{machine: r.scope.machine, thread: r.row.Conversation.Thread, title: r.title(), selection: &api.SavedConversationScope{Profile: r.scope.profile, Account: r.scope.account, CWD: r.row.CWD}}
-		return p.history.read(m, "")
+		return m.openSavedPreview(row)
 	}
 	p := m.openSavedDetail(&row, "open")
 	if r.row.Archived {
@@ -242,21 +236,6 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 	}
 	var options []savedOption
 	switch p.screen {
-	case "discard recovery":
-		if p.recovery != nil {
-			options = append(options, option("y", "discard this recovery slot", func(m *model) tea.Cmd { return m.submitRecovery(*p.recovery, nil) }))
-		}
-	case "filters":
-		options = append(options, option("c", "closed only", func(m *model) tea.Cmd {
-			m.closeSavedDetail(p)
-			return m.setHistoryFilter(m.savedBrowser.shelf, !m.savedBrowser.closedOnly)
-		}))
-		for i, s := range []string{"recent", "snoozed", "archived", "settled"} {
-			options = append(options, option(fmt.Sprint(i+1), savedShelfLabel(s), func(m *model) tea.Cmd {
-				m.closeSavedDetail(p)
-				return m.setHistoryFilter(s, m.savedBrowser.closedOnly)
-			}))
-		}
 	case "restore":
 		options = append(options, option("r", "restore and resume", func(m *model) tea.Cmd { return m.checkSavedWriter(p) }))
 	case "bulk":
@@ -312,7 +291,7 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 			options = append(options, option("a", "archive conversation", func(m *model) tea.Cmd { return m.changeSavedConversation(r, "app.archive", false) }))
 		}
 		if r.Archived && r.DeleteArchived {
-			options = append(options, option("d", "delete native archive…", func(*model) tea.Cmd { p.screen, p.confirmDelete, p.choice = "delete", &r, ""; return nil }))
+			options = append(options, option("d", "delete native archive…", func(m *model) tea.Cmd { return m.askNativeHistoryDelete(p) }))
 		}
 		for _, change := range m.savedBrowser.pending {
 			if q := change.Request.Conversation; change.Machine == s.scope.machine && q.Thread == r.Conversation.Thread && q.MatchesAccount(s.scope.provider, s.scope.account) {
@@ -331,28 +310,12 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 
 func (m *model) savedDetailKeys(p *conversationPicker) []key {
 	back := key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
-		if p.screen == "bulk" && (p.bulkCustom || p.bulkConfirm) {
-			p.bulkCustom, p.bulkConfirm, p.choice = false, false, ""
+		if p.screen == "bulk" && (p.bulkCustom) {
+			p.bulkCustom, p.choice = false, ""
 			return nil
 		}
 		return m.closeSavedDetail(p)
 	}}
-	if p.screen == "delete" && p.confirmDelete != nil || p.bulkConfirm {
-		if p.sendingChange || m.triage.busy {
-			return nil
-		}
-		back.keys = []string{"n", "esc"}
-		back.show, back.label = "n", "cancel"
-		return []key{back, {keys: []string{"enter"}, show: "enter", label: "delete", act: func(m *model) tea.Cmd {
-			if !m.statusCanConfirm() {
-				return nil
-			}
-			if p.bulkConfirm {
-				return m.runSelected(p, "delete", "")
-			}
-			return m.changeSavedConversation(*p.confirmDelete, "thread.delete_archived", true)
-		}}}
-	}
 	options := m.savedOptions(p)
 	keys := []key{back}
 	if p.sendingChange || p.planning || p.search != nil || p.lifecycle != nil || len(options) == 0 {
@@ -378,12 +341,6 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 	if p.bulk {
 		if text := m.triage.status(); text != "" {
 			out = append(out, line{{text: text}})
-		}
-		if p.bulkConfirm {
-			for _, selected := range p.selected {
-				out = append(out, line{{text: selected.title() + " on " + selected.scope.machine}})
-			}
-			return out[:min(capacity, len(out))]
 		}
 		if p.bulkCustom {
 			title = "wake at · local yyyy-mm-dd hh:mm  " + p.bulkWake
@@ -427,7 +384,7 @@ func (p *conversationPicker) savedChoice(options []savedOption) int {
 }
 
 func (p *conversationPicker) optionToken(o savedOption) string {
-	return fmt.Sprintf("%s/%s/%t/%t/%s", p.opening, p.screen, p.bulkConfirm, p.bulkCustom, o.id)
+	return fmt.Sprintf("%s/%s/%t/%s", p.opening, p.screen, p.bulkCustom, o.id)
 }
 
 func (m *model) clickSavedOption(target pointerTarget) tea.Cmd {

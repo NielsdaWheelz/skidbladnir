@@ -59,7 +59,7 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 			}
 		}
 		change.Selection = l.selection
-		a := triageAction{l.machine, l.thread, newUUID(), *change, l.current, l.provider}
+		a := triageAction{l.machine, l.thread, newUUID(), *change, l.current, l.provider, savedHost{}}
 		id, err := rememberSavedVisibility(l.ctx, l.client, a)
 		if err != nil {
 			l.busy = false
@@ -81,7 +81,7 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 		var err error
 		if q != nil {
 			result, err = l.client.EditTriage(l.ctx, l.machine, l.thread, id, *q, seen)
-			err = finishSavedVisibility(l.ctx, l.client, triageAction{l.machine, l.thread, id, *q, seen, l.provider}, result, err)
+			err = finishSavedVisibility(l.ctx, l.client, triageAction{l.machine, l.thread, id, *q, seen, l.provider, savedHost{}}, result, err)
 		} else if local, ok := l.client.PendingTriages(l.ctx, l.machine)[l.thread]; id == "" && ok {
 			result = local
 		} else {
@@ -122,7 +122,7 @@ func (l *lifecycleMenu) accept(r lifecycleReply) {
 		return
 	}
 	if l.id != "" && l.change != nil && r.result.ID == l.id && (r.result.State == "applied" || r.result.State == "queued") {
-		l.undo.remember(triageAction{l.machine, l.thread, l.id, *l.change, l.current, l.provider})
+		l.undo.remember(triageAction{l.machine, l.thread, l.id, *l.change, l.current, l.provider, savedHost{}})
 	}
 	if r.result.Lifecycle != nil && r.result.State != "queued" {
 		if serverTime, err := time.Parse(time.RFC3339Nano, r.result.Lifecycle.ObservedAt); err == nil {

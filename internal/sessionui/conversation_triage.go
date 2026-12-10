@@ -16,6 +16,7 @@ type triageAction struct {
 	change              api.AppLifecycleChange
 	seen                *api.AppLifecycle
 	provider            string
+	host                savedHost
 }
 type triageOutcome struct {
 	action  triageAction
@@ -33,6 +34,13 @@ type triageNotice struct {
 	busy             bool
 	message, problem string
 	retry            []triageAction
+}
+
+func (a triageAction) observe(ctx context.Context, c *fleetclient.Client) (api.AppLifecycleReceipt, error) {
+	if a.host.route != "" {
+		return c.ConversationLifecycleAt(ctx, a.host.authority, a.host.route, a.thread, a.id, nil)
+	}
+	return c.ConversationLifecycle(ctx, a.machine, a.thread, a.id, nil)
 }
 
 func inverseOf(operation string) string {
@@ -110,11 +118,15 @@ func (n *triageNotice) run(ctx context.Context, client *fleetclient.Client, acti
 			var r api.AppLifecycleReceipt
 			var e error
 			if observing[a.id] {
-				r, e = client.ConversationLifecycle(ctx, a.machine, a.thread, a.id, nil)
+				r, e = a.observe(ctx, client)
 			} else {
 				a.id, e = rememberSavedVisibility(ctx, client, a)
 				if e == nil {
-					r, e = client.EditTriage(ctx, a.machine, a.thread, a.id, a.change, a.seen)
+					if a.host.route != "" {
+						r, e = client.ConversationLifecycleAt(ctx, a.host.authority, a.host.route, a.thread, a.id, &a.change)
+					} else {
+						r, e = client.EditTriage(ctx, a.machine, a.thread, a.id, a.change, a.seen)
+					}
 				}
 			}
 			results = append(results, triageOutcome{a, r, e})
@@ -127,7 +139,7 @@ func (n *triageNotice) run(ctx context.Context, client *fleetclient.Client, acti
 					r.err = ctx.Err()
 				case <-time.After(500 * time.Millisecond):
 					a := r.action
-					r.receipt, r.err = client.ConversationLifecycle(ctx, a.machine, a.thread, a.id, nil)
+					r.receipt, r.err = a.observe(ctx, client)
 				}
 			}
 		}
@@ -194,7 +206,7 @@ func (n *triageNotice) accept(msg triageBatch) {
 }
 
 func (m *model) bulkConversationKeys(p *conversationPicker) []key {
-	keys := []key{{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { p.bulk = false; p.bulkConfirm = false; p.bulkCustom = false; return nil }}}
+	keys := []key{{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { p.bulk = false; p.bulkCustom = false; return nil }}}
 	if m.triage.busy {
 		return keys
 	}
@@ -209,14 +221,10 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 			return m.runSelected(p, "snooze", at.Format(time.RFC3339))
 		}})
 	}
-	if p.bulkConfirm {
-		return append(keys, key{keys: []string{"enter"}, show: "enter", label: "delete selected app histories", act: func(*model) tea.Cmd { return m.runSelected(p, "delete", "") }})
-	}
 	add := func(k, label, op, until string) {
 		keys = append(keys, key{keys: []string{k}, show: k, label: label, rank: 1, act: func(*model) tea.Cmd {
 			if op == "delete" {
-				p.bulkConfirm, p.choice = true, ""
-				return nil
+				return m.askBulkHistoryDelete(p)
 			}
 			return m.runSelected(p, op, until)
 		}})
@@ -245,6 +253,10 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 	return keys
 }
 func (m *model) runSelected(p *conversationPicker, op, until string) tea.Cmd {
+	return m.runSelectedAt(p, op, until, nil)
+}
+
+func (m *model) runSelectedAt(p *conversationPicker, op, until string, hosts map[string]savedHost) tea.Cmd {
 	if until == "1" || until == "9" {
 		now := time.Now()
 		wake := now.Add(time.Hour)
@@ -275,9 +287,9 @@ func (m *model) runSelected(p *conversationPicker, op, until string) tea.Cmd {
 		if op == "delete" {
 			q.Confirm = true
 		}
-		actions = append(actions, triageAction{selected.scope.machine, row.Conversation.Thread, newUUID(), q, row.Lifecycle, selected.scope.provider})
+		actions = append(actions, triageAction{selected.scope.machine, row.Conversation.Thread, newUUID(), q, row.Lifecycle, selected.scope.provider, hosts[selected.scope.machine]})
 	}
-	p.bulk, p.bulkConfirm, p.selected = false, false, nil
+	p.bulk, p.selected = false, nil
 	m.savedBrowser.selected = nil
 	p.screen, p.choice = "actions", ""
 	return m.triage.run(m.ctx, m.client, actions)

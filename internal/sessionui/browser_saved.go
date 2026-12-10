@@ -64,6 +64,7 @@ type recoveryChoice struct {
 }
 type savedBrowser struct {
 	recovery                      *recoveryChoice
+	prefix                        *savedPrefix
 	closedOnly                    bool
 	backIndex                     int
 	backTyping                    bool

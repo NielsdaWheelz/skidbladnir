@@ -1,8 +1,6 @@
 package sessionui
 
 import (
-	"cmp"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -53,14 +51,7 @@ func (m *model) leaveStatusQuestion() {
 		if p.lifecycle != nil {
 			p.lifecycle.confirmDelete = false
 		}
-		if p.bulkConfirm {
-			p.bulkConfirm = false
-			p.choice = ""
-		}
-		if p.screen == "delete" && !p.sendingChange {
-			p.confirmDelete = nil
-			p.screen, p.choice = "actions", ""
-		}
+
 	}
 }
 
@@ -77,10 +68,7 @@ func (m *model) actionStatus() statusForeground {
 			return statusWorking{"updating saved conversation…"}
 		case p.lifecycle != nil && p.lifecycle.confirmDelete:
 			return p.lifecycle.deleteQuestion()
-		case p.confirmDelete != nil && p.screen == "delete" && p.changes == nil:
-			return statusQuestion{text: "permanently delete native history for " + cmp.Or(p.confirmDelete.Name, p.confirmDelete.Conversation.Thread) + "?", yes: "enter", bodyFits: true}
-		case p.bulkConfirm:
-			return statusQuestion{text: fmt.Sprintf("permanently delete %d selected app histories?", len(p.selected)), yes: "enter", bodyFits: true}
+
 		}
 	}
 	return nil

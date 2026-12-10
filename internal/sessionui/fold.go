@@ -67,15 +67,6 @@ func (m *model) formCondition() statusCondition {
 	switch m.fold.kind {
 	case foldConversations:
 		p := m.fold.conversations
-		if h := p.history; h != nil {
-			if reason := m.savedScopeProblem(p.scope); reason != "" {
-				return problem("saved history unavailable · " + reason)
-			}
-			if h.file != nil {
-				return problem(h.file.problem)
-			}
-			return problem(h.problem)
-		}
 		if v := p.lifecycle; v != nil {
 			return problem(v.problemText())
 		}

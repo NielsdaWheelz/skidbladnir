@@ -57,7 +57,7 @@ func (m *model) acceptConversationOrder(msg conversationOrderMsg) tea.Cmd {
 				op = "reorder-pinned"
 			}
 			change := api.AppLifecycleChange{Operation: op, OrderKey: a.Key, PreviousOrderKey: a.Previous, Selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: row.Conversation.Account, CWD: row.CWD}}
-			actions = append(actions, triageAction{p.scope.machine, a.Thread, newUUID(), change, row.Lifecycle, p.scope.provider})
+			actions = append(actions, triageAction{p.scope.machine, a.Thread, newUUID(), change, row.Lifecycle, p.scope.provider, savedHost{}})
 			break
 		}
 	}
