@@ -103,11 +103,11 @@ internal fun workspaceTrustAction(decision: WorkspaceTrustDecision?): String? = 
 }
 
 @Composable
-internal fun WorkspaceTrustDetails(host: String, decision: WorkspaceTrustDecision) {
+internal fun WorkspaceTrustDetails(host: String, profile: AgentIdentity?, decision: WorkspaceTrustDecision) {
     val target = decision.target
     Text("Claude workspace on $host", color = Gold)
     val authority = decision.trustedBy?.let { "Trusted folder $it" } ?: "Trust root ${target.root}"
-    Text("Profile ${target.profile}\nAccount ${target.account}\nDirectory ${target.cwd}\n$authority")
+    Text(listOfNotNull(profile?.let { "Profile ${it.mark()}" }, "Account ${target.account}", "Directory ${target.cwd}", authority).joinToString("\n"))
     Text(when (target.scope) {
         WorkspaceTrustScope.Project -> "Project scope"
         WorkspaceTrustScope.Session -> "Home directory · one launch\n${target.launchId}"
@@ -122,11 +122,11 @@ internal fun WorkspaceTrustDetails(host: String, decision: WorkspaceTrustDecisio
 
 /** Keep the inspected target beside the button, even after editing a long form. */
 @Composable
-internal fun WorkspaceTrustFormActions(host: String, decision: WorkspaceTrustDecision?, actions: @Composable () -> Unit) {
+internal fun WorkspaceTrustFormActions(host: String, profile: AgentIdentity?, decision: WorkspaceTrustDecision?, actions: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (decision != null) {
             Column(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
-                WorkspaceTrustDetails(host, decision)
+                WorkspaceTrustDetails(host, profile, decision)
             }
         }
         actions()

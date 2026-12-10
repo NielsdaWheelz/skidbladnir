@@ -458,8 +458,9 @@ private fun TerminalSessionSheet(
     val shellEnabled = foregroundShown && !state.shellPending && sheetFree && state.stop == null && actionAdmissible &&
         (session.connection != null || exactNative)
     val textSize = state.textSize
-    val context = execution.remotePlace?.let {
-        listOfNotNull(it, execution.profile, "terminal on $owner").joinToString(" · ")
+    val context = when (val remote = execution.remotePlace) {
+        null -> execution.identity?.words()
+        else -> listOfNotNull(remote, execution.identity?.words(), "terminal on $owner").joinToString(" · ")
     }
     val directory = if (execution == ExecutionContext.RemoteUnknown) null else "directory ${execution.cwd ?: "unavailable"}"
     ModalBottomSheet(

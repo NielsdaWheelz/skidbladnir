@@ -43,7 +43,9 @@ import kotlinx.serialization.Serializable
 internal data class UsageHistoryFilter(val days: Int = 30, val provider: String = "", val account: String = "", val at: String = "")
 
 @Serializable
-internal data class UsageHistoryAccount(val id: String, val provider: String, val label: String)
+internal data class UsageHistoryAccount(val id: String, val provider: String, val label: String) {
+    val identity get() = AgentIdentity.configured(AgentProvider.parse(provider), label)
+}
 
 @Serializable
 internal data class UsageHistoryTotals(
@@ -218,13 +220,11 @@ internal fun UsageHistoryScreen(machines: List<PairedMachine>, controller: Skidb
         val providers = accounts.map { it.second.provider }.distinct().sorted()
         if (providers.isNotEmpty()) {
             val choices = accounts.filter { provider.isEmpty() || it.second.provider == provider }.map { (m, a) ->
-                val title = "${a.label} · ${a.provider}"
-                val duplicate = accounts.count { it.first == m && it.second.label == a.label && it.second.provider == a.provider } > 1
-                (m.handle to a.id) to listOfNotNull(if (machines.size > 1) labels[m.handle] else null, title, a.id.takeIf { duplicate }).joinToString(" · ")
+                (m.handle to a.id) to listOfNotNull(if (machines.size > 1) labels[m.handle] else null, a.identity.mark()).joinToString(" · ")
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HistoryMenu("Filter by provider", provider.ifEmpty { "All providers" },
-                    listOf("" to "All providers") + providers.map { it to it }) { provider = it }
+                HistoryMenu("Filter by provider", if (provider.isEmpty()) "All providers" else AgentIdentity.provider(provider).mark(),
+                    listOf("" to "All providers") + providers.map { it to AgentIdentity.provider(it).mark() }) { provider = it }
                 HistoryMenu("Filter by account", choices.find { it.first == account }?.second ?: "All accounts",
                     listOf(null to "All accounts") + choices) { account = it }
             }
@@ -263,7 +263,7 @@ internal fun UsageHistoryScreen(machines: List<PairedMachine>, controller: Skidb
                     Text(prefix + if (start >= end) "No history retained in this range" else "Retained from ${since.format(start)}", color = Muted)
                 }
                 if (r.incomplete.isNotEmpty()) {
-                    val missing = r.incomplete.map { id -> r.accounts.find { it.id == id }?.label ?: id }
+                    val missing = r.accounts.filter { it.id in r.incomplete }.map { it.identity.mark() }
                     Text("${prefix}Incomplete history · ${missing.joinToString()}", color = Muted)
                 }
             }
@@ -280,17 +280,18 @@ internal fun UsageHistoryScreen(machines: List<PairedMachine>, controller: Skidb
                 HorizontalDivider()
                 Text("Token breakdown", style = MaterialTheme.typography.titleMedium)
                 Text("Uncached input  ${totals.input.count}\nCache read  ${totals.cacheRead.count}\nCache write  ${totals.cacheWrite.count}\nOutput  ${totals.output.count}  (includes ${totals.reasoning.count} reasoning)")
-                for ((title, rows) in listOf("By model" to models, (if (days == 1) "By hour" else "By day") to periods)) {
+                for ((title, rows) in listOf("By model" to models.map { AgentIdentity.model(it.provider, it.label).mark() to it.totals },
+                        (if (days == 1) "By hour" else "By day") to periods.map { it.label to it.totals })) {
                     if (rows.isEmpty()) continue
                     HorizontalDivider()
                     Text(title, style = MaterialTheme.typography.titleMedium)
-                    for (row in rows) {
+                    for ((name, rowTotals) in rows) {
                         Column {
-                            Text(listOf(row.provider, row.label).filter(String::isNotEmpty).joinToString(" · "))
-                            val count = row.totals.tokens.quantity("token")
-                            val cost = row.totals.costLabel()
+                            Text(name)
+                            val count = rowTotals.tokens.quantity("token")
+                            val cost = rowTotals.costLabel()
                             Text(when {
-                                row.totals.records == 0L -> "No retained records"
+                                rowTotals.records == 0L -> "No retained records"
                                 tokens -> "$count · $cost"
                                 else -> "$cost · $count"
                             }, color = Muted)

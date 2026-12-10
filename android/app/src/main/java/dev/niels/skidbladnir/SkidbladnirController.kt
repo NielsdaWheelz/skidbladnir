@@ -431,6 +431,14 @@ internal class SkidbladnirController(
     }
     fun machineLabel(machine: MachineHandle) = machines[machine]?.machine?.label?.text ?: machine.encoded
 
+    /** A profile key as [machine]'s profiles name it; an unmatched key leaves only its provider known. */
+    fun profileIdentity(machine: MachineHandle, profile: String, provider: AgentProvider): AgentIdentity? =
+        machines[machine]?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key.encoded == profile }?.identity
+            ?: AgentIdentity.agent(provider, null)
+
+    fun targetIdentity(machine: MachineHandle, target: JsonObject): AgentIdentity? = profileIdentity(
+        machine, target.word("profile").orEmpty(), AgentProvider.parse(target.objectAt("foreground")?.word("provider").orEmpty()))
+
     fun childProfiles(): List<ChildProfileChoice> = machines.all.flatMap { host ->
         host.inventory.lastSnapshot()?.profiles.orEmpty().filter { it.managed && it.provider != null && it.accountScope != null }
             .map { ChildProfileChoice(host.machine.handle, host.machine.label.text, it) }
@@ -1485,7 +1493,7 @@ internal class SkidbladnirController(
             if (forge.surface != ForgeSurface.Quota || quota.confirmation != null ||
                 grant !in quota.selectableGrants(Instant.now()) || !machines.polled(route.machine)) return@updateForge forge
             forge.copy(quota = quota.copy(confirmation = QuotaConfirmation(
-                quota.target, route, grant, UUID.randomUUID().toString(), profile.label, profile.accountName,
+                quota.target, route, grant, UUID.randomUUID().toString(), profile.identity.mark(), profile.accountName,
             )))
         }
     }

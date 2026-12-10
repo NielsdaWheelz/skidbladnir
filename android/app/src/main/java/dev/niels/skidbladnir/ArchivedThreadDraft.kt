@@ -28,7 +28,7 @@ internal fun ArchivedDraftDialog(entry: ComposerEntry, shown: ArchivedPrompt, ma
             SelectionContainer {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     saved.title?.takeIf { it.isNotBlank() && it != saved.conversation.thread }?.let { Text(it) }
-                    Text("$machine · ${saved.conversation.provider}")
+                    Text("$machine · ${AgentIdentity.provider(saved.conversation.provider).mark()}")
                     Text(saved.conversation.account)
                     Text(saved.conversation.thread)
                     Text("Saved draft")

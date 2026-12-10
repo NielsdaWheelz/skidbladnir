@@ -46,6 +46,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -656,7 +657,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             DraftRecoveryEntry(DraftRecovery(listOf(priorVisit), false), priorVisit = true)
         }
         if (drafts.referenceDrainRequired) Text("Old reference draft preserved · check it with the previous client", color = Gold)
-        else ComposerPanel(drafts, composer, name, busy || drafts.readingAttachment || priorVisit != null, reader.workCurrent && priorVisit == null, onComposer = { composer = it },
+        else ComposerPanel(drafts, composer, name, { controller.targetIdentity(target.machineHandle, it) },
+            busy || drafts.readingAttachment || priorVisit != null, reader.workCurrent && priorVisit == null, onComposer = { composer = it },
             act = act, jump = ::jump, onAttachmentPick = onAttachmentPick,
             onWorkspacePick = openWorkspacePicker, onThreadPick = openThreadPicker, onSideChat = openSideChat,
             onFeedback = ::openWork,
@@ -736,7 +738,9 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         )
     }
     if (workShown) PassageWorkDialog(controller.reviewGateway, reader, drafts, busy, act, reader.latest?.workspaceCwd ?: target.session.cwd ?: "~",
-        host = controller.machineLabel(target.machineHandle), openFork = { controller.openClaimedFork(target, it) },
+        host = controller.machineLabel(target.machineHandle),
+        forkProfile = drafts.fork?.let { controller.profileIdentity(target.machineHandle, it.profile, AgentProvider.parse(it.conversation.provider)) },
+        openFork = { controller.openClaimedFork(target, it) },
         rootChanges = rootChanges, activePane = target.pane, openChanges = { changes = it }, opening = workShortcut,
         openOutput = { workId, selected -> act {
             try {
@@ -1004,16 +1008,19 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         dismissButton = { TextButton(onClick = ::collapse) { Text(if (messageGroup != null) "Collapse" else "Back") } })
 }
 
-@Composable internal fun SavedComposer(drafts: SessionDrafts, initial: Composer, pick: (ReviewAttachmentPick) -> Unit, close: () -> Unit) {
+@Composable internal fun SavedComposer(
+    drafts: SessionDrafts, initial: Composer, identityOf: (JsonObject) -> AgentIdentity?, pick: (ReviewAttachmentPick) -> Unit, close: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var composer by rememberSaveable(drafts.pane.toString(), initial) { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     val target = drafts.composerPage?.target
+    val profile = target?.let(identityOf)
     AlertDialog(onDismissRequest = close, title = { Text("Saved draft") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(listOfNotNull(target?.word("profile"), target?.word("thread")).joinToString(" · "))
-            ComposerPanel(drafts, composer, target?.word("profile").orEmpty(), busy || drafts.readingAttachment, false,
+            Text(listOfNotNull(profile?.mark(), target?.word("thread")).joinToString(" · "))
+            ComposerPanel(drafts, composer, profile?.words().orEmpty(), identityOf, busy || drafts.readingAttachment, false,
                 onComposer = { composer = it }, act = { block ->
                     if (!busy) {
                         busy = true
@@ -1027,7 +1034,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable private fun ComposerPanel(drafts: SessionDrafts, composer: Composer, name: String, busy: Boolean, live: Boolean,
+@Composable private fun ComposerPanel(drafts: SessionDrafts, composer: Composer, name: String, identityOf: (JsonObject) -> AgentIdentity?, busy: Boolean, live: Boolean,
     onComposer: (Composer) -> Unit, act: (suspend () -> Unit) -> Unit, jump: (ReviewCitation) -> Unit,
     onAttachmentPick: (ReviewAttachmentPick) -> Unit, onWorkspacePick: (() -> Unit)?, onThreadPick: (() -> Unit)?,
     onSideChat: (suspend (SideChatCommand?) -> Unit)?, onHistory: (() -> Unit)?, cwd: String?, fieldFocus: Modifier, onFeedback: ((WorkControl) -> Unit)? = null,
@@ -1129,7 +1136,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     report?.let { profile ->
         AlertDialog(onDismissRequest = { report = null }, title = { Text("Usage limits") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(profile.label)
+                Text(profile.identity.mark())
                 if (profile.state == QuotaReadState.Ready) AccountAllowanceWindows(profile, java.time.Instant.now())
                 else Text("Allowance unavailable for this account")
             } }, confirmButton = { TextButton(onClick = { report = null }) { Text("Done") } })
@@ -1201,12 +1208,12 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             }
         }
         if (note) drafts.noteFromAnotherConversation?.let { original ->
-            Text("Recovered from ${original.target.word("profile")} · ${original.target.word("thread")}", color = Gold)
+            Text("Recovered from " + listOfNotNull(identityOf(original.target)?.words(), original.target.word("thread")).joinToString(" · "), color = Gold)
             val target = page?.target
             val epoch = page?.epoch
             if (target != null && epoch != null && original.items.isEmpty() && files.none { it.source != null }) {
                 TextButton(enabled = !busy, onClick = { act { drafts.useNoteHere(target, epoch) } }) {
-                    Text("Use as a new note in ${target.word("profile")} · ${target.word("thread")}")
+                    Text("Use as a new note in " + listOfNotNull(identityOf(target)?.words(), target.word("thread")).joinToString(" · "))
                 }
             }
         }

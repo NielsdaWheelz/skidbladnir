@@ -15,14 +15,18 @@ import kotlinx.serialization.json.JsonClassDiscriminator
 
 @JvmInline @Serializable internal value class ProfileKey(val encoded: String)
 @Serializable(with = AgentProviderSerializer::class)
-internal enum class AgentProvider { Codex, Claude, Antigravity, Unsupported }
+internal enum class AgentProvider {
+    Codex, Claude, Antigravity, Unsupported;
+
+    companion object {
+        /** The wire spells a provider as its name; any other spelling is a provider this build does not support. */
+        fun parse(wire: String) = entries.firstOrNull { it.name == wire } ?: Unsupported
+    }
+}
 
 internal object AgentProviderSerializer : KSerializer<AgentProvider> {
     override val descriptor = PrimitiveSerialDescriptor("AgentProvider", PrimitiveKind.STRING)
-    override fun deserialize(decoder: Decoder): AgentProvider {
-        val name = decoder.decodeString()
-        return AgentProvider.entries.firstOrNull { it.name == name } ?: AgentProvider.Unsupported
-    }
+    override fun deserialize(decoder: Decoder) = AgentProvider.parse(decoder.decodeString())
     override fun serialize(encoder: Encoder, value: AgentProvider) = encoder.encodeString(value.name)
 }
 
@@ -70,6 +74,7 @@ internal sealed interface LaunchAccess {
     val access: Map<String, LaunchAccess> = emptyMap(),
 ) {
     val retainedAccountScope get() = managedAccountScope ?: accountScope
+    val identity get() = AgentIdentity.configured(provider, label)
     fun launch(mode: LaunchMode) = LaunchChoice.Agent(key, mode, accountScope)
     val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else
         LaunchMode.entries.filter { it.wire in interfaces && (it == LaunchMode.Native || provider != null) }.map(::launch)
@@ -104,9 +109,11 @@ internal fun profileReadiness(reason: String): String = when (reason) {
     val sessionProtocol: String? = null,
     val paneId: String? = null,
     val profile: ProfileKey? = null,
-    /** The host's configured label for [profile]; absent when unset or unconfigured. */
     val label: String? = null,
-)
+) {
+    // A violation fences the machine, as every row error does: an identity cannot be drawn from half a profile.
+    init { require((profile == null) == (label == null)) }
+}
 
 @Serializable internal enum class NameMode {
     @SerialName("automatic") Automatic,
@@ -125,7 +132,9 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
 
 @Serializable internal enum class RemoteTransport { @SerialName("ssh") Ssh, @SerialName("mosh") Mosh }
 @Serializable internal data class RemoteConnection(val transport: RemoteTransport, val id: String? = null)
-@Serializable internal data class RemoteAgent(val provider: AgentProvider, val profile: ProfileKey? = null, val label: String? = null)
+@Serializable internal data class RemoteAgent(val provider: AgentProvider, val profile: ProfileKey? = null, val label: String? = null) {
+    init { require((profile == null) == (label == null)) }
+}
 @Serializable internal data class TerminalContext(
     val cwd: String? = null,
     val agent: RemoteAgent? = null,

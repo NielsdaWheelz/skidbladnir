@@ -394,10 +394,9 @@ internal fun sessionStatusContent(
     )
 }
 
-/** An agent's profile as the owner reads it: the host's configured [label], else its provider. */
-internal val ExecutionContext.profile: String? get() = when (this) {
-    is ExecutionContext.Local -> agent?.let { agentLabel(it.provider, it.profile, it.label) }
-    is ExecutionContext.Remote -> agent?.let { agentLabel(it.provider, it.profile, it.label) }
+internal val ExecutionContext.identity: AgentIdentity? get() = when (this) {
+    is ExecutionContext.Local -> agent?.let { AgentIdentity.agent(it.provider, it.label) }
+    is ExecutionContext.Remote -> agent?.let { AgentIdentity.agent(it.provider, it.label) }
     ExecutionContext.RemoteUnknown -> null
 }
 
@@ -405,12 +404,6 @@ internal val ExecutionContext.remotePlace: String? get() = when (this) {
     is ExecutionContext.Local -> null
     is ExecutionContext.Remote -> "running on ${machine.label.text}"
     ExecutionContext.RemoteUnknown -> "remote context unknown"
-}
-
-private fun agentLabel(provider: AgentProvider, profile: ProfileKey?, label: String?): String = when (provider) {
-    AgentProvider.Antigravity -> if (profile == null) "agy · account unverified" else label ?: profile.encoded
-    AgentProvider.Unsupported -> "unsupported session"
-    else -> label ?: "${provider.name} · profile unknown"
 }
 
 /** Both instants are host clock readings, so the age needs no phone clock and stays as of the latest inventory. */

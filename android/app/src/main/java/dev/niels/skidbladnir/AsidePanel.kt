@@ -93,7 +93,8 @@ import kotlinx.coroutines.launch
             SheetForm(actions = {
                 val shown = q.selectedWorkspaceTrust
                 val trustAction = if (q.requiresWorkspaceTrust) workspaceTrustAction(shown) else null
-                WorkspaceTrustFormActions(host?.host ?: shown?.selection?.machine?.encoded.orEmpty(), shown) {
+                WorkspaceTrustFormActions(host?.host ?: shown?.selection?.machine?.encoded.orEmpty(),
+                    shown?.let { controller.profileIdentity(it.selection.machine, it.target.profile, it.target.provider) }, shown) {
                     if (preview == null || trustAction != null) {
                         key(trustAction) {
                             Button(
@@ -127,7 +128,7 @@ import kotlinx.coroutines.launch
                 }
                 SessionChoiceField(
                     host?.let { "Launch on ${it.host}" } ?: "Launch",
-                    profiles.filter { it.machine == setup?.machine }.map { SessionFormChoice(it.profile.key.encoded, it.profile.label, editable) },
+                    profiles.filter { it.machine == setup?.machine }.map { SessionFormChoice(it.profile.key.encoded, it.profile.identity.mark(), editable) },
                     setup?.profile,
                 ) { profile ->
                     profiles.firstOrNull { it.machine == setup?.machine && it.profile.key.encoded == profile }?.let { option ->
@@ -196,7 +197,9 @@ import kotlinx.coroutines.launch
                     draftChanged()
                 }, onCitation = {}, enabled = editable)
                 preview?.let { preview ->
-                    Text("to ${host?.host.orEmpty()} · ${setup?.provider} · ${setup?.profile}${setup?.model?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}",
+                    Text(listOfNotNull("to ${host?.host.orEmpty()}",
+                        setup?.let { controller.profileIdentity(it.machine, it.profile, AgentProvider.parse(it.provider)) }?.mark(),
+                        setup?.model?.takeIf { it.isNotBlank() }).joinToString(" · "),
                         color = Gold, style = MaterialTheme.typography.labelMedium)
                     Text("${preview.length} bytes" + if (preview.missingBefore) " · the beginning of the chat is missing" else "", color = Muted,
                         style = MaterialTheme.typography.labelMedium)

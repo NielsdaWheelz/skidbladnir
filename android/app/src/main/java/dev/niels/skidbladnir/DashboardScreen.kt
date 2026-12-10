@@ -158,7 +158,8 @@ internal fun DashboardScreen(
                 val host = controller.machineLabel(draft.pane.lifetime.machine)
                 TextButton(onClick = { controller.savedComposer = draft to
                     (if (draft.outbox.any { it.note } || draft.note.segments.isNotEmpty()) Composer.Note else Composer.Main) }) {
-                    Text("Saved draft · $host · ${target.word("profile")} · ${target.word("thread")}")
+                    Text(listOfNotNull("Saved draft", host, controller.targetIdentity(draft.pane.lifetime.machine, target)?.mark(),
+                        target.word("thread")).joinToString(" · "))
                 }
             }
             DraftRecoveryEntry(controller.draftRecovery)
