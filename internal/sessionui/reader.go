@@ -231,7 +231,7 @@ func (m *model) hideReader() {
 		if d := m.fold.branch; d != nil && d.reader == p {
 			m.leaveClose()
 		}
-		p.sendAfterEdit, p.drag = nil, false
+		p.sendAfterEdit, p.cancelStash, p.drag = nil, nil, false
 		p.cancelScroll()
 		m.tenant = nil
 		if !m.standalone && !m.rail.state.Live {

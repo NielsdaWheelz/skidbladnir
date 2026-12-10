@@ -308,6 +308,42 @@ func launchFormFits(width, height int) bool {
 func (m *model) visitLaunchView() tea.View {
 	v := m.launchVisit
 	width, height := m.windowSize()
+	rows := m.visitLaunchRows(v, width, height)
+	view := tea.NewView(m.render(rows))
+	view.AltScreen, view.ReportFocus = true, true
+	view.KeyboardEnhancements.ReportEventTypes = true
+	if v.paint != 0 {
+		view.WindowTitle = paneFrameTitle + strconv.FormatUint(v.paint, 10)
+	}
+	if v.paint == 0 && v.status == "" && !v.key.Valid() && launchFormFits(width, height) {
+		var fields []fieldHit
+		for y, row := range rows {
+			fields = row.fieldHits(fields, 0, y)
+		}
+		view.Cursor = m.ground.fieldCaret(fields)
+		view.MouseMode = tea.MouseModeAllMotion
+		view.OnMouse = func(input tea.MouseMsg) tea.Cmd {
+			if m.launchVisit != v || v.paint != 0 || v.status != "" || v.key.Valid() {
+				m.discardMouse = true
+				return nil
+			}
+			mouse := input.Mouse()
+			painted := hitField(fields, mouse.X, mouse.Y)
+			if painted.marker != nil || m.fieldDrag != nil {
+				width, height := m.windowSize()
+				var current []fieldHit
+				for y, row := range m.visitLaunchRows(v, width, height) {
+					current = row.fieldHits(current, 0, y)
+				}
+				m.discardMouse = m.fieldPointer(input, painted, current)
+			}
+			return nil
+		}
+	}
+	return view
+}
+
+func (m *model) visitLaunchRows(v *visitLaunch, width, height int) []line {
 	rows := make([]line, max(0, height))
 	if v.status != "" && len(rows) != 0 {
 		rows[0] = statusLine(v.status, quietRole, width)
@@ -330,13 +366,7 @@ func (m *model) visitLaunchView() tea.View {
 	if v.ignored && len(rows) > 2 && len(rows[len(rows)-2]) == 0 {
 		rows[len(rows)-2] = statusLine("early input ignored", quietRole, width)
 	}
-	view := tea.NewView(m.render(rows))
-	view.AltScreen, view.ReportFocus = true, true
-	view.KeyboardEnhancements.ReportEventTypes = true
-	if v.paint != 0 {
-		view.WindowTitle = paneFrameTitle + strconv.FormatUint(v.paint, 10)
-	}
-	return view
+	return rows
 }
 
 func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.ObservedSession) tea.Cmd {

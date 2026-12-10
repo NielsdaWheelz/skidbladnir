@@ -102,12 +102,12 @@ func (m *model) onParentRead(msg parentReadMsg) {
 	move, r := msg.move, msg.active
 	if msg.err == nil && r == nil {
 		move.request = msg.request
-		if s := msg.q.slot; s.query == "" && s.selected.key == "" {
+		if s := msg.q.slot; s.filter() == "" && s.selected.key == "" {
 			s.selected = m.boundParentOption(msg.request.Expected.Parent)
 		}
 		return
 	}
-	m.bar = nil
+	m.closeBar()
 	m.enterUntil = m.now.Add(enterQuiet)
 	switch {
 	case msg.err != nil:

@@ -4,13 +4,13 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageFocus uint8
@@ -94,14 +94,22 @@ type passageView struct {
 	clickedWork     func() tea.Cmd
 	wheelTranscript bool
 
+	panelFieldHits    []fieldHit
+	fieldMouseHandled bool
+
 	keptCodeNote                     string // note of a quote whose reader closed under it
 	figureButton                     passageFigureButton
 	promptHit                        promptHint
 	triage                           *triageNotice
 	pasteTarget                      string
 	pasteSequence                    int
-	selection                        *composerSelection
-	plainPaste                       bool
+	mainField                        composerField
+	noteComposer                     composerField
+	followUpField                    composerField
+	childField                       composerField
+	childFieldOwner                  *passageChildDraft
+	composerHit                      composerHit
+	composerDrag                     bool
 	outputActions                    *passageOutputActions
 	linkedFile                       *linkedFileView
 	promptEdit                       *selectedPrompt
@@ -114,6 +122,7 @@ type passageView struct {
 	historyHint                      *passageHistoryHint
 	stashPicker                      *passageStashPicker
 	stashing                         bool
+	cancelStash                      *passageCancelStash
 	rootPainted                      bool
 	appPainted                       string
 	appRun                           string
@@ -152,6 +161,7 @@ type passageView struct {
 	answer                           *api.MessageQuestion
 	answerTarget                     api.ReviewTarget
 	answerEpoch                      string
+	answerEditors                    []field
 	answerField                      int
 	answerTop                        int
 	answerBusy                       string
@@ -436,10 +446,13 @@ func (p *passageView) copyText() tea.Cmd {
 	return p.browser.status.copy(p.ctx, p.copy, "passage")
 }
 
-func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 	defer func() {
 		p.clearPaintedRequest()
 		p.clearMissingPendingFocus()
+		if p.cancelStash != nil {
+			next = tea.Batch(next, p.finishCancelStash())
+		}
 	}()
 	// A late reply still settles its domain state. The original operation alone
 	// can publish the result into the window shared by the reader and checkout.
@@ -454,9 +467,16 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if _, blurred := msg.(tea.BlurMsg); blurred {
 		p.leaveStatusQuestion()
 	}
+	if _, mouse := msg.(tea.MouseMsg); mouse && p.fieldMouseHandled {
+		p.fieldMouseHandled = false
+		return p, nil
+	}
 	priorEdit := p.local.Edit
 	if p.historyCycle != nil {
 		if k, ok := msg.(tea.KeyPressMsg); ok && (k.String() == "esc" || k.String() == "ctrl+c") {
+			if k.String() == "esc" && p.collapseComposerSelection() {
+				return p, nil
+			}
 			p.endPromptHistory()
 			return p, nil
 		}
@@ -482,7 +502,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch input := msg.(type) {
 		case tea.KeyPressMsg:
 			switch input.String() {
-			case "enter", "tab":
+			case "enter", "tab", compactChord:
 				return p, nil
 			}
 			p.fail("finishing stash edit · ctrl+] d detaches")
@@ -494,12 +514,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if p.activeOverlay() == diffOverlay {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
-			if value.String() == "ctrl+c" {
-				value = tea.KeyPressMsg{Code: tea.KeyEscape}
-				msg = value
-			}
 			if p.diff.basePicker != nil {
-				return p, p.diff.basePicker.key(p.diff, value)
+				_, command := p.diff.Update(msg)
+				return p, command
 			}
 			if p.diff.quote != nil {
 				_, cmd := p.diff.Update(msg)
@@ -538,21 +555,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			_, command := p.diff.Update(msg)
 			return p, command
 		case tea.MouseMsg:
-			if picker := p.diff.basePicker; picker != nil {
-				click, ok := value.(tea.MouseClickMsg)
-				if ok && click.Button == tea.MouseLeft && !p.diff.loading && click.Y >= 2 && click.Y < p.diff.height-2 {
-					matches := picker.matches()
-					at := max(0, picker.at-p.diff.height+5) + click.Y - 2
-					if at < len(matches) {
-						return p, p.diff.fetchBase(matches[at], "")
-					}
-				}
-				return p, nil
-			}
 			_, command := p.diff.Update(msg)
 			return p, command
 		case tea.PasteMsg:
-			if p.diff.quote != nil {
+			if p.diff.basePicker != nil || p.diff.quote != nil {
 				_, cmd := p.diff.Update(msg)
 				return p, cmd
 			}
@@ -892,19 +898,25 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
-		plain := p.takePlainPaste()
 		switch p.activeOverlay() {
 		case commandsOverlay:
-			p.commandsMenu.query += displaytext.SingleLine(event.Content)
-			p.chooseCommand()
+			if p.commandsMenu.query.paste(event.Content) {
+				p.chooseCommand()
+			}
+			return p, nil
+		case lifecycleOverlay:
+			l := p.lifecycle
+			if l.custom && !l.busy && (l.undo == nil || !l.undo.busy) && l.date.paste(event.Content) {
+				p.browser.selectField(nil)
+			}
 			return p, nil
 		case terminalOverlay:
 			d := p.terminalDrawer
 			if d.mode == "project-edit" && d.project.field < 2 {
 				if d.project.field == 0 {
-					d.project.draft.Name += displaytext.SingleLine(event.Content)
+					d.project.name.paste(event.Content)
 				} else {
-					d.project.draft.Command += strings.ReplaceAll(strings.ReplaceAll(event.Content, "\r\n", "\n"), "\r", "\n")
+					d.project.command.paste(event.Content)
 				}
 			} else if d.mode == "live" {
 				if err := d.stage.Paste(d.ctx, event.Content); err != nil {
@@ -914,31 +926,44 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		case detailOverlay:
 			if plan := p.detail.plan; plan != nil && plan.editing {
-				plan.typePath(event.Content)
+				plan.path.paste(event.Content)
 			}
 			return p, nil
 		case threadPickerOverlay:
-			if p.threadPicker.pulls != nil {
-				return p, p.editPullQuery(event.Content, false)
+			picker := p.threadPicker
+			if picker.pulls != nil {
+				if picker.history != nil || picker.watchPull != "" {
+					return p, nil
+				}
+				next := picker.query
+				input := fieldInput{handled: true, changed: next.paste(event.Content)}
+				return p, p.applyPullQuery(next, input)
 			}
-			p.threadPickerText(event.Content)
+			picker.query.paste(event.Content)
 			return p, nil
 		case inputHistoryOverlay:
-			return p, p.typeInputHistory(event.Content)
+			if h := p.inputHistory; !h.saving && h.query.paste(event.Content) {
+				return p, p.readInputHistory()
+			}
+			return p, nil
 		case workspaceOverlay:
-			p.workspaceType(event.Content)
+			if picker := p.workspacePicker; !picker.chooseSource {
+				picker.path.paste(event.Content)
+			}
 			return p, nil
 		case transcriptOverlay:
-			p.transcriptInsert(event.Content)
+			if input := p.transcript.activeField(); input != nil {
+				input.paste(event.Content)
+			}
 			return p, nil
 		case attachmentPickerOverlay:
 			picker := p.attachmentPicker
-			if picker.mime != "" && !picker.loading && !strings.ContainsRune(event.Content, 0) {
-				picker.path += event.Content
+			if picker.mime != "" && !picker.loading {
+				picker.path.paste(event.Content)
 			}
 			return p, nil
 		case messageQuestionOverlay:
-			p.pasteAnswer(event.Content, plain)
+			p.pasteAnswer(event.Content)
 			return p, nil
 		case workOverlay:
 			if confirm := p.work.confirm; confirm != nil && (confirm.offer.Operation != "queue.edit" || confirm.queueBase != "") && (confirm.queue == nil || !confirm.queue.staging) {
@@ -956,8 +981,14 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.fail(p.switchNotice())
 			return p, nil
 		}
+		if p.focus == passageEditor && p.child != nil {
+			if _, input := p.editChildText(func(f *field) fieldInput { return fieldInput{handled: true, changed: f.paste(event.Content)} }); input.handled {
+				p.browser.selectField(nil)
+				return p, nil
+			}
+		}
 		if p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
-			return p, p.pasteComposer(event.Content, plain)
+			return p, p.pasteComposer(event.Content)
 		}
 	case tea.KeyPressMsg:
 		return p, p.key(event)
@@ -1037,12 +1068,6 @@ func (p *passageView) activeOverlay() passageOverlay {
 	}
 }
 
-func (p *passageView) takePlainPaste() bool {
-	plain := p.plainPaste
-	p.plainPaste = false
-	return plain
-}
-
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	overlay := p.activeOverlay()
 	if overlay == noOverlay {
@@ -1068,16 +1093,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 	}
-	// Each overlay handles escape at its own depth. A live raw terminal receives
-	// the original key. Only a cancel that reaches the composer may stop a turn.
-	cancel := key.String() == "ctrl+c" && (overlay != terminalOverlay || p.terminalDrawer.mode != "live")
-	if cancel {
-		key = tea.KeyPressMsg{Code: tea.KeyEscape}
-	}
-	p.takePlainPaste()
-	if key.String() == "ctrl+z" && (overlay == noOverlay || overlay == messageQuestionOverlay) && p.triage.caption() != "" && p.terminalDrawer == nil && p.local.Switch == nil {
-		return p.triage.reverse(p.ctx, p.client)
-	}
+	cancel := key.String() == "ctrl+c"
 
 	switch overlay {
 	case commandsOverlay:
@@ -1087,7 +1103,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	case linkedFileOverlay:
 		v := p.linkedFile
 		switch key.String() {
-		case "esc":
+		case "esc", "ctrl+c":
 			v.cancel()
 			p.linkedFile = nil
 		case "left":
@@ -1107,7 +1123,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case attachmentPreviewOverlay:
 		v := p.attachmentPreview
-		if key.String() == "esc" {
+		if key.String() == "esc" || cancel {
 			v.cancel()
 			p.attachmentPreview = nil
 		} else {
@@ -1121,7 +1137,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	case terminalOverlay:
 		return p.terminalKey(key)
 	case lifecycleOverlay:
-		cmd, back := p.lifecycle.key(key, p.browser.statusCanConfirm())
+		cmd, back := p.lifecycle.key(key, p.browser)
 		if back {
 			p.lifecycle = nil
 		}
@@ -1181,12 +1197,17 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	default:
 		return nil
 	}
-	if cancel && p.child == nil && !p.note && p.focus == passageEditor && p.seekCancel == nil && p.reveal == nil {
-		p.sendAfterEdit = nil
-		if offer, ok := p.stopOffer(); ok {
-			return p.stopCurrentOffer(offer)
+	if cancel {
+		if p.focus != passageEditor || p.seekCancel != nil || p.reveal != nil {
+			return p.conversationKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 		}
+		return p.cancelComposer()
+	}
+	if p.focus == passageEditor && key.String() == "esc" && p.collapseComposerSelection() {
 		return nil
+	}
+	if p.composerClaims(key) {
+		return p.editKey(key)
 	}
 	if handled, cmd := p.shortcut(key); handled {
 		return cmd

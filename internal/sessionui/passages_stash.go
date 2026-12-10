@@ -17,6 +17,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 const promptStashLimit = 100
@@ -128,7 +129,7 @@ func (f passageAttachment) stashUsable(environment string, now time.Time) error 
 		return errors.New("stashed files belong to their original environment")
 	}
 	if f.StashExpires <= now.Unix() || !api.ValidUUID(f.CacheID) {
-		return fmt.Errorf("%s expired or unavailable · remove it with option+f or attach it again", f.Descriptor.Name)
+		return fmt.Errorf("%s expired or unavailable · remove it with "+attachmentChord+" or attach it again", f.Descriptor.Name)
 	}
 	return nil
 }
@@ -177,6 +178,49 @@ func (p *passageView) stashCommandAvailable() bool {
 	return p.child == nil && !p.note && (p.candidatePage() || p.canKeepParkedDraft())
 }
 
+type passageCancelStash struct {
+	target    api.ReviewTarget
+	epoch, id string
+	draft     []api.ReviewSegment
+	threads   []api.ReviewThreadReference
+	files     []passageAttachment
+}
+
+func (p *passageView) requestCancelStash() tea.Cmd {
+	if p.canKeepParkedDraft() || !p.local.Dirty && p.local.Edit == nil && !p.editing {
+		return p.promptStash(false)
+	}
+	if !p.candidatePage() || !p.workCurrent || p.latest.Target == nil || p.local.Conflict || p.local.Delivery != nil {
+		return p.promptStash(false)
+	}
+	p.cancelStash = &passageCancelStash{
+		target: *p.latest.Target, epoch: p.latest.Epoch, id: p.local.ID,
+		draft: slices.Clone(p.local.Draft), threads: slices.Clone(p.local.MainThreads), files: slices.Clone(p.local.MainAttachments),
+	}
+	p.receipt("saving draft · then stashing")
+	return p.flushEditor()
+}
+
+func (p *passageView) finishCancelStash() tea.Cmd {
+	s := p.cancelStash
+	if s == nil {
+		return nil
+	}
+	if p.latest.Target == nil || *p.latest.Target != s.target || p.latest.Epoch != s.epoch || p.local.ID != s.id ||
+		p.local.Conflict || p.local.Delivery != nil || p.child != nil || p.note ||
+		!slices.EqualFunc(p.local.Draft, s.draft, textedit.SameSegment) || !slices.Equal(p.local.MainThreads, s.threads) ||
+		!slices.Equal(p.local.MainAttachments, s.files) {
+		p.cancelStash = nil
+		p.receipt("draft changed · press ctrl+c to stash it")
+		return nil
+	}
+	if p.editing || p.local.Dirty || p.local.Edit != nil {
+		return nil
+	}
+	p.cancelStash = nil
+	return p.promptStash(false)
+}
+
 func (p *passageView) promptStash(browse bool) tea.Cmd {
 	p.browser.status.begin()
 	if p.child == nil && !p.note && p.canKeepParkedDraft() {
@@ -215,7 +259,7 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 		return nil
 	}
 	defer s.lock.Close()
-	if !browse && (passageDraftSize(p.local.Draft) > 0 || len(p.local.MainAttachments) > 0) {
+	if !browse && !p.composerEmpty() {
 		if !p.appendStash(s, newUUID(), p.local.Draft, p.local.MainThreads, p.local.MainAttachments) {
 			return nil
 		}
@@ -287,7 +331,7 @@ func (p *passageView) acceptStashFiles(e passageStashFiles) tea.Cmd {
 	req := e.edit.Request
 	if !p.stashReady() || *p.latest.Target != req.Target || p.latest.Epoch != req.Epoch || p.local.ID != req.Editor ||
 		p.local.Revision != req.ExpectedRevision || !slices.Equal(p.local.MainAttachments, e.originals) ||
-		!slices.EqualFunc(p.local.Draft, e.edit.Draft, passageSameSegment) || !slices.Equal(p.local.MainThreads, e.edit.Threads) {
+		!slices.EqualFunc(p.local.Draft, e.edit.Draft, textedit.SameSegment) || !slices.Equal(p.local.MainThreads, e.edit.Threads) {
 		p.fail("draft changed while reading files · stash again")
 		return nil
 	}
@@ -359,7 +403,7 @@ func (p *passageView) appendStash(s *passageStashStore, id string, draft []api.R
 
 func (p *passageView) installStashDraft(draft []api.ReviewSegment, threads []api.ReviewThreadReference, files []passageAttachment, stashID string) bool {
 	old := p.local
-	p.local.Draft, p.local.Caret, p.local.MainThreads, p.local.MainAttachments, p.local.Dirty = draft, passageDraftSize(draft), threads, files, true
+	p.local.Draft, p.local.Caret, p.local.MainThreads, p.local.MainAttachments, p.local.Dirty = draft, textedit.SegmentsSize(draft), threads, files, true
 	// Journal the exact target, epoch and idempotent edit with the transferred bytes.
 	p.local.Edit = p.newLocalEdit(true)
 	p.local.Edit.StashID = stashID
@@ -401,7 +445,7 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	}
 	quote := len(entry.Files)+len(entry.Threads) == 0 && len(entry.Segments) != 0 &&
 		!slices.ContainsFunc(entry.Segments, func(segment api.ReviewSegment) bool { return segment.Citation == nil })
-	if !quote && (passageDraftSize(p.local.Draft) > 0 || len(p.local.MainAttachments) > 0 || len(p.local.MainThreads) > 0) {
+	if !quote && (textedit.SegmentsSize(p.local.Draft) > 0 || len(p.local.MainAttachments) > 0 || len(p.local.MainThreads) > 0) {
 		p.fail("stash or clear the current draft before restoring")
 		return nil
 	}
@@ -442,14 +486,14 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	// If reservation fails, the journal cannot dispatch an unclaimed edit.
 	old := p.local
 	if quote {
-		left, right := passageSplit(old.Draft, old.Caret)
-		left = passageJoin(append(left, entry.Segments...))
-		draft := passageJoin(slices.Concat(left, right))
+		left, right := textedit.SplitSegments(old.Draft, old.Caret)
+		left = textedit.JoinSegments(append(left, entry.Segments...))
+		draft := textedit.JoinSegments(slices.Concat(left, right))
 		if problem := composerProblem(draft); problem != "" {
 			p.fail(problem)
 			return nil
 		}
-		p.local.Draft, p.local.Caret, p.local.Dirty = draft, passageDraftSize(left), true
+		p.local.Draft, p.local.Caret, p.local.Dirty = draft, textedit.SegmentsSize(left), true
 		p.local.Edit = p.newLocalEdit(true)
 		p.local.Edit.StashID = entry.ID
 		p.local.Edit.StashInsert = true
@@ -470,7 +514,7 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	p.stashPicker = nil
 	p.readerFocus = readerFocus{focus: passageEditor}
 	if missing {
-		p.fail("file expired or unavailable · remove or replace it with option+f before sending")
+		p.fail("file expired or unavailable · remove or replace it with " + attachmentChord + " before sending")
 	}
 	return p.flushEditor()
 }

@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -13,99 +12,40 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-type fieldEdit int
-
-const (
-	insertRunes fieldEdit = iota
-	eraseLast
-)
-
-func (m *model) backspace() tea.Cmd {
-	return m.editText("", eraseLast)
-}
-
-// editText changes the active field. Erasing is a key action, so an empty
-// insertion leaves even an accepted parent and its candidate alone.
-func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
-	erase := edit == eraseLast
-	if !erase && text == "" {
-		return nil
-	}
-	change := func(previous string) string {
-		if erase {
-			_, size := utf8.DecodeLastRuneInString(previous)
-			return previous[:len(previous)-size]
-		}
-		return previous + text
-	}
-	switch {
-	case m.fold.usage.spendEntered:
-		// A switch case cannot bind pageSpend's result.
-		// A `mixed` or `unread` field holds no value, so the first character
-		// replaces it.
-		editing, ok := m.spend.price.(priceEditing)
-		if !ok || strings.Trim(text, "0123456789.,") != "" {
-			return nil
-		}
-		d := &editing.draft
-		if next := change(d.fields[d.field]); next != d.fields[d.field] {
-			d.fields[d.field], d.touched[d.field], d.error = next, true, ""
-			m.spend.price = editing
-		}
-	case m.busy:
-	case m.fold.kind == foldNone && m.sessionSearch.typing:
-		if !erase {
-			m.activationDisarmed = false
-		}
-		m.editSearch(change(m.view.words))
-	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
-		return nil
-	case m.fold.kind == foldConversations && m.fold.conversations.bulkCustom:
-		p := m.fold.conversations
-		value := change(p.bulkWake)
-		if len(value) <= 16 {
-			p.bulkWake = value
-		}
-	case m.fold.kind == foldConversations && !m.fold.conversations.bulk && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil:
-		query := m.fold.conversations.query
-		if value := change(query); value != query {
-			return m.searchConversations(value)
-		}
-	case m.fold.kind == foldDraft && m.form.defaults != nil:
-		if m.form.defaults.editor != nil {
-			m.editDefaultsText(change)
-		}
-	case m.fold.kind == foldDraft && m.form.submission == nil && m.form.trust == nil:
-		return m.editForm(change, erase)
-	}
-	return nil
-}
-
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	m.browserNavigated = true
+	pressed := message.String()
+	if m.quotaDetails.pending != nil {
+		return nil
+	}
+	if p := m.fold.conversations; p != nil && p.lifecycle != nil {
+		action, back := p.lifecycle.key(message, m)
+		if back {
+			p.lifecycle = nil
+			return m.searchConversations()
+		}
+		return action
+	}
+	if pressed == "ctrl+c" {
+		return m.cancelBrowserInput()
+	}
+	if field, changed := m.activeBrowserField(); field != nil {
+		if input := field.key(tea.Key(message)); input.handled {
+			command := m.fieldEffect(field, input)
+			if input.changed && changed != nil {
+				return tea.Batch(command, changed())
+			}
+			return command
+		}
+	}
 	if m.view.kind == viewResume && m.fold.kind == foldNone {
 		if cmd, handled := m.savedBrowserInput(message); handled {
 			return cmd
 		}
 	}
-	if p := m.fold.conversations; p != nil && p.lifecycle != nil {
-		action, back := p.lifecycle.key(message, m.statusCanConfirm())
-		if back {
-			p.lifecycle = nil
-			return m.searchConversations(p.query)
-		}
-		return action
-	}
-	pressed := message.String()
-	if m.quotaDetails.pending != nil {
-		return nil
-	}
 	if m.activationDisarmed && m.fold.kind == foldNone && enterKey(pressed) {
 		return nil
-	}
-	if !m.busy && pressed == "ctrl+c" {
-		return tea.Quit
 	}
 
 	for _, entry := range m.keys() {
@@ -126,7 +66,83 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.fold.kind == foldBranch {
 		return m.cancelBranch()
 	}
-	return m.editText(message.Text, insertRunes)
+	return nil
+}
+
+func (m *model) quitOnCancel() tea.Cmd {
+	if m.status.pressCancel(m.statusSurface(), "ctrl+c again quits") {
+		return tea.Quit
+	}
+	return nil
+}
+
+func (m *model) cancelBrowserInput() tea.Cmd {
+	if field, changed := m.activeBrowserField(); field != nil && len(field.doc) != 0 {
+		if !field.clear() {
+			return nil
+		}
+		m.selectField(nil)
+		m.receipt("cleared · cmd+z restores")
+		if changed != nil {
+			return changed()
+		}
+		return nil
+	}
+	if m.busy {
+		return nil
+	}
+	if m.fold.kind == foldNone {
+		if m.view.kind == viewResume && m.savedBrowser.typing {
+			m.finishSavedSearch()
+			return nil
+		}
+		if m.sessionSearch.typing {
+			m.endSearch()
+			return nil
+		}
+		return m.quitOnCancel()
+	}
+	if m.fold.kind == foldBranch {
+		return m.cancelBranch()
+	}
+	if m.browserFoldHasInput() {
+		m.receipt("esc closes")
+		return nil
+	}
+	m.selectField(nil)
+	if p := m.fold.conversations; p != nil && p.worktrees != nil && p.confirmRemoval == nil {
+		// Returning from the picker leaves the launch's own query alone.
+		m.leaveWorktrees()
+		return nil
+	}
+	if m.fold.usage.spend && m.spend != nil {
+		if writing, ok := m.spend.price.(priceWriting); ok && len(writing.save.results) < len(writing.save.draft.targets) {
+			return nil
+		}
+	}
+	for _, entry := range m.keys() {
+		if slices.Contains(entry.keys, "esc") {
+			return m.press(entry)
+		}
+	}
+	return nil
+}
+
+func (m *model) browserFoldHasInput() bool {
+	switch {
+	case m.fold.kind == foldDraft:
+		return m.form.cancelWouldDropInput()
+	case m.fold.conversations != nil:
+		p := m.fold.conversations
+		return p.worktrees != nil && p.confirmRemoval == nil && len(p.worktreeQuery.doc) != 0 ||
+			p.bulkCustom && len(p.bulkWake.doc) != 0
+	case m.fold.kind == foldUsage && m.fold.usage.spend && m.spend != nil:
+		if editing, ok := m.spend.price.(priceEditing); ok {
+			return slices.ContainsFunc(editing.draft.fields[:], func(rate field) bool { return len(rate.doc) != 0 }) ||
+				slices.Contains(editing.draft.useInput[:], true)
+		}
+	}
+	return false
 }
 
 // press is an admitted key's entry pressed, by its key or by a click on a
@@ -216,12 +232,9 @@ func (m *model) keys() []key {
 			{keys: []string{"enter"}, show: "enter", label: m.browserOpenLabel(), rank: 1,
 				can: (*model).browserAttachGuard, act: (*model).attach},
 			m.newTabKey(),
-			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 2,
-				act: func(m *model) tea.Cmd { m.editSearch(""); return nil }},
 			{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "move", rank: 3,
-				act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(-1); return nil }},
-			{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(1); return nil }},
-			{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
+				act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.selectField(nil); m.move(-1); return nil }},
+			{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.selectField(nil); m.move(1); return nil }},
 			{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
 				act: func(m *model) tea.Cmd { m.endSearch(); return nil }},
 		}
@@ -284,11 +297,7 @@ func (m *model) tableKeys() []key {
 				return ""
 			},
 			act: func(m *model) tea.Cmd {
-				// Returning to the box keeps where the search began.
-				if m.view.kind != viewSearch {
-					m.sessionSearch.from, m.sessionSearch.row = m.view, m.selectedRef()
-				}
-				m.sessionSearch.typing = true
+				m.beginSearch()
 				return nil
 			}},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,

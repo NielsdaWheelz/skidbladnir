@@ -32,7 +32,7 @@ func TestCheckoutErrorStaysAboveFooter(t *testing.T) {
 }
 
 func TestCheckoutIssuesPreserveComparison(t *testing.T) {
-	picker := &diffBasePicker{refs: []string{"one", "two"}, query: "two"}
+	picker := &diffBasePicker{refs: []string{"one", "two"}, query: readerQuery("two", 0)}
 	m := &checkoutDiff{ground: &ground{noColor: true}, width: 48, height: 9, basePicker: picker, loadError: "comparison unavailable", request: api.ReviewPageRequest{Kind: "workspace-diff"}}
 	before := m.View().Content
 	if !strings.Contains(before, "f2 issues") {

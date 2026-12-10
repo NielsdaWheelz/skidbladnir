@@ -15,7 +15,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -54,10 +53,10 @@ func (p *passageView) feedbackAvailable(scope transcriptScope, logs bool) bool {
 type passageTranscript struct {
 	scope          transcriptScope
 	mode           string
-	query          string
-	path           string
-	feedbackPath   string
-	feedbackReport string
+	query          field
+	path           field
+	feedbackPath   field
+	feedbackReport field
 	feedbackLogs   bool
 	matches        []api.ReviewAnchor
 	index          int
@@ -94,7 +93,8 @@ func (p *passageView) openTranscript(mode string) tea.Cmd {
 		if p.transcript != nil && p.transcript.cancel != nil {
 			p.transcript.cancel()
 		}
-		p.transcript = &passageTranscript{scope: scope, path: "skid-transcript.txt", index: -1}
+		p.transcript = &passageTranscript{scope: scope, index: -1,
+			query: readerQuery("", transcriptQueryBytes), path: readerQuery("skid-transcript.txt", 4096)}
 	}
 	state := p.transcript
 	if state.busy {
@@ -108,7 +108,8 @@ func (p *passageView) openTranscript(mode string) tea.Cmd {
 			return nil
 		}
 
-		state.feedbackLogs, state.feedbackReport, state.feedbackPath = false, "", "skid-feedback.zip"
+		state.feedbackLogs = false
+		state.feedbackReport, state.feedbackPath = readerQuery("", 4096), readerQuery("skid-feedback.zip", 4096)
 	}
 	state.mode = mode
 	return nil
@@ -134,21 +135,21 @@ func (p *passageView) paintTranscript(stage func(int, string)) {
 		stage(10, "enter continues")
 	case "feedback report":
 		stage(4, "report (optional)")
-		stage(5, displaytext.SingleLine(state.feedbackReport)+"▏")
+		p.paintReaderField(stage, 5, "", &state.feedbackReport, 1, true)
 		stage(7, "enter continues")
 	case "feedback path":
 		stage(4, "save feedback zip to a file on this computer")
-		stage(5, displaytext.SingleLine(state.feedbackPath)+"▏")
+		p.paintReaderField(stage, 5, "", &state.feedbackPath, 1, true)
 		stage(7, "enter saves")
 	case "saving feedback":
 		stage(4, "preparing local feedback…")
 	case "find":
 		stage(4, "find in transcript (exact text)")
-		stage(5, displaytext.SingleLine(state.query)+"▏")
+		p.paintReaderField(stage, 5, "", &state.query, 1, true)
 		stage(7, "enter searches")
 	case "export":
 		stage(4, "export transcript to a file on this computer")
-		stage(5, displaytext.SingleLine(state.path)+"▏")
+		p.paintReaderField(stage, 5, "", &state.path, 1, true)
 		stage(7, "enter saves")
 	case "searching":
 		stage(4, "searching retained text…")
@@ -164,75 +165,71 @@ func (p *passageView) paintTranscript(stage func(int, string)) {
 	}
 }
 
-func (p *passageView) transcriptInsert(text string) {
-	state := p.transcript
-	if strings.ContainsAny(text, "\r\n\x00") {
-		return
-	}
-	field, limit := state.transcriptField()
-	if field != nil && len(*field)+len(text) <= limit {
-		*field += text
-	}
-}
-
-func (state *passageTranscript) transcriptField() (*string, int) {
+func (state *passageTranscript) activeField() *field {
 	switch state.mode {
 	case "find":
-		return &state.query, transcriptQueryBytes
+		return &state.query
 	case "export":
-		return &state.path, 4096
+		return &state.path
 	case "feedback report":
-		return &state.feedbackReport, 4096
+		return &state.feedbackReport
 	case "feedback path":
-		return &state.feedbackPath, 4096
+		return &state.feedbackPath
 	}
-	return nil, 0
+	return nil
 }
 
 func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 	state := p.transcript
-	if key.String() == "esc" {
+	input := state.activeField()
+	if input != nil {
+		if result := input.key(tea.Key(key)); result.handled {
+			return p.browser.fieldEffect(input, result)
+		}
+	}
+	switch key.String() {
+	case "ctrl+c":
+		if state.mode == "saving feedback" {
+			return nil
+		}
+		if input != nil && state.mode != "find" && input.clear() {
+			p.browser.selectField(nil)
+			p.receipt("cleared · cmd+z restores")
+			return nil
+		}
+		if state.mode == "feedback path" && len(state.feedbackReport.doc) != 0 {
+			p.receipt("esc closes")
+			return nil
+		}
+		fallthrough
+	case "esc":
 		if state.cancel != nil {
 			state.cancel()
 		}
 		state.mode = ""
-		return nil
-	}
-	switch state.mode {
-	case "feedback consent":
-		switch key.String() {
-		case "i":
-			if p.feedbackAvailable(state.scope, true) {
-				state.feedbackLogs = !state.feedbackLogs
-			}
-		case "enter":
-			state.mode = "feedback report"
+	case "i":
+		if state.mode == "feedback consent" && p.feedbackAvailable(state.scope, true) {
+			state.feedbackLogs = !state.feedbackLogs
 		}
-	case "find", "export", "feedback report", "feedback path":
-		field, _ := state.transcriptField()
-		switch key.String() {
-		case "backspace":
-			*field = (*field)[:prevByte(*field, len(*field))]
-		case "ctrl+u":
-			*field = ""
-		case "enter":
-			if state.mode == "feedback report" {
-				state.mode = "feedback path"
-				break
+	case "enter":
+		switch state.mode {
+		case "feedback consent":
+			state.mode = "feedback report"
+		case "feedback report":
+			state.mode = "feedback path"
+		case "find", "export", "feedback path":
+			if input.text() == "" || state.busy {
+				return nil
 			}
-			if *field == "" || state.busy {
-				break
-			}
-			if state.mode == "find" {
+			switch state.mode {
+			case "find":
 				return p.findTranscript()
-			}
-			if state.mode == "feedback path" {
+			case "feedback path":
 				return p.saveNativeFeedback()
+			default:
+				state.mode = ""
+				return p.fetchTranscript("")
 			}
-			state.mode = ""
-			return p.fetchTranscript("")
-		default:
-			p.transcriptInsert(key.Text)
 		}
 	}
 	return nil
@@ -291,7 +288,7 @@ func (p *passageView) findTranscript() tea.Cmd {
 	state.matches, state.index = nil, -1
 
 	request := p.transcriptRequest(state.scope)
-	client, scope, query := p.client, state.scope, state.query
+	client, scope, query := p.client, state.scope, state.query.text()
 	generation := p.windowGeneration
 	operation := p.browser.status.operation
 	return func() tea.Msg {
@@ -624,6 +621,9 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 		if errors.Is(result.err, context.Canceled) {
 			return nil
 		}
+		if result.kind == "feedback" {
+			state.mode = "feedback path"
+		}
 		if result.kind == "match" {
 			state.index = result.index
 			reportMatch("transcript match unavailable", true)
@@ -677,6 +677,7 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 		}
 		p.appendResult(" · " + result.path)
 	case "feedback":
+		state.feedbackReport = readerQuery("", 4096)
 		p.receipt("feedback saved · " + result.path)
 		if result.partial {
 			p.appendResult(" · some text unavailable")
@@ -694,15 +695,13 @@ func (p *passageView) saveNativeFeedback() tea.Cmd {
 		return nil
 	}
 	if !p.feedbackAvailable(scope, state.feedbackLogs) {
-		state.mode = ""
 		p.fail("native feedback unavailable for this session")
 		return nil
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
 	state.busy, state.mode, state.cancel = true, "saving feedback", cancel
-	request := fleetclient.Request{Ref: p.ref, Conversation: &scope.conversation, Epoch: scope.epoch, Text: state.feedbackReport}
-	client, path, include := p.client, state.feedbackPath, state.feedbackLogs
-	state.feedbackReport = ""
+	request := fleetclient.Request{Ref: p.ref, Conversation: &scope.conversation, Epoch: scope.epoch, Text: state.feedbackReport.text()}
+	client, path, include := p.client, state.feedbackPath.text(), state.feedbackLogs
 	generation := p.windowGeneration
 	operation := p.browser.status.operation
 	return func() tea.Msg {
@@ -726,7 +725,7 @@ func (p *passageView) fetchTranscript(mode string) tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
 	state.busy, state.mode, state.cancel = true, "transferring", cancel
-	client, ref, scope, path := p.client, p.ref, state.scope, state.path
+	client, ref, scope, path := p.client, p.ref, state.scope, state.path.text()
 	generation := p.windowGeneration
 	operation := p.browser.status.operation
 	return func() tea.Msg {

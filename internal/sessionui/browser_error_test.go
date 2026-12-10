@@ -13,6 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -153,15 +154,13 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 	}{{name: "idle"}, {name: "busy", busy: true}, {name: "quota sending", pending: &quotaRedemption{}}} {
 		t.Run(state.name, func(t *testing.T) {
 			m.busy, m.quotaDetails.pending = state.busy, state.pending
-			for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
-				_, cmd := m.Update(key)
-				if state.busy || state.pending != nil {
-					if cmd != nil {
-						t.Fatalf("enlarge acted on %s during a write", key)
-					}
-				} else if cmd == nil || cmd() != (tea.QuitMsg{}) {
-					t.Fatalf("%s did not quit from enlarge", key)
+			_, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+			if state.busy || state.pending != nil {
+				if cmd != nil {
+					t.Fatal("enlarge acted on q during a write")
 				}
+			} else if cmd == nil || cmd() != (tea.QuitMsg{}) {
+				t.Fatal("q did not quit from enlarge")
 			}
 		})
 	}
@@ -246,9 +245,9 @@ func TestParentReadPreservesEarlyPick(t *testing.T) {
 	}
 	m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	q := m.bar
-	m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if q == nil || q.slot.selected.key != "top" {
-		t.Fatal("right did not select top level while the read was pending")
+		t.Fatal("down did not select top level while the read was pending")
 	}
 	_, _, target := closeFixture(t, "host")
 	parent := api.ParentEndpoint{Target: target, SessionID: api.RecoverySessionID(api.NewUUID()), Incarnation: child.Incarnation}
@@ -339,7 +338,7 @@ func TestBarKeepsMouseFromTheList(t *testing.T) {
 	}
 	m.View().OnMouse(click)
 	m.Update(click)
-	if m.bar != nil || q.slot.text != "" {
+	if m.bar != nil || q.slot.input.text() != "" {
 		t.Fatal("option click must dismiss the question without selecting or performing")
 	}
 }
@@ -352,7 +351,7 @@ func TestBarEnterRefusals(t *testing.T) {
 		m.rebuild()
 		q := &question{verb: "rename", check: func(*model) barFacts { return barFacts{subject: "a", why: tc.why} }}
 		if tc.why == "" {
-			q.slot = &slot{kind: textSlot, text: strings.Repeat("x", m.width)}
+			q.slot = &slot{kind: textSlot, input: newField(strings.Repeat("x", m.width), textedit.Line, nil)}
 		}
 		m.ask(q)
 		m.settleBar()

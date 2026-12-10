@@ -272,7 +272,8 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 				for _, parked := range []bool{false, true} {
 					f := &launchFlight{receipt: r}
 					m := &model{client: c, launches: []*launchFlight{f}, fold: fold{kind: foldDraft}}
-					m.form.name, m.form.focus, m.form.submission = "keep me", formName, f
+					m.form.name.replace("keep me")
+					m.form.focus, m.form.submission = formName, f
 					if parked {
 						m.parkCreateDraft()
 					}
@@ -285,7 +286,7 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 						m.selectRow(index)
 						m.attach()
 					}
-					if m.fold.kind != foldDraft || m.form.name != "keep me" || m.form.submission != nil ||
+					if m.fold.kind != foldDraft || m.form.name.text() != "keep me" || m.form.submission != nil ||
 						m.form.focus != formParent || m.form.refusal != "parent left the fleet · choose it again" {
 						t.Fatalf("settled draft (parked=%t): %+v", parked, m.form)
 					}
@@ -344,8 +345,9 @@ func TestNewSessionWhileOriginalLaunchIsPending(t *testing.T) {
 		peers: []fleetclient.Peer{{Machine: caps.Host, OK: true, LifecycleAuthority: &api.HostAdvertisement{HostIdentity: caps}}}}
 	m.updateLaunch(m.loadLaunches()())
 	submit := func() *launchFlight {
-		m.form.name, m.form.machine.Handle, m.form.reviewed = "same name", caps.Host, &caps
-		if m.submitLaunch(fleetclient.Request{Kind: fleetclient.LaunchTerminal, MachineID: host, Name: m.form.name, CWD: "~"}) == nil {
+		m.form.name.replace("same name")
+		m.form.machine.Handle, m.form.reviewed = caps.Host, &caps
+		if m.submitLaunch(fleetclient.Request{Kind: fleetclient.LaunchTerminal, MachineID: host, Name: m.form.name.text(), CWD: "~"}) == nil {
 			t.Fatal(m.form.refusal)
 		}
 		return m.form.submission
@@ -364,7 +366,7 @@ func TestNewSessionWhileOriginalLaunchIsPending(t *testing.T) {
 		t.Fatal("enter must check the selected launch")
 	}
 	m.onKey(tea.KeyPressMsg{Code: 'N', Text: "N"})
-	if m.fold.kind != foldDraft || m.form.submission != nil || m.form.name != "" || m.form.refusal != "" {
+	if m.fold.kind != foldDraft || m.form.submission != nil || m.form.name.text() != "" || m.form.refusal != "" {
 		t.Fatalf("new session inherited the pending form: %+v", m.form)
 	}
 	defer m.launchVisit.cancelPaint()
@@ -390,7 +392,7 @@ func TestParkedWorkspaceApprovalsKeepTheirOwnDecisions(t *testing.T) {
 		if m.form.trust != nil {
 			t.Fatal("new form inherited a parked approval")
 		}
-		m.form.name = name
+		m.form.name.replace(name)
 		m.form.trust = &createTrust{view: &workspaceApproval{State: "unknown", ID: api.NewUUID()}}
 		approvals = append(approvals, m.form.trust)
 		m.onKey(tea.KeyPressMsg{Code: tea.KeyEscape})

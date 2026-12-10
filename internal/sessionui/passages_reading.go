@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -69,7 +70,7 @@ func (p *passageView) receiveSelection(r passageRead) tea.Cmd {
 	quote := []api.ReviewSegment{{Citation: c}}
 	if destination != nil {
 		editor, caret := p.editorText()
-		current := editor == destination.editor && *caret == destination.caret && slices.EqualFunc(*editor, destination.segments, passageSameSegment) &&
+		current := editor == destination.editor && *caret == destination.caret && slices.EqualFunc(*editor, destination.segments, textedit.SameSegment) &&
 			p.latest.Conversation != nil && *p.latest.Conversation == scope.conversation && p.latest.Epoch == scope.epoch
 		if current {
 			cmd, inserted := p.replaceEditor(*caret, *caret, quote)

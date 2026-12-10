@@ -22,6 +22,7 @@ func (hit answerHit) same(other answerHit) bool {
 
 type passagePanel struct {
 	title, hint, status string
+	titleField          *field
 	statusFailed        bool
 	rows                []line
 	cursor              int
@@ -55,13 +56,17 @@ func (p *passageView) paintPanel(panel *passagePanel, bottom int, stage func(int
 		color = emberRole
 	}
 	title := line{{text: " " + panel.title, role: color, bold: true}}
-	if n > 0 && n < len(panel.rows) {
+	if panel.titleField != nil {
+		title = append(title, panel.titleField.paint(max(1, p.textW-title.width()), 1, true, nil)[0]...)
+	} else if n > 0 && n < len(panel.rows) {
 		title = append(title, span{text: fmt.Sprintf(" · %d–%d of %d", start+1, start+n, len(panel.rows)), role: quietRole})
 	}
 	stage(top, p.ground.renderLine(title.filled(panel.fill, p.textW)))
 	p.panelHits = make(map[int]answerHit)
+	p.panelFieldHits = title.fieldHits(nil, p.startX, top)
 	for i, row := range panel.rows[start : start+n] {
 		y := top + i + 1
+		p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, y)
 		stage(y, p.ground.renderLine(row.filled(panel.fill, p.textW)))
 		if hit, ok := panel.choices[start+i]; ok {
 			p.panelHits[y] = hit

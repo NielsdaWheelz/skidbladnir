@@ -11,15 +11,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
-
-// The anchor belongs to one particular draft. A remote edit expires a local selection.
-type composerSelection struct {
-	owner        *[]api.ReviewSegment
-	segments     []api.ReviewSegment
-	anchor, head int
-}
 
 // A path offered as an attachment still belongs to the literal draft. Only
 // replace it after every local file is prepared for that same draft and writer.
@@ -39,7 +34,7 @@ func (p *passageView) currentPastedFiles() *pastedFileOffer {
 	}
 	owner, _ := p.editorText()
 	if owner != f.owner || p.latest.Target == nil || *p.latest.Target != f.target || p.latest.Epoch != f.epoch ||
-		p.local.Conflict || p.local.Delivery != nil || p.sending || !slices.EqualFunc(*owner, f.draft, passageSameSegment) {
+		p.local.Conflict || p.local.Delivery != nil || p.sending || !slices.EqualFunc(*owner, f.draft, textedit.SameSegment) {
 		return nil
 	}
 	return f
@@ -123,15 +118,6 @@ func pastedPaths(text string) (paths []string, kept string) {
 	return paths, rest.String()
 }
 
-func (p *passageView) editorRange() (int, int) {
-	current, caret := p.editorText()
-	if s := p.selection; s != nil && s.owner == current && s.head == *caret && slices.EqualFunc(s.segments, *current, passageSameSegment) {
-		return min(s.anchor, *caret), max(s.anchor, *caret)
-	}
-	p.selection = nil
-	return *caret, *caret
-}
-
 func nextPasteName(sequence *int, used func(string) bool) string {
 	for {
 		*sequence++
@@ -158,25 +144,33 @@ func (p *passageView) pastedTextFile(text, target string, existing []passageAtta
 	}}
 }
 
-func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
+func (p *passageView) pasteComposer(text string) tea.Cmd {
 	p.pastedFiles = nil
+	if strings.ContainsRune(text, 0) {
+		return nil
+	}
 	current, _ := p.editorText()
 	start, end := p.editorRange()
-	if plain || text == "" || p.child != nil {
+	if p.child != nil && len(text) >= 32<<10 {
+		p.fail("this child question cannot attach pasted text · draft kept")
+		return nil
+	}
+	if text == "" || p.child != nil {
 		return p.insertText(text)
 	}
-	left, _ := passageSplit(*current, start)
-	_, right := passageSplit(*current, end)
+	left, _ := textedit.SplitSegments(*current, start)
+	_, right := textedit.SplitSegments(*current, end)
 	if len(text) < 32<<10 && p.latest.Target != nil && p.local.Delivery == nil && !p.sending && !p.local.Conflict &&
 		current != &p.local.FollowUp && len(p.composerAttachmentTypes()) > 0 {
 		normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 		if paths, kept := pastedPaths(normalized); len(paths) > 0 {
-			offer := &pastedFileOffer{owner: current, paths: paths, target: *p.latest.Target, epoch: p.latest.Epoch}
+			offer := &pastedFileOffer{paths: paths, target: *p.latest.Target, epoch: p.latest.Epoch}
 			cmd, saved := p.replaceEditor(start, end, []api.ReviewSegment{{Text: &normalized}})
 			if saved {
-				offer.draft = slices.Clone(*current)
-				after := passageJoin(slices.Concat(left, []api.ReviewSegment{{Text: &kept}}, right))
-				offer.change = passageDelta(*current, after, nil)
+				offer.owner, _ = p.editorText()
+				offer.draft = slices.Clone(*offer.owner)
+				after := textedit.JoinSegments(slices.Concat(left, []api.ReviewSegment{{Text: &kept}}, right))
+				offer.change = passageDelta(*offer.owner, after, nil)
 				p.pastedFiles = offer
 			}
 			return cmd
@@ -196,26 +190,53 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 		return p.insertText(text)
 	}
 
+	follow := current == &p.local.FollowUp
 	files := p.composerAttachments(p.note)
-	if current == &p.local.FollowUp || p.local.Delivery != nil || p.sending || p.local.Conflict ||
-		len(text) > api.ReviewFileLimit || len(*files) >= api.ReviewAttachmentCount ||
-		!slices.Contains(p.composerAttachmentTypes(), "application/octet-stream") {
-		if overflow {
-			p.fail("pasted text exceeds the message limit · draft kept")
-			return nil
-		}
-		return p.insertText(text)
+	if follow {
+		files = &p.local.FollowAttachments
 	}
-	target := "main"
+	priorFiles := *files
+	preview := p.historyCycle != nil && p.historyCycle.draft != nil
+	if preview {
+		priorFiles = nil
+	}
+	const textFile = "application/octet-stream"
+	var available bool
+	if follow {
+		// The file belongs to a later send, not the running turn.
+		available = slices.ContainsFunc(p.followAttachmentRoutes(), func(route fleetclient.AttachmentRoute) bool {
+			return slices.Contains(route.Types, textFile)
+		})
+	} else {
+		available = p.local.Delivery == nil && !p.sending &&
+			slices.Contains(p.composerAttachmentTypesFor(priorFiles), textFile)
+	}
+	if !available || p.local.Conflict || len(text) > api.ReviewFileLimit || len(priorFiles) >= api.ReviewAttachmentCount {
+		p.fail("pasted text needs an available file attachment · draft kept")
+		return nil
+	}
+	target, names := "main", priorFiles
 	if p.note {
 		target = "note"
+	} else if follow {
+		target, names = "follow-up", slices.Concat(p.local.MainAttachments, priorFiles)
 	}
-	part := p.pastedTextFile(text, target, *files)
+	if preview && p.historyCycle.sealed != nil {
+		p.fail("finish replacing the parked draft's files before adding a pasted file")
+		return nil
+	}
+	part := p.pastedTextFile(text, target, names)
 	if err := privatefile.WriteFile(p.attachmentPath(part), []byte(text)); err != nil {
 		p.fail("could not save pasted text · draft kept")
 		return nil
 	}
-	awaitingSend := !p.note && p.sendAfterEdit != nil
+	if preview {
+		if p.adoptPromptHistory(textedit.JoinSegments(slices.Concat(left, right)), start, []passageAttachment{part}) {
+			return p.flushEditor()
+		}
+		return nil
+	}
+	awaitingSend := !p.note && !follow && p.sendAfterEdit != nil
 	previous := *files
 	*files = append(slices.Clone(previous), part)
 	var cmd tea.Cmd
@@ -231,7 +252,7 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 		// The next journal open prunes files it does not reference.
 		return nil
 	}
-	p.selection = nil
+	p.collapseComposerSelection()
 	if awaitingSend {
 		p.sendAfterEdit = nil
 		p.fail("attached " + part.Descriptor.Name + " · draft changed before sending · send again")
@@ -239,14 +260,20 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 	return cmd
 }
 
-func (p *passageView) pasteAnswer(text string, plain bool) {
-	if !p.messageQuestionWritable() {
+func (p *passageView) pasteAnswer(text string) {
+	if text == "" || !p.messageQuestionWritable() {
+		return
+	}
+	f := p.answerEditor()
+	if f == nil {
 		return
 	}
 	draft := p.questionDraft()
 	value := draft.value(p.answerField)
-	if !plain && p.questionAllowsFiles() && text != "" &&
-		(len(text) >= 32<<10 || len(value.Text)+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
+	from, to := min(f.at.Anchor, f.at.Caret), max(f.at.Anchor, f.at.Caret)
+	size := len(f.text()) - len(f.doc[from:to].String(nil))
+	if p.questionAllowsFiles() &&
+		(len(text) >= 32<<10 || size+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
 		part := p.pastedTextFile(text, p.answer.ID, draft.allFiles())
 		if p.questionFilesFit([]passageAttachment{part}) {
 			if err := privatefile.WriteFile(p.attachmentPath(part), []byte(text)); err != nil {
@@ -258,5 +285,9 @@ func (p *passageView) pasteAnswer(text string, plain bool) {
 			return
 		}
 	}
-	p.writeMessageQuestionText(draft, text)
+	if p.editAnswerValue(func(f *field) fieldInput {
+		return fieldInput{handled: true, changed: f.paste(text)}
+	}).changed {
+		p.browser.selectField(nil)
+	}
 }

@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageControlAnswer struct {
@@ -34,8 +35,14 @@ func sameAnswerConversation(original, current api.ReviewTarget) bool {
 }
 
 func (p *passageView) focusMessageQuestion(prompt api.MessageQuestion, target api.ReviewTarget, epoch string) {
+	p.browser.selectField(nil)
 	p.answer, p.answerTarget, p.answerEpoch = &prompt, target, epoch
-	p.answerTop, p.answerField = -1, 0
+	draft := p.questionDraft()
+	p.answerTop, p.answerField = -1, min(max(0, draft.Field), max(0, len(draft.Fields)-1))
+	p.answerEditors = make([]field, len(draft.Fields))
+	for i, value := range draft.Fields {
+		p.answerEditors[i] = newField(value.Text, textedit.Lines, validAnswerText)
+	}
 	p.answerFeedback, p.answerFailed = "", false
 }
 
@@ -118,17 +125,35 @@ func (p *passageView) settleAnswer(result passageAnswerResult) {
 
 func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
+	case "ctrl+c":
+		p.cancelAnswer()
+		return nil
 	case "esc":
-		p.answer = nil
+		if p.messageQuestionWritable() && p.questionDraft().Fields[p.answerField].Choice == -1 && p.answerEditor().collapse() {
+			p.browser.selectField(nil)
+			return nil
+		}
+		p.closeAnswer()
 		return nil
 	case "r":
 		if attempt := p.answerAttempt(); attempt != nil {
 			return p.requestAnswer(*attempt, false)
 		}
-	case "ctrl+o":
-		if p.questionAllowsFiles() {
-			p.openMessageQuestionFiles()
+	case imagePasteChord, attachmentChord:
+		if problem := p.answerFileProblem(); problem != "" {
+			p.fail(problem)
+			return nil
 		}
+		if key.String() == imagePasteChord {
+			return p.pasteClipboardImage()
+		}
+		p.openMessageQuestionFiles()
+		return nil
+	case "pgup":
+		p.answerTop = max(0, p.answerTop-max(1, p.height/2-1))
+		return nil
+	case "pgdown":
+		p.answerTop += max(1, (p.height-8)/2)
 		return nil
 	}
 	return p.messageQuestionKey(key)

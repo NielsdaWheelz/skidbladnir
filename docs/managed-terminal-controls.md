@@ -26,7 +26,8 @@ in the browser, enter opens a live chat or shell in the current numbered tab. sh
 | enter / tab / shift+enter | act as named in the [composer address](managed-composer.md) / take a suggestion or queue when offered / newline |
 | ↑ / ↓ | move within a multiline draft first. at its first or last visual line, step through earlier inputs. down past the newest restores the original draft, selection, citations and attachments. recalling text alone never submits it. |
 | ctrl+r / ctrl+s | search earlier prompts / stash or restore the draft. move any unrelated conflict or delivery recovery to its own named action. |
-| ctrl+c | cancel the foremost active interaction. dismiss a local picker first. at the main prompt, interrupt the current turn when the provider offers that operation. preserve typed text. idle is a no-op. closing an approval card leaves it pending. a repeated keypress cannot send a second stop for the same turn. |
+| ctrl+c | dismiss a picker, clear the focused secondary field, interrupt the current turn, or stash the main draft. a stash waits for this client's pending edit to settle. a second press within one second detaches from an empty reader or quits from the bare list. a repeated keypress cannot send a second stop for the same turn. |
+| ctrl+v | attach a clipboard image from the local desktop when the focused draft or answer accepts files |
 | ctrl+] then d | detach the whole managed visit, even when following a quote or side chat. a browser visit returns to the browser. standalone enter returns to its caller. work and drafts survive. a mistyped chord cannot run a command or insert its suffix into a different view. |
 | ctrl+] then x | in managed chat, show the viewed session and its descendants and ask whether to close them. the same confirmation applies to a session with no children. |
 | ctrl+] then b | return one reader link, if there is one. |

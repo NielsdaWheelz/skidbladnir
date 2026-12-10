@@ -15,6 +15,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 const savedPageSize = 30
@@ -77,7 +78,8 @@ type savedBrowser struct {
 	backKey, actionFocus          browserRowKey
 	haveBackKey, focusing, typing bool
 	limit, room                   int
-	shelf, query                  string
+	shelf                         string
+	query                         field
 	groups                        map[savedIdentity]group.Label
 	selected                      []retainedSelection
 	pending                       []fleetclient.SavedConversationChange
@@ -288,7 +290,7 @@ func (m *model) refreshSavedCatalog(force bool) tea.Cmd {
 	m.observeSavedGroups()
 	shelf, query, scope := "settled", "", retainedScope{}
 	if m.view.kind == viewResume {
-		shelf, query = cmp.Or(b.shelf, "recent"), b.query
+		shelf, query = cmp.Or(b.shelf, "recent"), b.query.text()
 		scope = b.scope
 	}
 	closedOnly := m.view.kind != viewResume || b.closedOnly
@@ -408,7 +410,8 @@ func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedS
 	} else {
 		b.haveBackKey = false
 	}
-	b.shelf, b.query, b.limit, b.typing, b.focusing = shelf, "", savedPageSize, false, false
+	b.shelf, b.limit, b.typing, b.focusing = shelf, savedPageSize, false, false
+	query := ""
 	b.landAfter = &browserRowKey{}
 	if shelf == "settled" && closedOnly {
 		b.limit = settledPreviewSize + settledMoreSize
@@ -419,11 +422,12 @@ func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedS
 			}
 		}
 	} else if b.recovery != nil {
-		b.query = b.recovery.query
+		query = b.recovery.query
 	} else if m.view.kind == viewSearch {
-		b.query = m.view.words
+		query = m.view.words
 	}
-	if b.catalog != nil && (b.catalog.shelf != shelf || b.catalog.query != b.query || b.catalog.closedOnly != b.closedOnly || b.catalog.scope != scope) {
+	b.query = newField(query, textedit.Line, acceptConversationSearch)
+	if b.catalog != nil && (b.catalog.shelf != shelf || b.catalog.query != query || b.catalog.closedOnly != b.closedOnly || b.catalog.scope != scope) {
 		for _, s := range b.catalog.sources {
 			s.stopRead()
 		}
@@ -566,8 +570,8 @@ func (m *model) savedBrowserRows() []browserRow {
 	source := func(id, title, detail string) {
 		rows = append(rows, browserRow{key: browserRowKey{kind: browserSource, id: id}, title: title, detail: detail})
 	}
-	if full && (b.typing || b.query != "") {
-		source("search", "search  "+b.query, "enter to finish")
+	if query := b.query.text(); full && (b.typing || query != "") {
+		source("search", "search  "+query, "enter to finish")
 	}
 	var shown *savedCatalog
 	if c := b.catalog; c != nil {
@@ -682,7 +686,7 @@ func (m *model) landSavedRows(received bool) {
 		b.landAfter = nil
 		// A queued second enter still belongs to the search or page request.
 		// Keep the cursor immediately before the new results for the next down.
-		if received && (after.kind == browserSaved || b.query != "") {
+		if received && (after.kind == browserSaved || b.query.text() != "") {
 			if after.kind == browserSaved {
 				m.navigateRow(start - 1)
 			} else if index := m.browserKeyIndex(browserRowKey{kind: browserSource, id: "search"}); index >= 0 {
