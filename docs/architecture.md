@@ -1965,11 +1965,12 @@ shelf. [shelf contract](settled-shelf.md) · [window notices](desktop-window-not
 search inherits the shelf scope of the view it started from. its words
 filter live rows, not the saved catalog. agent history has its own search.
 
-**size.** the browser clips text to physical cells. an occupied status takes
-a one-line window. from two rows, status and key hints each keep their row.
-the caption arrives at six rows in the full browser. the strip requires
-four rows and six columns. the browser tab bar requires five rows, and the
-blank after the strip and bar requires twelve.
+**size.** the browser clips text to physical cells. the bar, the window's
+last three rows, holds status, the caption and key hints in every layout.
+the minimum window height is four rows, which keeps one list row. below it
+skid paints only `enlarge` and ignores the pointer. the strip requires five
+rows and six columns. the browser tab bar requires six rows, and the blank
+after the strip and bar requires twelve.
 
 a key that opens an effect fold or sends its action checks the current
 window. `x`, `s` and their send keys require the whole question and effect.
@@ -1985,10 +1986,9 @@ fold, refresh and quit keep their ordinary key rules at every size.
 **rail.** from 110 columns a visit sits beside a 28-column rail and a one-cell
 divider. below 110 the stage fills the body. tmux resolves the stage rectangle,
 and the browser uses the same geometry for paint and hit-testing. the stage
-ends above status. the split keeps a list caption at nine rows, drops it at
-eight, and drops the tab at seven. below seven rows or twenty usable shell
-columns tmux returns the keys to the browser and status asks for a larger
-window. the host keeps the session running. attach again explicitly after
+ends above the bar. it keeps its tab at nine rows and drops it at eight.
+below eight rows or twenty usable shell columns tmux returns the keys to the
+browser and status asks for a larger window. the host keeps the session running. attach again explicitly after
 enlarging.
 the rail is the table at 28 columns: the same keys, pastes, hints, folds, key
 map and size refusals. while a visit exists every key set, a disabled fold's

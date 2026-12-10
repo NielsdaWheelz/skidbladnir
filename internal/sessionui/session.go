@@ -286,19 +286,14 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			return m, nil
 		}
 	}
-	// Below the minimum only enlarge is painted. Input would act on nothing seen.
-	if m.height < minimumHeight {
-		switch message.(type) {
-		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg:
-			return m, nil
-		}
-	}
 
 	if k, ok := message.(tea.KeyPressMsg); ok && !k.IsRepeat && k.Code == 'y' && k.Mod&^(tea.ModCapsLock|tea.ModNumLock) == 0 && m.inputTTY != nil &&
 		m.parkClose == nil && m.fold.branch == nil {
 		m.inputTTY.reviewInput.WorkYHandled()
 	}
-	if _, mouse := message.(tea.MouseMsg); mouse && m.discardMouse {
+	// Below the minimum only enlarge is painted, so a pointer has no target.
+	// Keys keep their ordinary rules at every size.
+	if _, mouse := message.(tea.MouseMsg); mouse && (m.discardMouse || m.height < minimumHeight) {
 		m.discardMouse = false
 		return m, nil
 	}

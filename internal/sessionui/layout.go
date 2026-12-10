@@ -41,12 +41,13 @@ type tablePlacement struct {
 type windowFooter struct{ status, caption, hints int }
 
 func (m *model) footer() windowFooter {
-	return windowFooter{status: m.height - compositor.FooterRows, caption: m.height - 2, hints: m.height - 1}
+	status := m.height - compositor.FooterRows
+	return windowFooter{status: status, caption: status + 1, hints: status + 2}
 }
 
 func (f windowFooter) body() int { return max(0, f.status) }
 
-// minimumHeight is one body row above the bar. Below it only enlarge paints.
+// minimumHeight leaves one list row above the bar. Below it only enlarge paints.
 const minimumHeight = compositor.FooterRows + 1
 
 func statusHintRoom(width, count int) int {
@@ -92,10 +93,11 @@ func (m *model) listBody() frame {
 		f.width -= 2
 		f.rowWidth--
 	}
-	f.strip = f.body > 0 && m.width >= 6
-	f.blank = f.body > 1 && m.height >= 12 && f.strip
+	// The strip and the tab bar each keep one row below them for the list.
+	f.strip = f.body > 1 && m.width >= 6
+	f.blank = m.height >= 12 && f.strip
 	// The table draws the tab bar under the strip; beside a visit it is the session's.
-	f.bar = f.body > 1 && f.strip && !m.hasStage() && m.tabbed()
+	f.bar = f.body > 2 && f.strip && !m.hasStage() && m.tabbed()
 	for _, drawn := range [...]bool{f.strip, f.bar, f.blank} {
 		if drawn {
 			f.body--

@@ -553,7 +553,7 @@ each cut is one PR to `main`, small, and net negative in lines except cut 0. not
 | 8 | worktrees place | `place.go`, `create.go`, `close_status.go` | `create_worktrees.go`, the worktree-removal `statusQuestion` (`close_status.go:125`) | 7 |
 | 9 | defaults place (`D`) | `place.go`, new `defaults.go` | `create_defaults.go` | 7 |
 | 10 | browser places and which-key: `? f2 U`, the saved preview, `a`, `ctrl+]`. agent history's folds (O16): its confirms (native history delete, `close_status.go:131`; bulk delete, `:133`; saved actions and the discard recovery slot, `browser_saved_actions.go`) and the browser half of the lifecycle menu (D22) | `place.go`, `keys.go`, `view.go`, `close_status.go`, `browser_saved_actions.go`, `browser_saved_open.go`, `conversation_lifecycle.go` | `fold.go`, `leaveStatusQuestion` | 4, 8, 9 |
-| 11 | chat page frame | `passages_paint.go`, `passages_view.go`, place owners | `paintModalFooter`, the `stage()` chain, per-place scroll | 10 |
+| 11 | chat page frame. the full-window chat diff gains the bar; until then it keeps its two-row footer (`view.go` `statusFrame`, `checkout_diff.go` `frame`) | `passages_paint.go`, `passages_view.go`, place owners | `paintModalFooter`, the `stage()` chain, per-place scroll | 10 |
 | 12 | chat questions to the bar, including `passages_status.go`, `passages_stash.go`, `passages_listeners.go`, and the chat entry (`ctrl+l`) of the lifecycle menu | `passages_*` question owners, `conversation_lifecycle.go` | per-surface key and paint arms; `statusQuestion` and the old `statusCanConfirm` | 11 |
 | 13 | child form on create's slots | `passages_child.go` | the duplicate selection | 7, 12 |
 | 14 | docs: supersede the clauses listed in the status line | docs | — | 13 |

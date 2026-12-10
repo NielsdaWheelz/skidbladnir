@@ -304,16 +304,16 @@ func (m *model) paintFooter(painted *paintedBrowser, caption line) {
 		count = shown.issueCount
 	}
 	var hints line
-	if p := m.chat(); m.side.popup == popupShown {
-		// The popup has the keys and closes on esc.
-		hints = appendHint(nil, key{show: "esc", label: "back"})
-	} else if m.status.inspection != nil {
+	switch p := m.chat(); {
+	case m.side.popup == popupShown:
+		// The popup has the keys and paints its own hints.
+	case m.status.inspection != nil:
 		hints = shown.inspectionHints
-	} else if consequence := shown.question.consequence; consequence != "" {
-		hints = statusLine(consequence, quietRole, painted.width)
-	} else if p != nil && m.keysOwner() == keysTenant {
+	case shown.question.consequence != "":
+		hints = statusLine(shown.question.consequence, quietRole, painted.width)
+	case p != nil && m.keysOwner() == keysTenant:
 		hints = p.keysLine(painted.width, count)
-	} else {
+	default:
 		hints = statusHints(m.keyHints(statusHintRoom(painted.width, count)), count, painted.width)
 	}
 	painted.lines[f.hints] = hints
@@ -397,7 +397,7 @@ func (m *model) View() tea.View {
 	m.status.record(painted.status)
 	frame := m.paintPaneFrame(painted)
 	m.updatePaneFrame(frame)
-	paneHints := painted.status.question.consequence == ""
+	paneHints := painted.status.question.consequence == "" && m.side.popup != popupShown
 	if region, choice, active := m.paneFocus(); active {
 		m.markPaneFrame(painted, region, choice)
 		if paneHints {

@@ -51,6 +51,15 @@ func TestTabBar(t *testing.T) {
 		}
 	}
 
+	// The strip and the tab bar each arrive only when the list keeps a row.
+	m.width = 80
+	for height := minimumHeight; height <= minimumHeight+2; height++ {
+		m.height = height
+		if f := m.listBody(); f.body != 1 {
+			t.Fatalf("height %d left the list %d rows", height, f.body)
+		}
+	}
+
 	// Two slots on the same session must have independent close buttons.
 	m.rail.tabs = [9]browserRowKey{key, key}
 	m.rail.activeTab = 2

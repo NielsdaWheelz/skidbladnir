@@ -35,8 +35,19 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 		t.Fatalf("stale condition after recovery: %v", got)
 	}
 
-	m.width, m.height = 18, 3
+	m.width, m.height = 18, 4
 	m.fail("could not close session")
+	painted = m.paint().lines
+	if len(painted) != m.height || !strings.Contains(m.render(painted[m.footer().status:m.footer().status+1]), "error · could") {
+		t.Fatalf("narrow browser failed to show the error on its status row: %v", painted)
+	}
+	for _, l := range painted {
+		if l.width() > m.width {
+			t.Fatalf("a line is wider than the window: %v", l)
+		}
+	}
+
+	m.height = 3
 	if got := ansi.Strip(m.View().Content); got != "\n\nenlarge" {
 		t.Fatalf("a window below the minimum height painted more than enlarge: %q", got)
 	}
