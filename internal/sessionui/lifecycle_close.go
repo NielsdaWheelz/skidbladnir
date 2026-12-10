@@ -212,10 +212,13 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		m.unresolvedCloses = append(m.unresolvedCloses, issue)
 	}
 	var notice statusResult
-	if !outstanding && msg.err == nil && msg.receipt.Closed() {
+	if msg.err == nil && msg.receipt.Closed() && len(d.predicted) != 0 {
+		// Proved closure settles the scope receipt even if parent cleanup
+		// remains open. The pending issue survives independently.
 		if change := closeScopeDelta(d.predicted, w.plan); change != "" {
 			notice = statusReceipt{"close scope changed for " + d.name + " · " + change}
 		}
+		d.predicted = nil
 	}
 	if !outstanding && (notSent || noEffect) {
 		reason := r.Reason
