@@ -193,6 +193,8 @@ type savedLiveRead struct {
 	search *conversationSearch
 	picker *conversationPicker
 	ref    fleetclient.Reference
+	live   api.LiveTarget
+	store  api.StoreIncarnation
 	result fleetclient.Result
 }
 
@@ -208,6 +210,12 @@ func (m *model) savedVisibility(row *browserRow) tea.Cmd {
 		return nil
 	}
 	ref := row.owner.Session.Ref.Reference
+	live, ok := row.owner.Session.ManagedLiveTarget()
+	store := m.checkoutAuthority(ref.Machine).StoreIncarnation
+	if !ok || store == "" {
+		m.fail("visibility needs a verified conversation")
+		return nil
+	}
 	p := m.openSavedDetail(row, "live visibility")
 	ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
 	search := &conversationSearch{cancel}
@@ -215,7 +223,7 @@ func (m *model) savedVisibility(row *browserRow) tea.Cmd {
 	client := m.client
 	return func() tea.Msg {
 		defer cancel()
-		return savedLiveRead{search, p, ref, client.Execute(ctx, fleetclient.Request{Operation: "info", Ref: ref})}
+		return savedLiveRead{search, p, ref, live, store, client.Execute(ctx, fleetclient.Request{Operation: "info", Ref: ref})}
 	}
 }
 
@@ -232,7 +240,9 @@ func (m *model) acceptSavedLive(msg savedLiveRead) tea.Cmd {
 	info := msg.result.Value.(fleetclient.ObservedSession)
 	row := m.rowForReference(msg.ref)
 	if row == nil || !row.Available || row.Session.Ref.Reference != msg.ref || info.Session.Ref.Reference != msg.ref || info.Managed == nil ||
-		!boundSavedWriter(row.Session, info.Managed.Target) {
+		m.checkoutAuthority(msg.ref.Machine).StoreIncarnation != msg.store ||
+		!slices.Contains(row.Session.LiveTargets, msg.live) || !slices.Contains(info.Session.LiveTargets, msg.live) ||
+		info.Managed.Epoch != msg.live.Binding.(api.ManagedBinding).Epoch || !boundSavedWriter(row.Session, info.Managed.Target) {
 		p.problem = "live conversation changed"
 		return nil
 	}

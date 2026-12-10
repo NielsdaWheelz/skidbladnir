@@ -21,7 +21,7 @@ import (
 // side owns the checkout lane for the shown session.
 type side struct {
 	sections  context.CancelFunc // cancel sections when their selection or subject changes
-	browser   *browserRowKey
+	browser   *rowAction
 	lane      lane        // the checkout read; trailing owes the session shown one
 	shown     shownKey    // whose report and reason these are
 	report    *sideReport // nil: not read

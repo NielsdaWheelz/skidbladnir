@@ -126,6 +126,7 @@ type model struct {
 	managedViews          map[fleetclient.Reference]*passageView
 	shortcutOrigin        navBinding
 	nativePrefix          compositor.NavEvent
+	rowPrefix             *rowAction
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
 	dismissedPrompts      map[api.ReviewThreadRef]string
 	compactionAnswers     map[api.ReviewThreadRef]compactionAnswer
@@ -271,6 +272,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 	}
 	defer func() {
+		if m.rowPrefix != nil && (m.keysOwner() != keysList || m.page() != nil || m.bar != nil || m.fold.kind != foldNone) {
+			m.rowPrefix = nil
+		}
 		m.settleBar()
 		if q := m.bar; q != nil && q.create != nil {
 			draftID := q.create.id
@@ -285,6 +289,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 	}()
 	m.now = time.Now()
+	if command, handled := m.rowActionInput(message); handled {
+		return m, command
+	}
 	if k, ok := message.(tea.KeyPressMsg); ok {
 		if !enterKey(k.String()) {
 			m.enterUntil = time.Time{}
@@ -332,10 +339,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	previousFold := m.fold.kind
 	placeBrowser := false
 	defer func() {
-		if id := m.side.browser; id != nil {
-			if row := m.selectedEntry(); row == nil || row.key != *id || m.chat() != nil || m.fold.kind != foldNone {
-				m.side.browser = nil
-			}
+		if action := m.side.browser; action != nil && (!action.current(m) || m.chat() != nil) {
+			m.side.browser = nil
 		}
 		m.reconcileShelfRoom()
 		if placeBrowser {

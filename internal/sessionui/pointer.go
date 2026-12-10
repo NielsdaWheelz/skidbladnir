@@ -160,8 +160,6 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 // An open browser menu accepts only its own drawn controls.
 func (m *model) foldClick(t pointerTarget) bool {
 	switch m.fold.kind {
-	case foldLiveActions:
-		return t.kind == pointerLiveAction
 	case foldConversations:
 		return t.kind == pointerLiveAction && t.section == "saved"
 	}
@@ -233,10 +231,7 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	case pointerCheckoutSteps:
 		return m.startSideAction(target)
 	case pointerLiveAction:
-		if target.section == "saved" {
-			return m.clickSavedOption(target)
-		}
-		return m.runBrowserAction(target.browser, target.value)
+		return m.clickSavedOption(target)
 	case pointerNeedsInput:
 		return m.followBrowserDecision(target.browser)
 	case pointerAttach, pointerDisclose, pointerRowActions:
@@ -254,10 +249,7 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		case pointerDisclose:
 			return m.toggleDisclosure()
 		case pointerRowActions:
-			if entry.saved != nil {
-				return m.openSavedActions(entry)
-			}
-			return m.openLiveActions()
+			return m.openSavedActions(entry)
 		}
 		if refusal := m.browserAttachGuard(); refusal != "" {
 			m.fail(refusal)

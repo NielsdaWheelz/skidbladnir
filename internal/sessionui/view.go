@@ -437,14 +437,19 @@ func (m *model) View() tea.View {
 	}
 	frame := m.paintPaneFrame(painted)
 	m.updatePaneFrame(frame)
-	if region, choice, active := m.paneFocus(); active {
+	region, choice, active := m.paneFocus()
+	if active {
 		m.markPaneFrame(painted, region, choice)
-		count := 0
-		if m.ownsStatusKeys() {
-			count = m.screen.status.issueCount
-		}
-		hint := m.paneHint(region, statusHintRoom(painted.width, count))
+	}
+	count := 0
+	if m.ownsStatusKeys() {
+		count = m.screen.status.issueCount
+	}
+	hintRoom := statusHintRoom(painted.width, count)
+	if hint := m.panePrefixHint(hintRoom); hint != nil {
 		painted.lines[painted.footer.hints] = statusHints(hint, count, painted.width)
+	} else if active {
+		painted.lines[painted.footer.hints] = statusHints(m.paneHint(region, hintRoom), count, painted.width)
 	} else if m.chat() == nil && m.keysOwner() == keysTenant && frame.canBegin(m.currentPaneBinding()) {
 		hint := appendHint(nil, key{show: "ctrl+]", label: "panes"})
 		if hint.width()+len("  ctrl+] d detach") <= painted.width {

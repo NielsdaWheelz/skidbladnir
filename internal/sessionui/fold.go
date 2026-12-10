@@ -14,14 +14,11 @@ type foldKind uint8
 const (
 	foldNone foldKind = iota
 	foldConversations
-	foldLiveActions
 )
 
 type fold struct {
 	kind          foldKind
 	conversations *conversationPicker
-	browser       browserRowKey
-	actionIndex   int
 }
 
 func (f fold) savedConversationPicker() bool {
@@ -38,28 +35,8 @@ func (f fold) capacity(body int) int {
 	return max(1, min(16, (body-1)/2))
 }
 
-func (m *model) foldRoom(f fold) string {
-	chrome := m.chromeFor(f)
-	width := max(0, chrome.rowWidth-rowNameStart)
-	capacity := f.capacity(chrome.body)
-	var count, cells int
-	var action string
-	switch f.kind {
-	case foldConversations:
-		count, cells, action = 3, len("saved conversations"), "for saved conversations"
-	case foldLiveActions:
-		count, cells, action = 2, len("row actions"), "to choose a row action"
-	default:
-		panic("size predicate without an effect")
-	}
-	if count <= capacity && cells <= width {
-		return ""
-	}
-	return "window too small " + action + "; nothing was sent."
-}
-
 func (f fold) foot() bool {
-	return f.kind == foldLiveActions || f.kind == foldConversations
+	return f.kind == foldConversations
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -128,8 +105,6 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 	case dialog.kind == foldConversations:
 		background = m.ground.forge
 		lines = m.conversationLines(capacity, width)
-	case dialog.kind == foldLiveActions:
-		lines = m.liveActionLines(capacity)
 	}
 	lines = lines[:min(capacity, len(lines))]
 	for index := range lines {

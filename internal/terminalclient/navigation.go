@@ -134,8 +134,6 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 			switch {
 			case s.mode == stageNavigate:
 				switch token.kind {
-				case mouseMotion:
-					command = compositor.NavOther
 				case keyPress, mousePress, bracketedPaste:
 					command = token.key
 				}

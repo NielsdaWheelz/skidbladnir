@@ -36,7 +36,7 @@ func (p *passageView) readerModal() bool {
 }
 
 func (m *model) beginPaneNavigation(binding navBinding) bool {
-	if m.nav != nil || m.paneModal() || m.rail.moving || m.navOpening != nil || !m.navFrame.canBegin(binding) {
+	if binding == nil || m.nav != nil || m.paneModal() || m.rail.moving || m.navOpening != nil {
 		return false
 	}
 	s := (paneSelection{origin: binding}).enter(navWork, m.navFrame)
@@ -100,16 +100,21 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 	switch message.(type) {
 	case tea.PasteMsg:
 		if origin, ok := m.shortcutOrigin.(navManaged); ok {
-			m.shortcutOrigin = nil
+			m.shortcutOrigin, m.nav = nil, nil
 			if !m.samePaneReader(origin) || m.listKeys || m.fold.kind != foldNone || m.rail.moving || m.navOpening != nil {
 				return nil, true
 			}
-			m.nav = nil
 			return nil, false
 		}
 		m.shortcutOrigin = nil
-	case tea.MouseMsg, tea.BlurMsg, tea.FocusMsg:
-		m.shortcutOrigin = nil
+	case tea.BlurMsg, tea.MouseWheelMsg:
+		if _, armed := m.shortcutOrigin.(navManaged); armed {
+			m.shortcutOrigin, m.nav = nil, nil
+		}
+	case tea.MouseClickMsg:
+		if _, armed := m.shortcutOrigin.(navManaged); armed {
+			m.shortcutOrigin = nil
+		}
 	}
 	switch input := message.(type) {
 	case compositor.NavEvent:
@@ -133,20 +138,24 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		}
 		if origin, ok := m.shortcutOrigin.(navManaged); ok {
 			m.shortcutOrigin = nil
-			if !m.samePaneReader(origin) || m.listKeys || m.rail.moving || m.fold.kind != foldNone || m.side.popup != popupNone || input.IsRepeat {
+			if !m.samePaneReader(origin) || m.listKeys || m.rail.moving || m.paneModal() || input.IsRepeat {
+				m.nav = nil
 				return nil, true
 			}
-			if m.nav == nil || m.nav.gesture(input.String()) == paneIdle {
+			if m.nav == nil || !m.navFrame.canBegin(origin) || m.nav.gesture(input.String()) == paneIdle {
+				m.nav = nil
 				return m.readerSuffix(origin, input.String()), true
 			}
 		}
 		if m.navOpening != nil || m.rail.moving {
 			return nil, false
 		}
-		if m.nav == nil && m.chat() != nil && m.keysOwner() == keysTenant && m.fold.kind == foldNone && m.side.popup == popupNone && input.String() == "ctrl+]" {
+		if m.nav == nil && m.chat() != nil && m.keysOwner() == keysTenant && !m.paneModal() && input.String() == "ctrl+]" {
 			if !input.IsRepeat {
-				m.shortcutOrigin = m.currentPaneBinding()
-				m.beginPaneNavigation(m.shortcutOrigin)
+				origin := m.currentPaneBinding()
+				if m.beginPaneNavigation(origin) {
+					m.shortcutOrigin = origin
+				}
 			}
 			return nil, true
 		}
@@ -182,16 +191,12 @@ func (m *model) readerSuffix(origin navManaged, key string) tea.Cmd {
 	p, drawer := origin.reader, origin.drawer
 	switch key {
 	case "n", "c":
-		if p.paneModal() {
-			return nil
-		}
 		var target api.LiveTarget
 		if drawer != nil && drawer.choice.target.Live != nil {
 			target = *drawer.choice.target.Live
 		} else if drawer == nil && origin.live != nil {
 			target = *origin.live
 		}
-		m.nav = nil
 		m.listKeys = true
 		cmd := m.requestLaunch(origin, target, key == "c", drawer != nil)
 		if m.bar == nil {
@@ -199,24 +204,20 @@ func (m *model) readerSuffix(origin navManaged, key string) tea.Cmd {
 		}
 		return cmd
 	case "d":
-		m.nav = nil
 		if drawer == nil {
 			return p.detach()
 		}
 		p.closeHostTerminal()
 	case "x":
-		m.nav = nil
 		m.askReaderClose(origin)
 	case "b":
 		if drawer == nil {
-			m.nav = nil
 			if p.previous != nil {
 				return p.back()
 			}
 			p.fail("no previous reader")
 		}
 	case "ctrl+]":
-		m.nav = nil
 		if drawer != nil && drawer.mode == "live" {
 			return p.terminalKey(tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl})
 		}
@@ -227,7 +228,9 @@ func (m *model) readerSuffix(origin navManaged, key string) tea.Cmd {
 func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 	switch event.Key {
 	case compositor.NavFreshKey, compositor.NavCloneKey:
-		return m.nativeCreateStroke(event)
+		if m.navRoute == nil {
+			return m.nativeCreateStroke(event)
+		}
 	case compositor.NavReady:
 		if m.rail.moving {
 			m.readyPaneNative(event)
@@ -244,7 +247,7 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 			return m.retirePaneSource(o.source)
 		}
 		if route := m.navRoute; route != nil && route.origin.SameWire(event) {
-			m.nav, m.navRoute = nil, nil
+			m.nav, m.navRoute, m.shortcutOrigin = nil, nil, nil
 		}
 		if v := m.nativeVisit(); v != nil && v.id == event.Anchor.Visit && !m.rail.moving {
 			return m.readRail(nil)
@@ -260,14 +263,16 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 		}
 		return nil
 	case compositor.NavClose:
-		return m.nativeCloseStroke(event)
+		if m.navRoute == nil {
+			return m.nativeCloseStroke(event)
+		}
 	case compositor.NavBegin:
 		v := m.nativeVisit()
-		m.shortcutOrigin = nil
 		switch {
 		case v == nil || v.id != event.Anchor.Visit:
 			m.replyPane(event, compositor.NavYield)
 		case m.currentPaneBinding() != (navNative{v}) || !m.rail.state.StageKeys || m.paneModal() || m.rail.moving || m.navOpening != nil:
+			m.shortcutOrigin = nil
 			m.replyPane(event, compositor.NavPrefix)
 		default:
 			m.nativePrefix, m.shortcutOrigin = event, navNative{v}
@@ -292,20 +297,31 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 			m.replyPane(event, compositor.NavStay)
 		}
 	}()
-	first := m.shortcutOrigin != nil && m.currentPaneBinding() == m.shortcutOrigin
-	if event.Key != compositor.NavCloseKey {
-		m.shortcutOrigin = nil
+	first := m.shortcutOrigin != nil
+	if first && m.currentPaneBinding() != m.shortcutOrigin {
+		m.endPaneRoute(compositor.NavYield)
+		return nil
 	}
+	if first {
+		if event.Stroke != route.origin.Stroke+1 || m.paneModal() || m.rail.moving || !m.rail.state.StageKeys {
+			m.endPaneRoute(compositor.NavResume)
+			return nil
+		}
+		switch event.Key {
+		case compositor.NavFreshKey, compositor.NavCloneKey:
+			return m.nativeCreateStroke(event)
+		case compositor.NavCloseKey:
+			return m.nativeCloseStroke(event)
+		}
+	}
+	m.shortcutOrigin = nil
 	switch event.Key {
 	case compositor.NavPrefixKey:
 		if first {
 			m.endPaneRoute(compositor.NavLiteral)
 		}
 		return nil
-	case compositor.NavCloseKey:
-		if first {
-			return m.nativeCloseStroke(event)
-		}
+	case compositor.NavCloseKey, compositor.NavFreshKey, compositor.NavCloneKey:
 		return nil
 	case compositor.NavDetachKey:
 		if first {
@@ -314,6 +330,9 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 		return nil
 	case compositor.NavBlur:
 		m.revokePaneOpening()
+		if first {
+			m.endPaneRoute(compositor.NavResume)
+		}
 		return nil
 	case compositor.NavWorkClick:
 		return m.movePaneSelection(paneWorkClick)
@@ -321,15 +340,22 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 	if m.paneModal() {
 		return nil
 	}
-	return m.movePaneSelection(m.nav.gesture(paneStageKey(event.Key)))
+	gesture := m.nav.gesture(paneStageKey(event.Key))
+	if first && (gesture == paneIdle || !m.navFrame.canBegin(m.nav.origin)) {
+		gesture = paneEscape // consume the suffix, then return the rest of the read to the guest
+	}
+	return m.movePaneSelection(gesture)
 }
 
 func (m *model) takeNativePrefix(event compositor.NavEvent) *visit {
-	v := m.nativeVisit()
 	origin, begin := m.shortcutOrigin, m.nativePrefix
+	if !event.SameWire(begin) || event.Anchor != begin.Anchor || event.Stroke != begin.Stroke+1 {
+		return nil
+	}
 	m.shortcutOrigin = nil
-	if v != nil && origin == (navNative{v}) && m.currentPaneBinding() == origin && event.SameWire(begin) && event.Anchor == begin.Anchor &&
-		event.Stroke == begin.Stroke+1 && m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() {
+	v := m.nativeVisit()
+	if v != nil && origin == (navNative{v}) && m.currentPaneBinding() == origin &&
+		m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() {
 		return v
 	}
 	return nil
@@ -367,6 +393,8 @@ func (m *model) replyPane(event compositor.NavEvent, verdict compositor.NavVerdi
 func (m *model) endPaneRoute(verdict compositor.NavVerdict) {
 	route := m.navRoute
 	m.nav, m.navRoute = nil, nil
+	m.shortcutOrigin = nil
+	m.nativePrefix = compositor.NavEvent{}
 	if route == nil {
 		return
 	}

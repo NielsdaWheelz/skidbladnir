@@ -170,8 +170,6 @@ func (m *model) keys() []key {
 		entries = m.tableKeys()
 	case m.fold.kind == foldConversations:
 		entries = m.conversationKeys()
-	case m.fold.kind == foldLiveActions:
-		entries = m.liveActionKeys()
 	case m.sessionSearch.typing:
 		// Leaving the box keeps a search; an empty box has none to keep.
 		entries = []key{
@@ -672,6 +670,13 @@ func (m *model) keyHints(width int) line {
 	if m.keysOwner() == keysTenant {
 		return appendHint(nil, key{show: "ctrl+] then d", label: "return to sessions"})
 	}
+	if target := m.rowPrefix; target != nil && m.fold.kind == foldNone && m.page() == nil && m.bar == nil {
+		choices := []key{{show: "c", label: "all changes"}}
+		if target.row.actor.PID != 0 {
+			choices = append(choices, key{show: "v", label: "visibility"})
+		}
+		return prefixHints(width, "a", choices...)
+	}
 	entries := visibleBindings(m.keys())
 	slices.SortStableFunc(entries, func(a, b key) int { return a.rank - b.rank })
 	var kept []key
@@ -697,6 +702,20 @@ func (m *model) keyHints(width int) line {
 	}
 	for _, entry := range kept {
 		hints = appendHint(hints, entry)
+	}
+	return hints
+}
+
+func prefixHints(width int, prefix string, choices ...key) line {
+	hints := line{{text: prefix + " then", bold: true}}
+	const tail = "  esc cancel"
+	for _, choice := range choices {
+		if hints.width()+len(tail)+3+ansi.StringWidth(choice.show+choice.label) <= width {
+			hints = appendHint(hints, choice)
+		}
+	}
+	if hints.width()+len(tail) <= width {
+		hints = appendHint(hints, key{show: "esc", label: "cancel"})
 	}
 	return hints
 }
