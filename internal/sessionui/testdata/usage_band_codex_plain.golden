@@ -1,0 +1,320 @@
+band · width 69 · limit 20 · frame -1
+[2;1musage        [m               ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m
+[1mpersonal     [m═════════╧[2m───[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2
+work         ═══════┴[2m─────[m   56%  [2m3d 23h [m      0%  41m              0
+[2mstale        [m[2m3h old       [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m
+shared       [38;2;170;166;157;3maccount conflict[m                                       3
+old          [38;2;170;166;157;3munavailable[m                                  [2m          ?[m
+agy          [2m—[m                                            [2m           [m
+faded        [2m════════─────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m
+tiny         ═[2m────[m┴[2m───────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m
+demand
+band · width 69 · limit 20 · frame 9
+[2;1musage        [m               ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m
+[1mpersonal     [m═════════╧[2m───[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2
+work         ═══════┴[93m●[m[2m────[m   56%  [2m3d 23h [m      0%  41m              0
+[2mstale        [m[2m3h old       [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m
+shared       [38;2;170;166;157;3maccount conflict[m                                       3
+old          [38;2;170;166;157;3munavailable[m                                  [2m          ?[m
+agy          [2m—[m                                            [2m           [m
+faded        [2m════════[m[93m◕[m[2m────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m
+tiny         ═[2m╍╍╍╍[m┴[2m╍╍[m[93m●[m[2m────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m
+demand
+band · width 69 · limit 20 · frame 30
+[2;1musage        [m               ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m
+[1mpersonal     [m═════════╧[2m───[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2
+work         ═══════┴[2m─────[m   56%  [2m3d 23h [m      0%  41m              0
+[2mstale        [m[2m3h old       [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m
+shared       [38;2;170;166;157;3maccount conflict[m                                       3
+old          [38;2;170;166;157;3munavailable[m                                  [2m          ?[m
+agy          [2m—[m                                            [2m           [m
+faded        [2m════════─────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m
+tiny         ═[2m────[m┴[2m───────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m
+demand
+band · width 69 · limit 5 · frame -1
+[2;1musage        [m               ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m
+[1mpersonal     [m═════════╧[2m───[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2
+work         ═══════┴[2m─────[m   56%  [2m3d 23h [m      0%  41m              0
+[2mstale        [m[2m3h old       [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m
+[2m… 5 more usage rows in a taller window[m
+demand
+band · width 78 · limit 20 · frame -1
+[2;1musage        [m                        ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m
+[1mpersonal     [m════════════════╧═[2m────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2
+work         ════════════┴[2m─────────[m   56%  [2m3d 23h [m      0%  41m              0
+[2mstale        [m[2moldest sample 3h ago  [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m
+shared       [38;2;170;166;157;3maccount conflict[m                                                3
+old          [38;2;170;166;157;3munavailable[m                                           [2m          ?[m
+agy          [2m—[m                                                     [2m           [m
+faded        [2m═════════════─────────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m
+tiny         ═[2m────────[m┴[2m────────────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m
+demand
+band · width 78 · limit 20 · frame 9
+[2;1musage        [m                        ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m
+[1mpersonal     [m════════════════╧═[2m────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2
+work         ════════════┴[2m╍╍╍╍[m[93m●[m[2m────[m   56%  [2m3d 23h [m      0%  41m              0
+[2mstale        [m[2moldest sample 3h ago  [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m
+shared       [38;2;170;166;157;3maccount conflict[m                                                3
+old          [38;2;170;166;157;3munavailable[m                                           [2m          ?[m
+agy          [2m—[m                                                     [2m           [m
+faded        [2m═════════════╍╍╍╍[m[93m●[m[2m────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m
+tiny         ═[2m╍╍╍╍╍╍╍╍[m┴[2m╍╍╍╍╍╍╍[m[93m●[m[2m────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m
+demand
+band · width 78 · limit 20 · frame 30
+[2;1musage        [m                        ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m
+[1mpersonal     [m════════════════╧═[2m────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2
+work         ════════════┴[2m─────────[m   56%  [2m3d 23h [m      0%  41m              0
+[2mstale        [m[2moldest sample 3h ago  [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m
+shared       [38;2;170;166;157;3maccount conflict[m                                                3
+old          [38;2;170;166;157;3munavailable[m                                           [2m          ?[m
+agy          [2m—[m                                                     [2m           [m
+faded        [2m═════════════─────────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m
+tiny         ═[2m╍╍╍╍╍[m[93m◕[m[2m──[m┴[2m────────────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m
+demand
+band · width 78 · limit 5 · frame -1
+[2;1musage        [m                        ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m
+[1mpersonal     [m════════════════╧═[2m────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2
+work         ════════════┴[2m─────────[m   56%  [2m3d 23h [m      0%  41m              0
+[2mstale        [m[2moldest sample 3h ago  [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m
+[2m… 5 more usage rows in a taller window[m
+demand
+band · width 100 · limit 20 · frame -1
+[2;1musage        [m                          ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m[2m  next expiry[m
+[1mpersonal     [m═════════════════╧═[2m─────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2[2m  2026-12-30 [m
+work         ═════════════┴[2m──────────[m   56%  [2m3d 23h [m      0%  41m              0[2m             [m
+[2mstale        [m[2moldest sample 3h ago    [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m[2m  ?          [m
+shared       [38;2;170;166;157;3maccount conflict[m                                                  3[2m  ?          [m
+old          [38;2;170;166;157;3munavailable[m                                             [2m          ?[m[2m  ?          [m
+agy          [2m—[m                                                       [2m           [m[2m             [m
+faded        [2m══════════════──────────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m[2m  ?          [m
+tiny         ═[2m────────[m┴[2m──────────────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m[2m  ?          [m
+demand personal@0001-01-01T00:00:00Z work@0001-01-01T00:00:00Z stale@2026-12-09T14:10:00Z old@0001-01-01T00:00:00Z faded@0001-01-01T00:00:00Z tiny@0001-01-01T00:00:00Z
+band · width 100 · limit 20 · frame 9
+[2;1musage        [m                          ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m[2m  next expiry[m
+[1mpersonal     [m═════════════════╧═[93m◕[m[2m────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2[2m  2026-12-30 [m
+work         ═════════════┴[2m╍╍╍╍╍[m[93m●[m[2m────[m   56%  [2m3d 23h [m      0%  41m              0[2m             [m
+[2mstale        [m[2moldest sample 3h ago    [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m[2m  ?          [m
+shared       [38;2;170;166;157;3maccount conflict[m                                                  3[2m  ?          [m
+old          [38;2;170;166;157;3munavailable[m                                             [2m          ?[m[2m  ?          [m
+agy          [2m—[m                                                       [2m           [m[2m             [m
+faded        [2m══════════════╍╍╍╍╍[m[93m●[m[2m────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m[2m  ?          [m
+tiny         ═[2m╍╍╍╍╍╍╍╍[m┴[2m╍╍╍╍╍╍╍╍╍[m[93m●[m[2m────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m[2m  ?          [m
+demand personal@0001-01-01T00:00:00Z work@0001-01-01T00:00:00Z stale@2026-12-09T14:10:00Z old@0001-01-01T00:00:00Z faded@0001-01-01T00:00:00Z tiny@0001-01-01T00:00:00Z
+band · width 100 · limit 20 · frame 30
+[2;1musage        [m                          ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m[2m  next expiry[m
+[1mpersonal     [m═════════════════╧═[2m─────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2[2m  2026-12-30 [m
+work         ═════════════┴[2m──────────[m   56%  [2m3d 23h [m      0%  41m              0[2m             [m
+[2mstale        [m[2moldest sample 3h ago    [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m[2m  ?          [m
+shared       [38;2;170;166;157;3maccount conflict[m                                                  3[2m  ?          [m
+old          [38;2;170;166;157;3munavailable[m                                             [2m          ?[m[2m  ?          [m
+agy          [2m—[m                                                       [2m           [m[2m             [m
+faded        [2m══════════════──────────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m[2m  ?          [m
+tiny         ═[2m╍╍╍╍╍╍╍[m[93m◕[m┴[2m──────────────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m[2m  ?          [m
+demand personal@0001-01-01T00:00:00Z work@0001-01-01T00:00:00Z stale@2026-12-09T14:10:00Z old@0001-01-01T00:00:00Z faded@0001-01-01T00:00:00Z tiny@0001-01-01T00:00:00Z
+band · width 100 · limit 5 · frame -1
+[2;1musage        [m                          ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m[2m  next expiry[m
+[1mpersonal     [m═════════════════╧═[2m─────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2[2m  2026-12-30 [m
+work         ═════════════┴[2m──────────[m   56%  [2m3d 23h [m      0%  41m              0[2m             [m
+[2mstale        [m[2moldest sample 3h ago    [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m[2m  ?          [m
+[2m… 5 more usage rows in a taller window[m
+demand personal@0001-01-01T00:00:00Z work@0001-01-01T00:00:00Z stale@2026-12-09T14:10:00Z
+band · width 120 · limit 20 · frame -1
+[2;1musage        [m                          ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m[2m  next expiry[m
+[1mpersonal     [m═════════════════╧═[2m─────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2[2m  2026-12-30 [m
+work         ═════════════┴[2m──────────[m   56%  [2m3d 23h [m      0%  41m              0[2m             [m
+[2mstale        [m[2moldest sample 3h ago    [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m[2m  ?          [m
+shared       [38;2;170;166;157;3maccount conflict[m                                                  3[2m  ?          [m
+old          [38;2;170;166;157;3munavailable[m                                             [2m          ?[m[2m  ?          [m
+agy          [2m—[m                                                       [2m           [m[2m             [m
+faded        [2m══════════════──────────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m[2m  ?          [m
+tiny         ═[2m────────[m┴[2m──────────────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m[2m  ?          [m
+demand personal@0001-01-01T00:00:00Z work@0001-01-01T00:00:00Z stale@2026-12-09T14:10:00Z old@0001-01-01T00:00:00Z faded@0001-01-01T00:00:00Z tiny@0001-01-01T00:00:00Z
+band · width 120 · limit 20 · frame 9
+[2;1musage        [m                          ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m[2m  next expiry[m
+[1mpersonal     [m═════════════════╧═[93m◕[m[2m────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2[2m  2026-12-30 [m
+work         ═════════════┴[2m╍╍╍╍╍[m[93m●[m[2m────[m   56%  [2m3d 23h [m      0%  41m              0[2m             [m
+[2mstale        [m[2moldest sample 3h ago    [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m[2m  ?          [m
+shared       [38;2;170;166;157;3maccount conflict[m                                                  3[2m  ?          [m
+old          [38;2;170;166;157;3munavailable[m                                             [2m          ?[m[2m  ?          [m
+agy          [2m—[m                                                       [2m           [m[2m             [m
+faded        [2m══════════════╍╍╍╍╍[m[93m●[m[2m────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m[2m  ?          [m
+tiny         ═[2m╍╍╍╍╍╍╍╍[m┴[2m╍╍╍╍╍╍╍╍╍[m[93m●[m[2m────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m[2m  ?          [m
+demand personal@0001-01-01T00:00:00Z work@0001-01-01T00:00:00Z stale@2026-12-09T14:10:00Z old@0001-01-01T00:00:00Z faded@0001-01-01T00:00:00Z tiny@0001-01-01T00:00:00Z
+band · width 120 · limit 20 · frame 30
+[2;1musage        [m                          ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m[2m  next expiry[m
+[1mpersonal     [m═════════════════╧═[2m─────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2[2m  2026-12-30 [m
+work         ═════════════┴[2m──────────[m   56%  [2m3d 23h [m      0%  41m              0[2m             [m
+[2mstale        [m[2moldest sample 3h ago    [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m[2m  ?          [m
+shared       [38;2;170;166;157;3maccount conflict[m                                                  3[2m  ?          [m
+old          [38;2;170;166;157;3munavailable[m                                             [2m          ?[m[2m  ?          [m
+agy          [2m—[m                                                       [2m           [m[2m             [m
+faded        [2m══════════════──────────[m [2m  59%[m  [2m10m ago[m     70%  [2m1h 0m  [m[2m          ?[m[2m  ?          [m
+tiny         ═[2m╍╍╍╍╍╍╍[m[93m◕[m┴[2m──────────────[m    1%  [2m2d 22h [m          [2m       [m[2m          ?[m[2m  ?          [m
+demand personal@0001-01-01T00:00:00Z work@0001-01-01T00:00:00Z stale@2026-12-09T14:10:00Z old@0001-01-01T00:00:00Z faded@0001-01-01T00:00:00Z tiny@0001-01-01T00:00:00Z
+band · width 120 · limit 5 · frame -1
+[2;1musage        [m                          ═[2m 7d[m  ┴[2m refill[m  [2m   5h[m  [2mrefill [m[2m     banked[m[2m  next expiry[m
+[1mpersonal     [m═════════════════╧═[2m─────[m   80%  [2m5d 4h  [m     62%  [2m2h 13m [m          2[2m  2026-12-30 [m
+work         ═════════════┴[2m──────────[m   56%  [2m3d 23h [m      0%  41m              0[2m             [m
+[2mstale        [m[2moldest sample 3h ago    [m [2m  50%[m  [2m4d 0h  [m   [2m  90%[m  [2m2h ago [m[2m 1 (3h old)[m[2m  ?          [m
+[2m… 5 more usage rows in a taller window[m
+demand personal@0001-01-01T00:00:00Z work@0001-01-01T00:00:00Z stale@2026-12-09T14:10:00Z
+summary · focus personal · room 12 · keep false
+
+summary · focus personal · room 12 · keep true
+[2m7d quota · …[m
+summary · focus personal · room 20 · keep false
+personal 7d 80% left
+summary · focus personal · room 20 · keep true
+personal 7d 80% left
+summary · focus personal · room 24 · keep false
+personal 7d 80% left
+summary · focus personal · room 24 · keep true
+personal 7d 80% left
+summary · focus personal · room 28 · keep false
+personal 7d 80% left
+summary · focus personal · room 28 · keep true
+personal 7d 80% left
+summary · focus personal · room 40 · keep false
+personal 7d 80% left
+summary · focus personal · room 40 · keep true
+personal 7d 80% left
+summary · focus personal · room 60 · keep false
+personal 7d 80% left
+summary · focus personal · room 60 · keep true
+personal 7d 80% left
+summary · focus personal · room 69 · keep false
+personal 7d 80% left
+summary · focus personal · room 69 · keep true
+personal 7d 80% left
+summary · focus personal · room 78 · keep false
+personal 7d 80% left
+summary · focus personal · room 78 · keep true
+personal 7d 80% left
+summary · focus personal · room 100 · keep false
+personal 7d 80% left
+summary · focus personal · room 100 · keep true
+personal 7d 80% left
+summary · focus personal · room 120 · keep false
+personal 7d 80% left
+summary · focus personal · room 120 · keep true
+personal 7d 80% left
+summary · focus stale · room 12 · keep false
+
+summary · focus stale · room 12 · keep true
+[2m7d quota · …[m
+summary · focus stale · room 20 · keep false
+7d [2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 20 · keep true
+7d [2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 24 · keep false
+7d [2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 24 · keep true
+7d [2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 28 · keep false
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 28 · keep true
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 40 · keep false
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 40 · keep true
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 60 · keep false
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 60 · keep true
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 69 · keep false
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 69 · keep true
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 78 · keep false
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 78 · keep true
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 100 · keep false
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 100 · keep true
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 120 · keep false
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus stale · room 120 · keep true
+[2mstale[m[2m 7d [m[2m50%[m[2m left[m[2m (3h old)[m
+summary · focus shared · room 12 · keep false
+
+summary · focus shared · room 12 · keep true
+[2m7d quota · …[m
+summary · focus shared · room 20 · keep false
+
+summary · focus shared · room 20 · keep true
+[2m7d quota · shift-u[m
+summary · focus shared · room 24 · keep false
+
+summary · focus shared · room 24 · keep true
+[2m7d quota · shift-u[m
+summary · focus shared · room 28 · keep false
+
+summary · focus shared · room 28 · keep true
+[2m7d quota · shift-u[m
+summary · focus shared · room 40 · keep false
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 40 · keep true
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 60 · keep false
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 60 · keep true
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 69 · keep false
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 69 · keep true
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 78 · keep false
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 78 · keep true
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 100 · keep false
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 100 · keep true
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 120 · keep false
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus shared · room 120 · keep true
+shared · 7d quota [38;2;170;166;157;3maccount conflict[m
+summary · focus claude-research-edge · room 12 · keep false
+
+summary · focus claude-research-edge · room 12 · keep true
+[2m7d quota · …[m
+summary · focus claude-research-edge · room 20 · keep false
+
+summary · focus claude-research-edge · room 20 · keep true
+[2m7d quota · shift-u[m
+summary · focus claude-research-edge · room 24 · keep false
+
+summary · focus claude-research-edge · room 24 · keep true
+[2m7d quota · shift-u[m
+summary · focus claude-research-edge · room 28 · keep false
+
+summary · focus claude-research-edge · room 28 · keep true
+[2m7d quota · shift-u[m
+summary · focus claude-research-edge · room 40 · keep false
+
+summary · focus claude-research-edge · room 40 · keep true
+[2m7d quota · shift-u[m
+summary · focus claude-research-edge · room 60 · keep false
+
+summary · focus claude-research-edge · room 60 · keep true
+[2m7d quota · shift-u[m
+summary · focus claude-research-edge · room 69 · keep false
+
+summary · focus claude-research-edge · room 69 · keep true
+[2m7d quota · shift-u[m
+summary · focus claude-research-edge · room 78 · keep false
+
+summary · focus claude-research-edge · room 78 · keep true
+[2m7d quota · shift-u[m
+summary · focus claude-research-edge · room 100 · keep false
+
+summary · focus claude-research-edge · room 100 · keep true
+[2m7d quota · shift-u[m
+summary · focus claude-research-edge · room 120 · keep false
+
+summary · focus claude-research-edge · room 120 · keep true
+[2m7d quota · shift-u[m
