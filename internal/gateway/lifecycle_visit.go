@@ -234,7 +234,9 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 						defer opening.Delete(ref)
 						attempt, cancel := context.WithTimeout(ctx, 15*time.Second)
 						defer cancel()
-						_, _ = g.launches.ReopenRecovery(attempt, ref, loss)
+						if _, err := g.launches.ReopenRecovery(attempt, ref, loss); err != nil && ctx.Err() == nil {
+							g.logger.Debug("Recovery.ReopenDeferred", "slot", ref.SessionID, "revision", ref.Revision, "error", err)
+						}
 					})
 				}
 				for _, ref := range native {
@@ -295,7 +297,9 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 					}
 					workers.Go(func() {
 						defer settlements.Delete(key)
-						_ = g.lifecycle.SettleRecovery(ctx, g.sessions, job)
+						if err := g.lifecycle.SettleRecovery(ctx, g.sessions, job); err != nil && ctx.Err() == nil {
+							g.logger.Debug("Recovery.SelectionDeferred", "slot", key.SessionID, "revision", key.Revision, "error", err)
+						}
 					})
 				}
 			}

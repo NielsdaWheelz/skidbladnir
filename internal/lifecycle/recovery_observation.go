@@ -388,7 +388,12 @@ func (s *Store) SettleRecovery(ctx context.Context, manager *sessions.Manager, w
 func (s *Store) settleRecovery(ctx context.Context, resolve func(context.Context, sessions.RecoverySelection) (sessions.ResolvedRecoverySelection, error), work RecoveryObservation, staged bool) error {
 	selection, err := resolve(ctx, work.sample)
 	if err != nil {
-		return ctx.Err() // keep the last committed observation if the sample could not be completed
+		// A failed read cannot replace the last observed selection. Conversion
+		// may retain an unresolved slot while the live sampler retries.
+		if staged {
+			return ctx.Err()
+		}
+		return err
 	}
 	next := work.slot.Intent
 	if (selection.Reason == "title_catalog_unavailable" || selection.Reason == "conversation_unverified") &&
