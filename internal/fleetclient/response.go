@@ -47,7 +47,6 @@ type Session struct {
 	TerminalHandle   string             `json:"terminalHandle"`
 	Ref              Ref                `json:"ref"`
 	CWD              string             `json:"cwd,omitempty"`
-	Foreground       string             `json:"foreground,omitempty"` // this row's pane's api.RawPane.Foreground
 	Parent           *api.SessionRef    `json:"parent,omitempty"`
 	Previous         []api.SessionRef   `json:"-"`
 	ParentUnresolved bool               `json:"parentUnresolved,omitempty"`
@@ -58,6 +57,10 @@ type Session struct {
 	Connection       *api.Connection    `json:"connection,omitempty"`
 	Execution        *ExecutionContext  `json:"execution,omitempty"`
 	Group            group.Label        `json:"group,omitzero"`
+
+	// Foreground and ForegroundUnknown are this row's pane's, as api.RawPane's.
+	Foreground        string `json:"foreground,omitempty"`
+	ForegroundUnknown bool   `json:"foregroundUnknown,omitempty"`
 
 	Selection sessionselection.Selection `json:"-"`
 

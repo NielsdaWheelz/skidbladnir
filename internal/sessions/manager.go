@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -176,27 +177,39 @@ func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample,
 	}
 	settings := manager.settings.Load()
 	shellImage, _ := filepath.EvalSymlinks(settings.shellPath)
+	shellName := filepath.Base(shellImage)
 	rows := make([]Session, 0, len(capture.Rows))
 	for _, row := range capture.Rows {
 		if ctx.Err() != nil {
 			return NativeSample{}, ctx.Err()
 		}
 		session := enrichOwnedSession(capture.Server, row, settings, owners[row.ID])
-		// One sample per pane, the active pane's reused, and no bracket: a
-		// failed or racing sample reads as idle, never as the shell's name.
+		// One sample per pane, the active pane's reused, and no bracket. The
+		// shell is at its prompt while it leads its tty's foreground group under
+		// its own image name; a path compare would read every shell busy once an
+		// upgrade replaces its file.
 		for i, owner := range owners[row.ID] {
-			shell, fg := processinfo.PID(owner.ShellPID), session.sample
+			shell, fg := processinfo.PID(owner.ShellPID), session.activeProcess
 			if session.activeRawOwner == nil || session.activeRawOwner.PaneID != owner.PaneID {
 				fg, _ = paneForeground(shell)
 			}
-			if fg != nil && (fg.PID != shell || fg.Executable != shellImage) {
-				session.RawPanes[i].Foreground = fg.ExecutableBase()
+			switch {
+			case fg == nil:
+				session.RawPanes[i].ForegroundUnknown = true
+			case fg.PID != shell || imageName(*fg) != shellName:
+				session.RawPanes[i].Foreground = imageName(*fg)
 			}
 		}
 		session.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
 		rows = append(rows, session)
 	}
 	return NativeSample{ObservedAt: time.Now().UTC(), Sessions: rows, capture: capture, owners: owners}, nil
+}
+
+// imageName is o's executable base name without Linux's " (deleted)" mark,
+// which every process still running a file an upgrade replaced carries.
+func imageName(o processinfo.Observation) string {
+	return strings.TrimSuffix(o.ExecutableBase(), " (deleted)")
 }
 
 // A workspace pane runs the anchor client. Read foreground and cwd from the
@@ -216,9 +229,9 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 	row, active := rawForeground(row, owners)
 	session := enrichSession(server, row, settings)
 	session.activeRawOwner = active
-	if len(owners) == 0 && (session.Agent == nil || session.Agent.WorkerSocket == "" && session.Agent.Provider != agentruntime.ProviderAntigravity) && session.Connection == nil && session.sample != nil {
+	if len(owners) == 0 && (session.Agent == nil || session.Agent.WorkerSocket == "" && session.Agent.Provider != agentruntime.ProviderAntigravity) && session.Connection == nil && session.activeProcess != nil {
 		root, err := processinfo.Observe(processinfo.PID(row.PanePID))
-		foreground := *session.sample
+		foreground := *session.activeProcess
 		if err == nil && foreground.SessionID == root.SessionID && foreground.TerminalDevice == root.TerminalDevice {
 			native, recognized := agentruntime.Classify(foreground)
 			agent := recognized && (native.Provider == agentruntime.ProviderCodex || native.Provider == agentruntime.ProviderClaude)
@@ -226,7 +239,7 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 				session.directPID = row.PanePID
 				session.directRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
 				if agent || foreground.PID != root.PID {
-					session.Foreground = foreground.ExecutableBase()
+					session.Foreground = imageName(foreground)
 				}
 			}
 		}
@@ -264,14 +277,14 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 		}
 	}
 	var foregroundErr error
-	session.Agent, session.sample, foregroundErr = observeAgent(panePID, settings.profiles, launchProfile.Provider != "")
-	session.sampleFailed = foregroundErr != nil
-	if session.sample != nil {
-		foreground := *session.sample
+	session.Agent, session.activeProcess, foregroundErr = observeAgent(panePID, settings.profiles, launchProfile.Provider != "")
+	session.activeProcessFailed = foregroundErr != nil
+	if session.activeProcess != nil {
+		foreground := *session.activeProcess
 		if transport := connectionTransport(foreground); transport != "" {
 			environment, err := processinfo.ObserveForegroundEnvironment(panePID, foreground)
 			if errors.Is(err, processinfo.ErrForegroundMismatch) {
-				session.Agent, session.sample, session.sampleFailed = nil, nil, true
+				session.Agent, session.activeProcess, session.activeProcessFailed = nil, nil, true
 				return session
 			}
 			session.Connection = &api.Connection{Transport: transport, ID: connectionID(environment)}

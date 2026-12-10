@@ -249,7 +249,7 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 			}
 			if native.Root == "" {
 				session.RawPanes = slices.DeleteFunc(session.RawPanes, func(p api.RawPane) bool { return p.PaneID != native.PaneID || p.Generation != native.Generation })
-				session.Foreground = session.RawPanes[0].Foreground
+				session.Foreground, session.ForegroundUnknown = session.RawPanes[0].Foreground, session.RawPanes[0].ForegroundUnknown
 				if session.ActivePaneID != native.PaneID {
 					session.Agent, session.Connection = nil, nil
 				}

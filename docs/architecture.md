@@ -665,7 +665,8 @@ row describes the current window's active pane. optional `rawPanes` lists every
 verified skid shell in the session, with its pane id, generation, window id and
 indices, cwd, tmux's current command name, and `foreground`. `foreground` names
 the program holding a pane's tty and is absent while the pane's interactive
-shell holds it. a direct row carries it at row level; owned panes carry it only
+shell holds it; a raw pane whose sample failed carries `foregroundUnknown`
+instead. a direct row carries `foreground` at row level; owned panes carry it only
 in `rawPanes`, since every pane of a session shares one row. a connection row
 has no agent or cwd.
 `attachedClients` counts direct workspace clients plus viewers of its owned

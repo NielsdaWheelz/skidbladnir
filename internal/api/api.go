@@ -123,8 +123,11 @@ type RawPane struct {
 	CWD         string `json:"cwd"`
 	Command     string `json:"command"` // tmux's pane_current_command
 	// Foreground names the program holding the pane's tty, or "" while the
-	// pane's interactive shell holds it (process.InteractiveRootShell).
-	Foreground string `json:"foreground,omitempty"`
+	// pane's shell holds it at its prompt (docs/desktop-bar.md §6.4).
+	// ForegroundUnknown marks a sample that failed or found no group leader;
+	// Foreground is then "".
+	Foreground        string `json:"foreground,omitempty"`
+	ForegroundUnknown bool   `json:"foregroundUnknown,omitempty"`
 }
 
 // SessionOpen names the surface the gateway can actually open for this row.
