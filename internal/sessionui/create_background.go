@@ -36,11 +36,12 @@ type launchChoiceRequest struct {
 	Placement api.ChildAdmission `json:",omitzero"`
 }
 
+// The draft owns each launch's identity; its progress file owns only state.
 type launchProgress struct {
-	LaunchID, State, Reason string
-	Ref                     fleetclient.Reference
-	Inspection              string         `json:",omitempty"`
-	Live                    api.LiveTarget `json:",omitzero"`
+	State, Reason string
+	Ref           fleetclient.Reference
+	Inspection    string         `json:",omitempty"`
+	Live          api.LiveTarget `json:",omitzero"`
 }
 
 type desktopLaunch struct {
@@ -124,7 +125,7 @@ func (m *model) submitDraftLaunch(r fleetclient.Request, recall *recallLaunch) t
 		dir := launchDir(client, draft.ID)
 		// Publish the draft only after its unattempted choice is durable.
 		// A missing progress file cannot distinguish an old draft from a lost put.
-		row := launchProgress{LaunchID: choice.LaunchID, State: "prepared"}
+		row := launchProgress{State: "prepared"}
 		if err := writeLaunchJSON(launchChoicePath(dir, 0), row); err != nil {
 			_ = os.RemoveAll(dir)
 			return launchDraftSaved{draft: draft, err: err}
@@ -165,7 +166,6 @@ func (m *model) recoverDraftLaunches() tea.Cmd {
 		}
 		var drafts []launchDraft
 		var shells []shellReceipt
-		var latest *launchDraft
 		var unreadable error
 		for _, d := range dirs {
 			if !d.IsDir() || !api.ValidUUID(d.Name()) {
@@ -189,16 +189,9 @@ func (m *model) recoverDraftLaunches() tea.Cmd {
 				unreadable = errors.New("one saved launch could not be read")
 				continue
 			}
-			if draft.Complete {
-				if latest == nil || draft.Created.After(latest.Created) {
-					latest = &draft
-				}
-			} else {
+			if !draft.Complete {
 				drafts = append(drafts, draft)
 			}
-		}
-		if latest != nil {
-			drafts = append(drafts, *latest)
 		}
 		slices.SortFunc(drafts, func(a, b launchDraft) int { return a.Created.Compare(b.Created) })
 		return recoveredLaunches{drafts: drafts, shells: shells, err: unreadable}
@@ -271,7 +264,7 @@ func (m *model) settleForegroundLaunch(run *desktopLaunch) tea.Cmd {
 		if index := m.peerIndex(run.draft.Machine); index >= 0 {
 			value.Label = m.peers[index].Label
 		}
-		key, _ := api.ParseOperationKey(row.LaunchID)
+		key, _ := api.ParseOperationKey(run.draft.Choices[0].LaunchID)
 		m.form.submission = nil
 		m.fold = fold{}
 		m.clearDirectorySearch()
@@ -284,7 +277,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 	dir := launchDir(c, d.ID)
 	path := launchChoicePath(dir, i)
 	choice := d.Choices[i]
-	row := launchProgress{LaunchID: choice.LaunchID}
+	var row launchProgress
 	msg := launchUpdated{id: d.ID, index: i}
 	pending := func(reason string) launchUpdated {
 		row.State, row.Reason = "pending", reason
@@ -307,7 +300,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 	observe := true
 	data, err := privatefile.Read(path, 16<<10)
 	if err == nil {
-		if json.Unmarshal(data, &row) != nil || row.LaunchID != choice.LaunchID {
+		if json.Unmarshal(data, &row) != nil {
 			return pending("invalid saved launch progress")
 		}
 		switch row.State {
@@ -320,21 +313,14 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return pending(err.Error())
 	}
-	if d.Complete {
-		return pending("saved launch outcome unavailable")
-	}
-	key, valid := api.ParseOperationKey(row.LaunchID)
+	key, valid := api.ParseOperationKey(choice.LaunchID)
 	if !valid || key.Incarnation != d.Authority.StoreIncarnation || d.Authority.Host != d.Machine {
 		return pending("saved launch belongs to a previous host state")
 	}
 	if row.Ref.IsZero() {
 		var placement *api.ChildAdmission
 		if choice.Placement.Launch.Valid() {
-			a := choice.Placement
-			if a.Launch != key {
-				a.Launch, a.ID = key, api.WorkflowID("attached launch admission", key.String())
-			}
-			placement = &a
+			placement = &choice.Placement
 		}
 		var launch fleetclient.Result
 		if observe {
@@ -392,7 +378,7 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		for _, d := range v.drafts {
 			cmds = append(cmds, m.addDraftLaunch(d, false, nil))
-			if !d.Complete && v.err == nil {
+			if v.err == nil {
 				m.receipt("checking a saved launch on " + d.Machine)
 			}
 		}

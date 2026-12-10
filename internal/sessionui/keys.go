@@ -102,7 +102,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.quotaDetails.pending != nil {
 		return nil
 	}
-	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter" || !m.sessionSearch.typing && pressed == "y") {
+	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter") {
 		return nil
 	}
 	if !m.busy && pressed == "ctrl+c" {
@@ -224,10 +224,18 @@ func (m *model) keys() []key {
 		entries = []key{
 			{keys: []string{"y"}, show: "y", label: "send", rank: 1,
 				can: func(m *model) string {
+					f := m.fold
+					current := m.rowForReference(f.request.Ref)
+					if current == nil {
+						return "the selected session changed"
+					}
+					if !current.Available {
+						return f.name + " on " + f.machine + " is " + m.rowUnavailability(*current) + "; nothing was sent."
+					}
 					if !m.statusCanConfirm() {
 						return "enlarge to confirm"
 					}
-					return m.confirmRefusal()
+					return ""
 				},
 				act: func(m *model) tea.Cmd {
 					question := m.fold
@@ -374,7 +382,7 @@ func (m *model) tableKeys() []key {
 				if managedSession(m.selectedRow().Session) {
 					return "open the conversation to see its available controls."
 				}
-				return m.foldRoom(m.interruption())
+				return ""
 			}, act: func(m *model) tea.Cmd { m.fold = m.interruption(); return nil }},
 		{keys: []string{"T"}, show: "T", label: "terminal here", group: "create", rank: 10,
 			can: func(m *model) string {

@@ -108,8 +108,6 @@ func (m *model) foldRoom(f fold) string {
 	var count, cells int
 	var action string
 	switch f.kind {
-	case foldConfirm:
-		return "" // The status row owns confirmation fit, including after resize.
 	case foldParent:
 		count, cells, action = 2, 12, "to edit parent of "+subject
 	case foldRename:
@@ -129,21 +127,6 @@ func (m *model) foldRoom(f fold) string {
 		return ""
 	}
 	return "window too small " + action + "; nothing was sent."
-}
-
-func (m *model) confirmRefusal() string {
-	f := m.fold
-	current := m.rowForReference(f.request.Ref)
-	if current == nil {
-		return "the selected session changed"
-	}
-	if !current.Available {
-		return f.name + " on " + f.machine + " is " + m.rowUnavailability(*current) + "; nothing was sent."
-	}
-	if !m.statusCanConfirm() {
-		return "enlarge to confirm"
-	}
-	return ""
 }
 
 func (f *frame) composeInline(cursor int, lines []line) {

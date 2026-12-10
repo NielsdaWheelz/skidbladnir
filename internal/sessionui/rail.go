@@ -304,10 +304,6 @@ func (m *model) openTab(ref fleetclient.Reference, number int) tea.Cmd {
 	return nil
 }
 
-func (m *model) openRawPane(row *fleetclient.Row, pane api.RawPane) tea.Cmd {
-	return m.openShellTab(row, pane, 0)
-}
-
 func (m *model) openShellTab(row *fleetclient.Row, pane api.RawPane, number int) tea.Cmd {
 	return m.openShellTarget(row, row.Session.RawTerminal(pane), number)
 }
