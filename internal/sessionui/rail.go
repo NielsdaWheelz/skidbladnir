@@ -481,7 +481,8 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		}))
 	}
 	// A fold with a write in flight stays open for its result.
-	if returned && current != nil && !m.busy && m.quotaDetails.pending == nil {
+	sending := m.quotaDetails.pending != nil
+	if returned && current != nil && !m.busy && !sending {
 		m.closeFold()
 		m.endSearch()
 		m.selectVisit(current.ref)

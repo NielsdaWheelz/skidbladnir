@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
@@ -30,6 +31,7 @@ type readerTerminal struct {
 	stopInput     context.CancelFunc
 	reviewInput   *terminalclient.ReviewInput
 	reviewTail    func([]byte) []byte
+	painted       *atomic.Uint64
 	done          sync.WaitGroup
 	err           error
 }
@@ -43,8 +45,13 @@ func (readerModes) Read([]byte) (int, error)      { return 0, io.EOF }
 func (readerModes) Close() error                  { return nil }
 
 type acquiredInput struct {
-	lease uint64
-	msg   tea.Msg
+	lease, painted uint64
+	msg            tea.Msg
+}
+
+type paintedEnter struct {
+	press tea.KeyPressMsg
+	frame uint64
 }
 
 func (m *model) runReaderProgram() error {
@@ -52,6 +59,7 @@ func (m *model) runReaderProgram() error {
 	locks, release := context.WithCancel(context.WithoutCancel(m.ctx))
 	defer release()
 	m.launchLocks = locks
+	m.inputTTY.painted = &m.navOutput.statusFrame
 	m.inputTTY.program = tea.NewProgram(m, tea.WithContext(m.ctx), tea.WithInput(readerModes{m.inputTTY.input}),
 		tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile), tea.WithFilter(m.inputTTY.admitInput))
 	_, err := m.inputTTY.program.Run()
@@ -74,6 +82,10 @@ func (t *readerTerminal) admitInput(_ tea.Model, msg tea.Msg) tea.Msg {
 		return tea.Quit()
 	case tea.BlurMsg:
 		t.reviewInput.WorkBlurHandled()
+	case tea.KeyPressMsg:
+		if enterKey(event.String()) {
+			return paintedEnter{event, input.painted}
+		}
 	}
 	return input.msg
 }
@@ -82,25 +94,27 @@ type leasedTTY struct {
 	tty      *readerTerminal
 	lease    uint64
 	overflow []byte
+	painted  uint64
 }
 
-func (input *leasedTTY) Read(b []byte) (int, error) {
+func (input *leasedTTY) read(b []byte) (int, uint64, error) {
 	t := input.tty
 	t.inputMu.RLock()
 	defer t.inputMu.RUnlock()
 	if t.source == nil || t.lease != input.lease {
-		return 0, cancelreader.ErrCanceled
+		return 0, 0, cancelreader.ErrCanceled
 	}
 	if len(input.overflow) != 0 {
 		n := copy(b, input.overflow)
 		input.overflow = input.overflow[n:]
-		return n, nil
+		return n, input.painted, nil
 	}
 	for {
 		n, err := t.source.Read(b)
 		if n == 0 {
-			return n, err
+			return n, 0, err
 		}
+		input.painted = t.painted.Load()
 		data := b[:n]
 		if t.reviewTail != nil {
 			data = t.reviewTail(data)
@@ -115,7 +129,7 @@ func (input *leasedTTY) Read(b []byte) (int, error) {
 				// its own allocation rather than aliasing the caller's buffer.
 				input.overflow = data[n:]
 			}
-			return n, err
+			return n, input.painted, err
 		}
 	}
 }
@@ -124,21 +138,17 @@ func (t *readerTerminal) startInput() {
 	ctx, cancel := context.WithCancel(t.ctx)
 	t.stopInput = cancel
 	lease := t.lease
-	reader := uv.NewTerminalReader(&leasedTTY{tty: t, lease: lease}, os.Getenv("TERM"))
-	events := make(chan uv.Event)
+	input := &leasedTTY{tty: t, lease: lease}
 	go func() {
-		defer close(events)
-		if err := reader.StreamEvents(ctx, events); err != nil && ctx.Err() == nil {
-			t.program.Send(acquiredInput{lease, err})
-		}
-	}()
-	go func() {
-		for event := range events {
+		err := input.stream(ctx, func(event uv.Event, painted uint64) {
 			if msg := interactiveInput(event); msg != nil {
-				t.program.Send(acquiredInput{lease, msg})
+				t.program.Send(acquiredInput{lease, painted, msg})
 			} else if ctx.Err() == nil {
 				t.program.Send(event)
 			}
+		})
+		if err != nil && ctx.Err() == nil && !errors.Is(err, io.EOF) && !errors.Is(err, cancelreader.ErrCanceled) {
+			t.program.Send(acquiredInput{lease: lease, msg: err})
 		}
 	}()
 }
@@ -267,7 +277,7 @@ func runDirect(ctx context.Context, client *fleetclient.Client, input, output *o
 		}
 		return api.LiveTarget{}, err
 	}
-	m := &model{ctx: ctx, client: client, standalone: true, inputTTY: tty, cursor: -1, ground: terminalGround(output)}
+	m := &model{ctx: ctx, client: client, standalone: true, inputTTY: tty, cursor: -1, ground: terminalGround(output), zone: viewerZone()}
 	m.width, m.height, _ = term.GetSize(int(output.Fd()))
 	m.initRoster()
 	setup(m)

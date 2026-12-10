@@ -1,8 +1,10 @@
 package sessionui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"time"
@@ -65,12 +67,13 @@ func (m *model) acceptUsage(message usageMsg) {
 	}
 	m.usage, m.usageFailed = message.profiles, false
 	d := &m.quotaDetails
-	if route := d.preparation.Route; route != nil {
+	if ready, ok := d.offer.(offerReady); ok && ready.preparation.Route != nil {
+		route := ready.preparation.Route
 		view := m.quotaProfile(d.key)
 		if view == nil || view.State != api.QuotaReady ||
 			view.CountAt.After(route.Order.At) && (view.BankedCount == nil || *view.BankedCount != route.Count) ||
-			!sameQuotaAccountLabels(*view, d.preparation.View) {
-			d.preparation, d.grant = api.QuotaPreparation{}, nil
+			!sameQuotaAccountLabels(*view, ready.preparation.View) {
+			d.offer = offerNone{}
 			d.next = time.Time{}
 		}
 	}
@@ -82,7 +85,8 @@ type usageRow struct {
 	profile           api.QuotaProfileView
 	name, shortName   string
 	state             string
-	week, fable, five *quotaWindow
+	week, fable, five *quotaWindow // the band's
+	windows           []pageWindow // the page's
 }
 
 type quotaWindow struct {
@@ -99,14 +103,34 @@ func (w quotaWindow) percent() string {
 	return strconv.Itoa(w.left) + "%"
 }
 
-func (row usageRow) windows() (some, unfaded bool) {
-	for _, window := range []*quotaWindow{row.week, row.fable, row.five} {
-		if window != nil {
-			some, unfaded = true, unfaded || !window.faded
-		}
-	}
-	return some, unfaded
+type pageWindow struct {
+	meter  string        // "" for the account's own allowance
+	length time.Duration // 0 unknown
+	left   balance
+	usable int // -1, or the percent another window can fund
+	refill refill
+	age    time.Duration // of its oldest reading
 }
+
+type balance interface{ balance() }
+type balanceShare struct{ percent int }    // 0..100
+type balanceAmount struct{ value float64 } // a balance without a scale
+type balanceUnread struct{}
+type balanceDisabled struct{}
+
+func (balanceShare) balance()    {}
+func (balanceAmount) balance()   {}
+func (balanceUnread) balance()   {}
+func (balanceDisabled) balance() {}
+
+type refill interface{ refill() }
+type refillAt struct{ until time.Duration } // positive while ahead
+type refillNone struct{}                    // the provider says none is pending
+type refillUnknown struct{}
+
+func (refillAt) refill()      {}
+func (refillNone) refill()    {}
+func (refillUnknown) refill() {}
 
 func percentLeft(used float64) int {
 	return 100 - int(min(100, used))
@@ -124,7 +148,7 @@ func (m *model) usageRows() []usageRow {
 			short = ansi.Truncate(base, usageName-len(suffix), "…") + suffix
 		}
 		shortNames[short] = true
-		row := usageRow{profile: view, name: name, shortName: short, state: quotaState(view.State)}
+		row := usageRow{profile: view, name: name, shortName: short, state: quotaState(view.State), windows: pageWindows(view, m.now)}
 		if reading := view.ClaudeUsage; reading != nil {
 			row.week = claudeWindow(reading.SevenDay, m.now)
 			row.fable = claudeWindow(reading.FableSevenDay, m.now)
@@ -148,6 +172,100 @@ func (m *model) usageRows() []usageRow {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// pageWindows lists a ready profile's windows: its own, shortest first, then
+// each named meter's.
+func pageWindows(view api.QuotaProfileView, now time.Time) []pageWindow {
+	if view.State != api.QuotaReady {
+		return nil
+	}
+	refillAfter := func(reset *time.Time) refill {
+		if reset == nil {
+			return refillUnknown{}
+		}
+		return refillAt{reset.Sub(now)}
+	}
+	var windows []pageWindow
+	switch view.Provider {
+	case "Codex":
+		for _, own := range []struct {
+			length time.Duration
+			window *api.QuotaWindow
+		}{{5 * time.Hour, view.FiveHour}, {7 * 24 * time.Hour, view.SevenDay}} {
+			if own.window != nil {
+				windows = append(windows, pageWindow{length: own.length, left: balanceShare{percentLeft(own.window.UsedPercent)},
+					usable: -1, refill: refillAfter(own.window.ResetsAt), age: now.Sub(view.WindowsAt)})
+			}
+		}
+		own := windows
+		for _, meter := range view.Meters {
+			var named []pageWindow
+			for _, window := range meter.Windows {
+				named = append(named, pageWindow{meter: meter.Label, length: time.Duration(window.DurationMinutes) * time.Minute,
+					left: balanceShare{percentLeft(window.UsedPercent)}, usable: -1, refill: refillAfter(window.ResetsAt), age: now.Sub(meter.MeasuredAt)})
+			}
+			slices.SortStableFunc(named, func(a, b pageWindow) int { return cmp.Compare(a.length, b.length) })
+			// The native meter usually restates the own windows; it shows only where it differs.
+			if meter.Label == "codex" && !slices.ContainsFunc(named, func(window pageWindow) bool {
+				return !slices.ContainsFunc(own, func(o pageWindow) bool {
+					return o.length == window.length && o.left == window.left && o.refill == window.refill
+				})
+			}) {
+				continue
+			}
+			windows = append(windows, named...)
+		}
+	case "Claude":
+		reading := view.ClaudeUsage
+		if reading == nil {
+			return nil
+		}
+		usable := -1
+		if week, fable := reading.SevenDay.Usage, reading.FableSevenDay.Usage; week != nil && fable != nil &&
+			percentLeft(fable.UsedPercent) > 2*percentLeft(week.UsedPercent) {
+			usable = 2 * percentLeft(week.UsedPercent)
+		}
+		for _, entry := range []struct {
+			meter  string
+			length time.Duration
+			window api.ClaudeWindow
+			usable int
+		}{{"", 5 * time.Hour, reading.FiveHour, -1}, {"", 7 * 24 * time.Hour, reading.SevenDay, -1}, {"fable", 7 * 24 * time.Hour, reading.FableSevenDay, usable}} {
+			usage, reset := entry.window.Usage, entry.window.Reset
+			if usage == nil && reset == nil {
+				continue
+			}
+			window := pageWindow{meter: entry.meter, length: entry.length, left: balanceUnread{}, usable: entry.usable, refill: refillUnknown{}}
+			if usage != nil {
+				window.left, window.age = balanceShare{percentLeft(usage.UsedPercent)}, now.Sub(usage.FetchedAt)
+			}
+			if reset != nil {
+				window.refill, window.age = refillNone{}, max(window.age, now.Sub(reset.FetchedAt))
+				if reset.ResetsAt != nil {
+					window.refill = refillAt{reset.ResetsAt.Sub(now)}
+				}
+			}
+			windows = append(windows, window)
+		}
+	case "Antigravity":
+		if view.AntigravityUsage == nil {
+			return nil
+		}
+		for _, bucket := range view.AntigravityUsage.Buckets {
+			window := pageWindow{meter: bucket.ID, left: balanceUnread{}, usable: -1, refill: refillAfter(bucket.ResetsAt), age: now.Sub(bucket.ObservedAt)}
+			switch {
+			case bucket.Disabled != nil && *bucket.Disabled:
+				window.left = balanceDisabled{}
+			case bucket.RemainingFraction != nil:
+				window.left = balanceShare{int(math.Round(100 * *bucket.RemainingFraction))}
+			case bucket.RemainingAmount != nil:
+				window.left = balanceAmount{*bucket.RemainingAmount}
+			}
+			windows = append(windows, window)
+		}
+	}
+	return windows
 }
 
 func (m *model) quotaName(view api.QuotaProfileView) string {
@@ -314,7 +432,6 @@ func (m *model) usageBand(limit, width int) ([]line, []quotaDemand) {
 		cut = len(rows) - (limit - 2)
 		rows = rows[:limit-2]
 	}
-	var wanted []quotaDemand
 	bankedWidth, expiryWidth, gauge := 0, usageExpiry, usageGauge
 	for _, row := range rows {
 		if row.profile.Provider != "Codex" {
@@ -355,8 +472,9 @@ func (m *model) usageBand(limit, width int) ([]line, []quotaDemand) {
 		head = append(head, span{text: " ", under: ansi.UnderlineSingle, underRole: goldRole},
 			span{text: " fable", role: quietRole}, span{text: "  "})
 	}
-	head = append(head, span{text: "┴"}, span{text: cell(" reset", resetWidth-1), role: quietRole}, span{text: "   "},
-		span{text: fmt.Sprintf("%*s", usagePercent, "5h"), role: quietRole}, span{text: "  "}, span{text: cell("reset", resetWidth), role: quietRole})
+	// The weekly head takes one cell from the gap after its column.
+	head = append(head, span{text: "┴"}, span{text: cell(" refill", resetWidth), role: quietRole}, span{text: "  "},
+		span{text: fmt.Sprintf("%*s", usagePercent, "5h"), role: quietRole}, span{text: "  "}, span{text: cell("refill", resetWidth), role: quietRole})
 	if bankedWidth > 0 {
 		head = append(head, span{text: fmt.Sprintf(" %*s", bankedWidth, "banked"), role: quietRole})
 		if expiryColumn {
@@ -371,8 +489,14 @@ func (m *model) usageBand(limit, width int) ([]line, []quotaDemand) {
 	for i := range rows {
 		row := &rows[i]
 		name := span{text: cell(row.shortName, usageName) + "  ", bold: row == focused}
+		some, unfaded := false, false
+		for _, window := range []*quotaWindow{row.week, row.fable, row.five} {
+			if window != nil {
+				some, unfaded = true, unfaded || !window.faded
+			}
+		}
 		var entry line
-		switch some, unfaded := row.windows(); {
+		switch {
 		case row.state != "":
 			entry = line{name, {text: row.state, role: mutedRole, italic: true}}
 		case !some:
@@ -394,13 +518,6 @@ func (m *model) usageBand(limit, width int) ([]line, []quotaDemand) {
 			count, expiry, ink := "", "", quietRole
 			if row.profile.Provider == "Codex" {
 				count, expiry, ink = compactBankedText(row.profile, m.now)
-				if expiryColumn && row.profile.State != api.QuotaAccountConflict {
-					demand := quotaDemand{key: row.profile.Key}
-					if expires := row.profile.NextExpiry; expires != nil && !expires.After(m.now) {
-						demand.expiredAt = *expires
-					}
-					wanted = append(wanted, demand)
-				}
 			}
 			entry = append(entry, span{text: fmt.Sprintf(" %*s", bankedWidth, count), role: ink})
 			if expiryColumn {
@@ -412,7 +529,25 @@ func (m *model) usageBand(limit, width int) ([]line, []quotaDemand) {
 	if cut > 0 {
 		lines = append(lines, line{{text: fmt.Sprintf("… %d more usage rows in a taller window", cut), role: quietRole}})
 	}
-	return lines, wanted
+	if !expiryColumn {
+		return lines, nil
+	}
+	return lines, quotaDemands(rows, m.now)
+}
+
+func quotaDemands(rows []usageRow, now time.Time) []quotaDemand {
+	var wanted []quotaDemand
+	for _, row := range rows {
+		if row.profile.Provider != "Codex" || row.profile.State == api.QuotaAccountConflict {
+			continue
+		}
+		demand := quotaDemand{key: row.profile.Key}
+		if expires := row.profile.NextExpiry; expires != nil && !expires.After(now) {
+			demand.expiredAt = *expires
+		}
+		wanted = append(wanted, demand)
+	}
+	return wanted
 }
 
 func compactBankedText(view api.QuotaProfileView, now time.Time) (count, expiry string, ink role) {
@@ -489,77 +624,101 @@ func (m *model) weekGauge(row usageRow, frame, gaugeWidth int) line {
 		}
 		return line{{text: cell(label, gaugeWidth), role: quietRole}}
 	}
-	heavy, heavyStem, scale := "━", "┷", 2*gaugeWidth
-	if m.ground.raise == nil {
-		heavy, heavyStem, scale = "═", "╧", gaugeWidth
+	left, until, generalRole := -1, time.Duration(0), inkRole
+	if week := row.week; week != nil {
+		left = week.left
+		if week.until != nil {
+			until = *week.until
+		}
+		if week.faded {
+			generalRole = quietRole
+		}
 	}
-	known := row.week != nil && row.week.left >= 0
-	halves := 0
-	if known {
-		halves = scaled(row.week.left, scale) * 2 * gaugeWidth / scale
-	}
-	touched := (halves + 1) / 2
+	track, touched, stem := gaugeCells(left, -1, until, 7*24*time.Hour, gaugeWidth, m.ground.raise == nil, generalRole)
+	known := left >= 0
 
 	fable, funded, fableRole := 0, 0, goldRole
 	if row.fable != nil && row.fable.left >= 0 {
 		fable = scaled(row.fable.left, gaugeWidth)
 		funded = fable
-		if known && row.fable.left > 2*row.week.left {
+		if known && row.fable.left > 2*left {
 			// Keep at least one dotted cell when rounding erases the excess.
-			funded = min(scaled(2*row.week.left, gaugeWidth), fable-1)
+			funded = min(scaled(2*left, gaugeWidth), fable-1)
 		}
 		if row.fable.faded {
 			fableRole = quietRole
 		}
 	}
 
-	stem := -1
-	if row.week != nil && row.week.until != nil && *row.week.until > 0 {
-		// For until > 0, (until − 1) / cell is ⌈until / cell⌉ − 1.
-		stem = min(int((*row.week.until-1)/(7*24*time.Hour/time.Duration(gaugeWidth))), gaugeWidth-1)
-	}
 	chomper := -1
 	if known && frame >= 0 {
 		chomper = gaugeWidth - 1 - frame/2
 	}
-	generalRole := inkRole
-	if row.week != nil && row.week.faded {
-		generalRole = quietRole
-	}
 	var gauge line
-	for index := range gaugeWidth {
-		glyph, stemGlyph, role := "─", "┴", quietRole
-		switch {
-		case !known:
-			glyph = " "
-		case index < halves/2:
-			glyph, stemGlyph, role = heavy, heavyStem, generalRole
-		case index < touched:
-			glyph, stemGlyph, role = "╾", "┵", generalRole
-		}
+	for index, part := range track {
 		switch {
 		case index == chomper && index >= touched:
-			glyph, role = "◕", goldRole
+			part.text, part.role = "◕", goldRole
 			if frame%2 == 1 && index > touched {
-				glyph = "●"
+				part.text = "●"
 			}
-		case index == stem:
-			glyph, role = stemGlyph, generalRole
-		case index >= touched && index < chomper:
-			glyph, role = "╍", quietRole
+		case index != stem && index >= touched && index < chomper:
+			part.text, part.role = "╍", quietRole
 		}
-		under := ansi.UnderlineNone
+		part.underRole = fableRole
 		switch {
 		case index < funded:
-			under = ansi.UnderlineSingle
+			part.under = ansi.UnderlineSingle
 		case index < fable:
-			under = ansi.UnderlineDotted
+			part.under = ansi.UnderlineDotted
 		}
-		if last := len(gauge) - 1; last >= 0 && gauge[last].role == role && gauge[last].under == under {
-			gauge[last].text += glyph
+		if last := len(gauge) - 1; last >= 0 && gauge[last].role == part.role && gauge[last].under == part.under {
+			gauge[last].text += part.text
 		} else {
-			gauge = append(gauge, span{text: glyph, role: role, under: under, underRole: fableRole})
+			gauge = append(gauge, part)
 		}
 	}
 	return gauge
+}
+
+// gaugeCells returns one span per cell so the band can lay its reveal and
+// underline over them.
+func gaugeCells(left, usable int, until, length time.Duration, cells int, plain bool, ink role) (track []span, touched, stem int) {
+	heavy, heavyStem, scale := "━", "┷", 2*cells
+	if plain {
+		heavy, heavyStem, scale = "═", "╧", cells
+	}
+	halves := func(percent int) int { return scaled(percent, scale) * 2 * cells / scale }
+	whole := 0
+	if left >= 0 {
+		h := halves(left)
+		whole, touched = h/2, (h+1)/2
+	}
+	if usable >= 0 {
+		// Keep at least one dashed cell when rounding erases the excess.
+		whole = min(halves(usable)/2, touched-1)
+	}
+	stem = -1
+	if until > 0 && length > 0 {
+		// For until > 0, (until − 1) / cell is ⌈until / cell⌉ − 1.
+		stem = min(int((until-1)/(length/time.Duration(cells))), cells-1)
+	}
+	for index := range cells {
+		glyph, stemGlyph, role := "─", "┴", quietRole
+		switch {
+		case left < 0:
+			glyph = " "
+		case index < whole:
+			glyph, stemGlyph, role = heavy, heavyStem, ink
+		case index < touched && usable >= 0:
+			glyph = "╌"
+		case index < touched:
+			glyph, stemGlyph, role = "╾", "┵", ink
+		}
+		if index == stem {
+			glyph, role = stemGlyph, ink
+		}
+		track = append(track, span{text: glyph, role: role})
+	}
+	return track, touched, stem
 }

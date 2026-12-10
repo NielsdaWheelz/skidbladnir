@@ -39,12 +39,18 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		return previous + text
 	}
 	switch {
-	case m.fold.usageHistory != nil && m.fold.usageHistory.priceScreen == "edit":
-		d := m.fold.usageHistory.draft
-		if next := change(d.fields[d.field]); (d.field != 0 || !d.existing) && next != d.fields[d.field] {
-			d.fields[d.field] = next
-			d.touched[d.field] = true
-			d.error = ""
+	case m.fold.usage.spendEntered:
+		// A switch case cannot bind pageSpend's result.
+		// A `mixed` or `unread` field holds no value, so the first character
+		// replaces it.
+		editing, ok := m.spend.price.(priceEditing)
+		if !ok || strings.Trim(text, "0123456789.,") != "" {
+			return nil
+		}
+		d := &editing.draft
+		if next := change(d.fields[d.field]); next != d.fields[d.field] {
+			d.fields[d.field], d.touched[d.field], d.error = next, true, ""
+			m.spend.price = editing
 		}
 	case m.busy:
 	case m.fold.kind == foldNone && m.sessionSearch.typing:
@@ -181,10 +187,8 @@ func (m *model) keys() []key {
 	case m.chat() != nil && m.fold.kind == foldNone:
 		// The chat yields the browser's window-level option keys.
 		entries = m.tableKeys()
-	case m.fold.kind == foldUsageHistory:
-		entries = m.usageHistoryKeys()
-	case m.fold.kind == foldQuota:
-		entries = m.quotaDetailKeys()
+	case m.fold.kind == foldUsage:
+		entries = m.usageKeys()
 	case m.fold.kind == foldBranch:
 		return nil
 	case m.fold.kind == foldDraft:
@@ -335,7 +339,7 @@ func (m *model) tableKeys() []key {
 				row := m.selectedRow()
 				return m.execute(fleetclient.Request{Operation: "shell", Ref: row.Session.Ref.Reference}, row.Session.Name+" on "+row.Label, "opening terminal…")
 			}},
-		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: metadataGuard, act: func(m *model) tea.Cmd { m.ask(m.newRename(*m.selectedRow())); return nil }},
+		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: renameGuard, act: func(m *model) tea.Cmd { m.ask(m.newRename(*m.selectedRow())); return nil }},
 		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: metadataGuard, act: func(m *model) tea.Cmd { m.ask(m.newGroup(*m.selectedRow())); return nil }},
 		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: rowGuard, act: (*model).openParent},
 
@@ -357,7 +361,7 @@ func (m *model) tableKeys() []key {
 			can: (*model).liveActionGuard, act: (*model).openLiveActions},
 		m.usageKey(11),
 		{keys: []string{"R"}, show: "shift-r", label: "agent history", group: "browser", rank: 2, act: func(m *model) tea.Cmd { return m.openAgentHistory("recent", false) }},
-		{keys: []string{"U"}, show: "shift-u", label: "usage", group: "browser", rank: 12, act: (*model).openQuotaDetails},
+		{keys: []string{"U"}, show: "shift-u", label: "usage", group: "browser", rank: 12, act: (*model).openUsage},
 		{keys: []string{"?"}, show: "?", label: "keys", group: "browser", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},
 		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.nativeVisit() == nil,
@@ -532,7 +536,8 @@ func (m *model) newTabKey() key {
 // Both parts of a tab follow the numbered shortcut's modal rules. Closing a
 // background tab needs no connection to its session.
 func (m *model) tabKey(target pointerTarget) (key, bool) {
-	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.browser || m.quotaDetails.pending != nil {
+	sending := m.quotaDetails.pending != nil
+	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.browser || sending {
 		return key{}, false
 	}
 	shortcut := "alt+" + strconv.Itoa(target.tab)
@@ -574,6 +579,16 @@ func metadataGuard(m *model) string {
 	// The host's metadata writes address a tmux session lifetime.
 	if row.Session.Ref.TmuxID == "" {
 		return "skid can't change " + row.Session.Name + " · unsupported session"
+	}
+	return ""
+}
+
+func renameGuard(m *model) string {
+	if why := metadataGuard(m); why != "" {
+		return why
+	}
+	if row := m.selectedRow(); row.Session.NameMode == "" {
+		return "checking the title of " + m.barSubject(*row) + " · try again in a moment"
 	}
 	return ""
 }

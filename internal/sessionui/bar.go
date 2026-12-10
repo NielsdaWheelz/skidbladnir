@@ -47,7 +47,7 @@ const enterQuiet = 750 * time.Millisecond
 
 func enterKey(key string) bool { return key == "enter" || key == "shift+enter" }
 
-func (m *model) barInput(message tea.Msg) (tea.Cmd, bool) {
+func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	key, pressed := message.(tea.KeyPressMsg)
 	paste, pasted := message.(tea.PasteMsg)
 	_, mouse := message.(tea.MouseMsg)
@@ -88,7 +88,7 @@ func (m *model) barInput(message tea.Msg) (tea.Cmd, bool) {
 		return observed, true
 	}
 	switch {
-	case m.navOutput == nil || !m.statusPainted():
+	case painted == 0 || painted != m.status.version || !m.statusPainted():
 		q.said = "enter ignored · not yet shown"
 	case !f.fits:
 		q.said = "widen to " + q.verb

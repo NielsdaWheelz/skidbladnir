@@ -47,6 +47,8 @@ func (m *model) newRename(row fleetclient.Row) *question {
 		const alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 		name := q.slot.text
 		switch {
+		case current.Session.NameMode == "":
+			f.why = "checking the title of " + opener + " · wait a moment"
 		case expected != current.Session.Naming():
 			f.ended = statusFailure{opener + " was renamed meanwhile · press r to try again"}
 		case name == "" && expected.Mode == "automatic":

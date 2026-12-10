@@ -10,7 +10,7 @@ import (
 
 func TestExternalSessionKeyGuards(t *testing.T) {
 	row := fleetclient.Row{Available: true, Label: "host", Session: fleetclient.Session{
-		Name: "atlas", Ref: fleetclient.Ref{Reference: fleetclient.Reference{TmuxID: "$1"}},
+		Name: "atlas", NameMode: "manual", Ref: fleetclient.Ref{Reference: fleetclient.Reference{TmuxID: "$1"}},
 	}}
 	m := &model{client: &fleetclient.Client{}, rows: []browserRow{sessionBrowserRow(&row)}}
 	for _, kind := range []string{"external", "unsupported"} {

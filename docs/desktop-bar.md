@@ -161,7 +161,7 @@ this is `docs/models/Bar.tla`. enter performs only if all five hold:
 
 1. the bar holds the keys, the outer client has focus (D13), and the rail is not moving.
 2. the latch was disarmed before this press. every enter the browser reads arms the latch (D12). pastes never produce enter.
-3. the last frame written whole to the tty carries the current version (`statusFrame == version`, recorded by `paneOutput.Write`, `pane_opening.go:359-365`). the version rules:
+3. the last frame written whole to the tty when the enter was read carries the current version. `paneOutput.Write` records `statusFrame` after a whole write. the tty reader stamps each read with that value before decoding or queueing events. a split key keeps the stamp of its first byte. update also checks the latest written version, but cannot borrow a paint that followed the read. the version rules:
    - there is one window-global counter, and it is never reset.
    - while asking, each Update settles the three lines. View paints those lines. a change to the facts, fit or lines bumps the counter. coverage of affected rows is deferred to cut 4. bumping in View would be wrong: two Updates between Views would let a changed question be granted against a frame of its old text.
    - the frame marker (`paneFrameTitle` + `n<version>`) is emitted on every frame while asking.
@@ -462,12 +462,13 @@ timeout 900 docker run --rm --network none --user "$(id -u):$(id -g)" \
 
 the model's state:
 - **ghosts** `qid`, `edits` and `holding` record what the user sees and does.
-- **code state** `ver`, `written` and `latch` is all the implementation can test.
+- **code state** `ver`, `written`, the frame retained with a waiting enter, and `latch`. `ReadEnter` and `Enter` are separate: typing, a fact change or a paint can intervene.
 - **environment assumption**: the delay before the first autorepeat is shorter than the quiet interval. it appears as the guard on `Quiet`, and `BarSlowRepeatWeak` drops it.
 
 | config | result |
 |---|---|
-| `Bar.cfg` | no error, 9,096 distinct states |
+| `Bar.cfg` | no error, 30,840 distinct states |
+| `BarDispatchGrantWeak` | `AffirmSeen` violated |
 | `BarStaleGrantWeak` | `AffirmSeen` violated |
 | `BarRenderGrantWeak` | `AffirmSeen` violated |
 | `BarResetVersionWeak` | `AffirmSeen` violated |
@@ -559,7 +560,7 @@ each cut is one PR to `main`, small, and net negative in lines except cut 0. not
 |---|---|---|---|---|
 | 0 | `harness`: the journey harness and the fixture gateway, outside the repo (§10.2) | evidence dir | — | — |
 | 1 | `bar-rows`: three rows always; diff popup on the stage rect | compositor, `layout.go`, `rail.go` | `@skid_caption`, footer branches | 0 |
-| 2 | `bar`: component, `choice.go`, the global version, the latch; rename, group, parent, parent-cancel, interrupt (`close_status.go:115`), quota (`:142`) | bar, `metadata.go`, `parent.go`, `lifecycle_parent.go`, `close_status.go`, `usage_details.go` | the metadata, parent and confirm folds; those `statusQuestion` producers | 1 |
+| 2 | `bar`: component, `choice.go`, the global version, the latch; rename, group, parent, parent-cancel, interrupt (`close_status.go:114`), quota (`:144`) | bar, `metadata.go`, `parent.go`, `lifecycle_parent.go`, `close_status.go`, `usage_quota.go` | the metadata, parent and confirm folds; those `statusQuestion` producers | 1 |
 | 3 | `foreground`: host field | host files of §6.1 | `ActiveCommand` | 0 |
 | 4 | `close` in the bar: list, stage chord, chat and drawer chords, managed direct. direct native keeps `d`; its `x`, `n` and `c` go. the provider-binary pin (O17) | `branch.go`, `lifecycle_close.go`, `close_review.go`, `pane_input.go`, `terminalclient/*`, `agentcli/lifecycle.go`, `sessions/lifecycle_close.go`, compositor | raw review, the y grant, the close arms of the browser park, `closed N` | 2, 3 |
 | 5 | `create-trim`: drop the prompt, attachments, fan-out, base, layout approval, window capture. adds `docs/issues/layout-approval-desktop.md` and `docs/issues/attachments-at-birth.md` | `create_*` | `create_prompt.go`, `create_layout_commands.go` | 0 |

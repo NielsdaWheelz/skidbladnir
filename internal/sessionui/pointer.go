@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -151,7 +152,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 // An open browser menu accepts only its own drawn controls.
 func (m *model) foldClick(t pointerTarget) bool {
 	switch m.fold.kind {
-	case foldQuota, foldUsageHistory:
+	case foldUsage:
 		return t.kind == pointerUsageTab
 	case foldLiveActions:
 		return t.kind == pointerLiveAction
@@ -224,7 +225,17 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	case pointerCheckoutSteps:
 		return m.startSideAction(target)
 	case pointerUsageTab:
-		return m.openUsageTab(target.value)
+		// A view name acts as its step key, refused where the key is.
+		step := "right"
+		if target.value == "quota" {
+			step = "left"
+		}
+		for _, entry := range m.keys() {
+			if slices.Contains(entry.keys, step) {
+				return m.press(entry)
+			}
+		}
+		return nil
 	case pointerLiveAction:
 		if target.section == "saved" {
 			return m.clickSavedOption(target)

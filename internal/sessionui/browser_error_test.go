@@ -150,7 +150,7 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 		name    string
 		busy    bool
 		pending *quotaRedemption
-	}{{name: "idle"}, {name: "busy", busy: true}, {name: "quota pending", pending: &quotaRedemption{}}} {
+	}{{name: "idle"}, {name: "busy", busy: true}, {name: "quota sending", pending: &quotaRedemption{}}} {
 		t.Run(state.name, func(t *testing.T) {
 			m.busy, m.quotaDetails.pending = state.busy, state.pending
 			for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
@@ -208,19 +208,19 @@ func TestRegrowRequiresFreshStatusFrame(t *testing.T) {
 		m.settleBar()
 		m.height = 24
 		m.settleBar()
-		enter := tea.KeyPressMsg{Code: tea.KeyEnter}
-		m.Update(enter)
+		enter := func() { m.Update(paintedEnter{tea.KeyPressMsg{Code: tea.KeyEnter}, m.navOutput.statusFrame.Load()}) }
+		enter()
 		if performed != 0 || m.bar == nil || m.bar.said != "enter ignored · not yet shown" {
 			t.Fatal("regrowing granted an unwritten frame")
 		}
 		writeBarFrame(t, &m)
 		time.Sleep(5 * time.Millisecond)
-		m.Update(enter)
+		enter()
 		if performed != 0 || m.bar == nil {
 			t.Fatal("writing the frame admitted autorepeat after an ignored enter")
 		}
 		time.Sleep(enterQuiet)
-		m.Update(enter)
+		enter()
 		if performed != 0 || m.bar == nil || m.bar.said != "" {
 			t.Fatal("the second fresh enter must reveal the required evidence")
 		}
@@ -229,7 +229,7 @@ func TestRegrowRequiresFreshStatusFrame(t *testing.T) {
 		}
 		writeBarFrame(t, &m)
 		time.Sleep(enterQuiet)
-		m.Update(enter)
+		enter()
 		if performed != 1 || m.bar != nil {
 			t.Fatal("the third fresh enter did not perform after the evidence was written")
 		}
@@ -276,8 +276,8 @@ func TestRefusedEnterCannotStopParentRecovery(t *testing.T) {
 			t.Fatal("p did not open the parent question")
 		}
 		writeBarFrame(t, &m)
-		enter := tea.KeyPressMsg{Code: tea.KeyEnter}
-		m.Update(enter)
+		enter := func() { m.Update(paintedEnter{tea.KeyPressMsg{Code: tea.KeyEnter}, m.navOutput.statusFrame.Load()}) }
+		enter()
 		if caption := ansi.Strip(m.renderLine(m.barFrame.lines[1])); !strings.Contains(caption, "checking the current parent · wait a moment") {
 			t.Fatalf("expected a parent-read refusal, got %q", caption)
 		}
@@ -297,12 +297,12 @@ func TestRefusedEnterCannotStopParentRecovery(t *testing.T) {
 		}
 		writeBarFrame(t, &m)
 		time.Sleep(enterQuiet / 2)
-		m.Update(enter)
+		enter()
 		if m.bar != stop || m.busy {
 			t.Fatal("autorepeat from the refused move dispatched stop")
 		}
 		time.Sleep(enterQuiet)
-		m.Update(enter)
+		enter()
 		if m.bar != nil || !m.busy {
 			t.Fatal("a fresh enter did not dispatch stop")
 		}
@@ -357,7 +357,7 @@ func TestBarEnterRefusals(t *testing.T) {
 		m.ask(q)
 		m.settleBar()
 		writeBarFrame(t, &m)
-		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m.Update(paintedEnter{tea.KeyPressMsg{Code: tea.KeyEnter}, m.navOutput.statusFrame.Load()})
 		if got := strings.TrimSpace(ansi.Strip(m.renderLine(m.barFrame.lines[1]))); m.bar != q || got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)
 		}
