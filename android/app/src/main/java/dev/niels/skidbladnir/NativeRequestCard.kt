@@ -124,6 +124,7 @@ import androidx.compose.ui.unit.dp
         else -> null
     }
     val fullOperation = request.fullOperationLine()
+    val browser = LocalUriHandler.current
     val title: (@Composable () -> Unit)? = if (fullOperation == null) ({ Text(request.display.summary) }) else null
     AlertDialog(onDismissRequest = close, title = title, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -134,7 +135,6 @@ import androidx.compose.ui.unit.dp
             Text(request.display.context, color = Muted)
             if (fullOperation == null) for (line in request.display.preview) Text(line)
             request.openLink()?.let { url ->
-                val browser = LocalUriHandler.current
                 var unavailable by remember(url) { mutableStateOf(false) }
                 TextButton(onClick = {
                     try { browser.openUri(url) } catch (_: IllegalArgumentException) { unavailable = true }
