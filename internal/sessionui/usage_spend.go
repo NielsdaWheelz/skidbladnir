@@ -167,7 +167,7 @@ func spendLines(v spendView, width int) []usageBlock {
 				counts.role = quietRole
 			}
 			bar := strings.Repeat("━", halves/2) + strings.Repeat("╸", halves%2)
-			l = line{{text: cell(label, 22) + "  " + cell(bar, 24)}, counts}
+			l = line{{text: cell(label, 22) + "  "}, {text: cell(bar, 24)}, counts}
 			if value.text != "" {
 				value.text = fmt.Sprintf("%11s", value.text)
 				l = append(l, value)
