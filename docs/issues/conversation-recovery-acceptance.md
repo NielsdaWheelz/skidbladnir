@@ -12,6 +12,14 @@ the macbook's december 7 predecessor checkpoint contains 33 agent entries and 31
 
 resolve when cold boot reopens each previously open, identified native or detached managed conversation once in its original account, verifies the selected thread after launch, and leaves explicitly closed sessions closed. exercise a rename, an in-pane thread switch and two same-title chats in one directory. an ambiguous identity must produce a visible unresolved session. a gateway-only restart must reuse surviving writers.
 
+## december 10 installed fleet
+
+at 12:13 pst the installed gateways reported recovery blocked for all 17 live native sessions across three hosts. the five managed chats and one shell were ready. each of the 12 codex inner titles matched a saved name in its account. each of the five claude foreground pids had a registry entry and a unique journal. the ordinary wrappers predated launch metadata, and all 17 foreground argument lists showed an explicit bypass. skid discarded the identity when it could not verify the settings. the old row format also forbade retaining an id alongside an unresolved reason.
+
+six lost macbook slots had a replacement pane and a session name but lacked the original pane title, settings and thread id. each name suggested one saved chat. two of those chats were already open. these names can seed the scoped picker. the owner confirms a saved id or visits the existing terminal.
+
+fleet acceptance remains open until an installed gateway adopts the existing live sessions, ordinary launches on the enrolled hosts supply reproducible settings, and the owner can resolve the old slots without duplicating a writer. the december 10 work authorized a merge only.
+
 ## earlier qualification
 
 problem: conversation recovery ships in v0.22.0 and its schema-2 cutover ran on
