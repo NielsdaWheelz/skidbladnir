@@ -73,30 +73,41 @@ func (p *diffBasePicker) key(m *checkoutDiff, key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+func (p *diffBasePicker) bounds(m *checkoutDiff) (first, end int) {
+	first, end = m.bodyBounds()
+	if m.owner != nil {
+		first++ // query above branch choices
+	}
+	return first, end
+}
+
 func (p *diffBasePicker) paint(m *checkoutDiff, rows []string) []fieldHit {
-	height := len(rows)
-	rows[0] = " compare against"
+	first, end := p.bounds(m)
+	found := p.matches()
+	if m.owner == nil {
+		rows[0] = " compare against"
+	} else {
+		rows[0] = ""
+		rows[pageTitle] = m.ground.renderLine(pageHeading("compare against", p.at, len(found), m.width))
+	}
 	const prefix = " search refs  "
 	var hits []fieldHit
 	for _, row := range p.query.paint(m.width-ansi.StringWidth(prefix), 1, !m.loading, nil) {
 		row = append(line{{text: prefix}}, row...)
-		rows[1] = m.ground.renderLine(row)
-		hits = row.fieldHits(hits, 0, 1)
+		rows[first-1] = m.ground.renderLine(row)
+		hits = row.fieldHits(hits, 0, first-1)
 	}
-	rows[height-1] = " enter select · esc back"
-	limit := height - 2
-	found := p.matches()
-	start := max(0, p.at-(limit-2)+1)
-	for y := 2; y < limit && start+y-2 < len(found); y++ {
-		i := start + y - 2
+	start := max(0, p.at-(end-first)+1)
+	for y := first; y < end && start+y-first < len(found); y++ {
+		i := start + y - first
 		mark := "   "
 		if i == p.at {
-			mark = " > "
+			mark = " › "
 		}
 		rows[y] = mark + displaytext.SingleLine(diffBaseLabel(found[i]))
 	}
-	if len(found) == 0 {
-		rows[2] = " no matching branches"
+	if len(found) == 0 && first < end {
+		rows[first] = " no matching branches"
 	}
 	return hits
 }

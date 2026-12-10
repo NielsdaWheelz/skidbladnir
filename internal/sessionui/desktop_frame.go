@@ -13,6 +13,7 @@ import (
 type stagePress struct {
 	shown                    shownKey
 	reader                   *passageView
+	diff                     *checkoutDiff
 	left, top, width, height int
 	pointer                  func(tea.MouseMsg) tea.Cmd
 }
@@ -21,6 +22,12 @@ func (p *stagePress) cancel() {
 	p.reader.drag, p.reader.composerDrag = false, false
 	p.reader.pointerPress = passageHit{}
 	p.reader.pressedRead = readingButton{}
+	if p.diff != nil {
+		p.diff.drag = false
+		if p.diff.quote != nil {
+			p.diff.quote.drag = false
+		}
+	}
 }
 
 // A released input lease cannot finish a press in the next visit.
@@ -91,7 +98,9 @@ func (m *model) framePointer(chrome paintedBrowser, stage stagePress, input tea.
 		return nil
 	}
 	m.paintedPointer = pointerHit{}
-	if route.shown != m.shown() || route.reader != m.chat() || route.pointer == nil || route.reader.diff != nil {
+	left, top, width, height := m.stage()
+	if route.shown != m.shown() || route.reader != m.chat() || route.diff != route.reader.diff ||
+		route.diff != nil && (route.left != left || route.top != top || route.width != width || route.height != height) {
 		m.discardMouse = true
 		if _, released := input.(tea.MouseReleaseMsg); released {
 			route.cancel()
@@ -99,31 +108,8 @@ func (m *model) framePointer(chrome paintedBrowser, stage stagePress, input tea.
 		return nil
 	}
 	m.chatMouse = translateMouse(input, route.left, route.top)
-	return route.pointer(m.chatMouse)
-}
-
-func (m *model) diffPointer(pointer func(tea.MouseMsg) tea.Cmd, input tea.MouseMsg) tea.Cmd {
-	m.discardMouse = false
-	if press := m.chatPress; press != nil || m.chromePress {
-		switch input.(type) {
-		case tea.MouseMotionMsg:
-			m.discardMouse = true
-		case tea.MouseReleaseMsg:
-			if press != nil {
-				press.cancel()
-			}
-			m.chatPress, m.chromePress, m.discardMouse = nil, false, true
-			m.touch = touch{}
-		case tea.MouseClickMsg:
-			if press != nil {
-				press.cancel()
-			}
-			m.chatPress, m.chromePress = nil, false
-			m.touch = touch{}
-		}
-	}
-	if !m.discardMouse && pointer != nil {
-		return pointer(input)
+	if route.pointer != nil {
+		return route.pointer(m.chatMouse)
 	}
 	return nil
 }

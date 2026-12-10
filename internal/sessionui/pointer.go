@@ -186,6 +186,10 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	m.status.begin()
 	m.activationDisarmed = false
 	switch target.kind {
+	case pointerDiffCopy:
+		if p := m.chat(); p != nil && target.diff != nil && p.diff == target.diff && target.diff.copied == target.value {
+			return m.status.copy(m.ctx, target.value, "diff")
+		}
 	case pointerSelection:
 		if p := m.chat(); p != nil {
 			for _, picked := range p.shelf {

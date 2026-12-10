@@ -445,7 +445,8 @@ func (m *checkoutDiff) screen() []screenLine {
 	if len(m.book.page.Blocks) == 0 {
 		return nil
 	}
-	width, room := max(1, m.width-2), max(1, m.height-4)
+	start, end := m.bodyBounds()
+	width, room := max(1, m.width-2), max(1, end-start)
 	window := m.book.window(width, m.book.top, room)
 	var out []screenLine
 	note := func(row blockSpan, label, text string) {
@@ -493,8 +494,10 @@ func (m *checkoutDiff) rowAt(y int) (blockSpan, bool) {
 	if len(m.rows) == 0 {
 		return blockSpan{}, false
 	}
-	at := max(0, sort.SearchInts(m.rowsY, y-1)-1)
-	return m.rows[at], m.rowsY[at] == y-2
+	start, _ := m.bodyBounds()
+	y -= start
+	at := max(0, sort.SearchInts(m.rowsY, y+1)-1)
+	return m.rows[at], m.rowsY[at] == y
 }
 
 // reveal scrolls until the moving line, or the open note field beneath the last line, is on screen.
@@ -544,6 +547,9 @@ func (m *checkoutDiff) gutter(row blockSpan) string {
 		if inside(mark.start, mark.end) {
 			return m.ground.renderLine(line{{text: "│", role: faintRole}})
 		}
+	}
+	if m.owner != nil && row.pos() == m.book.top {
+		return m.ground.renderLine(line{{text: "›", bold: true, role: goldRole}})
 	}
 	return " "
 }

@@ -46,6 +46,7 @@ const (
 	pointerFile
 	pointerCopyBranch
 	pointerCheckoutDiff
+	pointerDiffCopy
 	pointerCheckoutSteps
 	pointerVisitReview
 	pointerCopyReview
@@ -73,6 +74,7 @@ type pointerTarget struct {
 	view                   selectedView
 	file                   checkout.File
 	paste                  *pastedFileOffer
+	diff                   *checkoutDiff
 	section, value, branch string
 	reviewTarget           api.CheckoutPullRequest
 	checkoutKey            api.CheckoutKey
@@ -215,7 +217,6 @@ type screenKind uint8
 
 const (
 	screenEnlarge screenKind = iota
-	screenDiff
 	screenBrowser
 )
 
@@ -262,6 +263,9 @@ func (m *model) currentPointer(x, y int) pointerHit {
 	}
 	painted := m.paintBody()
 	if p := m.chat(); p != nil {
+		if d := p.diff; d != nil && d.copyButton && m.keysOwner() == keysTenant && x >= 1 && x < 5 && y == painted.footer.hints {
+			return pointerHit{target: d.copyTarget()}
+		}
 		painted.selection = m.narrowSelections(p)
 	}
 	if p := m.page(); p != nil {
@@ -348,10 +352,6 @@ func (m *model) settleBar() {
 	case height < minimumHeight:
 		screen.kind = screenEnlarge
 		m.updatePaneFrame(navFrame{})
-	case p != nil && p.diff != nil:
-		screen.kind = screenDiff
-		screen.status = m.statusFrame(width)
-		next.lines[0] = screen.status.row
 	default:
 		screen.kind = screenBrowser
 		if u := m.usagePlace(); u != nil {
@@ -415,33 +415,29 @@ func (m *model) View() tea.View {
 		}
 		view := tea.View{Content: m.render(lines), AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
 		return view
-	case screenDiff:
-		for diff := p.diff; diff != nil; diff = diff.parent {
-			diff.width, diff.height = width, height
-		}
-		shown := m.screen.status
-		p.paintCodeQuotes()
-		view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), shown)
-		view.ReportFocus = true
-		view.MouseMode = tea.MouseModeAllMotion
-		pointer, diff, owner := view.OnMouse, p.diff, m.shown()
-		view.OnMouse = func(message tea.MouseMsg) tea.Cmd {
-			if m.height < minimumHeight || owner != m.shown() || p != m.chat() || diff != p.diff {
-				m.discardMouse = true
-				return nil
-			}
-			return m.diffPointer(pointer, message)
-		}
-		return m.panePaint(view)
 	}
 	left, top, stageWidth, stageHeight := m.stage()
+	var diff *checkoutDiff
+	var diffPaint paintedCheckout
 	if p != nil {
-		if m.chatPaint.rows == nil {
+		diff = p.diff
+		if diff != nil {
+			m.chatPaint = stagePaint{}
+			p.setTranscriptHeight(0)
+			p.rootPainted, p.readPainted, p.appPainted = false, "", ""
+			for d := diff; d != nil; d = d.parent {
+				d.width, d.height = stageWidth, stageHeight
+			}
+			p.paintCodeQuotes()
+			diffPaint = diff.paint(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability),
+				statusHintRoom(width, m.screen.status.issueCount))
+			diffPaint.pointer = diff.stagePointer(diffPaint.pointer)
+		} else if m.chatPaint.rows == nil {
 			owns := m.keysOwner() == keysTenant && !m.rail.moving &&
 				m.side.popup == popupNone
 			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
 		}
-		if m.keysOwner() == keysTenant {
+		if diff == nil && m.keysOwner() == keysTenant {
 			scope = p.displayedFocusTarget()
 		}
 	}
@@ -451,7 +447,11 @@ func (m *model) View() tea.View {
 		if m.ownsStatusKeys() {
 			count = m.screen.status.issueCount
 		}
-		painted.lines[painted.footer.hints] = p.keysLine(painted.width, count)
+		if diff == nil {
+			painted.lines[painted.footer.hints] = p.keysLine(painted.width, count)
+		} else {
+			painted.lines[painted.footer.hints] = statusHints(diff.keyLine(diffPaint.hints, statusHintRoom(painted.width, count)), count, painted.width)
+		}
 	}
 	frame := m.paintPaneFrame(painted)
 	m.updatePaneFrame(frame)
@@ -494,6 +494,9 @@ func (m *model) View() tea.View {
 		}
 	}
 	chat := m.chatPaint
+	if diff != nil {
+		chat = diffPaint.stagePaint
+	}
 	page := m.page()
 	if page != nil {
 		chat = stagePaint{}
@@ -529,7 +532,7 @@ func (m *model) View() tea.View {
 			view.Cursor = caret
 		}
 	}
-	stage := stagePress{shown: m.shown(), reader: p, left: left, top: top, width: stageWidth, height: stageHeight, pointer: chat.pointer}
+	stage := stagePress{shown: m.shown(), reader: p, diff: diff, left: left, top: top, width: stageWidth, height: stageHeight, pointer: chat.pointer}
 	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd { return m.framePointer(painted, stage, msg) }
 	return m.panePaint(view)
 }

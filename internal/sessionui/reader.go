@@ -747,17 +747,12 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 		owner = p
 	case tea.MouseMsg:
-		if p == nil {
+		if p == nil || m.chatMouse == nil {
 			return nil, false
 		}
-		if p.diff == nil {
-			if m.chatMouse == nil {
-				return nil, false
-			}
-			message, m.chatMouse = m.chatMouse, nil
-			if click, ok := message.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
-				m.listKeys = false
-			}
+		message, m.chatMouse = m.chatMouse, nil
+		if click, ok := message.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+			m.listKeys = false
 		}
 		if !m.rail.moving {
 			owner = p

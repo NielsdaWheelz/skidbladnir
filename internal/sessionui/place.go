@@ -119,12 +119,16 @@ func pagePosition(c pageContent, cursor, top, room int) (int, int) {
 	return cursor, min(first, max(top, first-room+1))
 }
 
+func pageHeading(title string, cursor, total, width int) line {
+	count := fmt.Sprintf("%d of %d", min(cursor+1, total), total)
+	return barClip(line{{text: " " + title, bold: true}, {text: "  " + count, role: quietRole}}, width)
+}
+
 // pageFrame paints clamped coordinates into a stage or reading column.
 func pageFrame(content pageContent, cursor, top, width, height int) []line {
 	rows := make([]line, max(0, height))
 	if height > pageTitle {
-		count := fmt.Sprintf("%d of %d", min(cursor+1, len(content.rows)), len(content.rows))
-		rows[pageTitle] = barClip(line{{text: " " + content.title, bold: true}, {text: "  " + count, role: quietRole}}, width)
+		rows[pageTitle] = pageHeading(content.title, cursor, len(content.rows), width)
 	}
 	if height > pageBody && len(content.rows) == 0 {
 		rows[pageBody] = barClip(line{{text: " " + content.empty, role: quietRole}}, width)
