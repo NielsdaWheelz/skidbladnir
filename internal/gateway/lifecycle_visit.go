@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -282,7 +283,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	}
 	var latest atomic.Pointer[nativeCurrentSample]
 	var selection atomic.Pointer[sessions.RecoverySelectionBatch]
-	recoveryWake, claudeWake := make(chan struct{}, 1), make(chan struct{}, 1)
+	recoveryWake := make(chan struct{}, 1)
 	wake := func(signal chan<- struct{}) {
 		select {
 		case signal <- struct{}{}:
@@ -290,19 +291,51 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 		}
 	}
 	workers.Go(func() {
+		hint := time.NewTicker(75 * time.Millisecond)
+		defer hint.Stop()
+		var files map[string]os.FileInfo
+		var lastRead time.Time
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-claudeWake:
-				sample := latest.Load()
-				if sample == nil {
+			case <-hint.C:
+			}
+			sample := latest.Load()
+			if sample == nil || len(sample.claude) == 0 {
+				if !lastRead.IsZero() {
+					g.current.PublishClaude(nil, time.Time{})
+					files, lastRead = nil, time.Time{}
+				}
+				continue
+			}
+			current := make(map[string]os.FileInfo, len(sample.claude))
+			for _, row := range sample.claude {
+				profile, ok := g.sessions.Profile(row.Agent.Profile)
+				if !ok {
 					continue
 				}
-				read, cancel := context.WithTimeout(ctx, 2*time.Second)
-				g.publishClaudeCurrent(read, sample)
-				cancel()
+				path := agentruntime.ClaudeRegistryPath(map[string]string{"CLAUDE_CONFIG_DIR": profile.Home}, row.Agent.PID)
+				if _, seen := current[path]; path != "" && !seen {
+					current[path], _ = os.Lstat(path)
+				}
 			}
+			changedFiles := !maps.EqualFunc(files, current, func(a, b os.FileInfo) bool {
+				if a == nil || b == nil {
+					return a == nil && b == nil
+				}
+				return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+			})
+			now := time.Now()
+			if changedFiles {
+				wake(changed)
+			} else if now.Sub(lastRead) < 2*time.Second {
+				continue
+			}
+			files, lastRead = current, now
+			read, cancel := context.WithTimeout(ctx, 2*time.Second)
+			g.publishClaudeCurrent(read, sample)
+			cancel()
 		}
 	})
 	workers.Go(func() {
@@ -325,9 +358,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 				}
 				continue
 			}
-			if before := selection.Swap(&batch); before != nil && before.Changed() {
-				wake(claudeWake)
-			}
+			selection.Store(&batch)
 			if sample := latest.Load(); sample != nil {
 				detached := make(map[api.SessionBinding]bool)
 				for _, row := range sample.existing {
@@ -378,7 +409,6 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 			}
 		}
 		if maintain {
-			wake(claudeWake)
 			select {
 			case maintenance <- sample:
 			default:
@@ -398,7 +428,6 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 					continue
 				}
 				notified = batch
-				wake(claudeWake)
 			}
 			break
 		}
