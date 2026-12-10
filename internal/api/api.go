@@ -124,8 +124,8 @@ type RawPane struct {
 	Command     string `json:"command"` // tmux's pane_current_command
 	// Foreground names the program holding the pane's tty, or "" while the
 	// pane's shell holds it at its prompt (docs/desktop-bar.md §6.4).
-	// ForegroundUnknown marks a sample with no readable foreground group leader
-	// or a pane the sample did not observe. Foreground is then "".
+	// ForegroundUnknown marks a sample with no readable foreground group leader.
+	// Foreground is then "".
 	Foreground        string `json:"foreground,omitempty"`
 	ForegroundUnknown bool   `json:"foregroundUnknown,omitempty"`
 }
@@ -161,6 +161,8 @@ type Session struct {
 	AttachedClients  int            `json:"attachedClients"`
 
 	// Imported panes report their foreground here. Owned panes report it on RawPane.
+	// ForegroundUnknown marks a sample with no readable foreground group leader
+	// or a pane the sample did not observe. Foreground is then "".
 	Foreground        string `json:"foreground,omitempty"`
 	ForegroundUnknown bool   `json:"foregroundUnknown,omitempty"`
 

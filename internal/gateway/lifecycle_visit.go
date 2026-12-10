@@ -281,11 +281,13 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 			recoveryDue = errors.Is(observeErr, lifecycle.ErrCurrentChanged)
 			if observeErr == nil || recoveryDue {
 				recovery = batch
-				detached = make(map[api.SessionBinding]bool)
-				for _, row := range sample.existing {
-					binding, owned := row.Target.Binding.(api.OwnedBinding)
-					if owned && !sample.observed[binding] && batch.OwnsRaw(binding) {
-						detached[binding] = true
+				if err == nil {
+					detached = make(map[api.SessionBinding]bool)
+					for _, row := range sample.existing {
+						binding, owned := row.Target.Binding.(api.OwnedBinding)
+						if owned && !sample.observed[binding] && batch.OwnsRaw(binding) {
+							detached[binding] = true
+						}
 					}
 				}
 				for _, job := range jobs {

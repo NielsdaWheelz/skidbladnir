@@ -387,7 +387,7 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 - the display classifier adds no bracket. a foreground that changes mid-sample can show the previous program in that sample. a forked child before exec, or a subshell leading a pipeline (`{ a; b } | less`), reads as the shell's name. both are busy.
 - known unknown: `sudo vim` on linux, whose setuid leader the host cannot read, and `cat f | less` once `cat` exits. a program exiting mid-sample can also read unknown.
 - known false idle includes a root that execs any program whose name is listed in `/etc/shells` (`exec zsh x.sh`, or `screen` or `tmux` where the distribution lists them), and an interactive shell running builtins (`wait`, `read`, or a builtin loop). under `current/2`, a new client reading an old host sees no foreground field and reads idle until that host upgrades. all hosts upgrade together at the release. a stopped job (`vim` after ctrl-z) or background job (`make &`) leaves the shell holding the foreground group at its prompt.
-- the host publishes foreground as unknown for an active imported binding absent from the sample, including when inventory fails. the rest of its display, including `Open`, stays as published. owned bindings keep their previous display when inventory fails. detached owned bindings receive no further samples. cut 4 reads `Detached` members as unknown.
+- the host publishes foreground as unknown for an active imported binding absent from the sample, including when the sample or its reconcile fails. the rest of its display, including `Open`, stays as published. owned bindings keep their previous display when inventory fails. detached owned bindings receive no further samples. cut 4 reads `Detached` members as unknown.
 - the gateway re-samples every 2 s (`lifecycle_visit.go:208`). tmux's `pane-program-status` fires only when a codex status report changes or retires. ordinary foreground changes wait up to one tick plus sample and watch latency. see [foreground event and linux verification](issues/desktop-bar-foreground-event.md).
 
 ### 6.5 create
@@ -604,7 +604,7 @@ the owner's rule: live end-to-end journeys first, deleted at the end. so journey
 - slot dependencies.
 - the grant, through `paneOutput.Write` (`pane_opening.go:322-375`). the reducer test can't see the write marker.
 - the foreground classifier.
-- an update-only imported observation never inserts a binding (`TestImportedObservationUpdatesWithoutAdmission`).
+- an update-only imported observation never inserts a binding, and an unobserved imported binding reads unknown without persisting it (`TestImportedObservationUpdatesWithoutAdmission`).
 
 ### 10.3 lines and arms
 

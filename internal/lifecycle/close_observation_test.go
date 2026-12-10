@@ -79,8 +79,10 @@ func TestImportedObservationUpdatesWithoutAdmission(t *testing.T) {
 	check(nil, unknown)
 	row.Display.Foreground = "vim"
 	sample(1)
-	check(map[api.SessionBinding]bool{admitted.Target.Binding: true}, *row.Display)
+	observed := map[api.SessionBinding]bool{admitted.Target.Binding: true}
+	check(observed, *row.Display)
 	check(nil, unknown)
+	check(observed, *row.Display)
 }
 
 type delayedCloseExit struct {
