@@ -1,6 +1,6 @@
 # provider identity
 
-implementation plan. delete this file when its last pr merges. the durable rules live in [design language](design-language.md) §2, §4, §5 and §17 and [architecture](architecture.md) §5.
+implementation plan. delete this file when its last pr merges. the durable rules live in [design language](design-language.md) §2, §4, §5 and §17, [architecture](architecture.md) §5, the inventory contract and the naming rules, and the owners are listed in the [codebase map](codebase-map.md).
 
 it shows each agent's provider as one glyph and its account as a short word. the provider retype that once formed part ii is shelved: [untyped provider](issues/untyped-provider.md).
 
@@ -14,18 +14,20 @@ owner decisions, from question replies on 2026-12-09:
 | o2 | marks go in attribute lanes; nouns in sentences stay words. |
 | o3 | the create fold's `(key)` suffix goes. |
 | o4 | android renders marks as unicode text through system font fallback. |
-| o5 | human cli output uses the words form from the same owner and follows the [profile key rules](design-language.md#4-voice). |
+| o5 | human cli output uses the words form from the same owner; keys stay in `--json` and `skid info`. |
 | o6 | the hub refuses two profiles with the same provider and case-folded label. |
 | o7 | ship the marks alone. the provider retype is shelved, because two reviews held its migration. |
 | o8 | delete every test written for this work once it passes. |
+| o9 | (2026-12-10) an untitled managed session's automatic name is the words form (`claude · work`), not the bare label. |
+| o10 | (2026-12-10) the hub yaml is trusted: the hub keeps only the refusals in o6 and d5, with no canonicalization of lookalike labels. |
 
 agent defaults, which the owner approved on 2026-12-09 along with the content defaults below (`codex · account unknown`, the 9-cell label cap): d1 the antigravity word is `agy`. d2 the cursor row's caption always speaks the words form. d3 the android session sheet shows identity for local sessions too. d4 owner labels are lowercase account names. d5 a provider-less profile may not be labelled `terminal`, and no profile `unknown` or `unverified`.
 
 ## goal
 
-every human-facing rendering of an agent's identity comes from one owner per runtime, in one of two forms. the provider spends one cell in lanes and one short word in sentences. no surface names the provider twice (the provider kind's `⬡ codex` excepted) or shows a profile key as a label.
+every human-facing rendering of an agent's identity comes from one owner per runtime, in one of two forms. the provider spends one cell in lanes and one short word in sentences. no surface names the provider twice (the provider kind's `⬡ codex` and an untitled session's automatic name beside its lane, o9, excepted) or shows a profile key as a label.
 
-non-goals: provider spelling on the wire and in stores ([untyped provider](issues/untyped-provider.md)); casing of provider nouns inside existing sentence copy (issue record below); public prose, which keeps `Codex`, `Claude Code`, `Antigravity` (§4); notifications, which carry neither; session names derived from profile keys (`LifecycleActions.kt:367`).
+non-goals: provider spelling on the wire and in stores ([untyped provider](issues/untyped-provider.md)); casing of provider nouns inside existing sentence copy (issue record below); public prose, which keeps `Codex`, `Claude Code`, `Antigravity` (§4); notifications, which carry neither; the phone's provisional name for a launch before inventory names it (`LifecycleActions.kt:367`).
 
 ## concepts
 
@@ -129,7 +131,7 @@ wire: `fleetclient` and android enforce the [inventory agent identity contract](
 
 ## owners
 
-go: `internal/fleetview/identity/identity.go`, package `identity`, which host code (automatic session names) may import too. pure; no i/o, no state.
+go: `internal/fleetview/identity/identity.go`, package `identity`. host code imports it for automatic session names (o9). pure; no i/o, no state.
 
 ```go
 type Identity struct{ /* unexported union */ }
@@ -137,7 +139,8 @@ type Identity struct{ /* unexported union */ }
 func Configured(provider, label string) Identity // provider "" = plain
 func Agent(provider, profile, label string) Identity // inventory agent: unknown or unverified when profile is ""
 func Provider(provider string) Identity
-func Model(provider, model string) Identity
+func Model(provider, model string) Identity // empty model: the provider kind
+func ProfileIdentity(profiles []api.Profile, provider, key string) Identity // a listed key: configured; otherwise the provider kind. provider "" matches the key under any provider
 
 func (Identity) Mark() string  // lanes, chips, headings
 func (Identity) Words() string // sentences, cli, caption, search
@@ -185,7 +188,7 @@ android:
 the prs split by runtime, so no file belongs to two of them.
 
 1. **contract** (hub and docs): hostconfig uniqueness and reserved-label refusals, `render.go` label, gateway usage-history label, design-language amendments (§2 ledger, §4 lanes vs sentences, §5 mark table, §17 replaces "no … icons" with marks as text glyphs), architecture §5.
-2. **desktop** (go clients): `fleetview/identity/identity.go`, `fleetclient` row validation, and every desktop and cli row above. net growth of about 80 lines. the owner module outweighs the deletions.
+2. **desktop** (go clients and host naming): `fleetview/identity/identity.go`, `fleetclient` row validation, the automatic names in `internal/sessions` (o9), and every desktop and cli row above. net growth of about 80 lines. the owner module outweighs the deletions.
 3. **android**: `AgentIdentity.kt`, android row validation, and every android row above. net growth of about 80 lines. the owner module outweighs the deletions.
 4. **dev-server** (other repo, after the release): `assets/skidbladnir/config.yaml` labels per the guide.
 

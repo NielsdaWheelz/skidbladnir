@@ -125,8 +125,7 @@ word; every surface takes its forms from that owner.
 
 The label slot names an account, so the two exceptional kinds say what is wrong
 with the account, noun first, as `directory unavailable` does. Profile keys stay
-in `--json`, `skid info` and recovery records. The phone's draft recovery shows
-a copyable fork profile key. See the [browser caption](architecture.md#browser)
+in `--json` and `skid info`. See the [browser caption](architecture.md#browser)
 and [phone session sheet](architecture.md#dashboard) for their identity fields.
 
 Public prose (README, docs, AGENTS.md, the site, release notes) uses correct

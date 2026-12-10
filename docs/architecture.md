@@ -667,8 +667,9 @@ A row is `tmuxId, activePaneId, tmuxName, nameMode, identityToken,
 character{key,displayName}, attachedClients, terminalStatus, status` plus optional
 `launchProfile, agent{paneId,pid,startIdentity,provider,profile?,label?},
 connection{transport,id?}, objective, group, cwd, activeCommand`. an agent's
-`label` is present exactly when its `profile` is; clients refuse a row that
-breaks this, which fences its machine as any invalid row does. `status` is the
+`label` is present exactly when its `profile` is; for an agent with a supported
+provider and the current session protocol, clients refuse a row that breaks
+this, which fences its machine as any invalid row does. `status` is the
 host-rendered presentation ([status presentation](../internal/api/status.go)). A
 row describes the current window's active pane. optional `rawPanes` lists every
 verified skid shell in the session, with its pane id, generation, window id and
