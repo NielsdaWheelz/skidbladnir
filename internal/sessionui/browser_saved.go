@@ -643,15 +643,6 @@ func (m *model) savedBrowserRows() []browserRow {
 	return rows
 }
 
-func (m *model) appendPendingRows(rows []browserRow) []browserRow {
-	for _, change := range m.savedBrowser.pending {
-		q := change.Request
-		scope := retainedScope{change.Machine, q.Profile, q.Conversation.Provider, q.Conversation.Account}
-		rows = append(rows, browserRow{key: browserRowKey{kind: browserPending, scope: scope, id: change.ID}, section: "pending changes", title: savedChangeLabel(change), detail: "check again · " + m.profileIdentity(scope.machine, scope.provider, scope.profile).Mark() + " on " + scope.machine})
-	}
-	return rows
-}
-
 func savedShelfLabel(shelf string) string {
 	if shelf == "" || shelf == "recent" {
 		return "visible"
