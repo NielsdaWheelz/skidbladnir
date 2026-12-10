@@ -325,7 +325,9 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 				}
 				continue
 			}
-			selection.Store(&batch)
+			if before := selection.Swap(&batch); before != nil && before.Changed() {
+				wake(claudeWake)
+			}
 			if sample := latest.Load(); sample != nil {
 				detached := make(map[api.SessionBinding]bool)
 				for _, row := range sample.existing {
@@ -497,7 +499,7 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 }
 
 func (g *Gateway) publishClaudeCurrent(ctx context.Context, sample *nativeCurrentSample) {
-	at := time.Now().UTC()
+	at := time.Now()
 	bindings := slices.Collect(maps.Keys(sample.claude))
 	rows := make([]sessions.Session, len(bindings))
 	for i, binding := range bindings {
@@ -585,7 +587,7 @@ func (g *Gateway) currentManagedObservation(ctx context.Context, live api.LiveTa
 	agent := observed.Agent
 	return sessions.ManagedObservation{Agent: api.Agent{Provider: agent.Provider.String(), PID: int64(agent.PID), StartIdentity: string(agent.StartIdentity),
 		Profile: string(agent.Profile), Label: observed.AgentLabel, SessionProtocol: api.ManagedSessionProtocol, Selection: observed.Selection},
-		Status: observed.TerminalStatus, ObservedAt: time.Now().UTC()}, true
+		Status: observed.TerminalStatus, ObservedAt: time.Now()}, true
 }
 
 func (g *Gateway) boundManagedSession(ctx context.Context, live api.LiveTarget, binding api.ManagedBinding) (sessions.Session, error) {

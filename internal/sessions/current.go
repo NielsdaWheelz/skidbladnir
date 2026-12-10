@@ -197,7 +197,7 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 	agents, managed, workspace, detached := s.agents, s.managed, s.workspace, s.detached
 	native, nativeAt, claude, claudeAt := s.native, s.nativeObservedAt, s.claude, s.claudeObservedAt
 	s.mu.Unlock()
-	now := s.clock().UTC()
+	now := s.clock()
 	statusExpires := now.Add(currentStatusLifetime)
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b api.CurrentRow) int {
@@ -228,7 +228,7 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 				TerminalStatus: api.UnknownStatus(api.ReasonWorkerStatusFailed)}
 			if sample, found := managed[*target]; found && now.Before(sample.ObservedAt.Add(currentStatusLifetime)) {
 				display.Agent, display.LaunchProfile, display.TerminalStatus = &sample.Agent, sample.Agent.Profile, sample.Status
-				rows[i].StatusObservedAt = sample.ObservedAt
+				rows[i].StatusObservedAt = sample.ObservedAt.UTC()
 				if expiry := sample.ObservedAt.Add(currentStatusLifetime); expiry.Before(statusExpires) {
 					statusExpires = expiry
 				}
@@ -254,7 +254,7 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 				foreground.Selection = agent.Selection
 				display.Agent = &foreground
 			}
-			rows[i].Display, rows[i].StatusObservedAt = &display, at
+			rows[i].Display, rows[i].StatusObservedAt = &display, at.UTC()
 			rows[i].StatusThread = sample.Thread
 			if expiry := at.Add(currentStatusLifetime); expiry.Before(statusExpires) {
 				statusExpires = expiry
@@ -267,7 +267,7 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 		}
 	}
 	snapshot := currentSnapshot{enrollment: enrollment, current: revision,
-		observed: now, expires: now.Add(currentSnapshotLifetime), statusExpires: statusExpires, rows: rows}
+		observed: now.UTC(), expires: now.Add(currentSnapshotLifetime), statusExpires: statusExpires, rows: rows}
 	key := api.NewUUID()
 	page, err := snapshot.page(key, 0)
 	if err != nil || page.Next == "" {
