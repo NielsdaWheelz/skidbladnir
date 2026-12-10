@@ -21,8 +21,9 @@ import (
 const messageQuestionSpool = "message-questions"
 
 type stagedAttachment struct {
-	Manifest api.ReviewAttachmentManifest `json:"manifest"`
-	Sealed   bool                         `json:"sealed"`
+	Manifest     api.ReviewAttachmentManifest `json:"manifest"`
+	Sealed       bool                         `json:"sealed"`
+	retiredGroup string
 }
 
 func ValidateAttachments(provider string, attachments []api.ReviewAttachment) error {
@@ -49,12 +50,22 @@ func (s *Store) attachmentRoot() string {
 	return filepath.Join(filepath.Dir(s.path), "review-passages", "attachments")
 }
 
-func readAttachment(path string) (record stagedAttachment, err error) {
+func readAttachment(path string) (stagedAttachment, error) {
 	raw, err := privatefile.Read(path, api.RequestBodyLimit)
-	if err == nil {
-		err = json.Unmarshal(raw, &record)
+	if err != nil {
+		return stagedAttachment{}, err
 	}
-	return record, err
+	var stored struct {
+		Manifest struct {
+			api.ReviewAttachmentManifest
+			RetiredGroup string `json:"interactionId"`
+		} `json:"manifest"`
+		Sealed bool `json:"sealed"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return stagedAttachment{}, err
+	}
+	return stagedAttachment{Manifest: stored.Manifest.ReviewAttachmentManifest, Sealed: stored.Sealed, retiredGroup: stored.Manifest.RetiredGroup}, nil
 }
 
 func saveAttachment(path string, record stagedAttachment) error {
@@ -95,9 +106,9 @@ func (s *Store) StageAttachment(ctx context.Context, socket, action string, inde
 }
 
 func (s *Store) StageMessageQuestionAttachment(ctx context.Context, action string, index, offset int, stage api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
-	if !api.ValidUUID(stage.InteractionID) || stage.Source != nil || stage.SessionProtocol != api.ManagedSessionProtocol ||
-		stage.Target.Foreground.Provider != "Codex" || !api.ValidUUID(stage.Target.Thread) || !api.ValidSHA256(stage.Target.Account) ||
-		!stage.Attachment.Valid(stage.Target.Foreground.Provider) {
+	if stage.Question == nil || stage.Question.Kind != api.AttachmentMessageQuestion || stage.Source != nil ||
+		stage.SessionProtocol != api.ManagedSessionProtocol || stage.Target.Foreground.Provider != "Codex" ||
+		!api.ValidUUID(stage.Target.Thread) || !api.ValidSHA256(stage.Target.Account) {
 		return api.ReviewContextProgress{}, ErrInvalid
 	}
 	return s.stageAttachment(ctx, filepath.Join(s.attachmentRoot(), messageQuestionSpool), "", action, index, offset, stage)
@@ -128,11 +139,13 @@ func sameAttachmentManifest(a, b api.ReviewAttachmentManifest) bool {
 // A socket identifies worker custody. Message-question uploads remain in the
 // private action spool until the gateway resolves their actual destination.
 func (s *Store) stageAttachment(ctx context.Context, dir, socket, action string, index, offset int, stage api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
-	m := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment, InteractionID: stage.InteractionID, Question: stage.Question}
+	m := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment, Question: stage.Question}
 	a := m.Attachment
 	if !api.ValidUUID(action) || !api.ValidUUID(m.Epoch) || !validTarget(m.Target) ||
 		m.Target.Thread == "" || m.Target.Session.Machine != s.machine ||
-		index < 0 || index >= api.ReviewAttachmentCount || socket != "" && !m.ValidPart() {
+		index < 0 || index >= api.ReviewAttachmentCount || !m.ValidPart() ||
+		m.Question != nil && (index >= api.QuestionAttachmentCount || stage.Source != nil) ||
+		(socket == "") != (m.Question != nil && m.Question.Kind == api.AttachmentMessageQuestion) {
 		return api.ReviewContextProgress{}, ErrInvalid
 	}
 	data, err := decodeSealedPage(offset, a.Length, stage.Page)
@@ -142,7 +155,7 @@ func (s *Store) stageAttachment(ctx context.Context, dir, socket, action string,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if socket == "" {
-		if err := s.checkQuestionUpload(action, stage.InteractionID, stage.Target); err != nil {
+		if err := s.checkQuestionUpload(action, m.Question.MessageQuestion.ID, stage.Target); err != nil {
 			return api.ReviewContextProgress{}, err
 		}
 	}
@@ -174,7 +187,7 @@ func (s *Store) stageAttachment(ctx context.Context, dir, socket, action string,
 		}
 	} else if err != nil {
 		return api.ReviewContextProgress{}, err
-	} else if !sameAttachmentManifest(record.Manifest, m) {
+	} else if record.retiredGroup != "" || !sameAttachmentManifest(record.Manifest, m) {
 		return api.ReviewContextProgress{}, ErrStale
 	}
 	progress, err := stageSealedPage(path+".input", offset, a.Length, a.SHA256, data, record.Sealed)
@@ -191,7 +204,7 @@ func (s *Store) stageAttachment(ctx context.Context, dir, socket, action string,
 			return api.ReviewContextProgress{}, err
 		}
 		detected := http.DetectContentType(header)
-		callback := socket != "" && (m.InteractionID != "" || m.Question != nil)
+		callback := m.Question != nil && m.Question.Kind == api.AttachmentRequest
 		generic := a.Kind == "file" && a.MediaType == "application/octet-stream" &&
 			(!callback || !strings.HasPrefix(detected, "image/"))
 		if !generic && detected != a.MediaType {
@@ -214,7 +227,7 @@ func (s *Store) stageAttachment(ctx context.Context, dir, socket, action string,
 					return api.ReviewContextProgress{}, err
 				}
 				if socket == "" {
-					if err := s.checkQuestionUpload(action, stage.InteractionID, stage.Target); err != nil {
+					if err := s.checkQuestionUpload(action, m.Question.MessageQuestion.ID, stage.Target); err != nil {
 						return api.ReviewContextProgress{}, err
 					}
 				}
@@ -230,17 +243,17 @@ func (s *Store) stageAttachment(ctx context.Context, dir, socket, action string,
 }
 
 func (s *Store) VerifyAttachments(socket, action string, target api.ReviewTarget, epoch string, attachments []api.ReviewAttachment) error {
-	return s.verifyAttachments(socket, action, target, epoch, "", attachments)
+	return s.verifyAttachments(socket, action, target, epoch, nil, attachments)
 }
 
 func (s *Store) VerifyQuestionAttachments(socket, action string, target api.ReviewTarget, epoch, group string, attachments []api.ReviewAttachment) error {
 	if !api.ValidUUID(group) {
 		return ErrInvalid
 	}
-	return s.verifyAttachments(socket, action, target, epoch, group, attachments)
+	return s.verifyAttachments(socket, action, target, epoch, messageQuestionFile(group), attachments)
 }
 
-func (s *Store) verifyAttachments(socket, action string, target api.ReviewTarget, epoch, group string, attachments []api.ReviewAttachment) error {
+func (s *Store) verifyAttachments(socket, action string, target api.ReviewTarget, epoch string, question *api.AttachmentQuestion, attachments []api.ReviewAttachment) error {
 	if len(attachments) == 0 {
 		return nil
 	}
@@ -256,10 +269,10 @@ func (s *Store) verifyAttachments(socket, action string, target api.ReviewTarget
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return verifyAttachmentManifests(filepath.Join(dir, action), target, epoch, group, attachments)
+	return verifyAttachmentManifests(filepath.Join(dir, action), target, epoch, question, attachments)
 }
 
-func verifyAttachmentManifests(dir string, target api.ReviewTarget, epoch, group string, attachments []api.ReviewAttachment) error {
+func verifyAttachmentManifests(dir string, target api.ReviewTarget, epoch string, question *api.AttachmentQuestion, attachments []api.ReviewAttachment) error {
 	for i, a := range attachments {
 		record, err := readAttachment(filepath.Join(dir, strconv.Itoa(i)+".json"))
 		if errors.Is(err, os.ErrNotExist) {
@@ -268,7 +281,7 @@ func verifyAttachmentManifests(dir string, target api.ReviewTarget, epoch, group
 		if err != nil {
 			return err
 		}
-		if !record.Sealed || record.Manifest != (api.ReviewAttachmentManifest{Target: target, Epoch: epoch, InteractionID: group, Attachment: a}) {
+		if !record.Sealed || record.retiredGroup != "" || !sameAttachmentManifest(record.Manifest, api.ReviewAttachmentManifest{Target: target, Epoch: epoch, Question: question, Attachment: a}) {
 			return ErrStale
 		}
 	}

@@ -30,9 +30,9 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, managedworker.ErrSessionProtocol)
 		return
 	}
-	manifest := api.ReviewAttachmentManifest{Target: req.Target, Attachment: req.Attachment, InteractionID: req.InteractionID, Question: req.Question}
+	manifest := api.ReviewAttachmentManifest{Target: req.Target, Attachment: req.Attachment, Question: req.Question}
 	if !api.ValidUUID(req.Epoch) || !manifest.ValidPart() ||
-		(req.InteractionID != "" || req.Question != nil) && (req.Source != nil || index >= api.QuestionAttachmentCount) {
+		req.Question != nil && (req.Source != nil || index >= api.QuestionAttachmentCount) {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
@@ -45,7 +45,7 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) stageReviewAttachment(ctx context.Context, id string, index, offset int, req api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
-	if req.Question != nil && req.Question.Kind == api.AttachmentRequest {
+	if q := req.Question; q != nil && q.Kind == api.AttachmentRequest {
 		// Only the answer operation checks the handle against the provider.
 		socket, err := g.resolveManagedActor(ctx, req.Target)
 		if err != nil {
@@ -54,13 +54,9 @@ func (g *Gateway) stageReviewAttachment(ctx context.Context, id string, index, o
 		return g.reviews.StageAttachment(ctx, socket, id, index, offset, req)
 	}
 	socket, err := g.managedActor(ctx, req.Target)
-	group := req.InteractionID
-	if req.Question != nil {
-		group = req.Question.MessageQuestion.ID
-	}
-	if group != "" {
+	if q := req.Question; q != nil {
+		group := q.MessageQuestion.ID
 		var message api.MessageQuestion
-		var interaction api.ReviewInteraction
 		if err == nil {
 			var status managedworker.Response
 			status, err = managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
@@ -69,52 +65,33 @@ func (g *Gateway) stageReviewAttachment(ctx context.Context, id string, index, o
 					err = errManagedDestinationChanged
 				} else {
 					message = pendingMessageQuestion(status.Awaiting, group)
-					if message.ID == "" && req.Question == nil {
-						_, pending := status.PublicInteractions()
-						for _, q := range pending {
-							if q.ID == group && q.ResponseMode != "message" {
-								interaction = q
-								break
-							}
-						}
-					}
 				}
 			}
 		}
 		if errors.Is(err, errManagedDestinationChanged) {
-			// Staging is local. Only the later complete group answer may wake
-			// this exact retired owner; a live callback cannot be reopened.
+			// Only the later complete answer may wake this exact retired owner.
 			message, _, err = g.savedMessageQuestion(ctx, group, req.Target)
 		}
 		if err != nil {
 			return api.ReviewContextProgress{}, err
 		}
-		if message.ID != "" {
-			if message.Status != "" || message.Reason != "" || !slices.ContainsFunc(message.Fields, func(f api.ReviewQuestionField) bool { return f.AllowsAttachments }) {
-				return api.ReviewContextProgress{}, review.ErrStale
-			}
-			// The worker's ordinary input path reads the group from interactionId.
-			req.InteractionID, req.Question = group, nil
-			return g.reviews.StageMessageQuestionAttachment(ctx, id, index, offset, req)
-		}
-		if interaction.ID == "" || interaction.AnswerUnavailableReason != "" || !interaction.AllowsAttachments {
+		if message.ID == "" || message.Status != "" || message.Reason != "" ||
+			!slices.ContainsFunc(message.Fields, func(f api.ReviewQuestionField) bool { return f.AllowsAttachments }) {
 			return api.ReviewContextProgress{}, review.ErrStale
 		}
-		if req.Attachment.Window != (api.CapturedWindow{}) {
-			_, err = attachmentTypes(ctx, socket, req.Target.Thread, req.Epoch)
-		}
-	} else if err == nil {
-		var types map[string][]string
-		types, err = attachmentTypes(ctx, socket, req.Target.Thread, req.Epoch)
-		if err == nil &&
-			!slices.Contains(types["send"], req.Attachment.MediaType) &&
-			!slices.Contains(types["steer"], req.Attachment.MediaType) &&
-			!slices.Contains(types["queue"], req.Attachment.MediaType) {
-			err = managedworker.ErrAttachmentUnavailable
-		}
+		return g.reviews.StageMessageQuestionAttachment(ctx, id, index, offset, req)
 	}
 	if err != nil {
 		return api.ReviewContextProgress{}, err
+	}
+	types, err := attachmentTypes(ctx, socket, req.Target.Thread, req.Epoch)
+	if err != nil {
+		return api.ReviewContextProgress{}, err
+	}
+	if !slices.Contains(types["send"], req.Attachment.MediaType) &&
+		!slices.Contains(types["steer"], req.Attachment.MediaType) &&
+		!slices.Contains(types["queue"], req.Attachment.MediaType) {
+		return api.ReviewContextProgress{}, managedworker.ErrAttachmentUnavailable
 	}
 	if req.Source == nil {
 		return g.reviews.StageAttachment(ctx, socket, id, index, offset, req)

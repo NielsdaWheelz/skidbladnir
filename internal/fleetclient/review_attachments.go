@@ -218,15 +218,11 @@ func (client *Client) UploadReviewAttachment(ctx context.Context, target api.Rev
 	return client.uploadAttachment(ctx, action, index, file, api.ReviewAttachmentStage{Target: target, Epoch: epoch}, true)
 }
 
-func (client *Client) UploadQuestionAttachment(ctx context.Context, target api.ReviewTarget, epoch, action, interaction, responseMode string, index int, file *ReviewAttachmentFile) error {
-	if !api.ValidUUID(interaction) || index >= api.QuestionAttachmentCount {
-		return Failed("invalid_attachment", "not_sent").Error
-	}
-	return client.uploadAttachment(ctx, action, index, file, api.ReviewAttachmentStage{Target: target, Epoch: epoch, InteractionID: interaction}, responseMode == "message")
-}
-
 // UploadAnswerAttachment stages one file at its index in the canonical answer.
 func (client *Client) UploadAnswerAttachment(ctx context.Context, target api.ReviewTarget, epoch, action string, index int, question api.AttachmentQuestion, file *ReviewAttachmentFile) error {
+	if index >= api.QuestionAttachmentCount {
+		return Failed("invalid_attachment", "not_sent").Error
+	}
 	return client.uploadAttachment(ctx, action, index, file, api.ReviewAttachmentStage{Target: target, Epoch: epoch, Question: &question}, question.Kind == api.AttachmentMessageQuestion)
 }
 
@@ -235,7 +231,7 @@ func (client *Client) uploadAttachment(ctx context.Context, action string, index
 		return Failed("invalid_attachment", "not_sent").Error
 	}
 	attachment := file.Descriptor
-	if !(api.ReviewAttachmentManifest{Target: in.Target, Attachment: attachment, InteractionID: in.InteractionID, Question: in.Question}).ValidPart() {
+	if !(api.ReviewAttachmentManifest{Target: in.Target, Attachment: attachment, Question: in.Question}).ValidPart() {
 		return Failed("invalid_attachment", "not_sent").Error
 	}
 	if visual && file.restored && review.NeedsStillImage(in.Target.Foreground.Provider, attachment) {

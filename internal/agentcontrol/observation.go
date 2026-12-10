@@ -120,7 +120,6 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 			controls.Capabilities = []string{api.ReviewSideChatCapability, api.ReviewThreadReferencesCapability}
 		}
 		controls.Editor = value.Editor
-		controls.PendingInteraction, controls.PendingInteractions = value.PublicInteractions()
 		controls.Awaiting = value.Awaiting
 		current := handshakeOK && composition.Protocol == api.ManagedSessionProtocol && composition.ExecutionBackend == managedworker.ExecutionBackend
 		if serves {

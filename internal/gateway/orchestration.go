@@ -306,27 +306,16 @@ func (g *Gateway) orchestrationAttention(ctx context.Context, subject api.Orches
 			}
 		}
 	}
-	if block == "" && !queued && turn.WriterEpoch == out.Epoch && len(out.Awaiting.MessageQuestions) == 0 {
-		// A pre-contract writer still reports legacy message groups. Give wait
-		// a recovery state instead of silently waiting for an answer it can't route.
-		_, pending := out.PublicInteractions()
-		for _, question := range pending {
-			if question.ResponseMode == "message" && question.WorkID == turn.ReceivingTurn {
-				open, err := g.currentQuestionOffers(ctx, target, []api.ReviewInteraction{question})
-				if err == nil && len(open) != 0 {
-					probe, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-					version, err := managedworker.BoundSessionHandshake(probe, session.Agent.WorkerSocket, session.Agent.PID, session.Agent.StartIdentity)
-					cancel()
-					if err == nil && version.Requests != api.RequestsCapability {
-						block = "requests_unsupported"
-					}
-				}
-				break
-			}
-		}
-	}
 	if block == "" && out.Awaiting.Unshown > 0 {
 		block = "request_unshown"
+	}
+	if block == "" && out.State == "needs-input" && (queued || turn.WriterEpoch == out.Epoch) {
+		probe, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		version, err := managedworker.BoundSessionHandshake(probe, session.Agent.WorkerSocket, session.Agent.PID, session.Agent.StartIdentity)
+		cancel()
+		if err == nil && version.Requests != api.RequestsCapability {
+			block = "requests_unsupported"
+		}
 	}
 	if block != "" {
 		live, err := g.lifecycle.ManageTarget(ctx, target.Thread)

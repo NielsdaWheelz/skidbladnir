@@ -34,11 +34,11 @@ func (g *Gateway) savedMessageQuestion(ctx context.Context, id string, target ap
 	row := page.Messages[0]
 	if row.Origin != "live" || row.ID != id || row.NativeThreadID != holder.Native || row.Account != holder.Account ||
 		row.MessageQuestion == nil || row.MessageQuestion.ID != id || row.MessageQuestion.WorkID != row.NativeTurnID ||
-		row.MessageQuestion.ResponseMode != "message" || row.MessageQuestion.Kind != "question" || row.MessageQuestion.Status != "" {
+		!row.MessageQuestion.Valid() || row.MessageQuestion.Status != "" {
 		return none, scope, review.ErrStale
 	}
 	scope.CWD = holder.CWD
-	return legacyMessageQuestion(*row.MessageQuestion), scope, nil
+	return *row.MessageQuestion, scope, nil
 }
 
 func (g *Gateway) answerMessageQuestion(w http.ResponseWriter, r *http.Request) {
@@ -353,22 +353,15 @@ func (g *Gateway) questionStates(ctx context.Context, target api.ReviewTarget, i
 	return out, nil
 }
 
-func (m messageQuestions) project(q *api.ReviewInteraction) {
+func (m messageQuestions) project(q *api.MessageQuestion) {
 	if q != nil {
 		if d, ok := m[q.ID]; ok {
-			q.Status, q.Answers, q.AnswerRoot = string(d.State), d.Answers, d.ActualRoot
+			q.Status, q.Answers, q.AnswerRoot = d.State, d.Answers, d.ActualRoot
 			if d.State == api.MessageQuestionRefused {
-				q.AnswerUnavailableReason = strings.ReplaceAll(d.Reason, "_", " ")
+				q.Reason = d.Reason
 			}
 		}
 	}
-}
-
-func (m messageQuestions) pending(offers []api.ReviewInteraction) []api.ReviewInteraction {
-	return slices.DeleteFunc(offers, func(q api.ReviewInteraction) bool {
-		_, closed := m[q.ID]
-		return q.ResponseMode == "message" && closed
-	})
 }
 
 func (m messageQuestions) folded(turn, item, action string) bool {
@@ -379,23 +372,6 @@ func (m messageQuestions) folded(turn, item, action string) bool {
 		}
 	}
 	return false
-}
-
-func (g *Gateway) currentQuestionOffers(ctx context.Context, t api.ReviewTarget, offers []api.ReviewInteraction) ([]api.ReviewInteraction, error) {
-	var ids []string
-	for _, q := range offers {
-		if q.ResponseMode == "message" {
-			ids = append(ids, q.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return offers, nil
-	}
-	m, err := g.questionStates(ctx, t, ids)
-	if err != nil {
-		return nil, err
-	}
-	return m.pending(offers), nil
 }
 
 func (g *Gateway) currentAwaiting(ctx context.Context, target api.ReviewTarget, awaiting api.Awaiting) (api.Awaiting, error) {
@@ -424,25 +400,25 @@ func openMessageQuestions[V any](offers []api.MessageQuestion, decided map[strin
 	})
 }
 
-func (g *Gateway) conversationQuestionPage(ctx context.Context, socket string, target api.ReviewTarget, in api.ReviewPageRequest) (managedworker.View, []api.ReviewWork, messageQuestions, error) {
+func (g *Gateway) conversationQuestionPage(ctx context.Context, socket string, target api.ReviewTarget, in api.ReviewPageRequest) (managedworker.View, []api.ReviewWork, error) {
 	native := in
 	before, old, _ := strings.Cut(in.Since, "~questions-")
 	old, foldedBefore := strings.CutSuffix(old, ".folded")
 	native.Since = before
 	view, work, err := g.managedViewWithAutomation(ctx, socket, target, native)
 	if err != nil || in.Kind != "conversation" || in.WorkID != "" || target.Foreground.Provider != "Codex" || view.SessionProtocol != api.ManagedSessionProtocol {
-		return view, work, nil, err
+		return view, work, err
 	}
 	target.Thread = view.Thread
 	states, err := g.questionStates(ctx, target, nil)
 	if err != nil {
-		return view, nil, nil, err
+		return view, nil, err
 	}
 	revision := ""
 	if len(states) > 0 {
 		value, err := json.Marshal(states)
 		if err != nil {
-			return view, nil, nil, err
+			return view, nil, err
 		}
 		digest := sha256.Sum256(value)
 		revision = hex.EncodeToString(digest[:])
@@ -453,7 +429,7 @@ func (g *Gateway) conversationQuestionPage(ctx context.Context, socket string, t
 		native.Since, native.Delta = "", false
 		view, work, err = g.managedViewWithAutomation(ctx, socket, target, native)
 		if err != nil {
-			return view, nil, nil, err
+			return view, nil, err
 		}
 		view.Reset = true
 	}
@@ -480,5 +456,5 @@ func (g *Gateway) conversationQuestionPage(ctx context.Context, socket string, t
 			view.Revision += ".folded"
 		}
 	}
-	return view, work, states, nil
+	return view, work, nil
 }

@@ -335,7 +335,8 @@ def file_lines(files: tuple[QuestionFile, ...]) -> str:
 
 
 def load_composed_input(
-    results: Path, request: dict[str, Any], socket_name: str, provider: str = ""
+    results: Path, request: dict[str, Any], socket_name: str, provider: str = "",
+    *, migrate_private: Callable[[Path, bytes], bool] | None = None,
 ) -> ComposedInput:
     if (
         not valid_attachment_request(request)
@@ -347,25 +348,24 @@ def load_composed_input(
     directory = (
         results.parent / "review-passages" / "attachments" / socket_name / request.get("upload_id", request["action_id"])
     )
+    ident = request.get("message_question")
+    question = json.loads(encode(AttachmentQuestion(MessageQuestionFile(ident)))) if ident else None
     loaded = []
     inline_total = 0
     for index, descriptor in enumerate(request["attachments"]):
-        with (directory / f"{index}.json").open("rb") as stream:
+        manifest_path = directory / f"{index}.json"
+        with manifest_path.open("rb") as stream:
             record = json.loads(stream.read(65536))
         manifest = record.get("manifest", {})
         target = manifest.get("target", {})
-        question = manifest.get("question")
-        if question is None:
-            matches_question = manifest.get("interactionId", "") == request.get("message_question", "")
-        else:
-            ident = request.get("message_question")
-            matches_question = (
-                not manifest.get("interactionId") and isinstance(ident, str)
-                and question == json.loads(encode(AttachmentQuestion(MessageQuestionFile(ident))))
-            )
+        # Only a stored journal entry proves this retired private upload's group.
+        legacy = (
+            migrate_private is not None and ident and manifest.get("interactionId") == ident
+            and "question" not in manifest
+        )
         if (
             record.get("sealed") is not True
-            or not matches_question
+            or not legacy and ("interactionId" in manifest or manifest.get("question") != question)
             or manifest.get("attachment") != descriptor
             or manifest.get("epoch") != request["epoch"]
             or target.get("thread") != request["thread"]
@@ -403,6 +403,10 @@ def load_composed_input(
                 raise ValueError("unsupported staged media")
         if digest != sha256:
             raise ValueError("staged attachment digest changed")
+        if legacy and migrate_private is not None:
+            del manifest["interactionId"]
+            manifest["question"] = question
+            migrate_private(manifest_path, json.dumps(record, ensure_ascii=False).encode())
         if kind != "file":
             loaded.append(InputAttachment(kind, media, name, sha256, path, data))
     text = provider_text(results, socket_name, request)

@@ -271,11 +271,10 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	first := exact && in.Kind == "conversation" && in.Latest && in.Since == "" && in.WorkID == "" && in.Detail == nil && !in.UsageLimits && !in.ComposerOnly
 	var view managedworker.View
 	var automationWork []api.ReviewWork
-	var questions messageQuestions
 	if first || in.ComposerOnly {
 		view, err = managedworker.ReadWriterView(ctx, session.Agent.WorkerSocket, actor, in)
 	} else {
-		view, automationWork, questions, err = g.conversationQuestionPage(ctx, session.Agent.WorkerSocket, actor, in)
+		view, automationWork, err = g.conversationQuestionPage(ctx, session.Agent.WorkerSocket, actor, in)
 	}
 	switch {
 	case errors.Is(err, managedworker.ErrReviewUpstreamOffline):
@@ -457,15 +456,6 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		out.Model, out.Effort = view.Model, view.Effort
 		out.EditorRevision, out.Editor = view.EditorRevision, view.Editor
 		out.Modes, out.UnavailableModes = view.Modes, view.UnavailableModes
-		out.Interaction, out.PendingInteractions = view.PublicInteractions()
-		out.PendingInteractions = questions.pending(out.PendingInteractions)
-		if in.ComposerOnly {
-			out.PendingInteractions, err = g.currentQuestionOffers(ctx, actor, out.PendingInteractions)
-			if err != nil {
-				reviewError(w, err)
-				return
-			}
-		}
 		out.Work = append(view.PublicWork(), automationWork...)
 		if view.SessionProtocol == api.ManagedSessionProtocol && !first {
 			socket := session.Agent.WorkerSocket
@@ -540,7 +530,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		out.Awaiting, err = g.currentAwaiting(ctx, actor, out.Awaiting)
 	}
 	if out.Awaiting.Unshown > 0 && !view.Unchanged && (in.Since == "" || in.Since != view.Revision) {
-		g.logger.Warn("Awaiting.Unshown", "skidbladnir.session.thread", actor.Thread, "skidbladnir.awaiting.revision", view.Revision, "skidbladnir.awaiting.count", out.Awaiting.Unshown)
+		g.logger.Warn("awaiting items could not be shown", "skidbladnir.session.thread", actor.Thread,
+			"skidbladnir.awaiting.revision", view.Revision, "skidbladnir.awaiting.count", out.Awaiting.Unshown,
+			"skidbladnir.awaiting.drops", out.Awaiting.Drops)
 	}
 	reviewResult(w, out, err)
 }

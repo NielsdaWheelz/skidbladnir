@@ -129,7 +129,6 @@ func (client *Client) Review(ctx context.Context, machine, method, path string, 
 func (client *Client) reviewAt(ctx context.Context, target peer, method, path string, in, out any) error {
 	taskID, taskPath := strings.CutPrefix(path, api.AgentDelegationsPath)
 	delegation := taskPath && api.ValidUUID(taskID)
-	legacyQuestion := strings.Contains(path, "/managed/interactions/") && strings.HasSuffix(path, "/answer")
 	operation := "review"
 
 	var body []byte
@@ -150,9 +149,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		case api.ReviewDeliveryRequest, api.ReviewEditorEdit:
 			limit = api.PromptWireLimit
 		default:
-			if legacyQuestion {
-				limit = api.QuestionAnswerWireLimit
-			} else if delegation || strings.HasPrefix(path, "/v1/review-input/") || strings.Contains(path, "/deliveries/") {
+			if delegation || strings.HasPrefix(path, "/v1/review-input/") || strings.Contains(path, "/deliveries/") {
 				limit = api.PromptWireLimit
 			}
 		}
@@ -161,8 +158,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		}
 	}
 	read := method == http.MethodGet || method == http.MethodPost && (path == "/v1/app-history" || path == "/v2/orchestration/history" || path == api.AgentConversationsPath || path == threadReferencesPath || path == api.AgentWorktreesPath || path == api.ReviewWorkspacePath || path == api.ReviewInputHistoryPath || strings.HasPrefix(path, "/v1/review-pages") || strings.HasSuffix(path, "/terminal/inspect") || strings.HasSuffix(path, "/terminal/grid") || strings.HasSuffix(path, "/terminal/listeners") ||
-		strings.Contains(path, "/managed/editor/") && strings.HasSuffix(path, "/receipt") ||
-		legacyQuestion)
+		strings.Contains(path, "/managed/editor/") && strings.HasSuffix(path, "/receipt"))
 	if _, observe := in.(api.MessageQuestionObserve); observe {
 		read = true
 	}
