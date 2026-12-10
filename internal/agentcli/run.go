@@ -2437,8 +2437,6 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 					}
 				}
 			}
-			// info resolves a complete inventory, so its status is fresh; the cli
-			// keeps no notification store, so it is never ready.
 			view := fleetview.ProjectStatus(row, true, false, time.Now())
 			fmt.Fprintln(stdout, "state: "+view.State)
 			if value.Diagnostics == nil {
@@ -2449,7 +2447,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			} else if row.LaunchProfile != "" {
 				fmt.Fprintf(stdout, "started with key: %s\n", row.LaunchProfile)
 			}
-			fmt.Fprintf(stdout, "observed: %s\n", value.ObservedAt)
+			if !row.StatusObservedAt.IsZero() {
+				fmt.Fprintf(stdout, "status observed: %s\n", row.StatusObservedAt.Format(time.RFC3339Nano))
+			}
 			if diagnostics := value.Diagnostics; diagnostics != nil {
 				status, rules := row.TerminalStatus, "none"
 				if len(diagnostics.Rules) > 0 {

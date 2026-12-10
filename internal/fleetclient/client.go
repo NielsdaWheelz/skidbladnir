@@ -526,8 +526,12 @@ func (client *Client) info(ctx context.Context, resolved resolved, request Reque
 				observed.Session.Selection = a.Selection
 			}
 		}
-		observed.Session.StatusObservedAt = time.Now().UTC()
-		observed.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		now := time.Now().UTC()
+		observed.ObservedAt = now.Format(time.RFC3339Nano)
+		observed.Session.StatusObservedAt = time.Time{}
+		if value.TerminalStatus.Source != api.SourceUnavailable {
+			observed.Session.StatusObservedAt = now
+		}
 		observed.Session.TerminalStatus, observed.Diagnostics = value.TerminalStatus, value.Diagnostics
 	}
 	if observed.Session.Connection != nil {
