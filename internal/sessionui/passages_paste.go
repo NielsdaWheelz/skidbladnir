@@ -144,6 +144,9 @@ func (p *passageView) pastedTextFile(text, target string, existing []passageAtta
 
 func (p *passageView) pasteComposer(text string) tea.Cmd {
 	p.pastedFiles = nil
+	if strings.ContainsRune(text, 0) {
+		return nil
+	}
 	current, _ := p.editorText()
 	start, end := p.editorRange()
 	if text == "" || p.child != nil {
@@ -155,12 +158,13 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 		current != &p.local.FollowUp && len(p.composerAttachmentTypes()) > 0 {
 		normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 		if paths, kept := pastedPaths(normalized); len(paths) > 0 {
-			offer := &pastedFileOffer{owner: current, paths: paths, target: *p.latest.Target, epoch: p.latest.Epoch}
+			offer := &pastedFileOffer{paths: paths, target: *p.latest.Target, epoch: p.latest.Epoch}
 			cmd, saved := p.replaceEditor(start, end, []api.ReviewSegment{{Text: &normalized}})
 			if saved {
-				offer.draft = slices.Clone(*current)
+				offer.owner, _ = p.editorText()
+				offer.draft = slices.Clone(*offer.owner)
 				after := passageJoin(slices.Concat(left, []api.ReviewSegment{{Text: &kept}}, right))
-				offer.change = passageDelta(*current, after, nil)
+				offer.change = passageDelta(*offer.owner, after, nil)
 				p.pastedFiles = offer
 			}
 			return cmd
@@ -181,8 +185,13 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 	}
 
 	files := p.composerAttachments(p.note)
+	priorFiles := *files
+	preview := p.historyCycle != nil && p.historyCycle.draft != nil
+	if preview {
+		priorFiles = nil
+	}
 	if current == &p.local.FollowUp || p.local.Delivery != nil || p.sending || p.local.Conflict ||
-		len(text) > api.ReviewFileLimit || len(*files) >= api.ReviewAttachmentCount ||
+		len(text) > api.ReviewFileLimit || len(priorFiles) >= api.ReviewAttachmentCount ||
 		!slices.Contains(p.composerAttachmentTypes(), "application/octet-stream") {
 		if overflow {
 			p.fail("pasted text exceeds the message limit · draft kept")
@@ -194,9 +203,19 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 	if p.note {
 		target = "note"
 	}
-	part := p.pastedTextFile(text, target, *files)
+	if preview && p.historyCycle.sealed != nil {
+		p.fail("finish replacing the parked draft's files before adding a pasted file")
+		return nil
+	}
+	part := p.pastedTextFile(text, target, priorFiles)
 	if err := privatefile.WriteFile(p.attachmentPath(part), []byte(text)); err != nil {
 		p.fail("could not save pasted text · draft kept")
+		return nil
+	}
+	if preview {
+		if p.adoptPromptHistory(passageJoin(slices.Concat(left, right)), start, []passageAttachment{part}) {
+			return p.flushEditor()
+		}
 		return nil
 	}
 	awaitingSend := !p.note && p.sendAfterEdit != nil

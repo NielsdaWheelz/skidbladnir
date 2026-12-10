@@ -245,7 +245,7 @@ func (p *passageView) applyComposer(e composerEditor, doc textedit.Doc, m texted
 		}
 	}
 	if h := p.historyCycle; h != nil && e.segments == &h.draft {
-		if !p.adoptPromptHistory(segments, edit.To.Caret) {
+		if !p.adoptPromptHistory(segments, edit.To.Caret, nil) {
 			return nil, false
 		}
 		p.mainField = composerField{segments: segments, doc: next, memory: m, at: edit.To}

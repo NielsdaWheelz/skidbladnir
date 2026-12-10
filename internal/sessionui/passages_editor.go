@@ -882,7 +882,7 @@ func (p *passageView) dispatchComposer(c contractReady, chosen effect, mode stri
 	if chosen == effectCheckDelivery {
 		return p.inspectDelivery()
 	}
-	if h := p.historyCycle; h != nil && h.draft != nil && !p.adoptPromptHistory(h.draft, h.caret) {
+	if h := p.historyCycle; h != nil && h.draft != nil && !p.adoptPromptHistory(h.draft, h.caret, nil) {
 		return nil
 	}
 	words, _ := p.editorText()

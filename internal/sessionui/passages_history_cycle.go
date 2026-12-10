@@ -3,7 +3,6 @@ package sessionui
 import (
 	"context"
 	"slices"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -108,9 +107,8 @@ func (p *passageView) preparePromptHistory(msg tea.Msg) bool {
 		}
 		p.endPromptHistory()
 	case tea.PasteMsg:
-		if h.draft != nil && key.Content != "" && !strings.ContainsRune(key.Content, 0) {
-			// A large paste can stage a file without changing any text.
-			return p.adoptPromptHistory(h.draft, h.caret)
+		if h.draft != nil {
+			return true // A refused paste leaves the parked draft alone.
 		}
 		p.endPromptHistory()
 	case tea.MouseClickMsg, tea.BlurMsg:
@@ -119,7 +117,7 @@ func (p *passageView) preparePromptHistory(msg tea.Msg) bool {
 	return true
 }
 
-func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) bool {
+func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int, attachments []passageAttachment) bool {
 	h := p.historyCycle
 	if !h.current(p) || p.latest.Editor.Revision != p.local.Revision {
 		p.endPromptHistory()
@@ -128,6 +126,10 @@ func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) b
 	}
 	if h.sealed != nil && p.local.Edit != nil {
 		p.fail("finish the current file edit before replacing this draft")
+		return false
+	}
+	if h.sealed != nil && len(attachments) != 0 {
+		p.fail("finish replacing the parked draft's files before adding a pasted file")
 		return false
 	}
 	if len(h.parked)+len(h.files)+len(h.refs) != 0 {
@@ -144,7 +146,7 @@ func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) b
 	}
 	prior := p.local
 	p.local.Draft, p.local.Caret, p.local.Dirty = draft, caret, true
-	p.local.MainAttachments, p.local.MainThreads = nil, nil
+	p.local.MainAttachments, p.local.MainThreads = attachments, nil
 	if h.sealed != nil {
 		p.local.Edit = p.newLocalEdit(true)
 		p.local.Edit.Request.ClearAttachments = true
