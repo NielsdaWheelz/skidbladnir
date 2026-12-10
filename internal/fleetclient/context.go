@@ -69,13 +69,7 @@ func (client *Client) EnrichContexts(parent context.Context, rows []Session, pee
 					continue
 				}
 				execution = ExecutionContext{Kind: "remote", Machine: target.Machine, Label: target.Label, CWD: remote.CWD}
-				if remote.Agent != nil {
-					agent := *remote.Agent
-					if agent.Label == "" {
-						agent.Label = agent.Profile
-					}
-					execution.Agent = &agent
-				}
+				execution.Agent = remote.Agent
 				return
 			}
 		})

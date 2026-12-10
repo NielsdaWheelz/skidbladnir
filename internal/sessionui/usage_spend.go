@@ -11,8 +11,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -65,12 +65,12 @@ func spendLines(v spendView, width int) []usageBlock {
 	parts := [][]span{{{text: period}, {text: " " + usageDate(from, v.asOf, clock), role: quietRole}, {text: "–", role: quietRole}, {text: usageDate(last, v.asOf, clock), role: quietRole}}}
 	switch {
 	case v.account.ID != "":
-		parts = append(parts, usageWords("only "+v.account.Label+" on "+v.account.machine.Label, inkRole))
+		parts = append(parts, usageWords("only "+identity.Configured(v.account.Provider, v.account.Label).Mark()+" on "+v.account.machine.Label, inkRole))
 	case v.machine != "":
 		parts = append(parts, usageWords("only "+v.selected[0].Label, inkRole))
 	}
 	if v.provider != "" && v.account.ID == "" {
-		parts = append(parts, usageWords("only "+strings.ToLower(v.provider), inkRole))
+		parts = append(parts, usageWords("only "+identity.Provider(v.provider).Mark(), inkRole))
 	}
 	blocks := []usageBlock{{lines: usagePacked(parts, width)}}
 
@@ -109,7 +109,7 @@ func spendLines(v spendView, width int) []usageBlock {
 		var missing []string
 		for _, a := range p.Accounts {
 			if slices.Contains(p.Incomplete, a.ID) {
-				missing = append(missing, a.Label)
+				missing = append(missing, identity.Configured(a.Provider, a.Label).Words())
 			}
 		}
 		if len(missing) > 0 {
@@ -159,11 +159,7 @@ func spendLines(v spendView, width int) []usageBlock {
 		}
 		return usageBlock{lines: []line{l}}
 	}
-	row := func(id, provider, label string, halves int, tokens string, value span, note string) usageBlock {
-		if provider != "" {
-			provider += " · "
-		}
-		lead := span{text: provider, role: quietRole}
+	row := func(id, label string, halves int, tokens string, value span, note string) usageBlock {
 		var l line
 		if wide {
 			counts := span{text: fmt.Sprintf("%9s", tokens)}
@@ -171,7 +167,7 @@ func spendLines(v spendView, width int) []usageBlock {
 				counts.role = quietRole
 			}
 			bar := strings.Repeat("━", halves/2) + strings.Repeat("╸", halves%2)
-			l = line{lead, {text: cell(label, 22-ansi.StringWidth(lead.text)) + "  " + cell(bar, 24)}, counts}
+			l = line{{text: cell(label, 22) + "  "}, {text: cell(bar, 24)}, counts}
 			if value.text != "" {
 				value.text = fmt.Sprintf("%11s", value.text)
 				l = append(l, value)
@@ -180,7 +176,7 @@ func spendLines(v spendView, width int) []usageBlock {
 			if value.text == "" {
 				value.text = tokens
 			}
-			l = line{lead, {text: cell(label, width-1-ansi.StringWidth(value.text)-ansi.StringWidth(lead.text)) + " "}, value}
+			l = line{{text: cell(label, width-1-ansi.StringWidth(value.text)) + " "}, value}
 		}
 		return usageBlock{lines: spendRowNote(l, width, wide, "  ", "  ", span{text: note, role: quietRole}), row: id}
 	}
@@ -226,11 +222,11 @@ func spendLines(v spendView, width int) []usageBlock {
 				if mark == "reading…" {
 					role = quietRole
 				}
-				blocks = append(blocks, row(id, "", machine.Label, 0, "", span{text: mark, role: role}, ""))
+				blocks = append(blocks, row(id, machine.Label, 0, "", span{text: mark, role: role}, ""))
 				continue
 			}
 			p := v.sources[machine.Handle].(sourceReady).page.Totals
-			blocks = append(blocks, row(id, "", machine.Label, halves(p, top), tokens(p), value(p, false), ""))
+			blocks = append(blocks, row(id, machine.Label, halves(p, top), tokens(p), value(p, false), ""))
 		}
 	}
 
@@ -240,12 +236,7 @@ func spendLines(v spendView, width int) []usageBlock {
 			top = max(top, cost(model.Totals))
 		}
 		for _, model := range page.Models {
-			provider, priced, note := "", 0, ""
-			if slices.ContainsFunc(page.Models, func(other api.UsageHistoryRow) bool {
-				return other.Label == model.Label && other.Provider != model.Provider
-			}) {
-				provider = strings.ToLower(displaytext.SingleLine(model.Provider))
-			}
+			priced, note := 0, ""
 			// A host prices a model under its trimmed name.
 			name := strings.TrimSpace(model.Label)
 			for _, prices := range overrides {
@@ -259,7 +250,7 @@ func spendLines(v spendView, width int) []usageBlock {
 			case priced > 0:
 				note = fmt.Sprintf("your price on %d of %d", priced, len(overrides))
 			}
-			block := row("model "+model.Provider+" "+model.Label, provider, model.Label, halves(model.Totals, top), tokens(model.Totals), value(model.Totals, false), note)
+			block := row("model "+model.Provider+" "+model.Label, identity.Model(model.Provider, model.Label).Mark(), halves(model.Totals, top), tokens(model.Totals), value(model.Totals, false), note)
 			block.price = &priceTarget{model: name, priced: priced > 0}
 			blocks = append(blocks, block)
 		}
@@ -269,7 +260,7 @@ func spendLines(v spendView, width int) []usageBlock {
 			label  string
 			tokens int64
 		}{{"input", t.Input}, {"output", t.Output}, {"  of it reasoning", t.Reasoning}, {"cache read", t.CacheRead}, {"cache write", t.CacheWrite}} {
-			blocks = append(blocks, row("kind "+kind.label, "", kind.label, 0, count(kind.tokens), span{}, ""))
+			blocks = append(blocks, row("kind "+kind.label, kind.label, 0, count(kind.tokens), span{}, ""))
 		}
 	}
 
@@ -334,7 +325,7 @@ func spendLines(v spendView, width int) []usageBlock {
 					text = label(page.Periods[i].Label, false) + " – " + label(period.Label, false)
 				}
 			}
-			blocks = append(blocks, row("period "+period.Label, "", text, halves(period.Totals, top), tokens(period.Totals), value(period.Totals, false), mark))
+			blocks = append(blocks, row("period "+period.Label, text, halves(period.Totals, top), tokens(period.Totals), value(period.Totals, false), mark))
 		}
 	}
 
