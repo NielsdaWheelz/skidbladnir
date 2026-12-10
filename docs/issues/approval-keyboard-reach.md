@@ -29,4 +29,4 @@ manual journeys remain open.
 
 plan: [approvals and reader focus](../approvals-and-reader-focus.md).
 
-related: [unanswerable approval families](unanswerable-approval-families.md), [approval identity by equality](approval-identity-equality.md).
+related: [unanswerable approval families](unanswerable-approval-families.md).

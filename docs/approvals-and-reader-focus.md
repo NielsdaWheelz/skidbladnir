@@ -2,7 +2,7 @@
 
 draft 2, 2026-12-09. the acceptance contract for one hard cutover. implementation is on `approvals/integrated`; the acceptance criteria below are unchanged.
 
-- issue records: [reach](issues/approval-keyboard-reach.md), [families](issues/unanswerable-approval-families.md), [identity](issues/approval-identity-equality.md), [live claude](issues/approvals-live-qualification.md).
+- issue records: [reach](issues/approval-keyboard-reach.md), [families](issues/unanswerable-approval-families.md), [live claude](issues/approvals-live-qualification.md).
 - models: [`ApprovalProtocol.tla`](models/ApprovalProtocol.tla), [`ReaderFocus.tla`](models/ReaderFocus.tla).
 
 ## 1. goal

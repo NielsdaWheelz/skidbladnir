@@ -1,101 +1,28 @@
 package api
 
-// Requests are the provider approvals and questions a managed worker holds
-// (docs/approvals-and-reader-focus.md §4-§6), plus message questions (A6).
-// This file is their wire contract. Go is canonical; the python worker, the
-// kotlin client and jarvis mirror it and decode testdata/requests.
+// This is the canonical wire contract for approvals, native questions, and
+// message questions. Python, Kotlin, and Jarvis mirror it. See
+// docs/approvals-and-reader-focus.md for ownership and state transitions.
 //
-// Encoding.
-//   - A union is a "kind" string plus exactly one payload object whose key is
-//     that kind string. Go holds a union as a struct of pointers, and every
-//     decoder refuses a missing, unknown or extra payload, unknown fields,
-//     duplicate members and invalid values.
-//   - A null member is absent, as strictjson decodes it throughout this
-//     package, so a null beside the chosen payload is no payload. Canonical
-//     encoding writes null only inside operation input data.
-//   - An optional member that is absent or zero ("", 0, false, empty array) is
-//     absent, and canonical encoding omits it. A required member is present. A
-//     required array is non-empty unless its doc says otherwise.
-//   - Integers are exact JSON integers within int64: never a boolean, a
-//     fraction or an exponent.
-//   - Canonical bytes are Go's: struct field order, map keys sorted, no
-//     whitespace, no HTML escaping, and Go's string escapes (\b \f \n \r \t,
-//     \u2028, \u2029, and \u00xx for other C0 controls). Python matches with
-//     ensure_ascii=False, separators (",", ":"), sorted keys for maps and
-//     inputs, and \u2028 and \u2029 escaped.
-//   - Operation inputs are provider data. They are re-encoded with sorted keys,
-//     and each number keeps its exact value in its producer's spelling; Go
-//     keeps the spelling it received. A producer that can't write an input
-//     number exactly as a finite JSON number elides the input. Python decodes
-//     inputs with parse_float=decimal.Decimal, so no float rounds, and golden
-//     input numbers are plain decimals, which a Decimal's str spells as
-//     written.
-//   - Producers replace each unpaired surrogate with U+FFFD in every string,
-//     operation data included, before encoding; Go refuses a document that
-//     holds one.
-//   - RequestLimit, RequestsLimit, RequestCallLimit and ReceiptLimit count
-//     canonical bytes. Every other limit counts the UTF-8 bytes of the decoded
-//     string.
-//   - Display text (summary, context, preview, details, labels, prompts,
-//     names) excludes displaytext.ReplacedOnDisplay (Cc, Cf, Zl, Zp), so every
-//     client renders it verbatim. A line excludes all of them; text admits
-//     newline and tab. Display text names no keys: each client adds its own
-//     affordances. Operation strings are data and unchecked, except a url
-//     operation's url. Answer values are data without NUL. A client sanitizes
-//     data before showing it.
-//   - Request, Answer, Receipt, RequestReply and AnswerOffer validate in their
-//     own MarshalJSON and UnmarshalJSON, so no carrier holds or emits an
-//     invalid one. Awaiting's decoder drops and counts invalid elements. Every
-//     other type has Valid(), which its decoder and sender call.
-//   - testdata/requests/<type>.ok.<case>.json holds canonical bytes plus one
-//     newline; <type>.as-<case>.<variant>.json decodes to the bytes of
-//     <type>.ok.<case>.json; <type>.bad.<case>.json is refused;
-//     journal.*.ndjson are journals. Kotlin decodes each list element of an
-//     Awaiting on its own with a strict Json (unknown keys refused, no
-//     defaults for required members), checks validity, drops and counts an
-//     element that fails as Awaiting's decoder does, and keeps operation as raw
-//     JSON (A3). It checks ok and as goldens by decoding, not by re-encoding,
-//     and skips request.bad.operation-*, *.bad.size-* and *.bad.json-*. A
-//     mirror that refuses null members, as jarvis does on skid's canonical
-//     output, skips *.as-*.null-*.
+// A tagged union contains a kind and exactly one payload. Decoders reject
+// unknown or duplicate members. Null is absent outside opaque operation data;
+// canonical encoders omit absent optional members. Request, Answer, Receipt,
+// RequestReply and AnswerOffer enforce their own invariants at the JSON
+// boundary. Awaiting isolates an invalid element from its valid siblings.
 //
-// Carriers, on the types the cut (below) gives them.
-//   - Awaiting is what a session awaits answers to. ReviewPage, ReviewControls,
-//     skid info --json's managed object, and the worker's review-controls,
-//     review-composer and page replies carry it as "awaiting", absent when
-//     empty.
-//   - The worker's status reply carries "request" (PendingRequest, the oldest
-//     open request) and, whenever it does, "thread". A worker with
-//     RequestsCapability reports needs-input exactly while a request is open;
-//     agentcontrol maps needs-input without a request to
-//     UnknownStatus(ReasonWorkerStatusFailed), and fills
-//     TerminalStatus.Decision (a RequestDecision) from the request. A worker
-//     without RequestsCapability predates this contract: agentcontrol maps its
-//     needs-input to InteractionPermission without a Decision, and pages and
-//     controls show the recovery row "this session predates approvals ·
-//     restart it to answer". The notifier reads the current page's rows, and
-//     today a managed row carries no worker status (fleetclient reads it as
-//     native_unobserved), so that status must be published on managed rows
-//     for a request to notify.
-//   - ReviewStep carries "request", the handle of the open request it raised,
-//     in place of the native requestId. It is present only while that request
-//     is open; a reraise or a provider replay stamps the new handle.
-//   - ReviewBlock.messageQuestion and ThreadReferenceMessage.messageQuestion
-//     are a MessageQuestion; the worker writes history rows in that shape and
-//     drops the keys MessageQuestion lacks from older rows when serving them.
-//   - ReviewAttachmentStage and ReviewAttachmentManifest name the question a
-//     staged file answers as "question" (AttachmentQuestion), in place of
-//     interactionId. The stage keeps sessionProtocol, target, epoch and page;
-//     the manifest keeps target and epoch.
-//   - skid wait's needs_answer carries an AnswerOffer as "offer" (needsAnswer).
+// Canonical bytes use Go struct order, sorted map keys, no whitespace, no HTML
+// escaping, and Go string escapes. Operation input retains the producer's
+// exact finite number spelling. Surrogate code points are replaced at the
+// producer and refused at the Go boundary. Envelope limits count canonical
+// JSON bytes; string limits count decoded UTF-8 bytes.
 //
-// The cut adds ReviewPage.Awaiting, ReviewControls.Awaiting, ReviewStep.Request,
-// ReviewAttachmentStage.Question, ReviewAttachmentManifest.Question and
-// HostAdvertisement.Requests in P0b, alongside the legacy members. Later packages
-// swap TerminalStatus.Decision to RequestDecision, swap OrchestrationWait's
-// waitAttention to needsAnswer, retype ReviewBlock.MessageQuestion and
-// ThreadReferenceMessage.MessageQuestion to *MessageQuestion, and make every
-// deletion.
+// Display text is safe to render and carries no keystrokes. Operation strings
+// and answer values are data, not presentation. A client escapes controls
+// when displaying an operation.
+//
+// A worker owns its handle, options and action receipts. The gateway stamps
+// the caller and forwards the exact handle. Message questions keep their own
+// delivery lifecycle and do not enter the approval journal.
 
 import (
 	"bytes"
@@ -142,12 +69,10 @@ const RequestsCapability = "requests/1"
 //   - settled: another action won the request, and the receipt names it;
 //   - invalid: the answer doesn't fit the request.
 //
-// A handle is minted when its request opens, never before. The harness
-// answers a request its standing grant covers (A13) at raise, before any
-// handle exists, so no list, step, journal or receipt names a request the
-// harness answered, and an action can only name it with a handle the binding
-// never minted. When the grant's scope recheck in the write hook fails, the
-// worker writes nothing and opens the request under a fresh handle.
+// A standing grant uses the same journal under a harness actor. The worker
+// checks its scope before admitting the automatic action in the native write
+// hook. If the check fails it records nothing and exposes a new offer to the
+// owner instead.
 //
 // request-observe returns the action's journaled receipt. An action the
 // worker never saw is journaled void and can never win; its late arrival gets
