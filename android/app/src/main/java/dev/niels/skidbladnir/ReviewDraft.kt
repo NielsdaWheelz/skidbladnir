@@ -172,20 +172,15 @@ internal fun JsonObject.sameComposerAs(other: JsonObject) =
         objectAt("foreground")?.word("provider") == other.objectAt("foreground")?.word("provider")
 
 @Serializable internal data class QuestionDraft(
-    val prompt: ReviewInteraction, val target: JsonObject, val epoch: String,
-    val choice: String? = null, val words: String = "", val note: String = "", val files: List<PickedAttachment> = emptyList(),
+    val prompt: ReviewMessageQuestion, val target: JsonObject, val epoch: String,
     val fields: Map<Int, QuestionFieldDraft> = emptyMap(),
 ) {
-    val allFiles get() = files + prompt.fields.flatMap { fields[it.ordinal]?.files.orEmpty() }
-    fun filesFor(ordinal: Int?) = if (ordinal == null) files else fields[ordinal]?.files.orEmpty()
-    fun withFiles(ordinal: Int?, selected: List<PickedAttachment>): QuestionDraft {
-        if (ordinal == null) return copy(files = selected)
-        val field = fields[ordinal] ?: QuestionFieldDraft()
-        return copy(fields = fields + (ordinal to field.copy(files = selected)))
-    }
+    val allFiles get() = prompt.fields.flatMap { filesFor(it.ordinal) }
+    fun filesFor(ordinal: Int) = fields[ordinal]?.files.orEmpty()
+    fun withFiles(ordinal: Int, selected: List<PickedAttachment>): QuestionDraft =
+        copy(fields = fields + (ordinal to (fields[ordinal] ?: QuestionFieldDraft()).copy(files = selected)))
 
     fun messageAnswers(): List<ReviewQuestionAnswer>? {
-        if (prompt.fields.isEmpty()) return null
         return prompt.fields.map { field ->
             val draft = fields[field.ordinal] ?: return null
             val text = draft.choice?.takeIf { it in field.choices } ?: draft.words.takeIf { it.isNotBlank() }
@@ -199,24 +194,22 @@ internal fun JsonObject.sameComposerAs(other: JsonObject) =
 @Serializable internal data class QuestionFieldDraft(val choice: String? = null, val words: String = "",
     val files: List<PickedAttachment> = emptyList())
 
-@Serializable internal data class InteractionAnswerAttempt(
-    val id: String, val requestId: String?, val actionId: String, val target: JsonObject,
-    val epoch: String, val answer: String, val note: String, val label: String = "", val recorded: Boolean = false,
-    val attachments: List<ReviewAttachment> = emptyList(),
-    val decision: String? = null, val mode: String? = null, val fields: List<ReviewQuestionAnswer> = emptyList(),
-    val status: String? = null, val winnerActionId: String? = null, val reason: String? = null,
+internal enum class MessageAnswerChoice(val mode: String?) { Send("direct"), Queue("queue"), Dismiss(null) }
+
+@Serializable internal data class MessageAnswerAttempt(
+    val id: String, val actionId: String, val target: JsonObject, val epoch: String, val label: String,
+    val status: MessageQuestionState? = null, val winnerActionId: String? = null, val reason: String? = null,
 ) {
     fun belongsTo(actor: JsonObject?) = actor != null && !actor.word("thread").isNullOrEmpty() && target.sameComposerAs(actor)
 }
 
-@Serializable private data class InteractionAnswerReceipt(
-    val interactionId: String, val actionId: String, val epoch: String, val state: String,
-    val nativeId: String? = null, val reason: String? = null,
-    val responseMode: String? = null, val winnerActionId: String? = null,
-    val actualRoot: String? = null, val acceptedItem: String? = null,
+@Serializable private data class MessageAnswerReceipt(
+    val questionId: String, val actionId: String, val epoch: String, val state: MessageQuestionState,
+    val reason: String? = null, val winnerActionId: String? = null,
+    val actualRoot: String? = null, val acceptedItem: String? = null, val attachments: List<ReviewAttachment> = emptyList(),
 )
 
-internal data class InteractionAnswerFeedback(val id: String, val target: JsonObject, val text: String, val resolved: Boolean) {
+internal data class MessageAnswerFeedback(val id: String, val target: JsonObject, val text: String, val resolved: Boolean) {
     fun belongsTo(actor: JsonObject?) = actor != null && target.sameComposerAs(actor)
 }
 
@@ -245,8 +238,8 @@ internal data class InteractionAnswerFeedback(val id: String, val target: JsonOb
     val handledRecalledNotes: List<String> = emptyList(),
     val mainThreadReferences: List<ReviewThreadReference> = emptyList(),
     val noteThreadReferences: DraftThreadReferences? = null,
-    val answers: Map<String, InteractionAnswerAttempt> = emptyMap(),
-    val questions: Map<String, QuestionDraft> = emptyMap(),
+    val messageAnswers: Map<String, MessageAnswerAttempt> = emptyMap(),
+    val messageForms: Map<String, QuestionDraft> = emptyMap(),
     val sideChat: SideChatAttempt? = null,
     val importedShare: String? = null,
 )
@@ -335,6 +328,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     private var journal by mutableStateOf(original?.takeUnless { referenceDrainRequired }
         ?.let { productJson.decodeFromString<DraftJournal>(it) } ?: DraftJournal())
     private val attachmentDir = draftAttachmentsDirectory(file)
+    val requests = NativeSessionRequests(api, pane, file, attachmentDir) { page }
     val main = DraftField(journal.main)
     val note = DraftField(journal.note)
     var lost by mutableStateOf(journal.lost)
@@ -358,7 +352,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val source = journal.target ?: journal.queueContext?.target ?: return null
         if (source.sameComposerAs(actor) && (journal.epoch ?: journal.queueContext?.epoch) == live.epoch) return null
         val unresolved = journal.edit != null || mainPending || notePending || journal.outbox.isNotEmpty() ||
-            workPending != null || journal.answers.isNotEmpty() || journal.questions.isNotEmpty() ||
+            workPending != null || journal.messageAnswers.isNotEmpty() || journal.messageForms.isNotEmpty() ||
             journal.queuedAttachments.any { !it.recoverable } || journal.child?.confirmed == true || journal.sideChat != null || journal.fork != null
         return if (unresolved) RecoveredDraft(file, journal) else null
     }
@@ -432,10 +426,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         private set
     var workNotice by mutableStateOf<String?>(null)
     val fork get() = journal.fork
-    val answerAttempts get() = journal.answers.values
+    val answerAttempts get() = journal.messageAnswers.values
     var returnedQuestion by mutableStateOf<ReviewAttachmentPick?>(null)
         private set
-    var answerFeedback by mutableStateOf<InteractionAnswerFeedback?>(null)
+    var answerFeedback by mutableStateOf<MessageAnswerFeedback?>(null)
         private set
     var submittingAnswer by mutableStateOf<String?>(null)
         private set
@@ -445,7 +439,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     init {
         val retained = (journal.mainAttachments + journal.noteAttachments +
-            journal.outbox.flatMap { it.files } + journal.queuedAttachments.flatMap { it.files } + journal.questions.values.flatMap { it.allFiles }).mapTo(mutableSetOf()) { it.id }
+            journal.outbox.flatMap { it.files } + journal.queuedAttachments.flatMap { it.files } + journal.messageForms.values.flatMap { it.allFiles }).mapTo(mutableSetOf()) { it.id }
         // A draft upgrade can have moved the attachments before it could publish their journal.
         if (file.isFile && !referenceDrainRequired) attachmentDir.listFiles()?.filter { it.name !in retained }?.forEach { it.delete() }
     }
@@ -477,15 +471,14 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     /** Adopt a newer editor from a conversation read unless local words still await acknowledgement. */
     fun observe(next: ConversationPage) {
         page = next
+        requests.observePage(next)
         if (referenceDrainRequired || priorVisitDraft != null) return
         if (next.target != null && !next.epoch.isNullOrEmpty() && MANAGED_SESSION_PROTOCOL in next.capabilities && next.activity != "offline") {
-            val expired = journal.questions.filterValues { draft ->
-                if (draft.prompt.isMessageQuestion) draft.target.sameComposerAs(next.target) &&
-                    next.pendingInteractions.none { it == draft.prompt }
-                else draft.epoch != next.epoch || draft.target != next.target || next.interactions().none { it.id == draft.prompt.id }
+            val expired = journal.messageForms.filterValues { draft ->
+                draft.target.sameComposerAs(next.target) && next.awaiting.messageQuestions.none { it.id == draft.prompt.id }
             }
             if (expired.isNotEmpty()) {
-                persist { copy(questions = questions - expired.keys) }
+                persist { copy(messageForms = messageForms - expired.keys) }
                 expired.values.flatMap { it.allFiles }.forEach { File(attachmentDir, it.id).delete() }
             }
         }
@@ -547,7 +540,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val current = page ?: throw ReviewCallFailure(null, "conversation unavailable")
         val key = freshKey?.takeIf { FRESH_CONTEXT_CAPABILITY in current.capabilities }
             ?: throw ReviewCallFailure(null, "fresh context unavailable in this conversation")
-        if (current.interactions().any { !it.isMessageQuestion } || current.editor?.recalledInput != null) {
+        if (current.awaiting.requests.isNotEmpty() || current.editor?.recalledInput != null) {
             throw ReviewCallFailure(null, "finish the pending question or queue edit first")
         }
         if (current.currentRoot.isNullOrEmpty() && current.olderCursor == null && current.blocks.none { !it.source.word("turn").isNullOrEmpty() }) {
@@ -1021,68 +1014,64 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     // Only forms opened from a live writable offer enter the private journal.
     // A disconnected answer keeps that offer's original target and epoch for the host's ownership check.
-    fun heldQuestions(target: JsonObject?) = journal.questions.values.filter {
-        it.prompt.isMessageQuestion && target != null && it.target.sameComposerAs(target)
+    fun heldQuestions(target: JsonObject?) = journal.messageForms.values.filter {
+        target != null && it.target.sameComposerAs(target)
     }
 
-    fun openMessageQuestion(prompt: ReviewInteraction) {
-        if (!prompt.isMessageQuestion || page?.pendingInteractions?.contains(prompt) != true) return
+    fun openMessageQuestion(prompt: ReviewMessageQuestion) {
         val draft = questionDraft(prompt) ?: return
-        if (journal.questions[prompt.id] != draft) persist { copy(questions = questions + (prompt.id to draft)) }
+        if (journal.messageForms[prompt.id] != draft) persist { copy(messageForms = messageForms + (prompt.id to draft)) }
     }
 
-    fun questionDraft(prompt: ReviewInteraction): QuestionDraft? {
-        if (prompt.id in journal.answers) return null
-        val current = page ?: return heldQuestions(composerPage?.target).firstOrNull { it.prompt == prompt }
+    fun questionDraft(prompt: ReviewMessageQuestion): QuestionDraft? {
+        if (prompt.id in journal.messageAnswers) return null
+        val current = page ?: return heldQuestions(composerPage?.target).firstOrNull { it.prompt.id == prompt.id }
         val target = current.target ?: return null
         val epoch = current.epoch ?: return null
-        if (prompt.isMessageQuestion && (prompt.status != null || prompt.fields.isEmpty())) return null
-        if ((!prompt.isMessageQuestion && (!prompt.allowsAttachments || !prompt.allowsText)) || !prompt.answerUnavailableReason.isNullOrEmpty() ||
-            prompt !in current.interactions() || MANAGED_SESSION_PROTOCOL !in current.capabilities) return null
-        val saved = journal.questions[prompt.id]
-        if (saved != null && saved.prompt == prompt && saved.target.sameComposerAs(target) && prompt.isMessageQuestion)
-            return saved.copy(target = target, epoch = epoch)
-        return saved?.takeIf { it.target == target && it.epoch == epoch && it.prompt == prompt } ?: QuestionDraft(prompt, target, epoch)
+        if (!prompt.validOpen() || prompt !in current.awaiting.messageQuestions ||
+            MANAGED_SESSION_PROTOCOL !in current.capabilities) return null
+        return journal.messageForms[prompt.id]?.takeIf { it.prompt == prompt && it.target.sameComposerAs(target) }?.copy(target = target, epoch = epoch)
+            ?: QuestionDraft(prompt, target, epoch)
     }
 
-    fun editQuestion(prompt: ReviewInteraction, choice: String?, words: String, note: String) {
-        val draft = questionDraft(prompt) ?: return
-        val next = draft.copy(choice = choice, words = words, note = note)
-        if (draft != next) persist { copy(questions = questions + (prompt.id to next)) }
-    }
-
-    fun editQuestionField(prompt: ReviewInteraction, ordinal: Int, choice: String?, words: String) {
+    fun editQuestionField(prompt: ReviewMessageQuestion, ordinal: Int, choice: String?, words: String) {
         val draft = questionDraft(prompt) ?: return
         val field = draft.fields[ordinal] ?: QuestionFieldDraft()
         val next = draft.copy(fields = draft.fields + (ordinal to field.copy(choice = choice, words = words)))
-        if (draft != next) persist { copy(questions = questions + (prompt.id to next)) }
+        if (draft != next) persist { copy(messageForms = messageForms + (prompt.id to next)) }
     }
 
+    private fun messageQuestion(id: String): ReviewMessageQuestion? = page?.awaiting?.messageQuestions?.firstOrNull { it.id == id }
+
     fun returnToQuestion(pick: ReviewAttachmentPick) {
-        val draft = pick.question?.let(::questionDraft) ?: return
-        if (draft.target == pick.target && draft.epoch == pick.epoch) returnedQuestion = pick
+        val current = when (val question = pick.question) {
+            is QuestionAttachment.Native -> requests.attachmentPick(question.handle, question.field)
+            is QuestionAttachment.Message -> messageQuestion(question.id)?.let { questionPick(it, question.ordinal) }
+            null -> null
+        }
+        if (current != null && current.target == pick.target && current.epoch == pick.epoch) returnedQuestion = pick
     }
 
     fun questionShown(pick: ReviewAttachmentPick) {
         if (returnedQuestion == pick) returnedQuestion = null
     }
 
-    fun questionPick(prompt: ReviewInteraction, ordinal: Int? = null): ReviewAttachmentPick? {
+    fun questionPick(prompt: ReviewMessageQuestion, ordinal: Int): ReviewAttachmentPick? {
         val draft = questionDraft(prompt) ?: return null
-        if (prompt.isMessageQuestion && prompt.fields.none { it.ordinal == ordinal && it.allowsAttachments }) return null
-        if (draft.allFiles.size >= QUESTION_FILE_COUNT || readingAttachment) return null
-        val routes = if (prompt.isMessageQuestion) listOfNotNull(page?.attachmentRoute("direct"), page?.attachmentRoute("queue"))
-            else listOf(questionAttachmentRoute)
+        if (prompt.fields.none { it.ordinal == ordinal && it.allowsAttachments } ||
+            draft.allFiles.size >= QUESTION_FILE_COUNT || readingAttachment) return null
+        val current = page ?: return null
+        val routes = listOfNotNull(current.attachmentRoute("direct"), current.attachmentRoute("queue"))
         if (routes.isEmpty()) return null
-        return ReviewAttachmentPick(pane, false, routes.flatMap { it.types }.distinct(), page?.conversation?.provider,
-            draft.target, draft.epoch, prompt, routes = routes, questionOrdinal = ordinal)
+        return ReviewAttachmentPick(pane, false, routes.flatMap { it.types }.distinct(), current.conversation?.provider,
+            draft.target, draft.epoch, QuestionAttachment.Message(prompt.id, ordinal), routes = routes)
     }
 
-    fun removeQuestionFile(prompt: ReviewInteraction, file: PickedAttachment, ordinal: Int? = null) {
+    fun removeQuestionFile(prompt: ReviewMessageQuestion, file: PickedAttachment, ordinal: Int) {
         val draft = questionDraft(prompt) ?: return
         val files = draft.filesFor(ordinal)
         if (file !in files) return
-        persist { copy(questions = questions + (prompt.id to draft.withFiles(ordinal, files - file))) }
+        persist { copy(messageForms = messageForms + (prompt.id to draft.withFiles(ordinal, files - file))) }
         File(attachmentDir, file.id).delete()
     }
 
@@ -1468,43 +1457,35 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     suspend fun addAttachments(pick: ReviewAttachmentPick, resolver: ContentResolver, uris: List<Uri>) {
         if (uris.isEmpty()) return
+        val key = pick.question
+        if (pick.pane != pane || readingAttachment) throw ReviewCallFailure(null, "destination changed · select the files again")
+        if (key is QuestionAttachment.Native) {
+            readingAttachment = true
+            try { requests.pickFiles(pick, key, resolver, uris) } finally { readingAttachment = false }
+            return
+        }
         val note = pick.note
-        val prompt = pick.question
-        val ordinal = pick.questionOrdinal
-        fun currentPick() = if (prompt == null) attachmentPick(note, pick.onPhone) else questionPick(prompt, ordinal)
-        if (pick.pane != pane || readingAttachment || currentPick() != pick ||
-            prompt == null && (if (note) notePending else mainPending)) {
-            throw ReviewCallFailure(null, "destination changed · select the files again")
-        }
-        val draft = prompt?.let(::questionDraft)
-        val files = draft?.filesFor(ordinal) ?: attachments(note)
-        fun groupFiles(): List<PickedAttachment> = when {
-            prompt == null -> attachments(note)
-            prompt.isMessageQuestion -> questionDraft(prompt)?.allFiles.orEmpty()
-            else -> journal.questions.values.filter { it.target == pick.target && it.epoch == pick.epoch &&
-                (it.prompt.id == prompt.id || prompt.requestId != null && it.prompt.requestId == prompt.requestId) }.flatMap { it.files }
-        }
-        val prior = groupFiles()
+        fun draft() = if (key is QuestionAttachment.Message) messageQuestion(key.id)?.let(::questionDraft) else null
+        fun currentPick() = if (key is QuestionAttachment.Message) messageQuestion(key.id)?.let { questionPick(it, key.ordinal) }
+            else attachmentPick(note, pick.onPhone)
+        fun unavailable() = currentPick() != pick || key == null && (if (note) notePending else mainPending)
+        if (unavailable()) throw ReviewCallFailure(null, "destination changed · select the files again")
+        val before = draft()
+        val prior = before?.allFiles ?: attachments(note)
         readingAttachment = true
-        val added = try {
-            readAttachments(resolver, uris, attachmentDir, pick.routes, prior.map { it.descriptor },
-                question = prompt != null && !prompt.isMessageQuestion)
-        } finally { readingAttachment = false }
-        var attemptedJournalWrite = false
-        try {
-            if (currentPick() != pick || groupFiles() != prior || prompt == null && (if (note) notePending else mainPending))
-                throw ReviewCallFailure(null, "draft changed · select the files again")
-            // A failed directory sync may follow an atomic journal rename. Recovery owns those files.
-            attemptedJournalWrite = true
-            if (prompt == null) {
-                saveAttachments(note, files + if (note) added else added.map { it.copy(shareWith = pick.target) })
-                if (!note && !pick.onPhone) flush()
-            } else {
-                val current = requireNotNull(questionDraft(prompt))
-                persist { copy(questions = questions + (prompt.id to current.withFiles(ordinal, files + added))) }
-            }
-        } finally {
-            if (!attemptedJournalWrite) added.forEach { File(attachmentDir, it.id).delete() }
+        val added = try { readAttachments(resolver, uris, attachmentDir, pick.routes, prior.map { it.descriptor }) }
+        finally { readingAttachment = false }
+        if (unavailable() || before != draft() || key == null && attachments(note) != prior) {
+            added.forEach { File(attachmentDir, it.id).delete() }
+            throw ReviewCallFailure(null, "draft changed · select the files again")
+        }
+        // A failed directory sync may follow an atomic journal rename. Recovery owns those files.
+        if (key is QuestionAttachment.Message) {
+            val current = requireNotNull(before)
+            persist { copy(messageForms = messageForms + (key.id to current.withFiles(key.ordinal, current.filesFor(key.ordinal) + added))) }
+        } else {
+            saveAttachments(note, prior + if (note) added else added.map { it.copy(shareWith = pick.target) })
+            if (!note && !pick.onPhone) flush()
         }
     }
 
@@ -1692,127 +1673,94 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         JsonObject((productJson.encodeToJsonElement(edit.request) as JsonObject) +
             ("sessionProtocol" to JsonPrimitive(MANAGED_SESSION_PROTOCOL))), conflictBody = true)
 
-    suspend fun interactionAnswer(attempt: InteractionAnswerAttempt, actor: JsonObject, submit: Boolean, held: QuestionDraft? = null) {
-        if (!attempt.belongsTo(actor)) return
-        if (submit) {
-            if (attempt.id in journal.answers || actor != attempt.target) return
-            val offer = page?.pendingInteractions?.singleOrNull { it.id == attempt.id && it.isMessageQuestion }
-            val draft = if (attempt.decision == null) journal.questions[attempt.id]
-                else if (held != null) held.takeIf { it.prompt.id == attempt.id && it in heldQuestions(actor) }
-                else offer?.let(::questionDraft)
-            if (attempt.decision != null && (draft == null || draft.target != actor || draft.epoch != attempt.epoch ||
-                attempt.decision == "answer" && draft.messageAnswers() != attempt.fields))
-                throw ReviewCallFailure(null, "Questions changed · review them again")
-            val descriptors = if (attempt.decision == null) attempt.attachments else attempt.fields.flatMap { it.attachments }
-            if (descriptors.isNotEmpty()) {
-                if (draft == null || held == null && questionDraft(draft.prompt) != draft || draft.target != actor || draft.epoch != attempt.epoch ||
-                    draft.allFiles.map { it.descriptor } != descriptors) throw ReviewCallFailure(null, "question files changed · review them again")
-                fun checkFiles() {
-                    val error = if (held != null) reviewAttachmentLimitError(actor.objectAt("foreground")?.word("provider"), descriptors)
-                    else if (attempt.decision == null) questionAttachmentRoute.problem(descriptors) else {
-                        val current = page ?: throw ReviewCallFailure(null, "conversation not loaded")
-                        val mode = requireNotNull(attempt.mode)
-                        val directTypes = current.attachmentTypesFor("direct")
-                        val useQueue = mode == "direct" && "queue" in current.modes && ("direct" !in current.modes ||
-                            !current.currentRoot.isNullOrEmpty() && descriptors.any { it.mediaType !in directTypes })
-                        current.attachmentProblem(if (useQueue) "queue" else mode, false, descriptors)
-                    }
-                    error?.let { throw ReviewCallFailure(null, it, notSent = true) }
+    suspend fun answerMessageQuestion(draft: QuestionDraft, choice: MessageAnswerChoice, held: Boolean) {
+        val mode = choice.mode
+        val id = draft.prompt.id
+        fun current() = if (held) draft.takeIf { it in heldQuestions(draft.target) } else questionDraft(draft.prompt)
+        if (id in journal.messageAnswers || current() != draft) throw ReviewCallFailure(null, "questions changed · review them again")
+        val fields = if (mode == null) emptyList() else draft.messageAnswers()
+            ?: throw ReviewCallFailure(null, "complete each question", notSent = true)
+        val attempt = MessageAnswerAttempt(id, reviewId(), draft.target, draft.epoch, draft.prompt.fields.first().question)
+        val descriptors = fields.flatMap { it.attachments }
+        if (descriptors.isNotEmpty()) {
+            if (draft.allFiles.map { it.descriptor } != descriptors) throw ReviewCallFailure(null, "question files changed")
+            fun checkFiles() {
+                val problem = if (held) reviewAttachmentLimitError(draft.target.objectAt("foreground")?.word("provider"), descriptors) else {
+                    val current = page ?: throw ReviewCallFailure(null, "conversation not loaded")
+                    val directTypes = current.attachmentTypesFor("direct")
+                    val useQueue = mode == "direct" && "queue" in current.modes && ("direct" !in current.modes ||
+                        !current.currentRoot.isNullOrEmpty() && descriptors.any { it.mediaType !in directTypes })
+                    current.attachmentProblem(if (useQueue) "queue" else requireNotNull(mode), false, descriptors)
+                }
+                if (problem != null) throw ReviewCallFailure(null, problem, notSent = true)
+            }
+            checkFiles()
+            answerFeedback = MessageAnswerFeedback(id, draft.target, "Uploading question files…", false)
+            try {
+                var index = 0
+                for (field in fields) for (file in draft.filesFor(field.ordinal)) {
+                    api.uploadAttachment(pane.lifetime.machine, attempt.actionId, draft.target, draft.epoch, index++, file.descriptor,
+                        File(attachmentDir, file.id), QuestionAttachment.Message(id, field.ordinal))
                 }
                 checkFiles()
-                answerFeedback = InteractionAnswerFeedback(attempt.id, actor, "Uploading question files…", false)
-                try {
-                    for ((index, file) in draft.allFiles.withIndex()) {
-                        api.uploadAttachment(pane.lifetime.machine, attempt.actionId, actor, attempt.epoch, index, file.descriptor,
-                            File(attachmentDir, file.id), attempt.id)
-                    }
-                    checkFiles()
-                    if (if (held != null) draft !in heldQuestions(actor) else questionDraft(draft.prompt) != draft)
-                        throw ReviewCallFailure(null, "question changed during upload · review it again")
-                } finally {
-                    answerFeedback = null
-                }
-            }
-            persist { copy(answers = answers + (attempt.id to attempt)) }
-        } else if (journal.answers[attempt.id] != attempt) return
-        answerFeedback = null
-        val body = buildJsonObject {
-            put("actionId", attempt.actionId)
-            put("target", actor)
-            put("epoch", attempt.epoch)
-            if (submit && actor.objectAt("foreground")?.word("provider") == "Antigravity") put("interactive", true)
-            if (attempt.decision != null) {
-                put("responseMode", "message")
-                if (!submit) put("receiptOnly", true) else {
-                    put("decision", attempt.decision)
-                    if (attempt.decision == "answer") {
-                        put("composer", true)
-                        put("mode", attempt.mode)
-                        put("fields", productJson.encodeToJsonElement(attempt.fields))
-                    }
-                }
-            } else {
-                put("answer", attempt.answer)
-                if (attempt.attachments.isNotEmpty()) put("attachments", productJson.encodeToJsonElement(attempt.attachments))
-                if (attempt.note.isNotEmpty()) put("note", attempt.note)
-            }
-            put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
+                if (current() != draft) throw ReviewCallFailure(null, "question changed during upload · review it again")
+            } finally { answerFeedback = null }
         }
-        if (submit) submittingAnswer = attempt.id
-        val receipt = try {
-            api.read<InteractionAnswerReceipt>(pane.lifetime.machine, if (submit) "PUT" else "POST",
-                listOf("sessions", pane.lifetime.address, "managed", "interactions", attempt.id, "answer"), body)
-        } catch (failure: ReviewCallFailure) {
-            if (submit && failure.notSent) {
-                val message = if (failure.wireCode == "ManagedSessionProtocolMismatch") {
-                    "Update Skid on the execution host before answering"
-                } else "Answer refused · ${failure.message}"
-                finishAnswer(attempt, message, resolved = false)
+        persist { copy(messageAnswers = messageAnswers + (id to attempt)) }
+        val answer = buildJsonObject {
+            put("decision", if (mode == null) "dismiss" else "answer")
+            if (mode != null) {
+                put("composer", true)
+                put("mode", mode)
+                put("fields", productJson.encodeToJsonElement(fields))
             }
-            return
-        } catch (_: IllegalArgumentException) {
-            return
-        } finally {
-            if (submittingAnswer == attempt.id) submittingAnswer = null
         }
-        if (receipt.interactionId != attempt.id || receipt.actionId != attempt.actionId || receipt.epoch != attempt.epoch) return
-        if (attempt.decision != null) {
-            if (receipt.responseMode != "message" || !receipt.nativeId.isNullOrEmpty() ||
-                receipt.winnerActionId != null && !recalledActionId.matches(receipt.winnerActionId)) return
-            val otherWinner = receipt.winnerActionId != null && receipt.winnerActionId != attempt.actionId
-            val winner = if (otherWinner) " · another action won" else ""
-            val outcome = messageQuestionOutcome(receipt.state, !receipt.actualRoot.isNullOrBlank() && !receipt.acceptedItem.isNullOrBlank())
-            val reason = receipt.reason?.takeIf { it.isNotBlank() }?.replace('_', ' ')
-            if (outcome != null) finishAnswer(attempt, listOfNotNull(outcome, reason).joinToString(" · ") + winner,
-                resolved = receipt.state != "refused" || receipt.winnerActionId != null)
-            else {
-                val pending = attempt.copy(status = receipt.state.takeIf { it == "claimed" } ?: "unknown",
-                    winnerActionId = receipt.winnerActionId, reason = reason)
-                if (pending != attempt) persist { copy(answers = answers + (attempt.id to pending)) }
-            }
-            return
-        }
-        if (receipt.responseMode == "message") return
-        val matchesNative = attempt.requestId == null || receipt.nativeId == attempt.requestId
-        val nativeDisposition = matchesNative && !receipt.nativeId.isNullOrEmpty() && receipt.reason.isNullOrEmpty()
-        when {
-            receipt.state == "recorded" && matchesNative && receipt.reason.isNullOrEmpty() -> {
-                if (!attempt.recorded) persist { copy(answers = answers + (attempt.id to attempt.copy(recorded = true))) }
-            }
-            receipt.state == "submitted" && nativeDisposition ->
-                finishAnswer(attempt, "Answer submitted · native response written", resolved = true)
-            receipt.state == "closed" && nativeDisposition ->
-                finishAnswer(attempt, "Answer recorded · native request closed before submission", resolved = true)
-            receipt.state == "refused" && !receipt.reason.isNullOrEmpty() ->
-                finishAnswer(attempt, "Answer refused · ${receipt.reason}", resolved = false)
-        }
+        settleMessageAnswer(attempt, answer)
     }
 
-    private fun finishAnswer(attempt: InteractionAnswerAttempt, message: String, resolved: Boolean) {
-        val settled = journal.questions[attempt.id]?.takeIf { attempt.decision != null && resolved && it.target.sameComposerAs(attempt.target) }
-        persist { copy(answers = answers - attempt.id, questions = if (settled == null) questions else questions - attempt.id) }
+    suspend fun observeMessageAnswer(attempt: MessageAnswerAttempt) {
+        if (journal.messageAnswers[attempt.id] == attempt) settleMessageAnswer(attempt, null)
+    }
+
+    private suspend fun settleMessageAnswer(attempt: MessageAnswerAttempt, answer: JsonObject?) {
+        val body = buildJsonObject {
+            put("actionId", attempt.actionId)
+            put("target", attempt.target)
+            put("epoch", attempt.epoch)
+            put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
+            answer?.forEach { (key, value) -> put(key, value) }
+        }
+        answerFeedback = null
+        submittingAnswer = attempt.id
+        val receipt = try {
+            requestJson.decodeFromString<MessageAnswerReceipt>(api.request(pane.lifetime.machine, if (answer == null) "POST" else "PUT",
+                listOf("sessions", pane.lifetime.address, "managed", "message-questions", attempt.id, "answer"), body))
+        } catch (failure: ReviewCallFailure) {
+            if (answer != null && failure.notSent) finishMessageAnswer(attempt, "Answer refused · ${failure.message}", false)
+            return
+        } catch (_: IllegalArgumentException) { return }
+        finally { submittingAnswer = null }
+        if (receipt.questionId != attempt.id || receipt.actionId != attempt.actionId || receipt.epoch != attempt.epoch ||
+            receipt.winnerActionId?.let(requestUuid::matches) == false) return
+        val confirmed = !receipt.actualRoot.isNullOrBlank() && !receipt.acceptedItem.isNullOrBlank()
+        if (receipt.state == MessageQuestionState.Sent && !confirmed || receipt.state != MessageQuestionState.Sent &&
+            (!receipt.actualRoot.isNullOrEmpty() || !receipt.acceptedItem.isNullOrEmpty() || receipt.attachments.isNotEmpty()) ||
+            receipt.state != MessageQuestionState.Refused && !receipt.reason.isNullOrEmpty()) return
+        val otherWinner = receipt.winnerActionId != null && receipt.winnerActionId != attempt.actionId
+        val outcome = messageQuestionOutcome(receipt.state, confirmed)
+        val reason = receipt.reason?.takeIf { it.isNotBlank() }?.replace('_', ' ')
+        if (outcome != null) finishMessageAnswer(attempt, listOfNotNull(outcome, reason,
+            "another action won".takeIf { otherWinner }).joinToString(" · "), receipt.state != MessageQuestionState.Refused || receipt.winnerActionId != null)
+        else persist { copy(messageAnswers = messageAnswers + (attempt.id to attempt.copy(status = receipt.state,
+            winnerActionId = receipt.winnerActionId, reason = reason))) }
+    }
+
+    private fun finishMessageAnswer(attempt: MessageAnswerAttempt, message: String, resolved: Boolean) {
+        val settled = journal.messageForms[attempt.id]?.takeIf { resolved && it.target.sameComposerAs(attempt.target) }
+        persist { copy(messageAnswers = messageAnswers - attempt.id,
+            messageForms = if (settled == null) messageForms else messageForms - attempt.id) }
         settled?.allFiles?.forEach { File(attachmentDir, it.id).delete() }
-        answerFeedback = InteractionAnswerFeedback(attempt.id, attempt.target, message, resolved)
+        answerFeedback = MessageAnswerFeedback(attempt.id, attempt.target, message, resolved)
     }
 
     suspend fun editSelectedPrompt(source: WorkControl, turn: String, restoreFiles: Boolean, cwd: String) {

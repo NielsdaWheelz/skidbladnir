@@ -46,7 +46,7 @@ internal fun DraftRecovery.mappedDraft(proof: ManagedPredecessor, page: Conversa
             actor.word("profile") == page.target?.word("profile") &&
             draft.base?.id != null && draft.base.id == page.editor?.id &&
             draft.mainSend == null && draft.noteSend == null && draft.edit == null && draft.outbox.isEmpty() &&
-            draft.work == null && draft.answers.isEmpty() && draft.queuedAttachments.isEmpty() && draft.questions.isEmpty() &&
+            draft.work == null && draft.messageAnswers.isEmpty() && draft.queuedAttachments.isEmpty() && draft.messageForms.isEmpty() &&
             draft.fork == null && draft.child == null && draft.sideChat == null && draft.providerSwitch == null &&
             !requiresReferenceDrain(source.file.readText())
     }
@@ -155,12 +155,12 @@ private fun DraftJournal.canOpenOnRecordedPane(): Boolean {
             it.request.objectAt("target") != actor ||
                 it.request.word("mode") == "queue" && it.request.word("sessionProtocol") != MANAGED_SESSION_PROTOCOL
         } && queuedAttachments.all { it.target.sameComposerAs(actor) } &&
-        work?.target?.sameComposerAs(actor) != false && answers.values.all { it.belongsTo(actor) }
+        work?.target?.sameComposerAs(actor) != false && messageAnswers.values.all { it.belongsTo(actor) }
 }
 
 internal val DraftJournal.savedAttachments: List<PickedAttachment>
     get() = (mainAttachments + noteAttachments + queuedAttachments.flatMap { it.files } +
-        outbox.flatMap { it.files } + questions.values.flatMap { it.allFiles }).distinctBy { it.id }
+        outbox.flatMap { it.files } + messageForms.values.flatMap { it.allFiles }).distinctBy { it.id }
 
 private fun DraftJournal.canPublish(source: File, target: File): Boolean {
     if (target.exists()) return false

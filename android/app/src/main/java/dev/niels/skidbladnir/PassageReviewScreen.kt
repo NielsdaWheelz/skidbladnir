@@ -46,7 +46,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -558,82 +557,47 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             note = { c -> composer = Composer.Note; drafts.quoteNote(c) },
             ask = { c -> question = ChildQuestion(controller.reviewGateway, target.pane, target.lifecycleTarget(), drafts.childDraft, c, drafts::saveChild) },
             jump = ::jump)
-        (reader.latest?.takeIf { reader.workCurrent } ?: drafts.composerPage ?: reader.latest)?.let { page ->
+        val requestPage = reader.latest?.takeIf { reader.workCurrent } ?: drafts.composerPage ?: reader.latest
+        NativeRequestCards(requestPage, drafts, reader, !busy && !drafts.readingAttachment, onAttachmentPick, act)
+        requestPage?.let { page ->
             val managed = MANAGED_SESSION_PROTOCOL in page.capabilities
             val actor = page.target
             val held = if (reader.workCurrent) emptyList() else drafts.heldQuestions(actor)
             val attempts = drafts.answerAttempts.filter { it.belongsTo(actor) }
             val feedback = drafts.answerFeedback?.takeIf { it.belongsTo(actor) }
-            feedback?.let {
-                Text(it.text, Modifier.padding(horizontal = 12.dp), color = Gold)
-            }
+            feedback?.let { Text(it.text, Modifier.padding(horizontal = 12.dp), color = Gold) }
             for (attempt in attempts) {
                 Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(when {
-                            drafts.submittingAnswer == attempt.id -> when (attempt.decision) {
-                                "dismiss" -> "Dismissing…"
-                                null -> "Sending answer…"
-                                else -> "Sending answers…"
-                            }
-                            attempt.decision != null -> (if (attempt.status == "claimed") "Answer claimed · awaiting delivery" else "Outcome unknown") +
-                                (attempt.reason?.let { " · $it" } ?: "") +
-                                (if (attempt.winnerActionId != null && attempt.winnerActionId != attempt.actionId) " · another action won" else "")
-                            !attempt.recorded -> "Answer outcome unknown"
-                            reader.workCurrent && managed && page.epoch != null && page.epoch != attempt.epoch ->
-                                "Answer recorded · full response unconfirmed after worker replacement"
-                            else -> "Answer recorded · full response unconfirmed"
-                        }, color = Gold)
-                        if (attempt.label.isNotBlank()) Text(attempt.label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
+                            drafts.submittingAnswer == attempt.id -> "Checking answer…"
+                            attempt.status == MessageQuestionState.Claimed -> "Answer claimed · awaiting delivery"
+                            else -> "Outcome unknown"
+                        } + (attempt.reason?.let { " · $it" } ?: "") +
+                            (if (attempt.winnerActionId != null && attempt.winnerActionId != attempt.actionId) " · another action won" else ""), color = Gold)
+                        Text(attempt.label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
                     }
-                    TextButton(enabled = !busy && managed && (reader.workCurrent || attempt.decision != null), onClick = {
-                        act {
-                            val current = reader.latest
-                            val live = current?.target
-                            if (reader.workCurrent && live != null && MANAGED_SESSION_PROTOCOL in current.capabilities) {
-                                drafts.interactionAnswer(attempt, live, submit = false)
-                                if (attempt.decision != null) reader.poll(fullPage = true)
-                            } else if (attempt.decision != null && attempt.belongsTo(actor)) {
-                                drafts.interactionAnswer(attempt, attempt.target, submit = false)
-                            }
-                        }
-                    }) { Text(if (attempt.decision != null) "Check status" else "Check answer") }
+                    TextButton(enabled = !busy && managed, onClick = { act {
+                        drafts.observeMessageAnswer(attempt)
+                        if (reader.workCurrent) reader.poll(fullPage = true)
+                    } }) { Text("Check status") }
                 }
             }
-            val offers = if (reader.workCurrent) page.interactions()
-                else page.interactions().filterNot { it.isMessageQuestion } + held.map { it.prompt }
-            val prompts = offers.filterNot { prompt ->
+            val questions = (if (reader.workCurrent) page.awaiting.messageQuestions else held.map { it.prompt }).filterNot { prompt ->
                 attempts.any { it.id == prompt.id } || feedback?.resolved == true && feedback.id == prompt.id
             }
+            val ready = !busy && priorVisit == null && !drafts.readingAttachment
             key(actor, page.epoch, managed) {
-                InteractionPrompts(prompts, drafts, reader, enabled = !busy && priorVisit == null && !drafts.readingAttachment && (reader.workCurrent || held.isNotEmpty()), managed = managed,
-                    pickFile = onAttachmentPick, act = act, messageDecision = { prompt, mode ->
-                        act {
-                            val current = reader.latest
-                            val saved = if (reader.workCurrent) null else drafts.heldQuestions(actor).singleOrNull { it.prompt == prompt }
-                            if (saved == null && (!reader.workCurrent || current?.target == null || current.target != actor ||
-                                current.epoch != page.epoch || prompt !in current.pendingInteractions))
-                                throw ReviewCallFailure(null, "Questions changed · review them again")
-                            val form = saved ?: drafts.questionDraft(prompt) ?: throw ReviewCallFailure(null, "Questions changed · review them again")
-                            val fields = if (mode == null) emptyList() else form.messageAnswers()
-                                ?: throw ReviewCallFailure(null, "Complete each question")
-                            drafts.interactionAnswer(InteractionAnswerAttempt(prompt.id, null, reviewId(), form.target, form.epoch,
-                                "", "", prompt.fields.first().question, decision = if (mode == null) "dismiss" else "answer",
-                                mode = mode, fields = fields), form.target, submit = true, held = saved)
-                            if (reader.workCurrent) reader.poll(fullPage = true)
-                        }
-                    }) { prompt, answer, note, files ->
+                MessageQuestionCards(questions, drafts, reader, ready && managed && (reader.workCurrent || held.isNotEmpty()), onAttachmentPick, act) { prompt, choice ->
                     act {
+                        val saved = if (reader.workCurrent) null else drafts.heldQuestions(actor).singleOrNull { it.prompt.id == prompt.id }
                         val current = reader.latest
-                        val epoch = page.epoch
-                        if (!managed || !reader.workCurrent || current == null || actor == null || epoch == null ||
-                            !prompt.answerUnavailableReason.isNullOrEmpty() || prompt !in current.interactions() ||
-                            current.target != actor || current.epoch != epoch || MANAGED_SESSION_PROTOCOL !in current.capabilities) {
-                            throw ReviewCallFailure(null, "Request changed · review it again")
-                        }
-                        drafts.interactionAnswer(InteractionAnswerAttempt(prompt.id, prompt.requestId?.ifEmpty { null },
-                            java.util.UUID.randomUUID().toString(), actor, epoch, answer, note,
-                            prompt.message.lineSequence().first(), attachments = files.map { it.descriptor }), actor, submit = true)
+                        if (saved == null && (!reader.workCurrent || current?.target == null || current.target != actor ||
+                            current.epoch != page.epoch || current.awaiting.messageQuestions.none { it.id == prompt.id }))
+                            throw ReviewCallFailure(null, "Questions changed · review them again")
+                        val form = saved ?: drafts.questionDraft(prompt) ?: throw ReviewCallFailure(null, "Questions changed · review them again")
+                        drafts.answerMessageQuestion(form, choice, held = saved != null)
+                        if (reader.workCurrent) reader.poll(fullPage = true)
                     }
                 }
             }
@@ -798,210 +762,80 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     }
 }
 
-@Composable private fun InteractionPrompts(prompts: List<ReviewInteraction>, drafts: SessionDrafts, reader: ConversationReader, enabled: Boolean, managed: Boolean,
-    pickFile: (ReviewAttachmentPick) -> Unit, act: (suspend () -> Unit) -> Unit,
-    messageDecision: (ReviewInteraction, String?) -> Unit,
-    answer: (ReviewInteraction, String, String, List<PickedAttachment>) -> Unit) {
-    if (prompts.isEmpty() && reader.notificationPrompt == null) return
+@Composable private fun MessageQuestionCards(prompts: List<ReviewMessageQuestion>, drafts: SessionDrafts, reader: ConversationReader,
+    enabled: Boolean, pickFile: (ReviewAttachmentPick) -> Unit, act: (suspend () -> Unit) -> Unit,
+    decide: (ReviewMessageQuestion, MessageAnswerChoice) -> Unit) {
+    if (prompts.isEmpty()) return
     var open by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var fieldIndex by rememberSaveable { mutableIntStateOf(0) }
-    var fingerprint by rememberSaveable { mutableStateOf<String?>(null) }
-    var choice by rememberSaveable { mutableStateOf<String?>(null) }
-    var words by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
-    var note by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
-    fun fingerprintOf(request: ReviewInteraction) = reviewDigest(productJson.encodeToString(request))
-    fun select(request: ReviewInteraction) {
-        if (reader.workCurrent) drafts.openMessageQuestion(request)
-        val fresh = fingerprintOf(request)
-        if (fresh != fingerprint) {
-            fieldIndex = 0
-            val saved = drafts.questionDraft(request)
-            words = TextFieldValue(saved?.words.orEmpty())
-            note = TextFieldValue(saved?.note.orEmpty())
-            choice = saved?.choice
-        }
-        selected = request.id
-        fingerprint = fresh
+    var fieldIndex by rememberSaveable { mutableStateOf(0) }
+    fun select(prompt: ReviewMessageQuestion, index: Int = 0) {
+        if (reader.workCurrent) drafts.openMessageQuestion(prompt)
+        selected = prompt.id
+        fieldIndex = index
     }
-    val notification = reader.notificationPrompt
-    LaunchedEffect(notification) {
-        if (notification != null) {
-            if (notification in prompts) {
-                select(notification)
-                open = true
-            } else reader.notice = "This request is no longer pending."
-            reader.notificationPrompt = null
-        }
-    }
-    if (prompts.isEmpty()) return
     val returned = drafts.returnedQuestion
-    LaunchedEffect(returned) {
+    LaunchedEffect(returned, prompts) {
         val pick = returned ?: return@LaunchedEffect
-        val request = pick.question
-        if (request != null && request in prompts && drafts.questionDraft(request)?.let { it.target == pick.target && it.epoch == pick.epoch } == true) {
-            select(request)
-            if (request.isMessageQuestion) fieldIndex = request.fields.indexOfFirst { it.ordinal == pick.questionOrdinal }.coerceAtLeast(0)
-            open = true
-        }
+        val key = pick.question as? QuestionAttachment.Message ?: return@LaunchedEffect
+        val prompt = prompts.firstOrNull { it.id == key.id } ?: return@LaunchedEffect
+        select(prompt, key.ordinal)
+        open = true
         drafts.questionShown(pick)
     }
-    val current = prompts.firstOrNull { it.id == selected }
-    val currentFingerprint = remember(current) { current?.let(::fingerprintOf) }
-    val prompt = current?.takeIf { currentFingerprint == fingerprint }
-    DisposableEffect(reader, open, prompt?.isMessageQuestion) {
-        reader.messageQuestionOpen = open && prompt?.isMessageQuestion == true
+    val prompt = prompts.firstOrNull { it.id == selected }
+    val field = prompt?.fields?.getOrNull(fieldIndex)
+    DisposableEffect(reader, open, prompt) {
+        reader.messageQuestionOpen = open && prompt != null
         onDispose { reader.messageQuestionOpen = false }
     }
-    val stale = selected != null && prompt == null
-    LaunchedEffect(stale) {
-        if (stale) fingerprint = null
+    TextButton(enabled = enabled, onClick = { prompts.singleOrNull()?.let { select(it) }; open = true }) {
+        Text(prompts.singleOrNull()?.let { "Optional · ${it.fields.first().question}" } ?: "Optional questions (${prompts.size})",
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
-    val answerAvailable = managed && prompt != null && prompt.answerUnavailableReason.isNullOrEmpty() &&
-        (reader.workCurrent || prompt.isMessageQuestion)
-    val offer = prompt?.form?.let { ReviewAvailableAction(operation = "", label = it.label, forms = listOf(it)) }
-    val formState = if (offer != null && offer.supported) key(fingerprint) {
-        rememberSaveable(saver = ActionFormState.saver(offer)) {
-            val defaults = offer.forms.single().fields.mapNotNull { field ->
-                field.default?.contentOrNull?.let { field.key to it }
-            }.toMap()
-            ActionFormState(offer, defaults)
-        }
-    } else null
-    val freeText = answerAvailable && offer == null && prompt?.allowsText == true
-    val selectedChoice = prompt?.choices?.firstOrNull { it == choice }
-    val files = prompt?.let(drafts::questionDraft)?.files.orEmpty()
-    fun saveWords() {
-        prompt?.let { drafts.editQuestion(it, choice, words.text, note.text) }
-    }
-    val response = selectedChoice ?: formState?.arguments()?.toString() ?: words.text.takeIf { freeText }
-    val selectedNote = note.text.takeIf { selectedChoice != null && prompt?.allowsNote == true }.orEmpty()
-    fun submit(request: ReviewInteraction, value: String, detail: String) {
-        open = false
-        answer(request, value, detail, files)
-        words = TextFieldValue()
-        note = TextFieldValue()
-        choice = null
-        selected = null
-        fingerprint = null
-    }
-    val only = prompts.singleOrNull()
-    val label = when {
-        only?.isMessageQuestion == true -> "Optional · ${only.fields.firstOrNull()?.question.orEmpty()}"
-        only != null -> "Agent needs an answer"
-        prompts.all { it.isMessageQuestion } -> "Optional questions (${prompts.size})"
-        else -> "Agent requests (${prompts.size})"
-    }
-    TextButton(enabled = enabled, onClick = {
-        prompts.singleOrNull()?.let(::select)
-        open = true
-    }) { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) }
     if (!open) return
-    val messageGroup = prompt?.takeIf { it.isMessageQuestion }
-    val field = messageGroup?.fields?.getOrNull(fieldIndex)
-    val draft = messageGroup?.let(drafts::questionDraft)
-    val writable = enabled && answerAvailable && draft != null
+    val draft = prompt?.let(drafts::questionDraft)
+    val writable = enabled && draft != null
     val complete = writable && draft?.messageAnswers() != null
     val modes = drafts.composerPage?.modes.orEmpty()
     val canQueue = complete && "queue" in modes
     val canSend = complete && ("direct" in modes || canQueue)
-    fun collapse() {
-        open = false
-        if (messageGroup != null) {
-            selected = null
-            fingerprint = null
+    fun collapse() { open = false; selected = null }
+    fun answer(choice: MessageAnswerChoice) { collapse(); prompt?.let { decide(it, choice) } }
+    AlertDialog(onDismissRequest = ::collapse, title = { Text(field?.question ?: "Optional questions") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (prompt == null || field == null) for (entry in prompts) {
+                TextButton(onClick = { select(entry) }) { Text("Optional · ${entry.fields.first().question}", maxLines = 2) }
+            } else {
+                val entry = draft?.fields?.get(field.ordinal) ?: QuestionFieldDraft()
+                Text("${fieldIndex + 1} of ${prompt.fields.size} · Optional", color = Muted)
+                if (!reader.workCurrent) Text("Answer in the original conversation", color = Gold)
+                for (option in field.choices) FilterChip(selected = entry.choice == option, enabled = writable,
+                    onClick = { drafts.editQuestionField(prompt, field.ordinal, option.takeUnless { it == entry.choice }, entry.words) },
+                    label = { Text(option) })
+                key(prompt.id, field.ordinal) {
+                    OutlinedTextField(if (entry.choice == null) entry.words else "", { drafts.editQuestionField(prompt, field.ordinal, null, it) },
+                        Modifier.fillMaxWidth().passageKeys({ answer(MessageAnswerChoice.Send) }.takeIf { canSend }, { answer(MessageAnswerChoice.Queue) }.takeIf { canQueue }, ::collapse, null),
+                        enabled = writable, label = { Text(if (field.choices.isEmpty()) "Your answer" else "Custom answer") })
+                    for (file in entry.files) DraftAttachmentChip(drafts, file, live = reader.workCurrent, removable = writable) {
+                        act { drafts.removeQuestionFile(prompt, file, field.ordinal) }
+                    }
+                }
+                if (field.allowsAttachments) TextButton(enabled = writable && reader.workCurrent && drafts.questionPick(prompt, field.ordinal) != null,
+                    onClick = { drafts.questionPick(prompt, field.ordinal)?.let(pickFile) }) { Text("Attach file") }
+                if (prompt.fields.size > 1) Row {
+                    TextButton(enabled = fieldIndex > 0, onClick = { fieldIndex-- }) { Text("Previous") }
+                    TextButton(enabled = fieldIndex < prompt.fields.lastIndex, onClick = { fieldIndex++ }) { Text("Next") }
+                }
+                TextButton(enabled = writable, onClick = { answer(MessageAnswerChoice.Dismiss) }) { Text("Dismiss without answering") }
+            }
         }
-    }
-    fun decide(mode: String?) {
-        collapse()
-        messageGroup?.let { messageDecision(it, mode) }
-    }
-    AlertDialog(onDismissRequest = ::collapse, title = { Text(field?.question ?: "Agent requests") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (stale) Text("Request changed · select it again", color = Gold)
-                if (messageGroup == null && (prompts.size > 1 || stale)) for (request in prompts) TextButton(onClick = { select(request) }) {
-                    Text(if (request.isMessageQuestion) "Optional · ${request.fields.firstOrNull()?.question.orEmpty()}"
-                        else listOfNotNull(request.workId, request.message.lineSequence().firstOrNull()).joinToString(" · "),
-                        maxLines = 2)
-                }
-                if (messageGroup != null && field != null) {
-                    val entry = draft?.fields?.get(field.ordinal) ?: QuestionFieldDraft()
-                    Text("${fieldIndex + 1} of ${messageGroup.fields.size} · Optional", color = Muted)
-                    if (!reader.workCurrent) Text("Answer in the original conversation", color = Gold)
-                    for (option in field.choices) FilterChip(selected = entry.choice == option, enabled = writable,
-                        onClick = { drafts.editQuestionField(messageGroup, field.ordinal, option.takeUnless { it == entry.choice }, entry.words) },
-                        label = { Text(option) })
-                    key(messageGroup.id, field.ordinal) {
-                        OutlinedTextField(if (entry.choice == null) entry.words else "", { drafts.editQuestionField(messageGroup, field.ordinal, null, it) },
-                            Modifier.fillMaxWidth().passageKeys({ decide("direct") }.takeIf { canSend }, { decide("queue") }.takeIf { canQueue },
-                                ::collapse, null), enabled = writable, label = { Text(if (field.choices.isEmpty()) "Your answer" else "Custom answer") })
-                        for (file in entry.files) DraftAttachmentChip(drafts, file, managed, writable) {
-                            act { drafts.removeQuestionFile(messageGroup, file, field.ordinal) }
-                        }
-                    }
-                    if (field.allowsAttachments) TextButton(enabled = writable && reader.workCurrent && drafts.questionPick(messageGroup, field.ordinal) != null,
-                        onClick = { drafts.questionPick(messageGroup, field.ordinal)?.let(pickFile) }) { Text("Attach file") }
-                    if (messageGroup.fields.size > 1) Row {
-                        TextButton(enabled = fieldIndex > 0, onClick = { fieldIndex-- }) { Text("Previous") }
-                        TextButton(enabled = fieldIndex < messageGroup.fields.lastIndex, onClick = { fieldIndex++ }) { Text("Next") }
-                    }
-                    TextButton(enabled = writable, onClick = { decide(null) }) { Text("Dismiss without answering") }
-                    messageGroup.answerUnavailableReason?.let { Text(it, color = Gold) }
-                } else if (prompt != null && !prompt.isMessageQuestion) {
-                    prompt.workId?.let { Text("Work $it", color = Gold) }
-                    Text(prompt.message)
-                    prompt.instructions?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelMedium) }
-                    for (option in prompt.choices) FilterChip(selected = choice == option, onClick = {
-                        if (choice != option) note = TextFieldValue()
-                        choice = option.takeUnless { it == choice && (freeText || formState != null) }
-                        saveWords()
-                    },
-                        enabled = enabled && answerAvailable, label = { Text(option) })
-                    if (answerAvailable && selectedChoice != null && prompt.allowsNote) {
-                        OutlinedTextField(note, {
-                            note = it
-                            saveWords()
-                        }, Modifier.fillMaxWidth(), enabled = enabled, label = { Text("Optional note") })
-                    }
-                    if (offer != null) {
-                        if (formState != null && selectedChoice == null) PassageActionForm(offer, formState)
-                        else Text(if (formState == null) "Unsupported form · ${offer.title}" else offer.title)
-                    } else if (freeText) OutlinedTextField(if (choice == null) words else TextFieldValue(), {
-                        words = it
-                        choice = null
-                        note = TextFieldValue()
-                        saveWords()
-                    },
-                        Modifier.fillMaxWidth(), enabled = enabled, label = { Text(if (prompt.choices.isEmpty()) "Your answer" else "Custom answer") })
-                    else if (prompt.choices.isEmpty() && answerAvailable) Text("No answer options available", color = Muted)
-                    if (freeText && prompt.allowsAttachments) {
-                        for (file in files) DraftAttachmentChip(drafts, file, live = managed, removable = enabled) {
-                            act { drafts.removeQuestionFile(prompt, file) }
-                        }
-                        TextButton(enabled = enabled && selectedChoice == null && drafts.questionPick(prompt) != null,
-                            onClick = { drafts.questionPick(prompt)?.let(pickFile) }) { Text("Attach file") }
-                        if (selectedChoice != null) Text("Tap the selected choice again to use a custom answer.", color = Muted)
-                    }
-                    if (!managed) Text("Reconnect to the live conversation to answer", color = Gold)
-                    prompt.answerUnavailableReason?.let { Text(it, color = Gold) }
-                }
-            }
-        },
-        confirmButton = {
-            if (messageGroup != null) Row {
-                TextButton(enabled = canQueue, onClick = { decide("queue") }) { Text("Queue") }
-                TextButton(enabled = canSend, onClick = { decide("direct") }) { Text("Send answers") }
-            } else if (answerAvailable) Row {
-                if (prompt.allowsSkip && files.isEmpty()) TextButton(enabled = enabled, onClick = { submit(prompt, "", "") }) { Text("Skip question") }
-                TextButton(enabled = enabled && response != null && (response.isNotBlank() || files.isNotEmpty()) &&
-                    (files.isEmpty() || selectedChoice == null) &&
-                    '\u0000' !in response && '\u0000' !in selectedNote &&
-                    response.encodeToByteArray().size + selectedNote.encodeToByteArray().size <= REVIEW_PAYLOAD_BYTES,
-                    onClick = { submit(prompt, requireNotNull(response), selectedNote) }) { Text(if (offer != null && selectedChoice == null) "Submit form" else "Answer") }
-            }
-        },
-        dismissButton = { TextButton(onClick = ::collapse) { Text(if (messageGroup != null) "Collapse" else "Back") } })
+    }, confirmButton = {
+        if (field != null) Row {
+            TextButton(enabled = canQueue, onClick = { answer(MessageAnswerChoice.Queue) }) { Text("Queue") }
+            TextButton(enabled = canSend, onClick = { answer(MessageAnswerChoice.Send) }) { Text("Send answers") }
+        }
+    }, dismissButton = { TextButton(onClick = ::collapse) { Text("Collapse") } })
 }
 
 @Composable internal fun SavedComposer(drafts: SessionDrafts, initial: Composer, pick: (ReviewAttachmentPick) -> Unit, close: () -> Unit) {

@@ -41,7 +41,9 @@ internal class NativeNotifications(private val context: Context) {
             NotificationNotice(status.tag.orEmpty(), extras.getString(NOTICE_MACHINE).orEmpty(), extras.getString(NOTICE_REFERENCE).orEmpty(),
                 extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
                 extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(), extras.getLong(NOTICE_EPISODE),
-                extras.getString(NOTICE_DECISION)?.let { productJson.decodeFromString<NotificationDecision>(it) })
+                extras.getString(NOTICE_DECISION)?.let {
+                    try { requestJson.decodeFromString<NotificationDecision>(it) } catch (_: IllegalArgumentException) { null }
+                })
         }
     } catch (_: SecurityException) { null }
 
@@ -94,7 +96,7 @@ internal fun notificationClick(intent: Intent): NotificationClick? {
     val ref = intent.getStringExtra(NOTICE_REFERENCE) ?: return null
     val slot = intent.getStringExtra(NOTICE_SLOT) ?: return null
     val decision = intent.getStringExtra(NOTICE_DECISION)?.let {
-        try { productJson.decodeFromString<NotificationDecision>(it) } catch (_: IllegalArgumentException) { return null }
+        try { requestJson.decodeFromString<NotificationDecision>(it) } catch (_: IllegalArgumentException) { return null }
     }
     return NotificationClick(ref, slot, intent.getLongExtra(NOTICE_EPISODE, 0), decision)
 }

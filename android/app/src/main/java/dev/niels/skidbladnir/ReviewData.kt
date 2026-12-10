@@ -80,29 +80,31 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
     val choices: List<String> = emptyList(), val allowsAttachments: Boolean = false)
 @Serializable internal data class ReviewQuestionAnswer(val ordinal: Int, val values: List<String>,
     val attachments: List<ReviewAttachment> = emptyList())
-internal fun messageQuestionOutcome(state: String?, sentConfirmed: Boolean): String? = when (state) {
-    "sent" -> if (sentConfirmed) "Answer sent" else null
-    "queued" -> "Answer queued"
-    "superseded" -> "answer edited before sending"
-    "removed" -> "answer removed from queue"
-    "dismissed" -> "Dismissed without answering"
-    "refused" -> "Answer not sent"
-    else -> null
+@Serializable internal enum class MessageQuestionState {
+    @SerialName("sent") Sent, @SerialName("superseded") Superseded, @SerialName("removed") Removed,
+    @SerialName("claimed") Claimed, @SerialName("queued") Queued, @SerialName("dismissed") Dismissed,
+    @SerialName("refused") Refused, @SerialName("unknown") Unknown,
 }
 
-@Serializable internal data class ReviewInteraction(
-    val id: String, val kind: String, val message: String, val instructions: String? = null,
-    val requestId: String? = null, val workId: String? = null, val choices: List<String> = emptyList(),
-    val allowsText: Boolean = false,
-    val allowsAttachments: Boolean = false,
-    val allowsNote: Boolean = false,
-    val allowsSkip: Boolean = false,
-    val answerUnavailableReason: String? = null,
-    val form: ReviewActionForm? = null,
-    val responseMode: String? = null, val fields: List<ReviewQuestionField> = emptyList(),
-    val status: String? = null, val answers: List<ReviewQuestionAnswer> = emptyList(), val answerRoot: String? = null,
+internal fun messageQuestionOutcome(state: MessageQuestionState, sentConfirmed: Boolean): String? = when (state) {
+    MessageQuestionState.Sent -> if (sentConfirmed) "Answer sent" else null
+    MessageQuestionState.Queued -> "Answer queued"
+    MessageQuestionState.Superseded -> "answer edited before sending"
+    MessageQuestionState.Removed -> "answer removed from queue"
+    MessageQuestionState.Dismissed -> "Dismissed without answering"
+    MessageQuestionState.Refused -> "Answer not sent"
+    MessageQuestionState.Claimed, MessageQuestionState.Unknown -> null
+}
+
+@Serializable internal data class ReviewMessageQuestion(
+    val id: String, val workId: String, val message: String, val fields: List<ReviewQuestionField>,
+    val allowsAttachments: Boolean = false, val status: MessageQuestionState? = null, val answers: List<ReviewQuestionAnswer> = emptyList(),
+    val answerRoot: String? = null, val reason: String? = null,
 ) {
-    val isMessageQuestion get() = responseMode == "message"
+    fun validOpen() = requestUuid.matches(id) && workId.isNotEmpty() && workId.encodeToByteArray().size <= 256 &&
+        '\u0000' !in workId && message.isNotEmpty() && fields.isNotEmpty() &&
+        fields.withIndex().all { (index, field) -> field.ordinal == index && field.question.isNotEmpty() && field.choices.none(String::isEmpty) } &&
+        status == null && answers.isEmpty() && answerRoot.isNullOrEmpty() && reason.isNullOrEmpty()
 }
 @Serializable internal data class ReviewSegment(val text: String? = null, val citation: ReviewCitation? = null,
     val pullRequest: PullRequestContext? = null, val reviewComment: ReviewComment? = null)
@@ -233,7 +235,7 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
     val took: ReviewDuration? = null, val count: ReviewCount? = null, val plan: ReviewPlanProgress? = null,
     val exit: Int? = null, val added: Int? = null, val removed: Int? = null, val paths: List<String> = emptyList(),
     val body: ReviewByteRange? = null, val input: ReviewByteRange? = null, val output: ReviewByteRange? = null,
-    val diff: ReviewByteRange? = null, val child: String? = null, val requestId: String? = null,
+    val diff: ReviewByteRange? = null, val child: String? = null, val request: String? = null,
     val directory: String? = null, val sandbox: String? = null, val raw: ReviewItemDetail? = null)
 @Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String,
     val role: ReviewRole? = null, val step: ReviewStep? = null, val unplaced: Boolean = false,
@@ -242,7 +244,7 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
     val figures: List<ReviewFigure> = emptyList(), val figure: ReviewFigurePage? = null,
     val shellCommands: List<ReviewShellCommand> = emptyList(), val linkedFiles: List<LinkedFileLink> = emptyList(),
     val linkedFileNotice: String = "",
-    val messageQuestion: ReviewInteraction? = null,
+    val messageQuestion: ReviewMessageQuestion? = null,
     val templates: List<ReviewTemplate> = emptyList(), val mcpApp: ReviewMCPApp? = null,
     val editFromHere: ReviewPromptEdit? = null, val detail: ReviewItemDetail? = null, val editFiles: List<String> = emptyList(), val planExport: ReviewPlanExportPage? = null)
 @Serializable internal data class ReviewCommand(val name: String, val description: String? = null, val argumentHint: String? = null)
@@ -289,8 +291,7 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
     val unavailableModes: Map<String, String> = emptyMap(),
     val editorRevision: Long = 0,
     val editor: ReviewEditor? = null,
-    val interaction: ReviewInteraction? = null,
-    val pendingInteractions: List<ReviewInteraction> = emptyList(),
+    val awaiting: AwaitingRequests = AwaitingRequests(),
     val seekState: String? = null,
     val continuation: String? = null,
     val citation: ReviewCitation? = null,
@@ -308,11 +309,10 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
     val usageLimits: ProfileQuota? = null,
 )
 
-internal fun ConversationPage.interactions() = pendingInteractions.ifEmpty { listOfNotNull(interaction?.takeUnless { it.isMessageQuestion }) }
-
 @Serializable internal data class ReviewControls(val target: JsonObject, val activity: String,
     val currentRoot: String? = null, val editorRevision: Long? = null, val availableModes: List<String>? = null,
-    val unavailableModes: Map<String, String> = emptyMap(), val commands: List<ReviewCommand> = emptyList())
+    val unavailableModes: Map<String, String> = emptyMap(), val commands: List<ReviewCommand> = emptyList(),
+    val awaiting: AwaitingRequests = AwaitingRequests())
 
 internal fun String.modeUnavailableLabel() = when (this) {
     "send_unverified" -> "sending is unverified for this build"
@@ -397,8 +397,8 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         val delivery = path.size == 4 && path.first() == "reviews" && path[2] == "deliveries"
         val queueEdit = path.size == 2 && path.first() == "review-input" && body?.objectAt("action")?.word("operation") == "queue.edit"
         val requestLimit = when {
-            path.size == 6 && path[2] == "managed" && path[3] == "interactions" && path.last() == "answer" &&
-                body?.word("responseMode") == "message" -> QUESTION_ANSWER_BYTES
+            path.size == 4 && path[2] == "managed" && path.last() == "request-answer" ||
+                path.size == 6 && path[2] == "managed" && path[3] == "message-questions" && path.last() == "answer" -> QUESTION_ANSWER_BYTES
             editor || delivery || queueEdit -> PROMPT_REQUEST_BYTES
             else -> REVIEW_REQUEST_BYTES
         }
