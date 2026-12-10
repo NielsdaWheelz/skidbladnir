@@ -280,9 +280,9 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 	typing := ownsKeys && p.focus == passageEditor && p.terminalDrawer == nil && !p.readerModal() && !p.editorTransferPending() &&
 		(p.child == nil || p.child.field == childQuestion && !p.child.busy() && !p.child.Confirmed)
 	if panel != nil {
-		bottom, footer, caret = p.paintPanel(panel, bottom, stage)
-		if !ownsKeys {
-			caret = nil
+		bottom, footer = p.paintPanel(panel, bottom, stage)
+		if ownsKeys {
+			caret = p.ground.fieldCaret(p.panelFieldHits)
 		}
 		if p.commandsMenu == nil && p.waiting == nil && p.answer != nil {
 			draft := p.composerDraft()

@@ -18,6 +18,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
@@ -206,25 +207,12 @@ type passageEditRange struct {
 // passageDelta returns one enclosing replacement in editor coordinates. Chips
 // are indivisible, and shared grapheme clusters are retained as context.
 func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadReference) passageEditRange {
-	atoms := func(segments []api.ReviewSegment) []api.ReviewSegment {
-		out := make([]api.ReviewSegment, 0, passageDraftSize(segments))
-		for _, segment := range segments {
-			if segment.Text == nil {
-				out = append(out, segment)
-				continue
-			}
-			for cluster := graphemes.FromString(*segment.Text); cluster.Next(); {
-				out = append(out, api.ReviewSegment{Text: new(cluster.Value())})
-			}
-		}
-		return out
-	}
-	left, right := atoms(before), atoms(after)
+	left, right := textedit.FromSegments(before), textedit.FromSegments(after)
 	start, end, afterEnd := 0, len(left), len(right)
-	for start < min(end, afterEnd) && passageSameSegment(left[start], right[start]) {
+	for start < min(end, afterEnd) && textedit.Same(left[start:start+1], right[start:start+1]) {
 		start++
 	}
-	for end > start && afterEnd > start && passageSameSegment(left[end-1], right[afterEnd-1]) {
+	for end > start && afterEnd > start && textedit.Same(left[end-1:end], right[afterEnd-1:afterEnd]) {
 		end--
 		afterEnd--
 	}
@@ -254,7 +242,7 @@ func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadR
 			offset += passageSegmentSize(part)
 		}
 	}
-	return passageEditRange{start, end, passageJoin(right[start:afterEnd])}
+	return passageEditRange{start, end, right[start:afterEnd].Segments()}
 }
 
 func (p *passageView) conflictEditor(reason string) {
