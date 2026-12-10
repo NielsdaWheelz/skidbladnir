@@ -121,7 +121,7 @@ while asking:
 
 - the lip in column 0 of the status row is a gold `▌` while the bar holds the keys.
 - status and caption rows use the `forge` fill for `new`, `resume` and `restore`, and `raise` for everything else.
-- the verb is gold bold. destructive verbs (close, delete, remove, stop, discard) are ember bold.
+- the verb is gold bold. destructive verbs (close, delete, remove, discard) are ember bold. `stop moving` and `finish moving` are plain (D16).
 - ember lips on the list rows affected by a destructive close are deferred to cut 4.
 - slot values are ink and prepositions quiet. the focused value is bold inside gold `‹ ›`. typed text is bold.
 - one glyph per job:
