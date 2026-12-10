@@ -98,8 +98,8 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 while asking:
 
 ```
-▌new ‹claude-work› · native  on desktop  in ~/src/skidbladnir  group skid
-     ‹claude-work›  codex-work  terminal  claude-home                        1/4
+▌new ‹✻ work› · native  on desktop  in ~/src/skidbladnir  group skid
+     ‹✻ work›  ⬡ work  terminal  ✦ personal                                  1/4
  enter new  tab next  ←→ choose  esc cancel
 ```
 
@@ -237,7 +237,7 @@ copy is illustrative. each feature's designer finalises it (§8).
 
 | trigger | becomes | example |
 |---|---|---|
-| `N`, `ctrl+] n` | question `new` | `new ‹claude-work› · native  on desktop  in ~/src/x  group skid` |
+| `N`, `ctrl+] n` | question `new` | `new ‹✻ work› · native  on desktop  in ~/src/x  group skid` |
 | `n` | `new`, profile terminal, directory `~` | `new ‹terminal›  on desktop  in ~` |
 | `c`, `ctrl+] c` | `new`, seeded from the exact row (its setup, not its lineage) | |
 | enter on a saved row | `resume` or `restore` | `resume 'fix sync' · ‹native›  on desktop` |

@@ -25,7 +25,7 @@ agent defaults, which the owner approved on 2026-12-09 along with the content de
 
 ## goal
 
-every human-facing rendering of an agent's identity comes from one owner per runtime, in one of two forms. the provider spends one cell in lanes and one short word in sentences. no surface names the provider twice (the provider kind's `⬡ codex` and an untitled session's automatic name beside its lane, o9, excepted) or shows a profile key as a label.
+every human-facing rendering of an agent's identity comes from one owner per runtime, in one of two forms. the provider spends one cell in lanes and one short word in sentences. no surface names the provider twice (the provider kind's `⬡ codex` and an untitled session's automatic name beside its own lane and caption, o9, excepted) or shows a profile key as a label.
 
 non-goals: provider spelling on the wire and in stores ([untyped provider](issues/untyped-provider.md)); casing of provider nouns inside existing sentence copy (issue record below); public prose, which keeps `Codex`, `Claude Code`, `Antigravity` (§4); notifications, which carry neither; the phone's provisional name for a launch before inventory names it (`LifecycleActions.kt:367`).
 
@@ -146,7 +146,7 @@ func (Identity) Mark() string  // lanes, chips, headings
 func (Identity) Words() string // sentences, cli, caption, search
 ```
 
-the owner parses the wire string case-insensitively into its own unexported closed type, the one place display reads the spelling: lowercase already reaches clients from python descriptors (`_conversations.py:201`) and `writer_claim` rows. an unrecognised string yields the plain kind. inventory agents with unknown providers are already refused upstream (`fleetclient/response.go:175,195`). if the retype ever lands, `api.Provider` replaces the parse.
+the owner parses the wire string case-insensitively into its own unexported closed type, the one place display reads the spelling: lowercase already reaches clients from python descriptors (`_conversations.py:201`) and `writer_claim` rows. an unrecognised string yields the plain kind. inventory agents with unknown providers are already refused upstream (`knownProfileProvider` in `fleetclient/response.go`). if the retype ever lands, `api.Provider` replaces the parse.
 
 kotlin: `AgentIdentity.kt`, a sealed interface with the same six kinds and `mark()`, `words()`. it replaces `agentLabel` in `ProductModel.kt`.
 
