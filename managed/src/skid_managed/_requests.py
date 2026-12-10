@@ -32,9 +32,11 @@ from unicodedata import category
 from uuid import uuid4
 
 REQUESTS_CAPABILITY: Literal["requests/1"] = "requests/1"
-REQUEST_LIMIT = 64 << 10
-REQUESTS_LIMIT = 256 << 10
+REQUEST_LIMIT = 256 << 10
+REQUESTS_LIMIT = 512 << 10
+RECEIPT_LIMIT = 16 << 10  # Reader bound for a RequestReply, including its escaped winner label.
 LINE_LIMIT = 1 << 10
+CHOICE_LABEL_LIMIT = 4 << 10
 NAME_LIMIT = 256
 REVIEW_TEXT_LIMIT = 32 << 10
 QUESTION_ATTACHMENT_COUNT = 100
@@ -255,6 +257,7 @@ class Field:
     prompt: str
     required: bool
     body: ChoiceField | TextField | NumberField | BooleanField
+    default: FieldAnswer | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -740,19 +743,25 @@ def _valid_operation(value: Operation) -> bool:
 def _valid_options(options: tuple[Option, ...]) -> bool:
     return len({option.id for option in options}) == len(options) and all(
         valid_request_id(option.id) and option.kind in get_args(OptionKind.__value__)
-        and bool(option.label) and _line(option.label, LINE_LIMIT) for option in options
+        and bool(option.label) and _line(option.label, CHOICE_LABEL_LIMIT) for option in options
     )
 
 
 def _valid_field(value: Field) -> bool:
     if not valid_request_id(value.id) or not value.prompt or not _text(value.prompt):
         return False
+    if (initial := value.default) is not None and (
+        not _valid_field_value(initial) or not _matches_field(value, initial)
+        or isinstance(initial, ChoiceAnswer) and (initial.note or initial.attachments)
+        or isinstance(initial, TextAnswer) and initial.attachments
+    ):
+        return False
     match value.body:
         case ChoiceField() as choice:
             return (
                 bool(choice.choices) and (not choice.secret or choice.other)
                 and len({item.id for item in choice.choices}) == len(choice.choices)
-                and all(valid_request_id(item.id) and item.label and _line(item.label, LINE_LIMIT) and _text(item.description)
+                and all(valid_request_id(item.id) and item.label and _line(item.label, CHOICE_LABEL_LIMIT) and _text(item.description)
                         for item in choice.choices)
             )
         case TextField() | NumberField() | BooleanField():
@@ -823,6 +832,25 @@ def valid_question_file(value: ReviewAttachment) -> bool:
     )
 
 
+def _valid_field_value(value: FieldAnswer) -> bool:
+    match value:
+        case ChoiceAnswer(chosen, other, note, attachments):
+            return (
+                (chosen or other or not (note or attachments))
+                and _data(other) and _data(note) and all(map(valid_request_id, chosen))
+                and all(left < right for left, right in pairwise(chosen))
+                and all(map(valid_question_file, attachments))
+            )
+        case TextAnswer(text, attachments):
+            return _data(text) and all(map(valid_question_file, attachments))
+        case NumberAnswer(number):
+            return len(number) <= 64 and bool(re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", number))
+        case BooleanAnswer():
+            return True
+        case other:
+            assert_never(other)
+
+
 def valid_answer(value: Answer) -> bool:
     if not _uuid(value.handle) or not _uuid(value.action):
         return False
@@ -830,31 +858,17 @@ def valid_answer(value: Answer) -> bool:
         return valid_request_id(value.body.id) and _data(value.body.note)
     text = count = images = 0
     for ident, item in value.body.values.items():
-        if not valid_request_id(ident):
+        if not valid_request_id(ident) or not _valid_field_value(item):
             return False
         match item:
-            case ChoiceAnswer(chosen, other, note, attachments):
-                if (
-                    not (chosen or other) or not _data(other) or not _data(note)
-                    or any(not valid_request_id(ident) for ident in chosen)
-                    or any(left >= right for left, right in pairwise(chosen))
-                ):
-                    return False
+            case ChoiceAnswer(_, other, note, attachments):
                 text += len(other.encode()) + len(note.encode())
             case TextAnswer(part, attachments):
-                if not _data(part) or not (part or attachments):
-                    return False
                 text += len(part.encode())
-            case NumberAnswer(number):
-                if len(number) > 64 or not re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", number):
-                    return False
-                continue
-            case BooleanAnswer():
+            case NumberAnswer() | BooleanAnswer():
                 continue
             case other:
                 assert_never(other)
-        if not all(map(valid_question_file, attachments)):
-            return False
         count += len(attachments)
         images += sum(attachment.length for attachment in attachments if attachment.kind == "image")
     return text <= REVIEW_TEXT_LIMIT and count <= QUESTION_ATTACHMENT_COUNT and images <= IMAGES_TOTAL_LIMIT
@@ -882,8 +896,10 @@ def answer_digest(answer: Answer) -> str:
     return hashlib.sha256(encode(replace(answer, body=body))).hexdigest()
 
 
-def valid_actor(actor: ReviewActor) -> bool:
+def valid_actor(actor: ReviewActor, *, client: bool = False) -> bool:
     match actor.kind, actor.device:
+        case "harness", "":
+            return not client and actor.name == "skid standing grant"
         case "owner", "phone":
             return actor.name == ""
         case ("owner", "desktop") | ("author", "computer"):
@@ -910,7 +926,7 @@ def valid_receipt(value: Receipt) -> bool:
                 option = winner.option
                 return option is None or (
                     valid_request_id(option.id) and option.kind in get_args(OptionKind.__value__)
-                    and bool(option.label) and _line(option.label, LINE_LIMIT)
+                    and bool(option.label) and _line(option.label, CHOICE_LABEL_LIMIT)
                 )
             return value.reason in ("withdrawn", "ended", "invalid") and value.winner is None
         case other:
@@ -937,9 +953,9 @@ def _valid_document(value: Incoming) -> bool:
                 value.answer == "" if value.receipt.state == "void" else _sha256(value.answer)
             )
         case RequestAnswerCall():
-            return valid_answer(value.answer) and valid_actor(value.actor)
+            return valid_answer(value.answer) and valid_actor(value.actor, client=True)
         case RequestObserveCall():
-            return _uuid(value.handle) and _uuid(value.action) and valid_actor(value.actor)
+            return _uuid(value.handle) and _uuid(value.action) and valid_actor(value.actor, client=True)
         case MessageQuestion():
             return _valid_message_question(value)
         case other:
@@ -1098,6 +1114,27 @@ class _Misfit:
     field: str = ""
 
 
+def _matches_field(field: Field, value: FieldAnswer) -> bool:
+    match field.body, value:
+        case ChoiceField() as choice, ChoiceAnswer() as answer:
+            offered = {item.id for item in choice.choices}
+            return (
+                all(ident in offered for ident in answer.chosen)
+                and (not answer.other or choice.other)
+                and (not answer.note or choice.note)
+                and (not answer.attachments or choice.attachments)
+                and (choice.multi or len(answer.chosen) + bool(answer.other) == 1)
+            )
+        case TextField(attachments=attachments), TextAnswer() as answer:
+            return not answer.attachments or attachments
+        case NumberField(integer), NumberAnswer(number):
+            return not integer or number.removeprefix("-").isdigit()
+        case BooleanField(), BooleanAnswer():
+            return True
+        case _:
+            return False
+
+
 def _fit(request: Request, answer: Answer) -> _Fits | _Misfit:
     if isinstance(answer.body, OptionAnswer):
         options = request.body.options if isinstance(request.body, Approval) else request.body.exits
@@ -1109,30 +1146,9 @@ def _fit(request: Request, answer: Answer) -> _Fits | _Misfit:
         return _Misfit()
     fields = answer.body.values
     for field in request.body.fields:
-        match field.body, fields.get(field.id):
-            case _, None:
-                if field.required:
-                    return _Misfit(field.id)
-            case ChoiceField() as choice, ChoiceAnswer() as value:
-                offered = {item.id for item in choice.choices}
-                if (
-                    any(ident not in offered for ident in value.chosen)
-                    or value.other and not choice.other
-                    or value.note and not choice.note
-                    or value.attachments and not choice.attachments
-                    or not choice.multi and len(value.chosen) + bool(value.other) != 1
-                ):
-                    return _Misfit(field.id)
-            case TextField(attachments=attachments), TextAnswer() as value:
-                if value.attachments and not attachments:
-                    return _Misfit(field.id)
-            case NumberField(integer), NumberAnswer(value):
-                if integer and not value.removeprefix("-").isdigit():
-                    return _Misfit(field.id)
-            case BooleanField(), BooleanAnswer():
-                pass
-            case _:
-                return _Misfit(field.id)
+        part = fields.get(field.id)
+        if (field.required if part is None else not _matches_field(field, part)):
+            return _Misfit(field.id)
     extra = min(fields.keys() - {field.id for field in request.body.fields}, default=None)
     return _Fits() if extra is None else _Misfit(extra)
 
@@ -1259,6 +1275,9 @@ class Asked:
         return self
 
     def __exit__(self, *_: object) -> None:
+        self.withdraw()
+
+    def withdraw(self) -> None:
         self._requests.withdraw(self.handle)
 
     async def answer(self) -> Answered:
@@ -1379,7 +1398,7 @@ class Requests:
             raise ValueError("invalid request")
         size = len(encode(request))
         if size > REQUEST_LIMIT:
-            raise ValueError("invalid request")
+            raise ValueError(f"invalid request: {size} bytes exceed the {REQUEST_LIMIT}-byte envelope")
         if isinstance(body, Question) and (files is None or not all(files)) and any(
             isinstance(field.body, ChoiceField | TextField) and field.body.attachments for field in body.fields
         ):
@@ -1388,6 +1407,28 @@ class Requests:
         self._answers[handle] = answer
         self._apply(Raise(_Open(request, size, check)))
         return Asked(self, handle, answer, files)
+
+    def start_automatic(
+        self, requester: Requester, display: Display, approval: Approval, option_id: str, *,
+        scope_still_matches: Callable[[], bool],
+    ) -> Asked | None:
+        """Run under the adapter's synchronous native write hook."""
+        if not scope_still_matches():
+            return None
+        if not any(o.id == option_id and o.kind == "allow_once" for o in approval.options):
+            raise ValueError("automatic approval requires an offered one-time choice")
+        asked = self.ask(requester, display, approval)
+        slot = self._state[asked.handle]
+        assert isinstance(slot, _Open)
+        answer = Answer(asked.handle, str(uuid4()), OptionAnswer(option_id))
+        verdict = _fit(slot.request, answer)
+        assert isinstance(verdict, _Fits)
+        actor = ReviewActor("harness", "skid standing grant")
+        self._apply(Submit(RequestAnswerCall("request-answer", answer, actor), None, verdict))
+        if self._failure is not None:
+            raise self._failure
+        asked.writing()
+        return asked
 
     def withdraw(self, handle: str) -> None:
         self._apply(Withdraw(handle))

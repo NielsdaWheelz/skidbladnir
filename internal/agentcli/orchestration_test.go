@@ -70,7 +70,8 @@ func TestOrchestrationCommandSubjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer, err := parse([]string{"answer", questionRef, "--id", key.String(), "--stdin"})
-	if err != nil || answer.question == nil || *answer.question != question || answer.controlKey != key {
+	mode, ok := answer.answer.mode.(sendQuestionAnswer)
+	if err != nil || !ok || mode.ref != api.MessageQuestionRef(question) || mode.key != key {
 		t.Fatalf("lost question or operation key: %v", err)
 	}
 	for _, target := range []string{inputRef, turnRef} {

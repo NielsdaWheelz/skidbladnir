@@ -177,11 +177,12 @@ const (
 )
 
 const (
-	RequestLimit     = 64 << 10                        // one Request
-	RequestsLimit    = 256 << 10                       // an Awaiting's requests
+	RequestLimit     = 256 << 10                       // one Request
+	RequestsLimit    = 512 << 10                       // an Awaiting's requests
 	RequestCallLimit = QuestionAnswerWireLimit + 2<<10 // a socket call: an answer from the route body, an actor and the op
-	ReceiptLimit     = 4 << 10                         // a RequestReply; every valid one fits
-	LineLimit        = 1 << 10                         // a display line: summary, context, preview row, option or choice label
+	ReceiptLimit     = 16 << 10                        // a RequestReply, including its JSON-escaped winner label
+	LineLimit        = 1 << 10                         // display summary, context, or preview line
+	ChoiceLabelLimit = 4 << 10                         // a complete option, exit, or choice label
 	NameLimit        = 256                             // actor names, requester labels, status summaries
 	requestIDLimit   = 64                              // option, choice and field ids
 	numberLimit      = 64                              // a number answer's literal
@@ -200,14 +201,12 @@ const (
 // handle. Its content never changes; a changed native request, a provider
 // replay or a new binding gets a new handle (A2, A7).
 //
-// A request fits RequestLimit. An adapter fits one by eliding display.details,
-// operation bulk, field prompts and choice descriptions, each saying how much
-// it hid, and never options, summary or context. A choice field whose choices
-// still don't fit becomes a text field whose prompt lists the choices that
-// fit; the adapter checks the text against the native values. A native request
-// the adapter can't render validly is raised as an approval of an unknown
-// operation, with a fallback display of fixed words and its native options or
-// exits, labels sanitized, so it stays answerable (O1).
+// A request fits RequestLimit. A command keeps its complete canonical text
+// in Operation (the display summary can be short). Option, exit and choice
+// labels fit ChoiceLabelLimit and never elide their scope. The adapter may
+// shorten supplementary details and descriptions with an explicit omission.
+// An offer that still exceeds the wire bounds is refused, not shortened into
+// an apparently complete request.
 type Request struct {
 	Handle    string      `json:"handle" required:"true"`
 	Requester Requester   `json:"requester" required:"true"`
@@ -366,9 +365,8 @@ func (k OptionKind) Leads() bool {
 }
 
 // Option is one native choice; the adapter maps its id back to the native
-// value. Note says whether a note may accompany it. A label that would exceed
-// LineLimit elides its matcher, saying how much it hid; details carry the
-// matcher whole.
+// value. Note says whether a note may accompany it. A label must fit
+// ChoiceLabelLimit with its full matcher and scope.
 type Option struct {
 	ID    string     `json:"id" required:"true"`
 	Kind  OptionKind `json:"kind" required:"true"`
@@ -377,7 +375,7 @@ type Option struct {
 }
 
 func (o Option) valid() bool {
-	return validRequestID(o.ID) && o.Kind.valid() && o.Label != "" && validLine(o.Label, LineLimit)
+	return validRequestID(o.ID) && o.Kind.valid() && o.Label != "" && validLine(o.Label, ChoiceLabelLimit)
 }
 
 func validOptions(options []Option) bool {
@@ -812,7 +810,7 @@ func (c ChoiceField) valid() bool {
 	}
 	ids := map[string]bool{}
 	for _, choice := range c.Choices {
-		if !validRequestID(choice.ID) || ids[choice.ID] || choice.Label == "" || !validLine(choice.Label, LineLimit) ||
+		if !validRequestID(choice.ID) || ids[choice.ID] || choice.Label == "" || !validLine(choice.Label, ChoiceLabelLimit) ||
 			!validText(choice.Description, RequestLimit) {
 			return false
 		}
@@ -1223,7 +1221,7 @@ type WinnerOption struct {
 func (w Winner) valid() bool {
 	o := w.Option
 	return ValidUUID(w.Action) && validRequestActor(w.Actor) &&
-		(o == nil || validRequestID(o.ID) && o.Kind.valid() && o.Label != "" && validLine(o.Label, LineLimit))
+		(o == nil || validRequestID(o.ID) && o.Kind.valid() && o.Label != "" && validLine(o.Label, ChoiceLabelLimit))
 }
 
 // A harness stamps only an automatic answer inside the worker.
@@ -1671,6 +1669,13 @@ type Awaiting struct {
 	Requests         []Request         `json:"requests,omitempty"`
 	MessageQuestions []MessageQuestion `json:"messageQuestions,omitempty"`
 	Unshown          int               `json:"unshown,omitempty"`
+	Drops            []AwaitingDrop    `json:"-"`
+}
+
+// AwaitingDrop names the invalid array slot without retaining provider data.
+type AwaitingDrop struct {
+	List, Reason string
+	Index        int
 }
 
 func (a Awaiting) IsZero() bool {
@@ -1707,28 +1712,73 @@ func (a *Awaiting) UnmarshalJSON(data []byte) error {
 		MessageQuestions []json.RawMessage `json:"messageQuestions"`
 		Unshown          int               `json:"unshown"`
 	}
-	if err := strictjson.Decode(data, &doc); err != nil || doc.Unshown < 0 {
+	// Check the envelope here and each element at its own decoder. Checking
+	// duplicates recursively at the envelope would reject every sibling of a
+	// request with an ambiguous member.
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return errRequests
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, ok := token.(string)
+		if err != nil || !ok || seen[name] {
+			return errRequests
+		}
+		seen[name] = true
+		switch name {
+		case "requests":
+			err = decoder.Decode(&doc.Requests)
+		case "messageQuestions":
+			err = decoder.Decode(&doc.MessageQuestions)
+		case "unshown":
+			err = decoder.Decode(&doc.Unshown)
+		default:
+			return errRequests
+		}
+		if err != nil {
+			return errRequests
+		}
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') || doc.Unshown < 0 ||
+		len(bytes.TrimSpace(data[decoder.InputOffset():])) != 0 {
 		return errRequests
 	}
 	out := Awaiting{Unshown: doc.Unshown}
+	drop := func(list, reason string, index int) {
+		out.Drops = append(out.Drops, AwaitingDrop{List: list, Reason: reason, Index: index})
+	}
 	handles, ids := map[string]bool{}, map[string]bool{}
-	for _, raw := range doc.Requests {
+	for i, raw := range doc.Requests {
 		var r Request
-		if r.UnmarshalJSON(raw) != nil || handles[r.Handle] {
-			out.Unshown++
+		switch {
+		case r.UnmarshalJSON(raw) != nil:
+			drop("requests", "invalid", i)
+			continue
+		case handles[r.Handle]:
+			drop("requests", "repeated_handle", i)
 			continue
 		}
 		handles[r.Handle] = true
 		out.Requests = append(out.Requests, r)
 	}
-	for _, raw := range doc.MessageQuestions {
+	for i, raw := range doc.MessageQuestions {
 		var q MessageQuestion
-		if strictjson.Decode(raw, &q) != nil || !q.Valid() || q.Status != "" || ids[q.ID] {
-			out.Unshown++
+		switch {
+		case strictjson.Decode(raw, &q) != nil || !q.Valid() || q.Status != "":
+			drop("messageQuestions", "invalid", i)
+			continue
+		case ids[q.ID]:
+			drop("messageQuestions", "repeated_id", i)
 			continue
 		}
 		ids[q.ID] = true
 		out.MessageQuestions = append(out.MessageQuestions, q)
+	}
+	out.Unshown += len(out.Drops)
+	if out.Unshown < 0 {
+		return errRequests
 	}
 	*a = out
 	return nil
