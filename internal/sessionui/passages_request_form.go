@@ -29,13 +29,14 @@ func (f requestForm) value(field api.Field) api.FieldAnswer {
 	return api.FieldAnswer{}
 }
 
-func (f requestForm) lines(q api.Question) []string {
+func (f requestForm) lines(q api.Question) (lines []string, focus int) {
 	field := q.Fields[f.field]
 	title := fmt.Sprintf("%d of %d · %s", f.field+1, len(q.Fields), field.Prompt)
 	if field.Required {
 		title += " · required"
 	}
 	out := []string{title}
+	focus = 1
 	value := f.value(field)
 	hints := "←→ field · enter send · ctrl+d details · esc draft"
 	switch field.Kind {
@@ -48,7 +49,7 @@ func (f requestForm) lines(q api.Question) []string {
 		for i, c := range field.Choice.Choices {
 			mark, selected := "  ", "○"
 			if i == at {
-				mark = "› "
+				mark, focus = "› ", len(out)
 			}
 			if slices.Contains(choice.Chosen, c.ID) {
 				selected = "●"
@@ -107,7 +108,7 @@ func (f requestForm) lines(q api.Question) []string {
 		if f.entry == "other" && field.Choice.Secret {
 			text = strings.Repeat("•", min(40, utf8.RuneCountInString(text)))
 		}
-		return []string{title, f.entry + " · " + text, "enter keep · esc cancel"}
+		return []string{title, f.entry + " · " + text, "enter keep · esc cancel"}, focus
 	}
 	if field.Text != nil && field.Text.Attachments || field.Choice != nil && field.Choice.Attachments {
 		hints = "ctrl+o attach · ctrl+u remove file · " + hints
@@ -115,7 +116,7 @@ func (f requestForm) lines(q api.Question) []string {
 	if len(q.Exits) != 0 {
 		hints += " · ctrl+x other actions"
 	}
-	return append(out, hints)
+	return append(out, hints), focus
 }
 
 func (c passageRequestCard) formKey(raw tea.Msg) (cardEffect, bool) {

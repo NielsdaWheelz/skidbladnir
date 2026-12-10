@@ -13,12 +13,30 @@ type cardRow struct {
 	choice int // -1 for a line that cannot be chosen.
 }
 
+type cardFrame struct {
+	rows    []cardRow
+	choices int
+	input   cardInput
+}
+
+// cardInput is the keyboard surface published by the last paint, not a
+// reconstruction from what would be painted now.
+type cardInput struct {
+	surface requestCardSurface
+	scroll  *cardScroll
+}
+
+type cardScroll struct {
+	end, page int
+}
+
 type pendingCard interface {
 	// A collapsed card returns one line. A focused card receives the available
 	// width and height and keeps the selected choice visible. It returns the
-	// full choice count even when some choice lines are offscreen.
-	view(width, height int, focused bool, choice int) (rows []cardRow, choices int)
-	key(tea.Msg, int) (cardEffect, bool)
+	// full choice count even when some choice lines are offscreen, and the
+	// scroll bounds if it displayed details.
+	view(width, height int, focused bool, choice int) cardFrame
+	key(tea.Msg, int, cardInput) (cardEffect, bool)
 }
 
 type cardEffect func(*passageView) tea.Cmd
@@ -44,15 +62,15 @@ type summaryCard struct {
 	open            cardEffect
 }
 
-func (c summaryCard) view(width, _ int, focused bool, _ int) ([]cardRow, int) {
+func (c summaryCard) view(width, _ int, focused bool, _ int) cardFrame {
 	position := ""
 	if focused {
 		position = "enter answer · esc draft"
 	}
-	return []cardRow{{text: frameLine(line{{text: "? ", role: emberRole}, {text: c.label, bold: true}}, position, width), choice: -1}}, 0
+	return cardFrame{rows: []cardRow{{text: frameLine(line{{text: "? ", role: emberRole}, {text: c.label, bold: true}}, position, width), choice: -1}}}
 }
 
-func (c summaryCard) key(msg tea.Msg, _ int) (cardEffect, bool) {
+func (c summaryCard) key(msg tea.Msg, _ int, _ cardInput) (cardEffect, bool) {
 	key, ok := msg.(tea.KeyPressMsg)
 	if ok && key.String() == "enter" {
 		return c.open, true

@@ -33,13 +33,14 @@ type pendingID struct {
 type readerFocus struct {
 	focus  passageFocus
 	item   pendingID
-	choice int
+	choice int // One-based explicit pick, or zero to use the card's default.
 }
 
 type paintedRow struct {
 	id      pendingID
 	choices int
 	card    bool // The focused card was drawn in this frame.
+	input   cardInput
 	actions []pendingAction
 }
 
@@ -58,16 +59,20 @@ func nextFocus(f readerFocus, key string, painted []paintedRow) readerFocus {
 		at, edge = 0, passageConversation
 	case passagePending:
 		at = slices.IndexFunc(painted, func(r paintedRow) bool { return r.id == f.item })
+		choice, count := -1, 0
+		if at >= 0 {
+			choice, count = painted[at].input.surface.choice, painted[at].choices
+		}
 		switch key {
 		case "up":
-			if at >= 0 && f.choice > 0 && painted[at].choices > 0 {
-				f.choice = min(f.choice, painted[at].choices) - 1
+			if choice > 0 && count > 0 {
+				f.choice = min(choice, count)
 				return f
 			}
 			at, edge = at+1, passageConversation
 		case "down":
-			if at >= 0 && f.choice+1 < painted[at].choices {
-				f.choice++
+			if choice+1 < count {
+				f.choice = choice + 2
 				return f
 			}
 			at--

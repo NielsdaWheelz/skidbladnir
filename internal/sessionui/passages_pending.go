@@ -375,15 +375,15 @@ func (p *passageView) paintPending(bottom int, stage func(int, string)) int {
 		return bottom
 	}
 
-	var expanded []cardRow
-	choices, keep := 0, 1
+	var expanded cardFrame
+	keep := 1
 	if selected >= 0 {
 		keep += min(selected, 1) + min(len(rows)-1-selected, 1)
 		if card := rows[selected].card; card != nil {
-			expanded, choices = card.view(p.textW-2, max(1, capacity-keep+1), true, p.choice)
+			expanded = card.view(p.textW-2, max(1, capacity-keep+1), true, p.choice)
 		}
 	}
-	room := min(len(rows), capacity-max(0, len(expanded)-1))
+	room := min(len(rows), capacity-max(0, len(expanded.rows)-1))
 	marker := room < len(rows) && room > keep
 	if marker {
 		room--
@@ -411,7 +411,7 @@ func (p *passageView) paintPending(bottom int, stage func(int, string)) int {
 		var hints []string
 		if focused {
 			rail = line{{text: "▌ ", role: goldRole}}
-			painted.choices, painted.card = choices, len(expanded) > 0
+			painted.choices, painted.card, painted.input = expanded.choices, len(expanded.rows) > 0, expanded.input
 			switch r.id.kind {
 			case pendingSwitch, pendingSideChat, pendingControl:
 				painted.actions = r.actions
@@ -426,13 +426,15 @@ func (p *passageView) paintPending(bottom int, stage func(int, string)) int {
 		}
 		var lines []cardRow
 		switch {
-		case focused && len(expanded) > 0:
-			lines = expanded
-			if a := p.local.RequestAttempts[r.id.id]; r.id.kind == pendingRequest && a.receiptFinal() {
-				p.paintedReceipt = r.id.id
+		case focused && len(expanded.rows) > 0:
+			lines = expanded.rows
+			if r.id.kind == pendingRequest {
+				if a, ok := p.local.RequestAttempts.forHandle(r.id.id); ok && a.receiptFinal() {
+					p.paintedReceipt = r.id.id
+				}
 			}
 		case r.card != nil:
-			lines, _ = r.card.view(p.textW-2, 1, false, 0)
+			lines = r.card.view(p.textW-2, 1, false, 0).rows
 		default:
 			var hint line
 			if len(hints) > 0 {
@@ -530,15 +532,23 @@ func (p *passageView) pendingInput(msg tea.Msg) (tea.Cmd, bool) {
 		if row == nil {
 			return nil, true
 		}
-		p.readerFocus = readerFocus{focus: passagePending, item: item, choice: max(0, hit.choice)}
 		if hit.choice < 0 {
+			if p.focus != passagePending || p.item != item {
+				p.readerFocus = readerFocus{focus: passagePending, item: item}
+			}
 			return nil, true
 		}
-		msg = tea.KeyPressMsg{Code: tea.KeyEnter}
 	}
 	if row != nil && row.card != nil && frame.card {
-		if effect, handled := row.card.key(msg, p.choice); handled {
+		pick := p.choice
+		if clicked {
+			pick = hit.choice + 1
+		}
+		if effect, handled := row.card.key(msg, pick, frame.input); handled {
 			if effect != nil {
+				if clicked {
+					p.readerFocus = readerFocus{focus: passagePending, item: item, choice: pick}
+				}
 				return effect(p), true
 			}
 			return nil, true
