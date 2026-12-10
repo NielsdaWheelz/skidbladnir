@@ -11,17 +11,12 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
-func validGitOID(oid string) bool {
-	return (len(oid) == 40 || len(oid) == 64) && strings.Trim(oid, "0123456789abcdef") == ""
-}
-
 var ErrWorktreeAccountChanged = errors.New("the selected worktree account changed")
 
 func (manager *Manager) AgentWorktrees(ctx context.Context, input api.AgentWorktreesRequest) (api.AgentWorktreePage, error) {
 	var page api.AgentWorktreePage
 	if input.Profile == "" || !api.ValidSHA256(input.Account) || input.CWD == "" ||
-		input.After != "" && !validWorkspacePath(input.After) ||
-		input.InspectBaseRef != nil && (input.After != "" || *input.InspectBaseRef != "" && (!validLaunchOption(*input.InspectBaseRef, 255) || strings.HasPrefix(*input.InspectBaseRef, "-"))) {
+		input.After != "" && !validWorkspacePath(input.After) {
 		return page, workdir.Invalid
 	}
 	profile, found := manager.Profile(agentruntime.ProfileKey(input.Profile))
@@ -45,25 +40,14 @@ func (manager *Manager) AgentWorktrees(ctx context.Context, input api.AgentWorkt
 		return page, workdir.Unavailable
 	}
 	args := []string{"--worktrees", "--cwd", cwd, "--after", input.After}
-	if input.InspectBaseRef != nil {
-		args = append(args, "--inspect-base-ref="+*input.InspectBaseRef)
-	}
 	if err = manager.retainedCommand(ctx, profile, "worktree.list", scope, args, &page); err != nil ||
 		page.Account != scope || page.CWD != cwd || page.Worktrees == nil || len(page.Worktrees) > 24 {
 		return api.AgentWorktreePage{}, ErrRetainedUnavailable
 	}
-	if input.InspectBaseRef != nil {
-		p := page.Project
-		if p == nil || p.Root != cwd || page.Next != "" || len(page.Worktrees) != 0 ||
-			p.Head != "" && !validGitOID(p.Head) || p.BaseOID != "" && (!validGitOID(p.BaseOID) || p.Head == "" || p.BaseRef == "") ||
-			p.BaseRef != "" && ((*input.InspectBaseRef != "" && p.BaseRef != *input.InspectBaseRef) || (*input.InspectBaseRef == "" && p.BaseRef != p.Branch)) {
-			return api.AgentWorktreePage{}, ErrRetainedUnavailable
-		}
-	}
 	previous := input.After
 	for _, row := range page.Worktrees {
 		if !validWorkspacePath(row.Root) || row.Root <= previous ||
-			!validGitOID(row.Head) {
+			len(row.Head) != 40 && len(row.Head) != 64 || strings.Trim(row.Head, "0123456789abcdef") != "" {
 			return api.AgentWorktreePage{}, ErrRetainedUnavailable
 		}
 		switch row.State {

@@ -2257,9 +2257,8 @@ after a different machine, profile or directory settles.
 one. claude's `ctrl-t` trusts the listed directories for this launch.
 on directory, `ctrl-t` browses worktrees. worktree and scratch choices belong
 to placement, and managed antigravity permits an existing folder only.
-`ctrl-p` opens the initial message, and `F6` sends in the background and
-returns to the form. `ctrl-e` edits defaults without changing the form's
-profile. the group and parent editors outside the form keep their own keys.
+`ctrl-e` edits defaults without changing the form's profile. the group and
+parent editors outside the form keep their own keys.
 
 the form paints and validates from local state and inventory. a fresh
 managed submission resolves the host's defaults revision before assigning
@@ -2267,9 +2266,9 @@ its launch id. escape cancels a pending revision read and retires its reply.
 claude workspace approval prepares the exact account and folder before
 dispatch. once submitted, checking or parking the launch keeps the original
 request and id. `N` picks up a parked launch or approval. the first confirmed
-creation updates the private recall record, including when the initial send
-or reader open remains pending. terminal, retained, forked, multi-profile
-and process-recovered drafts leave recall alone. scratch changes the last
+creation updates the private recall record, including when the reader open
+remains pending. terminal, retained, forked and process-recovered drafts
+leave recall alone. scratch changes the last
 target and keeps its directory map.
 
 **tabs.** the browser holds up to nine numbered slots and remembers which is

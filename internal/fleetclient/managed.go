@@ -145,7 +145,7 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 		DefaultsRevision: request.DefaultsRevision,
 		ResumeFrom:       request.ResumeFrom,
 
-		RequireGitProject: request.RequireGitProject, WorktreeRepositories: request.WorktreeRepositories, WorktreeBranch: request.WorktreeBranch, WorktreeBaseRef: request.WorktreeBaseRef,
+		WorktreeRepositories: request.WorktreeRepositories, WorktreeBranch: request.WorktreeBranch, WorktreeBaseRef: request.WorktreeBaseRef,
 		AdditionalDirectories: request.AdditionalDirectories,
 		TrustAdditionalDirs:   request.TrustAdditionalDirs,
 	}

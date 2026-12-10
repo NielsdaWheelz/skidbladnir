@@ -220,22 +220,3 @@ func (m *model) settleShell(f *shellFlight) tea.Cmd {
 	}
 	return tea.Batch(command, retire)
 }
-
-func (m *model) shellStatus() []string {
-	var lines []string
-	for _, f := range m.shellReceipts {
-		var status string
-		switch result := f.result.(type) {
-		case shellOpened:
-			status = "created · waiting to open"
-		case shellNotOpened:
-			status = displaytext.SingleLine(result.reason)
-		case shellUnobserved:
-			status = result.reason
-		default:
-			status = "starting"
-		}
-		lines = append(lines, cmp.Or(f.receipt.Name, "terminal")+" · "+status)
-	}
-	return lines
-}

@@ -2,6 +2,13 @@ package sessionui
 
 import "github.com/NielsdaWheelz/skidbladnir/internal/api"
 
+// The worker refuses a worktree create or remove whose project layout command
+// has no approval. The desktop cannot approve one; the CLI and android can.
+const (
+	layoutUnapprovedCode = "project_worktree_layout_requires_approval"
+	layoutUnapproved     = "layout unapproved · run skid worktree-layout approve"
+)
+
 func launchRefusalField(code, reason string) formField {
 	switch code {
 	case "WorkingDirectoryInvalid", "WorkingDirectoryUnavailable":
@@ -20,7 +27,7 @@ func launchRefusalField(code, reason string) formField {
 		switch reason {
 		case api.AdditionalDirectoryTrustRequired:
 			return formPaths
-		case "That directory is unavailable.", "Use an absolute directory path or ~/… without terminal controls.":
+		case layoutUnapprovedCode, "That directory is unavailable.", "Use an absolute directory path or ~/… without terminal controls.":
 			return formDirectory
 		case "A tmux session already uses that name.", "Use 1–64 letters, numbers, underscores, or hyphens, beginning with a letter or number.":
 			return formName

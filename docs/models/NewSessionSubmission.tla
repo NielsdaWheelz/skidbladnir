@@ -5,7 +5,7 @@ VARIABLES state, draft, prepare, pending, sent, memory, nextPrepare, nextID
 vars == <<state, draft, prepare, pending, sent, memory, nextPrepare, nextID>>
 NoRevision == 0
 NoDraft == [target |-> "none", kind |-> "none"]
-Kinds == {"fresh", "scratch", "native", "terminal", "retained", "multiple", "recovered"}
+Kinds == {"fresh", "scratch", "native", "terminal", "retained", "recovered"}
 Drafts == [target : {"a", "b"}, kind : Kinds]
 Eligible(d) == d.kind \in {"fresh", "scratch", "native"}
 NeedsRevision(d) == d.kind \in {"fresh", "scratch"}

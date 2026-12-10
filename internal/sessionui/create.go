@@ -21,7 +21,6 @@ type createDraft struct {
 	route        string
 	defaults     *draftDefaults
 	options      *reviewedLaunchOptions
-	send         *createPrompt
 	retained     *retainedSelection
 	submission   formSubmission
 	parentTarget *api.LiveTarget
@@ -290,13 +289,6 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 	if request.Interface == api.LaunchNative && m.form.retained != nil && m.form.retained.row.Archived {
 		return fleetclient.Request{}, "choose managed to restore an archived conversation", formInterface
 	}
-	if request.Interface != api.LaunchManaged && m.form.send.hasDraft() {
-		field := formInterface
-		if request.Kind == fleetclient.LaunchTerminal {
-			field = formProfile
-		}
-		return fleetclient.Request{}, "choose managed to edit or send the initial message", field
-	}
 	var refusal string
 	if m.launchVisit == nil {
 		refusal = m.foldRoom(m.fold)
@@ -394,28 +386,17 @@ func (m *model) applyForm(next createForm) {
 	}
 }
 
-func (m *model) settleForCreate() string {
-	f := m.form.createForm
-	if f.text != "" {
+func (m *model) submitForm() tea.Cmd {
+	if f := m.form.createForm; f.text != "" {
 		w := m.createWorld()
 		if _, ok := f.chosen(w, f.candidates(w)); !ok {
-			return f.choiceProblem()
+			return m.refuseForm(f.focus, f.choiceProblem())
 		}
 	}
 	m.settleForm(0)
-	return ""
-}
-
-func (m *model) submitForm() tea.Cmd {
-	if refusal := m.settleForCreate(); refusal != "" {
-		return m.refuseForm(m.form.focus, refusal)
-	}
 	request, refusal, field := m.draftRequest()
 	if refusal != "" {
 		return m.refuseForm(field, refusal)
-	}
-	if request.Interface == api.LaunchManaged && m.form.send.hasDraft() {
-		return m.startInitialPrompt(request, false)
 	}
 	m.form.defaults = nil
 	if request.Kind != fleetclient.LaunchAgent {
@@ -426,9 +407,9 @@ func (m *model) submitForm() tea.Cmd {
 			return m.refuseForm(formProfile, "the selected Claude account could not be verified")
 		}
 		request.ID = newUUID()
-		return m.inspectCreateWorkspace(request, request.ExpectedAccount)
+		return m.inspectCreateWorkspace(request)
 	}
-	return m.submitDraftLaunches([]fleetclient.Request{request}, "", nil, false, m.captureRecall(request))
+	return m.submitDraftLaunch(request, m.captureRecall(request))
 }
 
 func (m *model) refuseForm(field formField, refusal string) tea.Cmd {
@@ -505,9 +486,6 @@ func (m *model) draftKeys() []key {
 			return nil
 		}}}
 	}
-	if p := m.form.send; p != nil && p.open {
-		return m.initialPromptKeys()
-	}
 	if flight := m.form.submission; flight != nil {
 		return []key{
 			{keys: []string{"enter"}, show: "enter", label: "check launch", rank: 1,
@@ -534,9 +512,6 @@ func (m *model) draftKeys() []key {
 		{keys: []string{"tab", "down"}, show: "tab", label: "next", rank: 2, act: func(m *model) tea.Cmd { return m.settleForm(1) }},
 		{keys: []string{"shift+tab", "up"}, act: func(m *model) tea.Cmd { return m.settleForm(-1) }},
 		{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(m *model) tea.Cmd {
-			if p := m.form.send; p != nil {
-				p.releaseFiles()
-			}
 			m.clearDirectorySearch()
 			m.form, m.fold = createDraft{}, fold{}
 			return nil
@@ -557,9 +532,6 @@ func (m *model) draftKeys() []key {
 	}
 
 	if m.form.agent().mode == api.LaunchManaged && m.form.retained == nil {
-		if scope, _ := m.retainedScope(); scope.provider != "" {
-			keys = append(keys, key{keys: []string{"ctrl+p"}, show: "ctrl-p", label: "initial message", rank: 2, act: (*model).openInitialPrompt})
-		}
 		keys = append(keys, key{keys: []string{"ctrl+e"}, show: "ctrl-e", label: "new-thread settings", keep: true, act: (*model).openNewThreadEditor})
 	}
 	if m.form.focus == formPaths {

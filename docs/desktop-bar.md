@@ -565,7 +565,7 @@ each cut is one PR to `main`, small, and net negative in lines except cut 0. not
 - B: cut 3.
 - C: cut 5, then 6.
 
-`keys.go`, `view.go`, `session.go`, `pane_input.go` and the compositor are hotspots, so their edits merge in cut order.
+`keys.go`, `view.go`, `session.go`, `pane_input.go`, `rail.go`, `status_sources.go` and the compositor are hotspots, so their edits merge in cut order.
 
 ### 10.2 the loop, per cut
 

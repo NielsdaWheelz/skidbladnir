@@ -304,10 +304,6 @@ func (m *model) openTab(ref fleetclient.Reference, number int) tea.Cmd {
 	return nil
 }
 
-func (m *model) openRawPane(row *fleetclient.Row, pane api.RawPane) tea.Cmd {
-	return m.openShellTab(row, pane, 0)
-}
-
 func (m *model) openShellTab(row *fleetclient.Row, pane api.RawPane, number int) tea.Cmd {
 	return m.openShellTarget(row, row.Session.RawTerminal(pane), number)
 }
@@ -608,12 +604,9 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	}
 	switch message := message.(type) {
 	case tea.KeyPressMsg:
-		if p := m.form.send; p != nil && p.plainPaste {
-			p.plainPaste = false
-		}
 		action = m.onKey(message)
 	case tea.PasteMsg:
-		action = m.editText(message.Content, insertPaste)
+		action = m.editText(message.Content, insertRunes)
 	case tea.MouseMsg:
 		action = m.pointerInput(message, painted)
 	}

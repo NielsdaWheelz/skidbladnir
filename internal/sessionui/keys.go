@@ -16,8 +16,7 @@ import (
 type fieldEdit int
 
 const (
-	insertTyped fieldEdit = iota
-	insertPaste
+	insertRunes fieldEdit = iota
 	eraseLast
 )
 
@@ -68,7 +67,7 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		if len(value) <= 16 {
 			p.bulkWake = value
 		}
-	case m.fold.kind == foldConversations && !m.fold.conversations.bulk && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil && m.fold.conversations.layoutCommands == nil:
+	case m.fold.kind == foldConversations && !m.fold.conversations.bulk && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil:
 		query := m.fold.conversations.query
 		if value := change(query); value != query {
 			return m.searchConversations(value)
@@ -77,11 +76,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		if m.form.defaults.editor != nil {
 			m.editDefaultsText(change)
 		}
-	case m.fold.kind == foldDraft && m.form.send != nil && m.form.send.open && m.form.trust == nil:
-		if edit == insertPaste && !m.form.send.waiting && m.form.send.field == "" {
-			return m.pasteInitialPrompt(text)
-		}
-		return m.editInitialPrompt(change)
 	case m.fold.kind == foldDraft && m.form.submission == nil && m.form.trust == nil:
 		return m.editForm(change, erase)
 	}
@@ -108,7 +102,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.quotaDetails.pending != nil {
 		return nil
 	}
-	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter" || !m.sessionSearch.typing && pressed == "y") {
+	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter") {
 		return nil
 	}
 	if !m.busy && pressed == "ctrl+c" {
@@ -140,7 +134,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		m.closeFold()
 		return nil
 	}
-	return m.editText(message.Text, insertTyped)
+	return m.editText(message.Text, insertRunes)
 }
 
 // press is an admitted key's entry pressed, by its key or by a click on a
@@ -230,10 +224,18 @@ func (m *model) keys() []key {
 		entries = []key{
 			{keys: []string{"y"}, show: "y", label: "send", rank: 1,
 				can: func(m *model) string {
+					f := m.fold
+					current := m.rowForReference(f.request.Ref)
+					if current == nil {
+						return "the selected session changed"
+					}
+					if !current.Available {
+						return f.name + " on " + f.machine + " is " + m.rowUnavailability(*current) + "; nothing was sent."
+					}
 					if !m.statusCanConfirm() {
 						return "enlarge to confirm"
 					}
-					return m.confirmRefusal()
+					return ""
 				},
 				act: func(m *model) tea.Cmd {
 					question := m.fold
@@ -380,7 +382,7 @@ func (m *model) tableKeys() []key {
 				if managedSession(m.selectedRow().Session) {
 					return "open the conversation to see its available controls."
 				}
-				return m.foldRoom(m.interruption())
+				return ""
 			}, act: func(m *model) tea.Cmd { m.fold = m.interruption(); return nil }},
 		{keys: []string{"T"}, show: "T", label: "terminal here", group: "create", rank: 10,
 			can: func(m *model) string {

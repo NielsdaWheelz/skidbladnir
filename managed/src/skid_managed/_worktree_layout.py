@@ -164,8 +164,6 @@ def base_commit(repo, ref, from_origin, *, inspect=False):
     advertised = git(repo, "ls-remote", "--refs", "--", remote, remote_ref)
     if not advertised:
         return local()
-    if inspect:
-        return advertised.split("\t", 1)[0], True
     tracking = "refs/remotes/" + remote + "/" + branch
     git(repo, "fetch", "--no-tags", "--", remote, "+" + remote_ref + ":" + tracking)
     return git(repo, "rev-parse", "--verify", tracking + "^{commit}"), True
@@ -175,20 +173,6 @@ def project_head(cwd):
     if not (cwd / ".git").exists() or optional_git(cwd, "rev-parse", "--show-toplevel") != str(cwd):
         return None
     return optional_git(cwd, "rev-parse", "--verify", "HEAD^{commit}")
-
-
-def project_facts(cwd, selection):
-    facts = {"root": str(cwd)}
-    if not (head := project_head(cwd)):
-        return facts
-    branch = optional_git(cwd, "symbolic-ref", "--short", "HEAD") or ""
-    ref = selection or branch
-    facts.update(head=head, branch=branch, baseRef=ref)
-    if ref:
-        oid, _ = base_commit(cwd, ref, True, inspect=True)
-        if oid:
-            facts["baseOid"] = oid
-    return facts
 
 
 def repository_base(repo, preferred):
