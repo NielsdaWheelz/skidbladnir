@@ -16,6 +16,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageSwitch struct {
@@ -227,7 +228,7 @@ func (next *passageView) receiveSwitch(id string, p *passageView) error {
 		return errors.New("existing local drafts kept in both panes")
 	}
 	if p.local.Edit != nil || p.local.Delivery != nil || p.local.Conflict ||
-		p.local.Dirty && (next.latest.Editor == nil || !slices.EqualFunc(p.local.Base, next.latest.Editor.Segments, passageSameSegment)) {
+		p.local.Dirty && (next.latest.Editor == nil || !slices.EqualFunc(p.local.Base, next.latest.Editor.Segments, textedit.SameSegment)) {
 		return errors.New("an unresolved draft remains in the original pane")
 	}
 	for _, group := range [][]passageAttachment{p.local.MainAttachments, p.local.NoteAttachments} {
@@ -258,7 +259,7 @@ func (next *passageView) receiveSwitch(id string, p *passageView) error {
 	if p.local.Dirty {
 		next.local.Draft, next.local.Dirty = slices.Clone(p.local.Draft), true
 	}
-	if slices.EqualFunc(p.local.Draft, next.local.Draft, passageSameSegment) {
+	if slices.EqualFunc(p.local.Draft, next.local.Draft, textedit.SameSegment) {
 		next.local.Caret = p.local.Caret
 	}
 	next.local.MainThreads = slices.Clone(p.local.MainThreads)

@@ -4,7 +4,6 @@
 package textedit
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -156,13 +155,6 @@ func Same(a, b Doc) bool {
 		if x.chip == nil || y.chip == nil {
 			return x.chip == y.chip && x.g == y.g
 		}
-		p, q := x.chip, y.chip
-		switch {
-		case p.PullRequest != nil && q.PullRequest != nil:
-			return reflect.DeepEqual(p.PullRequest, q.PullRequest)
-		case p.ReviewComment != nil && q.ReviewComment != nil:
-			return reflect.DeepEqual(p.ReviewComment, q.ReviewComment) // a chip holds its read by pointer
-		}
-		return p.Citation != nil && q.Citation != nil && p.Citation.ID == q.Citation.ID
+		return sameChip(*x.chip, *y.chip)
 	})
 }

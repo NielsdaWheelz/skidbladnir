@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageInputHistory struct {
@@ -186,7 +187,7 @@ func (p *passageView) restoreInputHistory(h *passageInputHistory) tea.Cmd {
 	if !p.workCurrent || p.latest.Target == nil || *p.latest.Target != h.target || p.latest.Epoch != h.epoch ||
 		h.scope == "project" && h.cwd != p.cwd ||
 		editor == nil || editor.ID != p.local.ID || editor.Revision != p.local.Revision ||
-		!slices.EqualFunc(p.local.Draft, h.initial, passageSameSegment) {
+		!slices.EqualFunc(p.local.Draft, h.initial, textedit.SameSegment) {
 		p.fail("draft or conversation changed · reopen input history")
 		return nil
 	}
@@ -198,8 +199,8 @@ func (p *passageView) restoreInputHistory(h *passageInputHistory) tea.Cmd {
 	parts := []api.ReviewSegment{{Text: &entry.Text}}
 	in := api.ReviewEditorEdit{
 		SessionProtocol: api.ManagedSessionProtocol, RequireIdle: true, Target: h.target, Epoch: h.epoch,
-		Editor: editor.ID, ExpectedRevision: editor.Revision, End: passageDraftSize(editor.Segments),
-		Caret: passageDraftSize(parts), Segments: parts,
+		Editor: editor.ID, ExpectedRevision: editor.Revision, End: textedit.SegmentsSize(editor.Segments),
+		Caret: textedit.SegmentsSize(parts), Segments: parts,
 	}
 	id := newUUID()
 	h.saving = true

@@ -126,7 +126,7 @@ func (p *passageView) ask(citation api.ReviewCitation) tea.Cmd {
 	if citation.ID != "" {
 		child.Manifest, child.ActionID = nil, ""
 		child.Segments = append(child.Segments, api.ReviewSegment{Citation: &citation})
-		child.Caret = passageDraftSize(child.Segments)
+		child.Caret = textedit.SegmentsSize(child.Segments)
 		p.persist()
 	}
 	if child.Manifest != nil {

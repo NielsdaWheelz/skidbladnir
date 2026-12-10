@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageWorkspacePicker struct {
@@ -101,7 +102,7 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 			draft, caret := p.editorText()
 			p.workspacePicker = nil
 			if !p.canAddContext() || *p.latest.Target != picker.target || p.latest.Epoch != picker.epoch ||
-				draft != picker.editor || *caret != picker.caret || !slices.EqualFunc(*draft, picker.draft, passageSameSegment) {
+				draft != picker.editor || *caret != picker.caret || !slices.EqualFunc(*draft, picker.draft, textedit.SameSegment) {
 				p.fail("draft or conversation changed · reopen add context")
 				return nil
 			}
@@ -182,7 +183,7 @@ func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
 	draft, caret := p.editorText()
 	if !p.canReferenceWorkspace() || *p.latest.Target != picker.target || p.latest.Epoch != picker.epoch ||
 		p.note != picker.note || p.child != nil || draft != picker.editor || *caret != picker.caret ||
-		!slices.EqualFunc(*draft, picker.draft, passageSameSegment) {
+		!slices.EqualFunc(*draft, picker.draft, textedit.SameSegment) {
 		p.workspacePicker = nil
 		p.fail("draft or workspace changed · reopen workspace references")
 		return nil
@@ -200,7 +201,7 @@ func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
 		p.fail("workspace reference unavailable")
 		return nil
 	}
-	left, right := passageSplit(*draft, *caret)
+	left, right := textedit.SplitSegments(*draft, *caret)
 	if len(left) != 0 {
 		if last := left[len(left)-1].Text; last != nil {
 			r, _ := utf8.DecodeLastRuneInString(*last)

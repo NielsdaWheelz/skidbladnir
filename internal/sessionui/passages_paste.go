@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // A path offered as an attachment still belongs to the literal draft. Only
@@ -32,7 +33,7 @@ func (p *passageView) currentPastedFiles() *pastedFileOffer {
 	}
 	owner, _ := p.editorText()
 	if owner != f.owner || p.latest.Target == nil || *p.latest.Target != f.target || p.latest.Epoch != f.epoch ||
-		p.local.Conflict || p.local.Delivery != nil || p.sending || !slices.EqualFunc(*owner, f.draft, passageSameSegment) {
+		p.local.Conflict || p.local.Delivery != nil || p.sending || !slices.EqualFunc(*owner, f.draft, textedit.SameSegment) {
 		return nil
 	}
 	return f
@@ -156,8 +157,8 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 	if text == "" || p.child != nil {
 		return p.insertText(text)
 	}
-	left, _ := passageSplit(*current, start)
-	_, right := passageSplit(*current, end)
+	left, _ := textedit.SplitSegments(*current, start)
+	_, right := textedit.SplitSegments(*current, end)
 	if len(text) < 32<<10 && p.latest.Target != nil && p.local.Delivery == nil && !p.sending && !p.local.Conflict &&
 		current != &p.local.FollowUp && len(p.composerAttachmentTypes()) > 0 {
 		normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
@@ -167,7 +168,7 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 			if saved {
 				offer.owner, _ = p.editorText()
 				offer.draft = slices.Clone(*offer.owner)
-				after := passageJoin(slices.Concat(left, []api.ReviewSegment{{Text: &kept}}, right))
+				after := textedit.JoinSegments(slices.Concat(left, []api.ReviewSegment{{Text: &kept}}, right))
 				offer.change = passageDelta(*offer.owner, after, nil)
 				p.pastedFiles = offer
 			}
@@ -214,7 +215,7 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 		return nil
 	}
 	if preview {
-		if p.adoptPromptHistory(passageJoin(slices.Concat(left, right)), start, []passageAttachment{part}) {
+		if p.adoptPromptHistory(textedit.JoinSegments(slices.Concat(left, right)), start, []passageAttachment{part}) {
 			return p.flushEditor()
 		}
 		return nil

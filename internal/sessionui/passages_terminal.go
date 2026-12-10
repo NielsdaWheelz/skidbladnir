@@ -15,6 +15,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type shellChoice struct {
@@ -419,7 +420,7 @@ func (p *passageView) attachTerminalSelection() tea.Cmd {
 		p.fail("press space on the first line, then enter to attach")
 		return nil
 	}
-	if !p.workCurrent || p.latest.Conversation == nil || *p.latest.Conversation != d.origin || p.latest.Epoch != d.epoch || p.localUnavailable || p.note || p.child != nil || p.editorPending() || p.local.Edit != nil || p.local.Delivery != nil || p.local.WaitRevision != 0 || p.sending || p.local.Conflict || p.local.ID != d.editor || p.local.Revision != d.revision || !slices.EqualFunc(d.draft, p.local.Draft, passageSameSegment) {
+	if !p.workCurrent || p.latest.Conversation == nil || *p.latest.Conversation != d.origin || p.latest.Epoch != d.epoch || p.localUnavailable || p.note || p.child != nil || p.editorPending() || p.local.Edit != nil || p.local.Delivery != nil || p.local.WaitRevision != 0 || p.sending || p.local.Conflict || p.local.ID != d.editor || p.local.Revision != d.revision || !slices.EqualFunc(d.draft, p.local.Draft, textedit.SameSegment) {
 		p.fail("draft or conversation changed · review it before attaching")
 		return nil
 	}
@@ -458,7 +459,7 @@ func (p *passageView) attachTerminalSelection() tea.Cmd {
 	target := d.choice.target
 	citation := api.ReviewCitation{ID: newUUID(), Text: selected, Route: target.SessionRef(), Parts: []api.ReviewAnchor{{Source: api.ReviewSource{Kind: "terminal", PaneID: target.PaneID, Scope: target.Generation}, StartByte: end - len(selected), EndByte: end, PrefixDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(prefix)))}}}
 	caret := p.local.Caret
-	left, right := passageSplit(p.local.Draft, caret)
+	left, right := textedit.SplitSegments(p.local.Draft, caret)
 	chip := api.ReviewSegment{Citation: &citation}
 	if _, err := review.RenderSegments(append(append(left, chip), right...)); err != nil {
 		p.fail("excerpt and draft exceed the composer limit or contain unsupported text · select less")

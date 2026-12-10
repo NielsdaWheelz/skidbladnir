@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // codeQuoteProblem explains why the open reader cannot add lines. A raw checkout
@@ -113,7 +114,7 @@ func (p *passageView) acceptCodeQuote(r codeQuoteResult) tea.Cmd {
 		return nil
 	}
 	draft, caret := p.editorText()
-	if p.codeComposer() != q.composer || !slices.EqualFunc(*draft, q.draft, passageSameSegment) {
+	if p.codeComposer() != q.composer || !slices.EqualFunc(*draft, q.draft, textedit.SameSegment) {
 		// Another draft is open now. Only a new, explicit start may choose it.
 		p.keptCodeNote, m.quote = q.note.text(), nil
 		p.fail("the message draft changed · a adds lines to the open " + p.codeComposer().name() + kept)
@@ -138,7 +139,7 @@ func (p *passageView) quoteNearCaret() *api.ReviewComment {
 		if chip := segment.ReviewComment; chip != nil && (found == nil || at < *caret) {
 			found = chip
 		}
-		at += passageSegmentSize(segment)
+		at += textedit.SegmentSize(segment)
 	}
 	return found
 }

@@ -11,8 +11,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
@@ -25,7 +25,7 @@ func pullTriggerStart(segments []api.ReviewSegment, at int) bool {
 	if at == 0 {
 		return true
 	}
-	left, _ := passageSplit(segments, at)
+	left, _ := textedit.SplitSegments(segments, at)
 	if len(left) == 0 || left[len(left)-1].Text == nil {
 		return false
 	}
@@ -83,8 +83,8 @@ func (p *passageView) pullRange(picker *passageThreadPicker) (int, int, bool) {
 	if start < 0 || start >= *caret {
 		return 0, 0, false
 	}
-	_, right := passageSplit(*segments, start)
-	typed, _ := passageSplit(right, *caret-start)
+	_, right := textedit.SplitSegments(*segments, start)
+	typed, _ := textedit.SplitSegments(right, *caret-start)
 	if len(typed) != 1 || typed[0].Text == nil || *typed[0].Text != "#"+picker.query.text() {
 		return 0, 0, false
 	}
@@ -433,7 +433,7 @@ func (p *passageView) pullHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		start, end, ok := p.pullRange(picker)
 		draft, caret := p.editorText()
-		if !ok || *caret != h.caret || !slices.EqualFunc(h.draft, *draft, passageSameSegment) {
+		if !ok || *caret != h.caret || !slices.EqualFunc(h.draft, *draft, textedit.SameSegment) {
 			h.notice = "draft changed · reopen comments"
 			return nil
 		}

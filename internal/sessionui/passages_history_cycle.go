@@ -46,7 +46,7 @@ func (p *passageView) canCycleHistory() bool {
 func (h *passageHistoryCycle) current(p *passageView) bool {
 	if !p.canCycleHistory() || *p.latest.Target != h.target || p.latest.Epoch != h.epoch ||
 		p.local.ID != h.editor || p.editGeneration != h.generation || p.local.Caret != h.parkedAt ||
-		p.local.Revision != h.revision || !slices.EqualFunc(p.local.Draft, h.parked, passageSameSegment) ||
+		p.local.Revision != h.revision || !slices.EqualFunc(p.local.Draft, h.parked, textedit.SameSegment) ||
 		!slices.Equal(p.local.MainAttachments, h.files) || !slices.Equal(p.local.MainThreads, h.refs) {
 		return false
 	}
@@ -57,7 +57,7 @@ func (h *passageHistoryCycle) current(p *passageView) bool {
 	// A poll can precede the receipt for our own already submitted edit.
 	edit := p.local.Edit
 	return edit != nil && edit.Request.ExpectedRevision == h.revision && editor.Revision == h.revision+1 &&
-		slices.EqualFunc(editor.Segments, edit.Draft, passageSameSegment) && slices.Equal(editor.ThreadReferences, edit.Threads)
+		slices.EqualFunc(editor.Segments, edit.Draft, textedit.SameSegment) && slices.Equal(editor.ThreadReferences, edit.Threads)
 }
 
 func (p *passageView) endPromptHistory() {
@@ -79,7 +79,7 @@ func (p *passageView) checkPromptHistory(msg tea.Msg) {
 		(e.result.State == "applied" || e.result.State == "same") && e.edit.Request.Editor == h.editor &&
 		e.edit.Request.ExpectedRevision == h.revision && e.result.Editor.Revision == h.revision+1 &&
 		(e.result.AppliedRevision == 0 || e.result.AppliedRevision == e.result.Editor.Revision) &&
-		slices.EqualFunc(e.result.Editor.Segments, e.edit.Draft, passageSameSegment) {
+		slices.EqualFunc(e.result.Editor.Segments, e.edit.Draft, textedit.SameSegment) {
 		h.revision = e.result.Editor.Revision
 	}
 	if !h.current(p) {
@@ -201,7 +201,7 @@ func (p *passageView) stepPromptHistory(step int) {
 		}
 		h.row = i
 		h.draft = []api.ReviewSegment{{Text: &entry.Text}}
-		h.caret = passageDraftSize(h.draft)
+		h.caret = textedit.SegmentsSize(h.draft)
 		h.field = composerField{}
 		return
 	}

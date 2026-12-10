@@ -646,15 +646,15 @@ func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.Revi
 	}
 	previous := *local
 	if change != nil {
-		left, _ := passageSplit(local.Draft, change.start)
-		_, right := passageSplit(local.Draft, change.end)
-		left = passageJoin(append(left, change.segments...))
-		next := passageJoin(append(slices.Clone(left), right...))
+		left, _ := textedit.SplitSegments(local.Draft, change.start)
+		_, right := textedit.SplitSegments(local.Draft, change.end)
+		left = textedit.JoinSegments(append(left, change.segments...))
+		next := textedit.JoinSegments(append(slices.Clone(left), right...))
 		if problem := composerProblem(next); problem != "" {
 			p.fail(problem)
 			return nil, false
 		}
-		local.Draft, local.Caret = next, passageDraftSize(left)
+		local.Draft, local.Caret = next, textedit.SegmentsSize(left)
 	}
 	edit := p.newLocalEdit(false)
 	edit.Files, edit.Request.RemoveAttachment = files, remove
@@ -810,7 +810,7 @@ func (p *passageView) acceptStagedAttachments(event passageAttachmentsStaged) te
 		p.note != note || p.deliveryArm != p.freshArm() || p.latest.Target == nil || *p.latest.Target != req.Target ||
 		p.latest.Epoch != req.Epoch || p.latest.CurrentRoot != req.ObservedRoot ||
 		!slices.Equal(*p.composerAttachments(note), event.files) ||
-		note && (!slices.EqualFunc(p.local.Note, req.Segments, passageSameSegment) ||
+		note && (!slices.EqualFunc(p.local.Note, req.Segments, textedit.SameSegment) ||
 			!slices.Equal(matchingThreadReferences(p.local.Note, p.local.NoteThreads), req.ThreadReferences)) ||
 		!note && (p.local.Dirty || p.local.Edit != nil || p.local.Revision != req.EditorRevision ||
 			p.latest.Editor == nil || p.latest.Editor.Pending != "" || p.latest.Editor.Revision != req.EditorRevision) {

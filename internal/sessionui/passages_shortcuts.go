@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // A displayed command owns its source and target. A later repaint can explain
@@ -43,7 +44,7 @@ func (p *passageView) openCommands() tea.Cmd {
 }
 
 func (p *passageView) composerEmpty() bool {
-	return passageDraftSize(p.local.Draft) == 0 && len(p.local.MainAttachments) == 0 && len(p.local.MainThreads) == 0
+	return textedit.SegmentsSize(p.local.Draft) == 0 && len(p.local.MainAttachments) == 0 && len(p.local.MainThreads) == 0
 }
 
 func (p *passageView) openVisibility() tea.Cmd {

@@ -17,6 +17,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 const promptStashLimit = 100
@@ -203,7 +204,7 @@ func (p *passageView) finishCancelStash() tea.Cmd {
 	}
 	if p.latest.Target == nil || *p.latest.Target != s.target || p.latest.Epoch != s.epoch || p.local.ID != s.id ||
 		p.local.Conflict || p.local.Delivery != nil || p.child != nil || p.note ||
-		!slices.EqualFunc(p.local.Draft, s.draft, passageSameSegment) || !slices.Equal(p.local.MainThreads, s.threads) ||
+		!slices.EqualFunc(p.local.Draft, s.draft, textedit.SameSegment) || !slices.Equal(p.local.MainThreads, s.threads) ||
 		!slices.Equal(p.local.MainAttachments, s.files) {
 		p.cancelStash = nil
 		p.receipt("draft changed · press ctrl+c to stash it")
@@ -326,7 +327,7 @@ func (p *passageView) acceptStashFiles(e passageStashFiles) tea.Cmd {
 	req := e.edit.Request
 	if !p.stashReady() || *p.latest.Target != req.Target || p.latest.Epoch != req.Epoch || p.local.ID != req.Editor ||
 		p.local.Revision != req.ExpectedRevision || !slices.Equal(p.local.MainAttachments, e.originals) ||
-		!slices.EqualFunc(p.local.Draft, e.edit.Draft, passageSameSegment) || !slices.Equal(p.local.MainThreads, e.edit.Threads) {
+		!slices.EqualFunc(p.local.Draft, e.edit.Draft, textedit.SameSegment) || !slices.Equal(p.local.MainThreads, e.edit.Threads) {
 		p.fail("draft changed while reading files · stash again")
 		return nil
 	}
@@ -398,7 +399,7 @@ func (p *passageView) appendStash(s *passageStashStore, id string, draft []api.R
 
 func (p *passageView) installStashDraft(draft []api.ReviewSegment, threads []api.ReviewThreadReference, files []passageAttachment, stashID string) bool {
 	old := p.local
-	p.local.Draft, p.local.Caret, p.local.MainThreads, p.local.MainAttachments, p.local.Dirty = draft, passageDraftSize(draft), threads, files, true
+	p.local.Draft, p.local.Caret, p.local.MainThreads, p.local.MainAttachments, p.local.Dirty = draft, textedit.SegmentsSize(draft), threads, files, true
 	// Journal the exact target, epoch and idempotent edit with the transferred bytes.
 	p.local.Edit = p.newLocalEdit(true)
 	p.local.Edit.StashID = stashID
@@ -438,7 +439,7 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	if !p.stashAvailable(entry) {
 		return nil
 	}
-	if passageDraftSize(p.local.Draft) > 0 || len(p.local.MainAttachments) > 0 {
+	if textedit.SegmentsSize(p.local.Draft) > 0 || len(p.local.MainAttachments) > 0 {
 		p.fail("stash or clear the current draft before restoring")
 		return nil
 	}

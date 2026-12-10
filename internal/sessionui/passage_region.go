@@ -10,6 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 	"image/color"
 	"slices"
@@ -67,7 +68,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		p.work.limits = append([]string{identity.Configured(profile.Provider, profile.Label).Mark()}, ConversationUsageLines(*profile, p.browser.now)...)
 		if command, _ := p.draftCommand(p.composerDraft()); profile.State == api.QuotaReady && command == commandUsage {
 			words, _ := p.editorText()
-			return p.changeEditor(0, passageDraftSize(*words), nil)
+			return p.changeEditor(0, textedit.SegmentsSize(*words), nil)
 		}
 		return nil
 	}

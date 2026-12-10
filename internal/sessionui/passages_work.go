@@ -13,6 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -582,7 +583,7 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 			(src.Note || p.latest.Editor != nil && p.latest.Editor.Revision == src.Revision) &&
 			(receipt.State == "applied" || receipt.Reason == "native_action_partial" && receipt.NativeID != "") {
 			words, _ := p.editorText()
-			return p.changeEditor(0, passageDraftSize(*words), nil)
+			return p.changeEditor(0, textedit.SegmentsSize(*words), nil)
 		}
 	default:
 		p.workNotice = "control outcome " + displaytext.SingleLine(receipt.State) + " · check result"

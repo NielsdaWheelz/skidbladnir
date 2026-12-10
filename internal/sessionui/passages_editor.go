@@ -19,7 +19,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
-	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 const promptLengthNotice = "message limit is 120,000 characters after expanding quotes"
@@ -141,72 +140,6 @@ type passageSendResponse struct {
 	err      error
 }
 
-func passageSegmentSize(segment api.ReviewSegment) int {
-	if segment.Citation != nil || segment.PullRequest != nil || segment.ReviewComment != nil {
-		return 1
-	}
-	if segment.Text == nil {
-		return 0
-	}
-	count := 0
-	for g := graphemes.FromString(*segment.Text); g.Next(); {
-		count++
-	}
-	return count
-}
-
-func passageDraftSize(segments []api.ReviewSegment) int {
-	count := 0
-	for _, segment := range segments {
-		count += passageSegmentSize(segment)
-	}
-	return count
-}
-
-func passageSplit(segments []api.ReviewSegment, at int) ([]api.ReviewSegment, []api.ReviewSegment) {
-	var left, right []api.ReviewSegment
-	for i, segment := range segments {
-		size := passageSegmentSize(segment)
-		if at >= size {
-			left = append(left, segment)
-			at -= size
-			continue
-		}
-		if at > 0 && segment.Text != nil {
-			clusters := graphemes.FromString(*segment.Text)
-			for range at {
-				clusters.Next()
-			}
-			index := clusters.End()
-			left = append(left, api.ReviewSegment{Text: new((*segment.Text)[:index])})
-			right = append(right, api.ReviewSegment{Text: new((*segment.Text)[index:])})
-			i++
-		}
-		return left, append(right, segments[i:]...)
-	}
-	return left, nil
-}
-
-func passageJoin(segments []api.ReviewSegment) []api.ReviewSegment {
-	out := make([]api.ReviewSegment, 0, len(segments))
-	var text strings.Builder
-	for _, segment := range segments {
-		if segment.Text != nil {
-			text.WriteString(*segment.Text)
-		} else {
-			if text.Len() != 0 {
-				out = append(out, api.ReviewSegment{Text: new(text.String())})
-				text.Reset()
-			}
-			out = append(out, segment)
-		}
-	}
-	if text.Len() != 0 {
-		out = append(out, api.ReviewSegment{Text: new(text.String())})
-	}
-	return out
-}
-
 type passageEditRange struct {
 	start, end int
 	segments   []api.ReviewSegment
@@ -236,7 +169,7 @@ func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadR
 					if at < 0 {
 						continue
 					}
-					first := offset + passageSegmentSize(api.ReviewSegment{Text: new((*part.Text)[:at])})
+					first := offset + textedit.SegmentSize(api.ReviewSegment{Text: new((*part.Text)[:at])})
 					last := first + len(token)
 					if start > first && start < last {
 						start = first
@@ -247,7 +180,7 @@ func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadR
 					}
 				}
 			}
-			offset += passageSegmentSize(part)
+			offset += textedit.SegmentSize(part)
 		}
 	}
 	return passageEditRange{start, end, right[start:afterEnd].Segments()}
@@ -270,20 +203,20 @@ func (p *passageView) reapplyEditor() tea.Cmd {
 	remote := passageDelta(local.Base, current.Segments, nil)
 	switch {
 	case remote.end <= change.start:
-		shift := passageDraftSize(remote.segments) - (remote.end - remote.start)
+		shift := textedit.SegmentsSize(remote.segments) - (remote.end - remote.start)
 		change.start, change.end = change.start+shift, change.end+shift
 	case change.end <= remote.start:
 	default:
 		p.fail("same words changed elsewhere · your local draft is still here")
 		return nil
 	}
-	left, _ := passageSplit(current.Segments, change.start)
-	_, right := passageSplit(current.Segments, change.end)
+	left, _ := textedit.SplitSegments(current.Segments, change.start)
+	_, right := textedit.SplitSegments(current.Segments, change.end)
 	local.Base, local.ID, local.Revision = slices.Clone(current.Segments), current.ID, current.Revision
 	local.MainThreads = slices.Concat(current.ThreadReferences, local.MainThreads)
-	left = passageJoin(append(left, change.segments...))
-	local.Caret = passageDraftSize(left)
-	local.Draft = passageJoin(append(left, right...))
+	left = textedit.JoinSegments(append(left, change.segments...))
+	local.Caret = textedit.SegmentsSize(left)
+	local.Draft = textedit.JoinSegments(append(left, right...))
 	local.Conflict = false
 	local.Dirty = true
 	p.persist()
@@ -454,8 +387,8 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		p.local.ID, p.local.Revision = editor.ID, editor.Revision
 		p.local.Base = slices.Clone(editor.Segments)
 		p.local.MainThreads = slices.Clone(editor.ThreadReferences)
-		p.local.Caret = passageDraftSize(editor.Segments) + p.local.FollowCaret
-		p.local.Draft = passageJoin(append(slices.Clone(editor.Segments), p.local.FollowUp...))
+		p.local.Caret = textedit.SegmentsSize(editor.Segments) + p.local.FollowCaret
+		p.local.Draft = textedit.JoinSegments(append(slices.Clone(editor.Segments), p.local.FollowUp...))
 		p.local.Dirty = len(p.local.FollowUp) != 0
 		p.local.FollowUp, p.local.FollowCaret = nil, 0
 		p.persist()
@@ -727,7 +660,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		accepted := (result.State == "applied" || result.State == "same") &&
 			(result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
 			slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) &&
-			slices.EqualFunc(result.Editor.Segments, msg.edit.Draft, passageSameSegment)
+			slices.EqualFunc(result.Editor.Segments, msg.edit.Draft, textedit.SameSegment)
 		if !accepted {
 			if !current {
 				editor = &api.ReviewEditor{}
@@ -743,7 +676,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			p.conflictEditor("thread references did not match the saved draft · review the local draft")
 			break
 		}
-		p.local.Dirty = !slices.EqualFunc(p.local.Draft, msg.edit.Draft, passageSameSegment)
+		p.local.Dirty = !slices.EqualFunc(p.local.Draft, msg.edit.Draft, textedit.SameSegment)
 		p.local.ID, p.local.Revision = editor.ID, editor.Revision
 		p.local.Base = slices.Clone(editor.Segments)
 
@@ -789,7 +722,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		if !ready || !contract.stillDelivers(intent.mode, intent.compact) ||
 			p.latest.Target == nil || *p.latest.Target != intent.target || p.latest.Epoch != intent.epoch ||
 			p.latest.CurrentRoot != intent.root || p.note || p.freshArm() != intent.arm ||
-			!slices.EqualFunc(p.local.Draft, intent.draft, passageSameSegment) {
+			!slices.EqualFunc(p.local.Draft, intent.draft, textedit.SameSegment) {
 			p.fail("conversation or draft changed before sending · send again")
 			return nil
 		}
@@ -797,19 +730,6 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return p.dispatchComposer(contract, contract.keyEffect(intent.mode), intent.mode)
 	}
 	return nil
-}
-
-func passageSameSegment(a, b api.ReviewSegment) bool {
-	if a.Text != nil && b.Text != nil {
-		return *a.Text == *b.Text
-	}
-	if a.PullRequest != nil && b.PullRequest != nil {
-		return reflect.DeepEqual(a.PullRequest, b.PullRequest)
-	}
-	if a.ReviewComment != nil && b.ReviewComment != nil {
-		return reflect.DeepEqual(a.ReviewComment, b.ReviewComment) // a chip holds its read by pointer
-	}
-	return a.Citation != nil && b.Citation != nil && a.Citation.ID == b.Citation.ID
 }
 
 func (p *passageView) candidatePage() bool {
@@ -1028,7 +948,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		if len(delivery.Attachments) != 0 {
 			*files = nil
 		}
-		if !command && delivery.Scope == "note" && slices.EqualFunc(p.local.Note, delivery.Segments, passageSameSegment) {
+		if !command && delivery.Scope == "note" && slices.EqualFunc(p.local.Note, delivery.Segments, textedit.SameSegment) {
 			p.local.Note, p.local.NoteThreads, p.local.NoteCaret, p.note = nil, nil, 0, false
 		}
 		if p.local.Delivery.Scope == "main" {
@@ -1111,13 +1031,13 @@ func (p *passageView) freshDraft() tea.Cmd {
 
 func (p *passageView) restoreFollowUp() tea.Cmd {
 	segments, _ := p.editorText()
-	size := passageDraftSize(*segments)
+	size := textedit.SegmentsSize(*segments)
 	if len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil {
 		tail, caret := p.local.FollowUp, p.local.FollowCaret
-		expected := passageJoin(slices.Concat(*segments, tail))
+		expected := textedit.JoinSegments(slices.Concat(*segments, tail))
 		p.local.FollowUp, p.local.FollowCaret = nil, 0
 		cmd := p.changeEditor(size, size, tail)
-		if !slices.EqualFunc(*segments, expected, passageSameSegment) {
+		if !slices.EqualFunc(*segments, expected, textedit.SameSegment) {
 			p.local.FollowUp, p.local.FollowCaret = tail, caret
 		}
 		return cmd
