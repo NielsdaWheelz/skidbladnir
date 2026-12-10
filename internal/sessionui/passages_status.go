@@ -119,7 +119,6 @@ func (p *passageView) statusConditions() []statusCondition {
 			add("history", failed.label())
 		}
 	}
-	add("recovery", p.recoveryNotice())
 	if p.latestFailure != "" && p.latestFailure != "refreshing" {
 		add("conversation", cmp.Or(p.sourceProblem, p.latestFailure))
 	} else if p.latest.Activity == "offline" && p.latest.Target != nil {

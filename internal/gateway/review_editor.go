@@ -243,18 +243,6 @@ func (g *Gateway) reviewInteraction(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
-	// A bare receipt-only read predates optional forms. Once the original
-	// offer has disappeared, its durable owner still identifies the response mode.
-	if r.Method == http.MethodPost && in.ReceiptOnly && in.ResponseMode == "" && in.Target.Foreground.Provider == "Codex" {
-		probe := in
-		probe.ResponseMode = "message"
-		if decision, err := g.reviews.ObserveMessageQuestion(id, probe); err == nil {
-			out := api.ReviewInteractionReceipt{ResponseMode: "message", InteractionID: id, ActionID: in.ActionID, Epoch: in.Epoch}
-			receipt, err := g.messageDisposition(r.Context(), out, decision, false)
-			reviewResult(w, receipt, err)
-			return
-		}
-	}
 	// A missing scalar must never be interpreted as the explicit "skip" answer.
 	if in.ResponseMode == "" {
 		var envelope struct {
@@ -267,8 +255,7 @@ func (g *Gateway) reviewInteraction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if in.ResponseMode != "" {
-		receipt, err := g.messageQuestion(r.Context(), id, in, r.Method == http.MethodPut)
-		reviewResult(w, receipt, err)
+		g.legacyMessageQuestionAnswer(w, r, id, in)
 		return
 	}
 
@@ -279,6 +266,47 @@ func (g *Gateway) reviewInteraction(w http.ResponseWriter, r *http.Request) {
 	}
 	receipt, err := g.answerReviewInteraction(r.Context(), id, in)
 	reviewResult(w, receipt, err)
+}
+
+func (g *Gateway) legacyMessageQuestionAnswer(w http.ResponseWriter, r *http.Request, id string, in api.ReviewInteractionAnswer) {
+	if !requireManagedReviewProtocol(w, in.SessionProtocol) {
+		return
+	}
+	submit := r.Method == http.MethodPut
+	if in.ResponseMode != "message" || in.Answer != "" || in.Note != "" || len(in.Attachments) != 0 || in.ReceiptOnly == submit {
+		reviewError(w, review.ErrInvalid)
+		return
+	}
+	if submit {
+		out, err := g.submitMessageQuestion(r.Context(), id, api.MessageQuestionAnswer{
+			ActionID: in.ActionID, SessionProtocol: in.SessionProtocol, Target: in.Target, Epoch: in.Epoch,
+			Decision: api.MessageQuestionDecision(in.Decision), Mode: api.MessageQuestionMode(in.Mode), Fields: in.Fields, Composer: in.Composer,
+		})
+		reviewResult(w, legacyMessageQuestionReceipt(out), err)
+		return
+	}
+	if in.Decision != "" || in.Mode != "" || len(in.Fields) != 0 {
+		reviewError(w, review.ErrInvalid)
+		return
+	}
+	out, err := g.readMessageQuestionReceipt(r.Context(), id, api.MessageQuestionObserve{
+		ActionID: in.ActionID, SessionProtocol: in.SessionProtocol, Target: in.Target, Epoch: in.Epoch,
+	})
+	reviewResult(w, legacyMessageQuestionReceipt(out), err)
+}
+
+func legacyMessageQuestionReceipt(out api.MessageQuestionReceipt) api.ReviewInteractionReceipt {
+	return api.ReviewInteractionReceipt{
+		ActionID: out.ActionID, InteractionID: out.QuestionID, Epoch: out.Epoch, State: string(out.State), ResponseMode: "message",
+		Reason: out.Reason, WinnerActionID: out.WinnerActionID, ActualRoot: out.ActualRoot, AcceptedItem: out.AcceptedItem, Attachments: out.Attachments,
+	}
+}
+
+func legacyMessageQuestion(q api.ReviewInteraction) api.MessageQuestion {
+	return api.MessageQuestion{
+		ID: q.ID, WorkID: q.WorkID, Message: q.Message, Fields: q.Fields, AllowsAttachments: q.AllowsAttachments,
+		Status: api.MessageQuestionState(q.Status), Answers: q.Answers, AnswerRoot: q.AnswerRoot, Reason: q.AnswerUnavailableReason,
+	}
 }
 
 func validInteractionAnswer(id string, in api.ReviewInteractionAnswer) error {

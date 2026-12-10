@@ -1,7 +1,6 @@
 package sessionui
 
 import (
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -9,10 +8,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
-// A painted row owns its original offer, even when its screen position is reused.
+// A waiting entry carries the offer it was opened with.
 type passageActivity struct {
 	kind, id, label string
 	target          api.ReviewTarget
@@ -145,7 +143,7 @@ func (p *passageView) waitingKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	switch key.String() {
 	case "esc", "ctrl+c":
 		p.waiting = nil
-	case "tab", "shift+enter", "alt+c":
+	case "tab", "shift+tab", "shift+enter":
 		return true, nil
 	case "up":
 		p.waitingRow = max(0, p.waitingRow-1)
@@ -190,108 +188,12 @@ func (p *passageView) openActivity(row passageActivity) tea.Cmd {
 					return nil
 				}
 			}
-		case "saved question":
-			p.focusAnswer(*row.request, row.target, row.epoch)
-			return nil
 		case "workflow question":
 			if slices.ContainsFunc(p.latest.Work, func(w api.ReviewWork) bool { return w.ID == row.id && w.Kind == "question" && w.State == "waiting" }) {
 				return p.openOfferedAction(*row.offer)
 			}
-		case "queue item":
-			if slices.ContainsFunc(p.latest.Work, func(w api.ReviewWork) bool { return w.ID == row.id && queuedWorkKind(w.Kind) }) {
-				return p.openQueueItem(row.id)
-			}
-		case "queue":
-			return p.openQueue()
-		case "tasks":
-			return p.openTasks()
-		case "waiting":
-			return p.openWaiting()
 		}
 	}
 	p.fail("this entry changed · choose it again")
 	return nil
-}
-
-func (p *passageView) paintActivity(bottom int, stage func(int, string)) int {
-	if p.child != nil || p.window.WorkID != "" {
-		return bottom
-	}
-	rows := p.waitingEntries()
-	waitingCount := len(rows)
-	var queue []passageActivity
-	var tasks bool
-	live := p.workCurrent && p.latest.Target != nil && p.latest.Epoch != ""
-	if live {
-		for _, w := range p.latest.Work {
-			switch {
-			case queuedWorkKind(w.Kind):
-				label := "queued · " + defaultLabel(w.Label, w.ID)
-				if w.State != "" && w.State != "queued" {
-					label += " · " + w.State
-				}
-				queue = append(queue, passageActivity{kind: "queue item", id: w.ID, label: label, target: *p.latest.Target, epoch: p.latest.Epoch})
-			case taskWorkKind(w.Kind):
-				switch w.State {
-				case "running", "working", "inProgress", "active", "waiting", "pending", "in_progress":
-					tasks = true
-				}
-			}
-		}
-	}
-	room := max(0, min(bottom-2, max(3, p.height/4)))
-	reserve := 0
-	if len(queue) > 0 {
-		reserve++
-	}
-	if tasks {
-		reserve++
-	}
-	if n := max(1, room-reserve); len(rows) > n {
-		// Every hidden request remains reachable via the waiting picker.
-		r := rows[n-1]
-		rows = rows[:n]
-		rows[n-1] = passageActivity{kind: "waiting", label: fmt.Sprintf("waiting · %d requests and results", waitingCount), target: r.target, epoch: r.epoch}
-	}
-	if tasks {
-		rows = append(rows, passageActivity{kind: "tasks", label: "tasks running", target: *p.latest.Target, epoch: p.latest.Epoch})
-	}
-	if n := max(1, room-len(rows)); len(queue) > n {
-		hidden := len(queue) - n + 1
-		queue = queue[:n]
-		queue[n-1] = passageActivity{kind: "queue", label: fmt.Sprintf("open queue · %d more", hidden), target: *p.latest.Target, epoch: p.latest.Epoch}
-	}
-	rows = append(rows, queue...)
-	rows = rows[:min(room, len(rows))]
-	top := bottom - len(rows)
-	for i, r := range rows {
-		y := top + i
-		p.recordActivity(y, r)
-		label := displaytext.SingleLine(r.label)
-		if r.kind != "request" || r.request.Kind != "approval" {
-			left := line{{text: "  " + label, role: frostRole}}
-			stage(y, p.ground.renderLine(frameLine(left, "", p.textW)))
-			continue
-		}
-		left := line{{text: "  ? ", role: emberRole, bold: true}, {text: label, bold: true}}
-		hint := "option+i review"
-		if waitingCount > 1 {
-			hint = "option+i requests"
-		}
-		if len(hint) > p.textW/2 || left.width()+1+len(hint) > p.textW {
-			hint = "option+i"
-			if len(hint) > p.textW/2 {
-				hint = ""
-			}
-		}
-		stage(y, p.ground.renderLine(frameLine(left, hint, p.textW).filled(p.ground.ask, p.textW)))
-	}
-	return top
-}
-
-func (p *passageView) recordActivity(y int, row passageActivity) {
-	if p.panelHits == nil {
-		p.panelHits = make(map[int]answerHit)
-	}
-	p.panelHits[y] = answerHit{activity: row}
 }

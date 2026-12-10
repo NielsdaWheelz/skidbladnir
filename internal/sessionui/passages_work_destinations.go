@@ -54,14 +54,6 @@ func (p *passageView) inspectTask(target api.ReviewTarget, epoch, workID string)
 	return p.visitWork(passageWorkVisit{target: target, epoch: epoch, id: workID})
 }
 
-func (p *passageView) inspectInteraction(target api.ReviewTarget, epoch, workID, interactionID string) tea.Cmd {
-	if interactionID == "" {
-		p.fail("selected request is unavailable")
-		return nil
-	}
-	return p.visitWork(passageWorkVisit{target: target, epoch: epoch, id: workID, interaction: interactionID})
-}
-
 func (p *passageView) visitWork(visit passageWorkVisit) tea.Cmd {
 	p.cancelScroll()
 	if visit.epoch != "" && visit.target.Session == p.ref.SessionRef() && visit.target.PaneID == p.ref.PaneID {
@@ -131,13 +123,6 @@ func (p *passageView) openWorkDestination(destination, id string) tea.Cmd {
 		p.work.id = rows[0].work.ID
 	}
 	return nil
-}
-
-func (p *passageView) openQueueItem(id string) tea.Cmd {
-	if id == "" {
-		return nil
-	}
-	return p.openWorkDestination("queue", id)
 }
 
 // Keep controls lost with a reply accessible even after their target disappears.

@@ -57,6 +57,7 @@ type ReviewControls struct {
 	Editor              *ReviewEditor               `json:"editor,omitempty"`
 	PendingInteraction  *ReviewInteraction          `json:"pendingInteraction,omitempty"`
 	PendingInteractions []ReviewInteraction         `json:"pendingInteractions,omitempty"`
+	Awaiting            Awaiting                    `json:"awaiting,omitzero"`
 	Target              ReviewTarget                `json:"target"`
 	Activity            string                      `json:"activity"`
 	CurrentRoot         string                      `json:"currentRoot,omitempty"`

@@ -102,9 +102,9 @@ type passageOpened struct {
 	cwd          string
 }
 
-func (p *passageView) ask(citation api.ReviewCitation) tea.Cmd {
+func (p *passageView) ask() tea.Cmd {
 	if p.local.Child == nil {
-		if citation.ID == "" && p.local.LastChild != nil {
+		if p.local.LastChild != nil {
 			p.local.Child, p.local.LastChild = p.local.LastChild, nil
 			p.persist()
 		} else {
@@ -118,12 +118,6 @@ func (p *passageView) ask(citation api.ReviewCitation) tea.Cmd {
 	p.focus = passageEditor
 	if child.Confirmed {
 		return p.inspectChild()
-	}
-	if citation.ID != "" {
-		child.Manifest, child.ActionID = nil, ""
-		child.Segments = append(child.Segments, api.ReviewSegment{Citation: &citation})
-		child.Caret = passageDraftSize(child.Segments)
-		p.persist()
 	}
 	if child.Manifest != nil {
 		return p.childPage(0)

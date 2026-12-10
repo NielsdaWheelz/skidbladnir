@@ -8,7 +8,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 )
 
-func workerStatus(value managedworker.Response) api.TerminalStatus {
+func workerStatus(value managedworker.Response, predatesRequests bool) api.TerminalStatus {
 	attention := api.AttentionForReason(value.Attention.Reason)
 	if attention.Kind != value.Attention.Kind {
 		attention = api.Attention{}
@@ -36,14 +36,21 @@ func workerStatus(value managedworker.Response) api.TerminalStatus {
 	default:
 		return api.UnknownStatus(api.ReasonWorkerStatusFailed)
 	}
-	switch value.Interaction {
-	case "":
-	case "approval":
+	if request := value.Request; request != nil {
+		if !request.Valid() {
+			return api.UnknownStatus(api.ReasonWorkerStatusFailed)
+		}
+		switch request.Kind {
+		case api.RequestApproval:
+			status.Interaction = api.InteractionPermission
+		case api.RequestQuestion:
+			status.Interaction = api.InteractionQuestion
+		}
+	} else if value.State == "needs-input" {
+		if !predatesRequests {
+			return api.UnknownStatus(api.ReasonWorkerStatusFailed)
+		}
 		status.Interaction = api.InteractionPermission
-	case "question":
-		status.Interaction = api.InteractionQuestion
-	default:
-		return api.UnknownStatus(api.ReasonWorkerStatusFailed)
 	}
 
 	return status

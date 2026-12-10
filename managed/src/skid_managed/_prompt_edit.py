@@ -131,7 +131,7 @@ def ready(worker: Worker) -> bool:
             or worker.steering
             or worker.provider.busy()
             or worker.provider.input_blocked()
-            or worker.session.interaction
+            or worker.open_requests()
             or worker.inputs.editor.get("pending")
             or worker.inputs.queued()
 

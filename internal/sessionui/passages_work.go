@@ -26,6 +26,7 @@ type passageWorkPanel struct {
 	target              api.ReviewTarget
 	epoch, id, detail   string
 	controls, forkTrust bool
+	formOnly            bool
 	offer               *api.ReviewAvailableAction
 	confirm             *passageWorkConfirmation
 	limits              []string
@@ -192,7 +193,9 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 	if key == "esc" || key == "ctrl+c" {
 		p.cancelScroll()
 		p.windowGeneration++
-		if panel.confirm != nil {
+		if panel.formOnly {
+			p.work = nil
+		} else if panel.confirm != nil {
 			panel.confirm = nil
 		} else if panel.detail != "" {
 			panel.detail, panel.top = "", 0
@@ -216,13 +219,13 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		}
 		if confirm.queue != nil {
 			switch key {
-			case "alt+f":
+			case "ctrl+o", "alt+f":
 				p.attachmentPicker = &passageAttachmentPicker{queue: confirm}
 				if len(p.attachmentTypes("queue")) > 0 {
 					p.attachmentPicker.choices = []string{"attach"}
 				}
 				return nil
-			case "alt+k":
+			case "ctrl+k", "alt+k":
 				if p.canReferenceThreads() {
 					p.threadPicker = &passageThreadPicker{queue: confirm, target: confirm.target, epoch: confirm.epoch, environment: p.latest.EnvironmentID}
 					return p.searchThreadPicker()
@@ -236,7 +239,7 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 			if confirm.queueBase == "" {
 				return nil
 			}
-			if key == "alt+enter" {
+			if key == "shift+enter" {
 				confirm.form.insert(confirm.inputOffer(), "\n")
 				return nil
 			}
@@ -425,6 +428,9 @@ func (p *passageView) submitWorkReceipt(pending *passageWorkReceipt) tea.Cmd {
 			break
 		}
 	}
+	if verb := pendingControlVerb(pending.Action.Operation); verb != "" {
+		pending.Label = verb
+	}
 	p.local.WorkReceipt = pending
 	if isMCPCallback(pending.Action.Operation) {
 		// Recovery reads the receipt by id. Only the live submission needs the code.
@@ -486,6 +492,21 @@ func (p *passageView) workRequest(pending *passageWorkReceipt, submit bool) tea.
 	}
 }
 
+func pendingControlVerb(operation string) string {
+	switch operation {
+	case "queue.recall":
+		return "recall"
+	case "queue.remove":
+		return "remove"
+	case "work.stop":
+		return "stop"
+	case "draft.restore":
+		return "restore"
+	default:
+		return ""
+	}
+}
+
 func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 	pending := p.local.WorkReceipt
 	if result.view != p || pending == nil || pending.ID != result.id {
@@ -511,9 +532,12 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 	p.workBusy = false
 	p.workNoticeFailed = true
 	receipt := result.receipt
+	operation := pending.Action.Operation
+	verb := pendingControlVerb(operation)
+	unconfirmed := defaultLabel(verb, "control") + " · unconfirmed · ctrl+g check-control"
 	if result.refused != "" {
 		p.local.WorkReceipt = nil
-		p.workNotice = "control refused · " + displaytext.SingleLine(result.refused)
+		p.workNotice = defaultLabel(verb, "control") + " refused · " + displaytext.SingleLine(result.refused)
 		if !p.persist() {
 			p.local.WorkReceipt = pending
 			p.workNotice += " · could not save the refusal"
@@ -521,13 +545,12 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 		return nil
 	}
 	if result.err != nil || receipt.ActionID != result.id || receipt.Target != pending.Target || receipt.Epoch != pending.Epoch {
-		p.workNotice, p.workNoticeFailed = "control outcome unknown · check result", true
+		p.workNotice = unconfirmed
 		return nil
 	}
 	switch receipt.State {
 	case "applied", "refused", "failed", "interrupted", "invalid", "conflict":
 		p.workNoticeFailed = receipt.State != "applied"
-		operation := pending.Action.Operation
 		if operation == "session.interrupt" {
 			operation = "interrupt current turn"
 		}
@@ -536,6 +559,22 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 			if !p.note {
 				p.focus = passageEditor
 			}
+		} else if operation == "queue.recall" && receipt.State == "applied" {
+			p.workNotice = "recalled to draft"
+			switch receipt.Reason {
+			case "note_kept":
+				p.workNotice = "recalled to pending"
+			case "draft_kept":
+				p.workNotice = "recalled input kept · draft changed"
+			}
+		} else if (operation == "queue.recall" || operation == "draft.restore") && receipt.Reason == "draft_occupied" {
+			p.workNotice = "draft has text · send or stash it first"
+		} else if operation == "queue.remove" && receipt.State == "applied" {
+			p.workNotice = "removed from queue"
+		} else if operation == "work.stop" && receipt.State == "applied" {
+			p.workNotice = "stop sent"
+		} else if operation == "draft.restore" && receipt.State == "applied" {
+			p.workNotice = "recalled input restored"
 		} else if operation == "plan.save" && receipt.State == "applied" {
 			p.workNotice = "saved plan to " + displaytext.SingleLine(receipt.NativeID)
 		} else if operation == api.ReviewWorkspaceEditorOperation && receipt.Reason != "" {
@@ -547,7 +586,17 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 		} else if receipt.State == "applied" && receipt.Reason == "claude_diagnostic_started" {
 			p.workNotice = displaytext.NativeActionReason(receipt.Reason)
 		} else {
-			p.workNotice = operation + " " + receipt.State
+			state := receipt.State
+			if verb != "" {
+				operation = verb
+				switch state {
+				case "invalid":
+					state = "rejected"
+				case "conflict":
+					state = "refused"
+				}
+			}
+			p.workNotice = operation + " " + state
 			if receipt.Reason != "" {
 				p.workNotice += " · " + displaytext.NativeActionReason(receipt.Reason)
 			}
@@ -569,7 +618,7 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 			return p.changeEditor(0, passageDraftSize(*words), nil)
 		}
 	default:
-		p.workNotice = "control outcome " + displaytext.SingleLine(receipt.State) + " · check result"
+		p.workNotice = unconfirmed
 		if receipt.State == "unknown" && strings.HasPrefix(receipt.Reason, "project_init_") {
 			p.workNotice += " · " + displaytext.NativeActionReason(receipt.Reason)
 		}
@@ -638,7 +687,11 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		stage(3, "reading the queued message…")
 	} else if panel.confirm != nil {
 		if panel.confirm.queue != nil {
-			stage(end, fmt.Sprintf("alt+f files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
+			keys := fmt.Sprintf("shift+enter newline · ctrl+o files (%d added)", len(panel.confirm.queue.added))
+			if p.canReferenceThreads() {
+				keys += " · ctrl+k link a conversation"
+			}
+			stage(end, keys)
 			end--
 		}
 		panel.confirm.form.paint(panel.confirm.inputOffer(), stage, end, p.textW)

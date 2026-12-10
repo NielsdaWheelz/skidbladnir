@@ -42,10 +42,6 @@ func (p *passageView) openCommands() tea.Cmd {
 	return nil
 }
 
-func (p *passageView) composerEmpty() bool {
-	return passageDraftSize(p.local.Draft) == 0 && len(p.local.MainAttachments) == 0 && len(p.local.MainThreads) == 0
-}
-
 func (p *passageView) openVisibility() tea.Cmd {
 	p.browser.status.begin()
 	if p.latest.Conversation == nil || p.latest.Lifecycle == nil {
@@ -75,6 +71,10 @@ func (p *passageView) commands() []passageCommand {
 		}
 	}
 	chat := p.child == nil
+	add("messages", "select last message", true, func() tea.Cmd {
+		p.readerFocus = readerFocus{focus: passageConversation}
+		return p.focusTranscriptEnd()
+	})
 	add("live", "jump to live · ctrl+end", p.canGoLive(), func() tea.Cmd {
 		p.goLive()
 		return p.cancelSeek()
@@ -83,6 +83,10 @@ func (p *passageView) commands() []passageCommand {
 	editable := p.focus == passageEditor && chat && p.answer == nil
 	if scope, ok := p.transcriptScope(); ok {
 		add("find", "find in transcript", true, func() tea.Cmd { return p.openTranscript("find") })
+		if search := p.transcript; search != nil && search.scope == scope && !search.busy {
+			add("earlier", "earlier transcript match", search.index > 0, func() tea.Cmd { return p.openTranscriptMatch(search.index - 1) })
+			add("later", "later transcript match", search.index+1 < len(search.matches), func() tea.Cmd { return p.openTranscriptMatch(search.index + 1) })
+		}
 		copyName := "copy"
 		for range p.book.selectionParts {
 			add("copy", "copy selected text", true, func() tea.Cmd { return p.copyTranscript(p.book.selectedText()) })
@@ -99,12 +103,18 @@ func (p *passageView) commands() []passageCommand {
 	add("tasks", "tasks", main, p.openTasks)
 	add("tools", "tools and settings", main, p.openTools)
 	add("changes", "all changes", p.canReadDiff("workspace-diff"), func() tea.Cmd { return p.openPassageDiff("workspace-diff", api.ReviewWork{}) })
+	add("editor", "host editor", p.workCurrent && p.latest.WorkspaceCWD != "" && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), func() tea.Cmd {
+		return p.launchHostEditor(api.ReviewSource{NewPath: "."})
+	})
+	if quote := p.quoteNearCaret(); quote != nil {
+		add("quote", "open code quote at caret", true, func() tea.Cmd { p.openCodeQuote(*quote); return nil })
+	}
 	add("usage", "usage", main && p.latest.Conversation != nil, p.openUsage)
 	add("pr", "pull requests", editable && p.canPickPull(), func() tea.Cmd { return p.openPullPicker(false, "") })
 	add("attach", "attach file", editable, func() tea.Cmd { p.openAttachmentPicker(); return nil })
 	add("context", "add context", editable && p.canAddContext(), p.openContext)
 	add("terminal", "host terminal", main, p.openHostTerminal)
-	add("child", "child agent", main, func() tea.Cmd { return p.ask(api.ReviewCitation{}) })
+	add("child", "child agent", main, p.ask)
 	if main && p.latest.EnvironmentID != "" && slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
 		list = append(list, passageCommand{id: "side", name: "side", label: "side chat · /btw", owner: "skid", help: "optional question · opens a separate conversation", reason: p.sideChatProblem(composerDraft{}), takesArgs: true, run: func(text string) tea.Cmd { return p.submitSideChat(nil, text) }})
 	}
@@ -115,7 +125,7 @@ func (p *passageView) commands() []passageCommand {
 		}
 		add("quick", label, p.canOpenNote(), func() tea.Cmd { p.note, p.focus = !p.note, passageEditor; return nil })
 	}
-	add("stash", "draft stash", (main && !p.note) || p.canKeepParkedDraft(), func() tea.Cmd { return p.promptStash(true) })
+	add("stash", "prompt stash", p.stashCommandAvailable(), func() tea.Cmd { return p.promptStash(true) })
 	add("visibility", "visibility", chat && p.latest.Conversation != nil && p.latest.Lifecycle != nil, p.openVisibility)
 	add("queue", "queued inputs", main, p.openQueue)
 	add("waiting", "waiting for you", p.hasWaiting(), p.openWaiting)
@@ -248,9 +258,9 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 		recovery := c.name == "check-control" || c.name == "check-delivery" || c.name == "check-side"
 		if p.local.Switch != nil && !recovery {
 			switch c.id {
-			case "switch", "model", "find", "copy", "copy-last", "export", "save-feedback":
+			case "switch", "messages", "model", "find", "copy", "copy-last", "export", "save-feedback":
 			default:
-				p.fail("provider switch pending · choose check provider switch")
+				p.fail(p.switchNotice())
 				return nil
 			}
 		}
@@ -286,7 +296,7 @@ func (p *passageView) keepRejectedCommand(id string, words []api.ReviewSegment) 
 		p.fail(status + " · " + reason)
 		return false
 	}
-	p.fail(status + " · words in draft stash")
+	p.fail(status + " · words in prompt stash")
 	return true
 }
 
@@ -338,8 +348,15 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		if !p.note && p.child == nil && p.candidatePage() {
 			return true, p.promptStash(false)
 		}
+	case "ctrl+end":
+		if p.canGoLive() {
+			p.goLive()
+			return true, p.cancelSeek()
+		}
 	case "alt+i":
-		return true, p.inspectPending()
+		if p.focus != passagePending {
+			return true, p.inspectPending()
+		}
 	case "alt+f":
 		if p.focus == passageEditor && p.child == nil {
 			p.openAttachmentPicker()
@@ -369,43 +386,6 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 				by = -1
 			}
 			return true, p.openTranscriptMatch(p.transcript.index + by)
-		}
-	case "alt+x":
-		if p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed {
-			return true, p.cancelPending()
-		}
-	case "alt+enter":
-		if p.local.SideChat != nil {
-			return true, p.checkSideChat(false)
-		}
-		if p.latest.Editor != nil && p.latest.Editor.Pending != "" {
-			return true, p.retryPending()
-		}
-	case "alt+u":
-		if p.canStartFreshDraft() {
-			return true, p.freshDraft()
-		}
-	case "alt+c":
-		if p.focus != passageEditor {
-			return false, nil
-		}
-		var action toggle
-		switch c := p.composerContract().(type) {
-		case contractEmpty:
-			action = c.toggle
-		case contractReady:
-			action = c.toggle
-		case contractBlocked:
-			action = c.toggle
-		}
-		switch action {
-		case toggleKeepFullHistory, toggleCompactFirst:
-			p.answerCompaction(action == toggleKeepFullHistory)
-			return true, nil
-		case toggleCancelFresh:
-			p.disarmFresh(p.freshArm())
-			p.sendAfterEdit = nil
-			return true, nil
 		}
 	}
 	return false, nil

@@ -66,25 +66,36 @@ func (p *passageView) receiveSelection(r passageRead) tea.Cmd {
 		return nil
 	}
 
+	quote := []api.ReviewSegment{{Citation: c}}
 	if destination != nil {
 		editor, caret := p.editorText()
 		current := editor == destination.editor && *caret == destination.caret && slices.EqualFunc(*editor, destination.segments, passageSameSegment) &&
 			p.latest.Conversation != nil && *p.latest.Conversation == scope.conversation && p.latest.Epoch == scope.epoch
 		if current {
-			cmd, inserted := p.replaceEditor(*caret, *caret, []api.ReviewSegment{{Citation: c}})
+			cmd, inserted := p.replaceEditor(*caret, *caret, quote)
 			if inserted {
 				p.clearSelection()
 				p.focus = passageEditor
 				return cmd
 			}
 		}
-		p.fail("draft changed or unavailable · quote kept in selections")
-	} else {
-		p.focus = passageShelf
 	}
-	p.shelf = append(p.shelf, *c)
-	p.row = len(p.shelf) - 1
+	if !p.keepDraft(newUUID(), quote, nil, nil) {
+		p.appendResult(" · selection kept")
+		return nil
+	}
 	p.clearSelection()
+	notice := "quote kept in prompt stash"
+	if p.stashCommandAvailable() && !p.canKeepParkedDraft() {
+		notice += " · ctrl+g stash to insert"
+	} else {
+		notice += " · restore from the main draft"
+	}
+	if destination != nil {
+		p.fail("draft changed or unavailable · " + notice)
+	} else {
+		p.receipt(notice)
+	}
 	return nil
 }
 
@@ -161,7 +172,7 @@ func (p *passageView) useReadingButton(b readingButton) tea.Cmd {
 type readingAction struct{ key, label string }
 
 func (p *passageView) paintReadingActions(bottom int, stage func(int, string)) int {
-	if p.focus != passageConversation || len(p.book.page.Blocks) == 0 || p.drag {
+	if p.focus != passageConversation || p.local.Switch != nil || len(p.book.page.Blocks) == 0 || p.drag {
 		return bottom
 	}
 	var actions []readingAction
@@ -169,7 +180,7 @@ func (p *passageView) paintReadingActions(bottom int, stage func(int, string)) i
 		if p.copy == "" {
 			return bottom
 		}
-		actions = []readingAction{{"c", "copy"}, {"q", "quote"}, {"a", "collect quote"}}
+		actions = []readingAction{{"c", "copy"}, {"q", "quote"}, {"a", "stash"}}
 	} else {
 		actions = append(actions, readingAction{"i", "inspect"})
 		if p.selectedPrompt() != nil {
@@ -248,7 +259,15 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 			clear(b.bodies)
 		})
 		return true, nil
-	case "up", "down", "left", "right", "shift+up", "shift+down", "shift+left", "shift+right":
+	case "down":
+		area := p.regionRows()
+		if p.window.NewerCursor == "" && (len(area) == 0 || regionIndex(area, b.caret) >= lastTranscriptRow(area)) {
+			live, _, _ := p.livePending(p.item)
+			return true, p.moveReaderFocus("down", live)
+		}
+		p.moveCaret(key)
+		return true, nil
+	case "up", "left", "right", "shift+up", "shift+down", "shift+left", "shift+right":
 		p.moveCaret(key)
 		return true, nil
 	case "space":
@@ -336,33 +355,33 @@ func (p *passageView) ledgerRowText(quote bool) tea.Cmd {
 	return p.sealSelection(true)
 }
 
-func (p *passageView) focusMessage(previousUser bool) tea.Cmd {
-	if p.window.WorkInspection != nil {
-		if !previousUser {
-			p.focus = passageConversation
+func lastTranscriptRow(area []transcriptRow) int {
+	for i := len(area) - 1; i >= 0; i-- {
+		r := area[i]
+		if lo, _ := r.body.bounds(); r.at.place != bytesPlace || lo >= 0 {
+			return i
 		}
-		return nil
 	}
-	page := p.window
-	start := len(page.Blocks) - 1
-	if previousUser && p.latest.Conversation != nil && page.WorkID == "" {
-		page = p.latest
-		start = len(page.Blocks) - 1
-	} else if len(p.rows) > 0 {
-		start = p.rows[len(p.rows)-1].at.block
+	return -1
+}
+
+func (p *passageView) focusTranscriptEnd() tea.Cmd {
+	p.cancelScroll()
+	if p.window.WorkInspection == nil {
+		area := p.regionRows()
+		if i := lastTranscriptRow(area); i >= 0 {
+			at := area[i].at
+			p.selectRange(at, at)
+			p.holdTop(area, i)
+		}
 	}
-	match := findTalk
-	if previousUser {
-		match = findPrompt
-	}
-	return p.findMessage(page, start, -1, match)
+	return p.cancelSeek()
 }
 
 type readingMatch uint8
 
 const (
-	findTalk readingMatch = iota
-	findPrompt
+	findPrompt readingMatch = iota
 	findFailure
 )
 
@@ -370,10 +389,6 @@ func messageIndex(blocks []api.ReviewBlock, start, dir int, match readingMatch, 
 	for i := start; i >= 0 && i < len(blocks); i += dir {
 		b := blocks[i]
 		switch match {
-		case findTalk:
-			if b.Source != skip.Source && (isStrip(b) || reply(b)) {
-				return i
-			}
 		case findPrompt:
 			if isStrip(b) && b.Source != skip.Source {
 				return i

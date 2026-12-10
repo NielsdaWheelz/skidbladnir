@@ -6,15 +6,39 @@ import base64
 import hashlib
 import json
 import re
+import shutil
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from unicodedata import category
 from uuid import UUID, uuid5
 
 from ._protocol import SESSION_PROTOCOL
-from ._question_files import extracted_path, named_file, prompt_files, with_window_context
+from ._question_files import (
+    extracted_path,
+    link_file,
+    named_file,
+    prompt_files,
+    with_window_context,
+)
+from ._requests import (
+    FILE_LIMIT,
+    IMAGE_LIMIT,
+    IMAGES_TOTAL_LIMIT,
+    AttachmentQuestion,
+    CapturedWindow,
+    ChoiceAnswer,
+    FieldsAnswer,
+    MessageQuestionFile,
+    QuestionFile,
+    RequestFile,
+    ReviewAttachment,
+    StagedRequestFiles,
+    TextAnswer,
+    _Misfit,
+    attachment_name_and_digest,
+    encode,
+)
 from .errors import UnsupportedCapability
 
 CAPABILITY = "review-attachments/2"
@@ -29,9 +53,6 @@ ATTACHMENT_ONLY = (
 )
 CLAUDE_TYPES = (*IMAGE_TYPES, "application/pdf")
 _INLINE_MEDIA_LIMIT = 32 << 20
-_IMAGE_LIMIT = 10 << 20
-_IMAGES_TOTAL_LIMIT = 80 << 20
-_FILE_LIMIT = 50 << 20
 _ATTACHMENT_COUNT = 100
 
 
@@ -193,48 +214,29 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
             "sha256",
         }:
             return False
-        if "animated" in part and (
-            part["animated"] is not True or part["kind"] != "image"
-            or part["mediaType"] not in ("image/gif", "image/png", "image/webp")
-        ):
+        if "animated" in part and part["animated"] is not True:
             return False
+        window = CapturedWindow()
         if "window" in part:
-            window = part["window"]
+            raw = part["window"]
             if (
-                part["kind"] != "image"
-                or not isinstance(window, dict)
-                or not window.keys() <= {"appName", "windowTitle"}
-                or any(
-                    not isinstance(value, str) or len(value) > (255 if key == "appName" else 1000)
-                    or any(category(char) == "Cs" for char in value)
-                    for key, value in window.items()
-                )
+                part["kind"] != "image" or not isinstance(raw, dict)
+                or not raw.keys() <= {"appName", "windowTitle"}
+                or not all(isinstance(value, str) for value in raw.values())
             ):
                 return False
-        kind, media, name, length, digest = (
-            part["kind"],
-            part["mediaType"],
-            part["name"],
-            part["length"],
-            part["sha256"],
-        )
+            window = CapturedWindow(raw.get("appName", ""), raw.get("windowTitle", ""))
+        kind, media, name, length, digest = (part[key] for key in ("kind", "mediaType", "name", "length", "sha256"))
         if (
-            not isinstance(name, str)
-            or name in ("", ".", "..")
-            or any(c in "/\\" or category(c) in ("Cc", "Cs") for c in name)
-            or len(name.encode()) > 255
+            not all(isinstance(value, str) for value in (kind, media, name, digest))
             or type(length) is not int
-            or length <= 0
-            or not isinstance(digest, str)
-            or re.fullmatch(r"[0-9a-f]{64}", digest) is None
-            or not isinstance(media, str)
+            or not attachment_name_and_digest(ReviewAttachment(
+                kind, media, name, length, digest, window, part.get("animated", False),
+            ))
             or not (
-                kind == "image"
-                and media in IMAGE_TYPES
-                or kind == "document"
-                and media == "application/pdf"
-                and length <= _INLINE_MEDIA_LIMIT
-                or kind == "file" and media == FILE_TYPE and length <= _FILE_LIMIT
+                kind == "image" and media in IMAGE_TYPES
+                or kind == "document" and media == "application/pdf" and length <= _INLINE_MEDIA_LIMIT
+                or kind == "file" and media == FILE_TYPE and length <= FILE_LIMIT
             )
         ):
             return False
@@ -247,7 +249,89 @@ def attachment_sizes_fit(parts: list[dict[str, Any]]) -> bool:
     if len(parts) > _ATTACHMENT_COUNT:
         return False
     images = [part["length"] for part in parts if part["kind"] == "image"]
-    return max(images, default=0) <= _IMAGE_LIMIT and sum(images) <= _IMAGES_TOTAL_LIMIT
+    return max(images, default=0) <= IMAGE_LIMIT and sum(images) <= IMAGES_TOTAL_LIMIT
+
+
+def request_files(
+    results: Path, socket_name: str, thread: str, handle: str, action: str, answer: FieldsAnswer,
+) -> StagedRequestFiles | _Misfit | None:
+    """Retain the gateway's sealed bytes in wire index order."""
+    fields = {
+        ident: value.attachments
+        for ident, value in sorted(answer.values.items())
+        if isinstance(value, ChoiceAnswer | TextAnswer) and value.attachments
+    }
+    if not fields:
+        return None
+    root = results.parent / "review-passages"
+    source = root / "attachments" / socket_name / action
+    destination = root / "question-files" / thread / action
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    destination.mkdir(mode=0o700)
+    linked: dict[str, tuple[QuestionFile, ...]] = {}
+    index = 0
+    keep = False
+    try:
+        for field, attachments in fields.items():
+            question = json.loads(encode(AttachmentQuestion(RequestFile(handle, field))))
+            files: list[QuestionFile] = []
+            for attachment in attachments:
+                try:
+                    with (source / f"{index}.json").open("rb") as stream:
+                        record = json.loads(stream.read(65536))
+                    if not isinstance(record, dict) or record.get("sealed") is not True:
+                        return _Misfit(field)
+                    manifest = record.get("manifest")
+                    descriptor = json.loads(encode(attachment))
+                    if (
+                        not isinstance(manifest, dict) or manifest.get("interactionId")
+                        or not isinstance(target := manifest.get("target"), dict) or target.get("thread") != thread
+                        or manifest.get("question") != question or manifest.get("attachment") != descriptor
+                    ):
+                        return _Misfit(field)
+                    path = destination / named_file(index, attachment.name)
+                    files.append(QuestionFile(attachment, path, link_file(source, index, path, attachment.length)))
+                except (FileNotFoundError, ValueError, RecursionError):
+                    return _Misfit(field)
+                index += 1
+            linked[field] = tuple(files)
+            if len(files) > 1:
+                # Codex may shorten the native result before the model sees the middle files.
+                _attachment_index(files[0]).write_text(
+                    _attachment_lines(files) + "\n", encoding="utf-8",
+                )
+        keep = True
+        return StagedRequestFiles(destination, linked)
+    finally:
+        if not keep:
+            shutil.rmtree(destination)
+
+
+def _attachment_lines(files: Iterable[QuestionFile]) -> str:
+    lines = []
+    for file in files:
+        attachment = file.attachment
+        name = json.dumps(attachment.name, ensure_ascii=False)
+        path = json.dumps(str(file.path), ensure_ascii=False)
+        line = f"Attached {attachment.kind} {name}: {path}"
+        if file.extracted:
+            sidecar = json.dumps(str(extracted_path(file.path)), ensure_ascii=False)
+            line += f" (text extracted to: {sidecar})"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _attachment_index(first: QuestionFile) -> Path:
+    return first.path.parent.with_suffix(".attachments.txt")
+
+
+def file_lines(files: tuple[QuestionFile, ...]) -> str:
+    """Render the retained paths for one field's native answer."""
+    text = _attachment_lines(files)
+    if len(files) > 1:
+        index = json.dumps(str(_attachment_index(files[0])), ensure_ascii=False)
+        text = f"All attached files: {index}\n\n{text}"
+    return with_window_context(text, [json.loads(encode(file.attachment)) for file in files])
 
 
 def load_composed_input(
@@ -270,9 +354,18 @@ def load_composed_input(
             record = json.loads(stream.read(65536))
         manifest = record.get("manifest", {})
         target = manifest.get("target", {})
+        question = manifest.get("question")
+        if question is None:
+            matches_question = manifest.get("interactionId", "") == request.get("message_question", "")
+        else:
+            ident = request.get("message_question")
+            matches_question = (
+                not manifest.get("interactionId") and isinstance(ident, str)
+                and question == json.loads(encode(AttachmentQuestion(MessageQuestionFile(ident))))
+            )
         if (
             record.get("sealed") is not True
-            or manifest.get("interactionId", "") != request.get("message_question", "")
+            or not matches_question
             or manifest.get("attachment") != descriptor
             or manifest.get("epoch") != request["epoch"]
             or target.get("thread") != request["thread"]
