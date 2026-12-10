@@ -25,7 +25,6 @@ type visitLaunch struct {
 	status           string
 	ignored, revoked bool
 	sample           bool
-	recall           bool
 }
 
 type launchSetup struct {
@@ -111,12 +110,11 @@ func (m *model) requestLaunch(origin navBinding, target api.LiveTarget, clone, d
 
 func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
 	if v.seed == nil {
-		if m.shellReceipts == nil {
-			v.recall, v.status = true, "checking saved launches…"
-			return m.paintLaunchKeys(v)
+		m.openNewDraft()
+		if flight := m.form.submission; flight != nil {
+			v.key = flight.receipt.Key
 		}
-		v.recall, v.status = false, ""
-		return m.showVisitDraft(v, m.openNewDraft())
+		return m.paintLaunchKeys(v)
 	}
 	if _, native := fleetclient.RawTerminalForLive(v.target); !native {
 		return m.showSeededVisit(v, m.openSeededDraft(*v.seed, v.seed.checkout().path))
@@ -126,16 +124,9 @@ func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
 	return m.paintLaunchKeys(v)
 }
 
-func (m *model) showVisitDraft(v *visitLaunch, cmd tea.Cmd) tea.Cmd {
-	if m.fold.kind != foldDraft {
-		return m.leaveVisitLaunch("", false)
-	}
-	return tea.Batch(cmd, m.paintLaunchKeys(v))
-}
-
 func (m *model) showSeededVisit(v *visitLaunch, refusal string) tea.Cmd {
 	if refusal == "" {
-		return m.showVisitDraft(v, nil)
+		return m.paintLaunchKeys(v)
 	}
 	if m.standalone && m.chat() == nil {
 		v.status = refusal + " · esc returns"
@@ -208,13 +199,11 @@ func (m *model) leaveVisitLaunch(reason string, escaped bool) tea.Cmd {
 		t.err = err
 		return tea.Quit
 	}
-	if reason != "" {
-		m.fail(reason)
-	}
 	if !m.launchOriginCurrent(v) {
 		m.fail("session changed")
 		return nil
 	}
+	m.fail(reason)
 	switch origin := v.origin.(type) {
 	case navNative:
 		return m.returnStageKeys(origin.visit.id)
@@ -258,12 +247,10 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 			t.err = msg.err
 			return tea.Quit, true
 		}
-		if !m.launchOriginCurrent(v) && !v.key.Valid() {
-			m.closeFold()
-			return m.leaveVisitLaunch("session changed", false), true
-		}
-		if msg.input.Blurred && !v.key.Valid() {
-			m.closeFold()
+		if !v.key.Valid() && (msg.input.Blurred || !m.launchOriginCurrent(v)) {
+			if !m.busy {
+				m.closeFold()
+			}
 			return m.leaveVisitLaunch("window lost focus", false), true
 		}
 		v.ignored = v.ignored || msg.input.Ignored
@@ -374,14 +361,14 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 		return nil
 	}
 	if v.revoked {
-		return m.leaveCreatedLaunch("session created · open it from sessions")
+		return m.finishVisitLaunch("session created · open it from sessions")
 	}
 	if !m.standalone && peer < 0 {
-		return m.leaveCreatedLaunch("session created · host unavailable")
+		return m.finishVisitLaunch("session created · host unavailable")
 	}
 	if m.standalone {
 		if len(value.Session.LiveTargets) != 1 || !value.Session.LiveTargets[0].Valid() {
-			return m.leaveCreatedLaunch("session created · exact target unavailable")
+			return m.finishVisitLaunch("session created · exact target unavailable")
 		}
 		t := m.inputTTY
 		if err := m.releaseInput(); err != nil {
@@ -395,7 +382,7 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 		}
 		if parked.Blurred {
 			if m.chat() != nil {
-				return m.leaveCreatedLaunch("session created · open it from sessions")
+				return m.finishVisitLaunch("session created · open it from sessions")
 			}
 			m.directNotice = "session created · open it from sessions"
 			return tea.Quit
@@ -426,7 +413,7 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 	return cmd
 }
 
-func (m *model) leaveCreatedLaunch(notice string) tea.Cmd {
+func (m *model) finishVisitLaunch(notice string) tea.Cmd {
 	if m.standalone && m.chat() == nil {
 		m.directNotice = notice
 	}

@@ -105,7 +105,7 @@ func (manager *Manager) ReadOwnedTerminal(ctx context.Context, binding api.Owned
 
 func (manager *Manager) readTerminal(ctx context.Context, maxBytes int, observe func() (Session, tmuxclient.PaneTarget, error)) (Session, api.ReadResult, error) {
 	before, pane, err := observe()
-	if err == nil && before.ForegroundFailed() {
+	if err == nil && before.ActiveProcessFailed() {
 		err = ErrTerminalUnavailable
 	}
 	if err != nil {
@@ -121,7 +121,7 @@ func (manager *Manager) readTerminal(ctx context.Context, maxBytes int, observe 
 		return Session{}, api.ReadResult{}, err
 	}
 	after, _, err := observe()
-	if err == nil && (after.ForegroundFailed() || !sameForeground(before, after)) {
+	if err == nil && (after.ActiveProcessFailed() || !sameForeground(before, after)) {
 		err = ErrTerminalUnavailable
 	}
 	if err != nil {
@@ -239,7 +239,7 @@ func (manager *Manager) writableTerminal(ctx context.Context, target TerminalTar
 	if target.Root != session.directRoot {
 		return Session{}, ErrTerminalTargetChanged
 	}
-	if session.ForegroundFailed() || session.activeRawOwner == nil && session.Open().Kind != "direct" {
+	if session.ActiveProcessFailed() || session.activeRawOwner == nil && session.Open().Kind != "direct" {
 		return Session{}, ErrTerminalUnavailable
 	}
 	return session, nil
@@ -250,10 +250,10 @@ func sameForeground(left, right Session) bool {
 	if (l == nil) != (r == nil) || l != nil && (l.Generation != r.Generation || l.InnerServer != r.InnerServer) {
 		return false
 	}
-	if left.foreground == nil || right.foreground == nil {
-		return left.foreground == nil && right.foreground == nil
+	if left.activeProcess == nil || right.activeProcess == nil {
+		return left.activeProcess == nil && right.activeProcess == nil
 	}
-	return *left.foreground == *right.foreground
+	return *left.activeProcess == *right.activeProcess
 }
 
 func (manager *Manager) Profile(key agentruntime.ProfileKey) (agentruntime.Profile, bool) {

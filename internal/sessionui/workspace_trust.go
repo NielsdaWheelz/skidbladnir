@@ -146,12 +146,8 @@ func (m *model) inspectCreateWorkspace(request fleetclient.Request) tea.Cmd {
 	attempt := &createTrust{request: request}
 	m.form.trust, m.busy = attempt, true
 	ctx, client := m.ctx, m.client
-	trustID := request.ID
-	if key, ok := api.ParseOperationKey(trustID); ok {
-		trustID = key.ID
-	}
 	return func() tea.Msg {
-		result, problem := inspectWorkspace(ctx, client, request.MachineID, request.Profile, request.ExpectedAccount, request.CWD, trustID, request.Conversation != nil, request.Scratch)
+		result, problem := inspectWorkspace(ctx, client, request.MachineID, request.Profile, request.ExpectedAccount, request.CWD, request.ID, request.Conversation != nil, request.Scratch)
 		return createTrustResponse{attempt, result, problem}
 	}
 }
@@ -235,7 +231,7 @@ func (m *model) createTrustKeys() []key {
 					request.CWD = view.Target.CWD
 				}
 				m.form.trust = nil
-				return m.submitDraftLaunch(request, m.captureRecall(request))
+				return m.submitLaunch(request)
 			}})
 	}
 	return keys

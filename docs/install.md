@@ -297,6 +297,17 @@ auto_settle:
 
 ## Update
 
+before the first upgrade from desktop draft journals to launch receipts, pause new launches on **each desktop**, including separate installs with their own state roots. inspect `${XDG_STATE_HOME:-$HOME/.local/state}/skidbladnir/draft-launches/`. an absent or empty directory passes.
+
+```sh
+d=${XDG_STATE_HOME:-$HOME/.local/state}/skidbladnir/draft-launches
+find "$d" -name shell-receipt.json -print -o -name draft.json -exec grep -L '"Complete"[[:space:]]*:[[:space:]]*true' {} +
+```
+
+- check every `shell-receipt.json` by its original key on the old desktop (`N`, then enter).
+- inspect each listed `draft.json`. verify every choice and any pending first input on the old version. delete the directory of a draft whose every choice is proved refused. the old version can leave such a draft marked incomplete.
+- close old desktop processes and recheck. upgrade only with **zero unsettled entries**. an unknown launch, ambiguous first input or unreadable journal needs reconciliation before upgrading. after the upgrade the owner may delete the checked old directory.
+
 Nothing updates itself. For each computer, then the phone:
 
 1. Run `skid update`, or `skid update --version vX.Y.Z`. Alternatively, download

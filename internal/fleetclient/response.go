@@ -47,7 +47,6 @@ type Session struct {
 	TerminalHandle   string             `json:"terminalHandle"`
 	Ref              Ref                `json:"ref"`
 	CWD              string             `json:"cwd,omitempty"`
-	ActiveCommand    string             `json:"activeCommand,omitempty"`
 	Parent           *api.SessionRef    `json:"parent,omitempty"`
 	Previous         []api.SessionRef   `json:"-"`
 	ParentUnresolved bool               `json:"parentUnresolved,omitempty"`
@@ -58,6 +57,10 @@ type Session struct {
 	Connection       *api.Connection    `json:"connection,omitempty"`
 	Execution        *ExecutionContext  `json:"execution,omitempty"`
 	Group            group.Label        `json:"group,omitzero"`
+
+	// Foreground and ForegroundUnknown are this row's pane's, as api.RawPane's.
+	Foreground        string `json:"foreground,omitempty"`
+	ForegroundUnknown bool   `json:"foregroundUnknown,omitempty"`
 
 	Selection sessionselection.Selection `json:"-"`
 
@@ -87,19 +90,19 @@ func (p Peer) CurrentCounts() RecoveryCounts {
 }
 
 type Peer struct {
-	Pending             []api.CurrentRow      `json:"pending,omitempty"`
-	Current             *api.CurrentRevision  `json:"current,omitempty"`
-	LifecycleAuthority  *api.HostCapabilities `json:"lifecycleAuthority,omitempty"`
-	TerminalUnavailable bool                  `json:"terminalUnavailable,omitempty"`
-	Label               string                `json:"label"`
-	Machine             string                `json:"machine"`
-	OK                  bool                  `json:"ok"`
-	ObservedAt          time.Time             `json:"observedAt"`
-	ReceivedAt          time.Time             `json:"-"`
-	Profiles            []api.Profile         `json:"profiles"`
-	Sessions            []Session             `json:"sessions"` // stable numeric tmux id order
-	Recovery            *api.Recovery         `json:"recovery,omitempty"`
-	Error               *Failure              `json:"error,omitempty"`
+	Pending             []api.CurrentRow       `json:"pending,omitempty"`
+	Current             *api.CurrentRevision   `json:"current,omitempty"`
+	LifecycleAuthority  *api.HostAdvertisement `json:"lifecycleAuthority,omitempty"`
+	TerminalUnavailable bool                   `json:"terminalUnavailable,omitempty"`
+	Label               string                 `json:"label"`
+	Machine             string                 `json:"machine"`
+	OK                  bool                   `json:"ok"`
+	ObservedAt          time.Time              `json:"observedAt"`
+	ReceivedAt          time.Time              `json:"-"`
+	Profiles            []api.Profile          `json:"profiles"`
+	Sessions            []Session              `json:"sessions"` // stable numeric tmux id order
+	Recovery            *api.Recovery          `json:"recovery,omitempty"`
+	Error               *Failure               `json:"error,omitempty"`
 }
 
 // A failed peer can retain a stale desktop snapshot. Only an accepted
@@ -226,7 +229,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 		}
 		unsupported = true
 	}
-	row := Session{Open: open, TerminalStatus: wire.TerminalStatus, ActivePaneID: wire.ActivePaneID, RawPanes: wire.RawPanes, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
+	row := Session{Open: open, TerminalStatus: wire.TerminalStatus, ActivePaneID: wire.ActivePaneID, RawPanes: wire.RawPanes, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, Foreground: wire.Foreground, ForegroundUnknown: wire.ForegroundUnknown, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
 	if unsupported {
 		if a := wire.Agent; a != nil && (a.Provider == "" || a.PaneID != wire.ActivePaneID || !(api.PeerForeground{PID: a.PID, StartIdentity: a.StartIdentity}).ValidProcess() || wire.Connection != nil) {
 			return Session{}, false

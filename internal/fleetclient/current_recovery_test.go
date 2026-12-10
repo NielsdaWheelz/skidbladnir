@@ -12,10 +12,10 @@ import (
 )
 
 func TestCurrentRecoveryKeepsCheckoutAuthoritySeparate(t *testing.T) {
-	caps := api.HostCapabilities{
+	caps := api.HostAdvertisement{Checkout: api.CheckoutProtocol, HostIdentity: api.HostIdentity{
 		Host: "mh-0123456789abcdef0123456789abcdef", Enrollment: "d-0123456789abcdef0123456789abcdef",
-		Protocol: api.LifecycleProtocol, Checkout: api.CheckoutProtocol, StoreIncarnation: api.StoreIncarnation(api.NewUUID()),
-	}
+		Protocol: api.LifecycleProtocol, StoreIncarnation: api.StoreIncarnation(api.NewUUID()),
+	}}
 	now := time.Now()
 	rev := api.CurrentRevision{Epoch: api.NewUUID(), Revision: 4}
 	for _, tc := range []struct {

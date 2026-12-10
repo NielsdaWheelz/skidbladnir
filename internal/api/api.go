@@ -121,10 +121,16 @@ type RawPane struct {
 	WindowIndex int    `json:"windowIndex"`
 	PaneIndex   int    `json:"paneIndex"`
 	CWD         string `json:"cwd"`
-	Command     string `json:"command"`
+	Command     string `json:"command"` // tmux's pane_current_command
+	// Foreground names the program holding the pane's tty, or "" while the
+	// pane's shell holds it at its prompt (docs/desktop-bar.md §6.4).
+	// ForegroundUnknown marks a sample with no readable foreground group leader.
+	// Foreground is then "".
+	Foreground        string `json:"foreground,omitempty"`
+	ForegroundUnknown bool   `json:"foregroundUnknown,omitempty"`
 }
 
-// SessionOpen names the surface the gateway can actually open for this row.
+// SessionOpen names the row's surface. Opening it requires a fresh gateway check.
 type SessionOpen struct {
 	Kind       string  `json:"kind"`
 	Target     *Target `json:"target,omitempty"`
@@ -152,8 +158,13 @@ type Session struct {
 	ParentUnresolved bool           `json:"parentUnresolved,omitempty"`
 	Previous         []SessionRef   `json:"previous,omitempty"`
 	CWD              string         `json:"cwd,omitempty"`
-	ActiveCommand    string         `json:"activeCommand,omitempty"`
 	AttachedClients  int            `json:"attachedClients"`
+
+	// Imported panes report their foreground here. Owned panes report it on RawPane.
+	// ForegroundUnknown marks a sample with no readable foreground group leader
+	// or a pane the sample did not observe. Foreground is then "".
+	Foreground        string `json:"foreground,omitempty"`
+	ForegroundUnknown bool   `json:"foregroundUnknown,omitempty"`
 
 	// Status is the host's copy of TerminalStatus, PresentStatus, for the phone; go clients
 	// render it themselves.

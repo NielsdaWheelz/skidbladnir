@@ -369,7 +369,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			out.Capabilities = append(out.Capabilities, api.ManagedSessionProtocol)
 			out.AvailableActions = view.AvailableActions
 			if g.lifecycle != nil && actor.Session.ConversationID == view.Thread {
-				caps := g.lifecycle.Capabilities()
+				caps := g.lifecycle.Identity()
 				address := api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: *out.Conversation}
 				out.SavedRef, _ = api.EncodeLifecycleReference(address)
 				out.OrchestrationModes = view.OrchestrationModes

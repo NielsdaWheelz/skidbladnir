@@ -20,7 +20,7 @@ func (service *Service) ObserveNative(ctx context.Context, row sessions.Session)
 		return row
 	}
 	switch {
-	case row.ForegroundFailed(), row.Connection != nil, a == nil:
+	case row.ActiveProcessFailed(), row.Connection != nil, a == nil:
 		row.TerminalStatus, _ = terminalStatus(row)
 	case a.Provider == agentruntime.ProviderAntigravity:
 		row.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)

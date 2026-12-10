@@ -9,7 +9,7 @@ import (
 )
 
 func (c *Client) requireManagedOrchestration(ctx context.Context, saved api.SavedAddress) error {
-	caps, err := c.launchHostCapabilities(ctx, saved.Host)
+	caps, err := c.HostAdvertisement(ctx, saved.Host, "")
 	if err != nil {
 		return err
 	}
@@ -32,7 +32,7 @@ func (c *Client) StartOrchestration(ctx context.Context, request Request, notice
 	if !request.validLaunchParent() {
 		return Failed("SessionIdentityMismatch", "not_sent")
 	}
-	caps, err := c.launchHostCapabilities(ctx, host.Machine)
+	caps, err := c.HostAdvertisement(ctx, host.Machine, "")
 	if err != nil {
 		return reviewFailure(err)
 	}
@@ -51,7 +51,7 @@ func (c *Client) StartOrchestration(ctx context.Context, request Request, notice
 		notice(host.Machine, key)
 	}
 	request = request.withLaunchEnrollment(caps)
-	out := c.launchAt(ctx, caps.HostCapabilities, request)
+	out := c.launchAt(ctx, caps.HostIdentity, request)
 	if !out.OK {
 		return out
 	}
@@ -70,14 +70,14 @@ func (c *Client) StartOrchestration(ctx context.Context, request Request, notice
 			}
 			observe := request
 			observe.Observe = true
-			out = c.launchAt(ctx, caps.HostCapabilities, observe)
+			out = c.launchAt(ctx, caps.HostIdentity, observe)
 			if !out.OK {
 				return out
 			}
 			view = out.Value.(ManagedLaunch).Lifecycle
 		}
 		if view.Phase == api.LaunchOpened && view.FirstInput != nil && view.FirstInput.Admission.Kind() == "reserved" {
-			out = c.launchAt(ctx, caps.HostCapabilities, request)
+			out = c.launchAt(ctx, caps.HostIdentity, request)
 			if !out.OK {
 				return out
 			}

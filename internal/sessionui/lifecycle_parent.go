@@ -11,7 +11,7 @@ import (
 
 type exactParentEditor struct {
 	child        api.ParentEndpoint
-	hub          api.HostCapabilities
+	hub          api.HostIdentity
 	fleet        string
 	expected     api.ParentBinding
 	choice       *api.ParentEndpoint
@@ -26,7 +26,7 @@ type parentReadMsg struct {
 	fleet   string
 	editor  *parentEditor
 	binding api.ParentBinding
-	hub     api.HostCapabilities
+	hub     api.HostIdentity
 	active  *api.ReparentReceipt
 	err     error
 }

@@ -2,14 +2,14 @@ package api
 
 // RestoreSurvey comes from the authenticated durable authority of one enrolled computer.
 type RestoreSurvey struct {
-	Membership   string            `json:"membership"`
-	Epoch        int64             `json:"epoch,omitempty"`
-	Recovery     StoreIncarnation  `json:"recovery,omitempty"`
-	Held         bool              `json:"held,omitempty"`
-	Capabilities HostCapabilities  `json:"capabilities"`
-	Family       string            `json:"family"`
-	Blocker      string            `json:"blocker,omitempty"`
-	Roster       map[string]string `json:"roster,omitempty"`
+	Membership string            `json:"membership"`
+	Epoch      int64             `json:"epoch,omitempty"`
+	Recovery   StoreIncarnation  `json:"recovery,omitempty"`
+	Held       bool              `json:"held,omitempty"`
+	Identity   HostIdentity      `json:"capabilities"`
+	Family     string            `json:"family"`
+	Blocker    string            `json:"blocker,omitempty"`
+	Roster     map[string]string `json:"roster,omitempty"`
 }
 
 type RestoreSweep struct {
