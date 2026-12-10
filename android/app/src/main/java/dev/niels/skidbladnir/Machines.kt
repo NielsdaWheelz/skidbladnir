@@ -85,8 +85,9 @@ internal data class MachineState(
         val live = target.lifecycleTarget() ?: return null
         if (live.address.host != authority.host || live.address.enrollment != authority.enrollment ||
             target.visitStore != null && target.visitStore != authority.storeIncarnation) return null
-        val session = inventory.observedSession(target.session) ?: return null
-        return SessionTarget(machine.handle, session, authority.storeIncarnation).takeIf { it.lifecycleTarget() == live }
+        return snapshot.sessions.asSequence().filter { it.sameLifetime(target.session) }
+            .map { SessionTarget(machine.handle, it, authority.storeIncarnation) }
+            .singleOrNull { it.lifecycleTarget() == live }
     }
 
     fun inventoryFailed(cause: GatewayFailure): MachineState = copy(inventory = inventory.downgraded(cause))
@@ -95,7 +96,7 @@ internal data class MachineState(
 internal fun MachineState.executionContext(session: TmuxSession, observed: TmuxSession?): ExecutionContext {
     val current = observed.takeIf { inventory is InventoryState.Fresh }
     val row = current ?: session
-    return if (row.connection == null) ExecutionContext.Local(row.cwd, row.agent)
+    return if (row.connection == null) ExecutionContext.Local(row.cwd, row.identityAgent)
     else if (access == MachineAccess.Ready && current != null)
         remoteContexts[session.identityToken] ?: ExecutionContext.RemoteUnknown
     else ExecutionContext.RemoteUnknown

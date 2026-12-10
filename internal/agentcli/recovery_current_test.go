@@ -23,6 +23,7 @@ func TestColdRecoveryListChoiceAndDiscard(t *testing.T) {
 	slot := api.RecoverySlotRef{SessionID: api.RecoverySessionID(api.NewUUID()), Revision: 4}
 	conversation := api.ReviewConversation{Provider: "Codex", Account: strings.Repeat("a", 64), Thread: api.NewUUID()}
 	key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
+	settingsKey := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
 	submissions := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -38,7 +39,7 @@ func TestColdRecoveryListChoiceAndDiscard(t *testing.T) {
 			out.Encode(api.HostAdvertisement{HostIdentity: caps, Checkout: api.CheckoutProtocol,
 				ManagedOrchestration: api.ManagedOrchestrationProtocol, CurrentProtocol: api.CurrentProtocol,
 				LaunchProfiles: map[string]api.EnrollmentScope{"work": "scope"}})
-		case "/v2/launches/" + key.String():
+		case "/v2/launches/" + key.String(), "/v2/launches/" + settingsKey.String():
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Error(err)
@@ -46,11 +47,16 @@ func TestColdRecoveryListChoiceAndDiscard(t *testing.T) {
 			}
 			c, err := api.DecodeCreateCommand(body)
 			want := api.ResolveRecoveryCreate{SessionID: slot.SessionID, ExpectedRevision: slot.Revision, Saved: api.SavedAddress{Host: host, Enrollment: device, Conversation: conversation}}
+			operation := key
+			if r.URL.Path == "/v2/launches/"+settingsKey.String() {
+				want.UseProfileSettings = true
+				operation = settingsKey
+			}
 			if r.Method != "PUT" || err != nil || c != want {
 				t.Errorf("wrong resolution %v %s %v", c, body, err)
 			}
 			submissions++
-			out.Encode(api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchRefused, Reason: "recovery_changed"})
+			out.Encode(api.LifecycleLaunchReceipt{Operation: operation, Phase: api.LaunchRefused, Reason: "recovery_changed"})
 		case "/v2/closes/" + key.String():
 			var close api.CloseCommand
 			if err := json.NewDecoder(r.Body).Decode(&close); r.Method != "PUT" || err != nil || close.Kind != api.DiscardRecovery || close.Pending == nil || *close.Pending != slot {
@@ -93,8 +99,14 @@ func TestColdRecoveryListChoiceAndDiscard(t *testing.T) {
 	if code == 0 || !strings.Contains(text, "recovery_changed") || submissions != 1 {
 		t.Fatalf("missing stale refusal %d %s", code, text)
 	}
+	explicit := append([]string(nil), flags...)
+	explicit[3] = settingsKey.String()
+	text, code = run(append([]string{"start", "--use-profile-settings", "--conversation", string(saved)}, explicit...)...)
+	if code == 0 || !strings.Contains(text, "recovery_changed") || submissions != 2 {
+		t.Fatalf("explicit current profile settings %d %s", code, text)
+	}
 	text, code = run(append([]string{"close"}, flags...)...)
-	if code != 0 || !strings.Contains(text, "recovery_discarded") || submissions != 2 {
+	if code != 0 || !strings.Contains(text, "recovery_discarded") || submissions != 3 {
 		t.Fatalf("discard %d %s", code, text)
 	}
 }

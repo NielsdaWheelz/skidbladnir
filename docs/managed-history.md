@@ -6,12 +6,12 @@ design for the desktop chat's transcript, based on `cf61d3a8`. the history is a 
 
 ## target
 
-a live turn:
+a live turn before the model is known:
 
 ```text
   › good. now thread the same clock through the breaker and push.    you · 14:07
 
-  ▾ codex · working 1m 37s                      think 1 · edit 1 · ask 1 · run 2
+  ▾ ⬡ codex · working 1m 37s                    think 1 · edit 1 · ask 1 · run 2
       think  the breaker reads time.Now in trip and again in allow            6s
     ▾ edit   internal/retry/breaker.go                                     +2 −1
           45      - c.openedAt = time.Now()
@@ -23,12 +23,12 @@ a live turn:
                                  (live step, requests, queued, draft: composer)
 ```
 
-reading a settled turn at depth 3, cursor on the failed command:
+reading a settled turn with a known model at depth 3, cursor on the failed command:
 
 ```text
   › ok. the budget drifts after the laptop sleeps: tokens refill…    you · 14:02
 
-  ▾ codex · 4m 12s · 11 steps                                             +23 −6
+  ▾ ⬡ gpt-6.2-sol · 4m 12s · 11 steps                                     +23 −6
     ▾ think  the refill multiplies the whole gap. clamp before the multiply   9s
         Budget.refill computes elapsed × rate and only then applies max.
       plan   inject a clock, clamp the refill, then prove it              0 of 3
@@ -57,11 +57,11 @@ the outline, depth 1:
 
 ```text
    6 › where does the retry budget get its clock?                    you · 13:58
-       ▸ codex · 14s · 2 steps        ▬                               no changes
+       ▸ ⬡ codex · 14s · 2 steps              ▬                       no changes
    7 › ok. the budget drifts after the laptop sleeps: tokens…        you · 14:02
-▌      ▸ codex · 4m 12s · 11 steps    ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬           +23 −6
+▌      ▸ ⬡ gpt-6.2-sol · 4m 12s · 11 steps    ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬   +23 −6
    8 › good. now thread the same clock through the breaker and…      you · 14:07
-       ▸ codex · working 1m 37s       ▬▬▬▬▬▬▬▬▬▬                     ? needs you
+       ▸ ⬡ codex · working 1m 37s             ▬▬▬▬▬▬▬▬▬▬             ? needs you
 ```
 
 colour frames from the real painter and from a mock on the same fixture conversation were captured in `skid-history-ledger-design-20261208`. the mock's figures are invented.

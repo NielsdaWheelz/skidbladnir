@@ -70,6 +70,7 @@ internal sealed interface LaunchAccess {
     val access: Map<String, LaunchAccess> = emptyMap(),
 ) {
     val retainedAccountScope get() = managedAccountScope ?: accountScope
+    val identity get() = AgentIdentity.configured(provider, label)
     fun launch(mode: LaunchMode) = LaunchChoice.Agent(key, mode, accountScope)
     val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else
         LaunchMode.entries.filter { it.wire in interfaces && (it == LaunchMode.Native || provider != null) }.map(::launch)
@@ -104,7 +105,6 @@ internal fun profileReadiness(reason: String): String = when (reason) {
     val sessionProtocol: String? = null,
     val paneId: String? = null,
     val profile: ProfileKey? = null,
-    /** The host's configured label for [profile]; absent when unset or unconfigured. */
     val label: String? = null,
 )
 
@@ -125,7 +125,9 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
 
 @Serializable internal enum class RemoteTransport { @SerialName("ssh") Ssh, @SerialName("mosh") Mosh }
 @Serializable internal data class RemoteConnection(val transport: RemoteTransport, val id: String? = null)
-@Serializable internal data class RemoteAgent(val provider: AgentProvider, val profile: ProfileKey? = null, val label: String? = null)
+@Serializable internal data class RemoteAgent(val provider: AgentProvider, val profile: ProfileKey? = null, val label: String? = null) {
+    init { require((profile == null) == (label == null)) }
+}
 @Serializable internal data class TerminalContext(
     val cwd: String? = null,
     val agent: RemoteAgent? = null,
@@ -227,10 +229,23 @@ internal sealed interface TerminalBinding {
     @kotlinx.serialization.Transient val detached: Boolean = false,
     @kotlinx.serialization.Transient val recoverySlot: RecoverySlot? = null,
     @kotlinx.serialization.Transient val recoverySurface: RecoverySurface? = null,
+    @kotlinx.serialization.Transient val recoveryScope: RecoveryScope? = null,
+    @kotlinx.serialization.Transient val recoveryReason: String? = null,
+    @kotlinx.serialization.Transient val recoveryCandidate: RecoveryCandidate? = null,
     @kotlinx.serialization.Transient val recoveryReadiness: RecoveryReadiness? = null,
     @kotlinx.serialization.Transient val recoveryFamily: LifecycleCurrentFamily? = null,
     @kotlinx.serialization.Transient val lifecycleTargets: List<LifecycleLiveTarget> = emptyList(),
 ) {
+    // Only agents the client can name are subject to the profile/label contract.
+    val identityAgent: AgentRuntime? get() = agent?.takeIf {
+        it.provider != AgentProvider.Unsupported && when (open.kind) {
+            "managed" -> it.sessionProtocol == MANAGED_SESSION_PROTOCOL
+            "direct", "terminal", "choosePane", "external" -> true
+            else -> false
+        }
+    }
+    init { identityAgent?.let { require((it.profile == null) == (it.label == null)) } }
+
     val nativeStatus: NativeStatus? get() = terminalStatus?.native?.takeIf {
         terminalStatus.source == "native" && terminalStatus.reason == "recognized" && agent?.provider == AgentProvider.Antigravity
     }

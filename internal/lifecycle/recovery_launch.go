@@ -17,6 +17,7 @@ import (
 )
 
 var errRecoverySettings = errors.New("original launch settings are unverified")
+var errRecoveryAlreadyOpen = errors.New("conversation already has an open terminal")
 
 type recoveryAdmission struct {
 	slot    recoverySession
@@ -43,7 +44,11 @@ func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.Operat
 		return slot, permit, request, ErrFamilyPending
 	}
 	var settings sessions.RecoveryLaunchSettings
-	if slot.Intent.SettingsData == "" || strictjson.Decode([]byte(slot.Intent.SettingsData), &settings) != nil {
+	if command.UseProfileSettings {
+		if auto || !slot.canChooseProfileSettings() || !nativeRecoveryWriterExited(slot) {
+			return slot, permit, request, errRecoverySettings
+		}
+	} else if slot.Intent.SettingsData == "" || strictjson.Decode([]byte(slot.Intent.SettingsData), &settings) != nil {
 		return slot, permit, request, errRecoverySettings
 	}
 	mode := api.LaunchManaged
@@ -68,7 +73,19 @@ func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.Operat
 		native = slot.Intent.NativeThread
 		observedTitle = sessions.RecoveryTitle{Text: slot.Intent.Title, CWD: slot.Intent.CWD}
 	}
-	permit, request, err = s.Runtime.PrepareRecoveryAgent(ctx, key, generation, mode, command.Saved.Conversation, native, observedTitle, settings)
+	if command.UseProfileSettings {
+		// As with an ordinary explicit saved open, the current profile owns
+		// the launch. Its defaults are never written as historical grants.
+		request = api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchNative,
+			Profile: slot.Intent.Profile, CWD: slot.Intent.CWD, ExpectedAccount: slot.Intent.Account, Conversation: &command.Saved.Conversation}
+		permit, err = s.Runtime.PrepareLifecycleAgent(ctx, key.Incarnation, generation, request, false, false)
+		if err == nil && (permit.Conversation == nil || !permit.Conversation.MatchesAccount(slot.Intent.Provider, slot.Intent.Account) ||
+			!api.ValidUUID(permit.NativeThread) || command.Saved.Conversation.Thread != permit.Conversation.Thread && command.Saved.Conversation.Thread != permit.NativeThread) {
+			err = ErrBinding
+		}
+	} else {
+		permit, request, err = s.Runtime.PrepareRecoveryAgent(ctx, key, generation, mode, command.Saved.Conversation, native, observedTitle, settings)
+	}
 	if err == nil && mode == api.LaunchNative {
 		if to.Server != permit.Server {
 			err = ErrBinding
@@ -111,6 +128,32 @@ func (s LaunchService) ReopenRecovery(ctx context.Context, ref api.RecoverySlotR
 
 func (s *Store) admitRecoveryLaunch(ctx context.Context, tx *sql.Tx, key api.OperationKey, a recoveryAdmission, successor api.InstanceID, permit sessions.LifecycleLaunchPermit) error {
 	old := a.slot
+	if permit.Conversation == nil {
+		return ErrBinding
+	}
+	if old.Intent.Kind == "native" {
+		// A surviving candidate may already be this thread's terminal. A title
+		// can withhold a duplicate launch; it cannot transfer the writer.
+		var occupied bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM recovery_session r JOIN instance i ON i.id=r.instance
+            WHERE r.id!=? AND i.phase IN ('active','closing','unresolved')
+            AND lower(r.provider)=lower(?) AND r.account=? AND (r.app_thread=? OR r.native_thread=?))`,
+			old.SessionID, permit.Conversation.Provider, permit.Conversation.Account, permit.Conversation.Thread, permit.NativeThread).Scan(&occupied)
+		if err != nil {
+			return err
+		}
+		if occupied {
+			return errRecoveryAlreadyOpen
+		}
+		// A gateway may restart between dispatch and observing the successor.
+		// Its existing instance carries the owner's display across that gap.
+		if old.Instance != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE instance SET (name,group_name)=(SELECT name,group_name FROM instance WHERE id=?)
+				WHERE id=?`, old.Instance, successor); err != nil {
+				return err
+			}
+		}
+	}
 	if a.auto {
 		if permit.Conversation == nil || permit.Conversation.Thread != old.Intent.AppThread || permit.NativeThread != old.Intent.NativeThread ||
 			!permit.Conversation.MatchesAccount(old.Intent.Provider, old.Intent.Account) ||
@@ -148,11 +191,19 @@ func (s *Store) admitRecoveryLaunch(ctx context.Context, tx *sql.Tx, key api.Ope
 	next := old.Intent
 	next.AppThread, next.NativeThread = permit.Conversation.Thread, permit.NativeThread
 	next.Evidence, next.Title, next.Reason = "owner_choice", "", ""
-	data, err := api.EncodeJSON(permit.RecoverySettings)
-	if err != nil {
-		return err
+	if permit.RecoverySettings == nil {
+		if old.Intent.Kind != "native" || old.Intent.SettingsData != "" || permit.Destination == nil {
+			return ErrBinding
+		}
+		next.Settings, next.SettingsData = "", ""
+		next.Reason = "original_launch_settings_unverified"
+	} else {
+		data, err := api.EncodeJSON(permit.RecoverySettings)
+		if err != nil {
+			return err
+		}
+		next.SettingsData = string(data)
 	}
-	next.SettingsData = string(data)
 	if err := s.chooseRecoverySession(ctx, tx, key, old, next); err != nil {
 		return err
 	}
@@ -197,13 +248,12 @@ func (s *Store) recordRecoveryOpen(ctx context.Context, tx *sql.Tx, id api.Insta
 	}
 	slot, err := scanRecoverySession(tx.QueryRowContext(ctx, selectRecoverySession+" WHERE instance=?", id))
 	if errors.Is(err, sql.ErrNoRows) {
-		if !managed && cwd == "" {
-			return nil // the terminal owner supplies the actual directory in its census
-		}
 		next := recoveryIntent{Kind: "unclassified", CWD: cwd, Server: server, Pane: pane, Reason: "foreground_unverified"}
 		switch {
 		case managed:
 			next.Kind, next.Reason = "managed", "original_launch_settings_unverified"
+		case cwd == "":
+			// A proved pane can open before its launch directory is known.
 		case effect.Receipt.Interface == "":
 			next.Kind, next.Reason = "shell", ""
 		case effect.Conversation != nil && (strings.EqualFold(effect.Conversation.Provider, "Codex") || strings.EqualFold(effect.Conversation.Provider, "Claude")):
@@ -226,11 +276,11 @@ func (s *Store) recordRecoveryOpen(ctx context.Context, tx *sql.Tx, id api.Insta
 		if !proof.Source.Valid() || proof.Source.Server != sample.Server || sample.Pane != pane ||
 			!slices.Contains(sample.Bindings, effect.Binding) || subject == "" || origin == "" ||
 			sample.Foreground.StartIdentity == "" ||
-			intent.Kind != "native" || intent.Reason != "" || intent.Profile != string(sample.Profile) ||
+			intent.Kind != "native" || (intent.Reason != "" && !(intent.Evidence == "owner_choice" && intent.Reason == "original_launch_settings_unverified")) || intent.Profile != string(sample.Profile) ||
 			intent.Provider != sample.Provider.String() || intent.Account != sample.Account {
 			return ErrBinding
 		}
-		if sample.SettingsLaunch != "" {
+		if sample.SettingsLaunch != "" && intent.Reason == "" {
 			intent.Settings = sample.SettingsLaunch
 		}
 		surface := api.RecoveryTerminal
@@ -335,7 +385,12 @@ func (s LaunchService) ObserveRecoveryAttempts(ctx context.Context) error {
 	}
 	var observed error
 	for _, a := range operations {
-		_, err := s.Get(ctx, a.owner, a.key)
+		if err := ctx.Err(); err != nil {
+			return errors.Join(observed, err)
+		}
+		check, cancel := context.WithTimeout(ctx, 15*time.Second)
+		_, err := s.Get(check, a.owner, a.key)
+		cancel()
 		observed = errors.Join(observed, err)
 	}
 	return observed

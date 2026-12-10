@@ -468,6 +468,9 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 		}
 	}
 	won, err := s.arm(ctx, key, record.instance, permit, selected.admission, replacement, choice)
+	if errors.Is(err, errRecoveryAlreadyOpen) {
+		return s.refuseReservation(ctx, key, record, nil, err.Error())
+	}
 	if choice != nil && (errors.Is(err, ErrFamilyChanged) || errors.Is(err, errRecoverySessionChanged) || errors.Is(err, ErrBinding)) {
 		return s.refuseReservation(ctx, key, record, nil, "the recovery session or its writer changed")
 	}
@@ -752,7 +755,7 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 			effect, effectErr = s.Runtime.CreateLifecycleAgent(ctx, permit, selected.options, selected.label)
 		}
 		display.group = selected.label.String()
-		display.workspace = selected.options.CWD
+		display.workspace = effect.CWD
 		display.name = selected.options.Profile
 	}
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -867,9 +870,9 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 		return api.LifecycleLaunchReceipt{}, err
 	}
 	var effect sessions.LifecycleAgentResult
-	display := launchDisplay{name: selected.options.Profile, group: selected.label.String(), workspace: selected.options.CWD}
+	display := launchDisplay{name: selected.options.Profile, group: selected.label.String()}
 	if selected.choice != nil && permit.RecoverySettings != nil {
-		display.name, display.workspace = permit.RecoverySettings.Profile, permit.RecoverySettings.CWD
+		display.name = permit.RecoverySettings.Profile
 	}
 	shell := selected.shell != nil
 	if shell {
@@ -882,6 +885,7 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 		}
 	} else {
 		effect, err = s.Runtime.ObserveLifecycleAgent(ctx, permit)
+		display.workspace = effect.CWD
 	}
 	wait := s.workloadWait(ctx, permit, &effect)
 	if wait != "" {
@@ -1053,7 +1057,14 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 			}
 		}
 		var exit any
-		if phase == "refused" && permit.RecoverySettings != nil {
+		if permit.Destination != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT coalesce(nullif(i.name,''),r.profile),i.group_name,r.cwd
+				FROM instance i JOIN recovery_session r ON r.instance=i.id WHERE i.id=?`, instance).
+				Scan(&display.name, &display.group, &display.workspace); err != nil {
+				return err
+			}
+		}
+		if phase == "refused" && (permit.RecoverySettings != nil || permit.Destination != nil) {
 			// The effect owner proved revocation. The refusal receipt
 			// remains immutable, while this instance holds no custody.
 			phase, exit = "ended", "recovery_dispatch_revoked/"+key.String()

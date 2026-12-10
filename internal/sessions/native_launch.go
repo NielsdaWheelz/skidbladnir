@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -126,6 +127,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	if err != nil {
 		return refuse("workspace_unavailable")
 	}
+	input.CWD = cwd
 	b.Provider = profile.Provider.String()
 	activeOwner := profile.Provider == agentruntime.ProviderAntigravity && (ti.nativeFirstInput || original != nil && original.ActiveAntigravity)
 	if activeOwner && !r.RunAs.UsesSelectedLogin() {
@@ -291,12 +293,15 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	if profile.Provider == agentruntime.ProviderCodex && claim.LaunchID != "" {
 		command = "SKIDBLADNIR_CODEX_ROUTE_FILE=" + quoteLaunchArgument(m.birthPath(id)+".native-route") + " " + command
 	}
+	if permit != nil && permit.RecoverySettings != nil && profile.Provider == agentruntime.ProviderClaude {
+		// claudeResumeCommand built literal argv from the original explicit grant.
+		// The release shell waits for its own foreground child, including when
+		// the user's profile wrapper predates companion wait receipts.
+		command = "_skid_recovery_foreground " + quoteLaunchArgument(id) + " " + quoteLaunchArgument(m.launchRouter) + " " + strings.TrimPrefix(command, "command ")
+	}
 	if (profile.Provider == agentruntime.ProviderCodex || profile.Provider == agentruntime.ProviderClaude) && sessionNamePattern.MatchString(profile.Command) {
 		// The companion uses this marker to bind its forwarded launch settings.
 		command = "SKID_NATIVE_RECEIVER_BIRTH=1 " + command
-	}
-	if permit != nil && permit.RecoverySettings != nil && profile.Provider == agentruntime.ProviderClaude {
-		command = "_devbox_profile_foreground " + quoteLaunchArgument(id) + " " + quoteLaunchArgument(command)
 	}
 	b.Receipt.FirstInputID = r.FirstInputID
 	if err := m.writeBirth(b); err != nil {
@@ -556,9 +561,20 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth, permit *
 			if a.Provider == agentruntime.ProviderClaude && permit != nil && permit.RecoverySettings != nil {
 				profile, ok := m.Profile(agentruntime.ProfileKey(b.Settings.Profile))
 				args := append(nativeProfileArguments(profile, b.Settings.Model, b.Settings.Effort), "--resume", thread)
-				if !ok || env["SKID_NATIVE_RECEIVER_PID"] != strconv.Itoa(int(f.PID)) ||
-					env["SKID_NATIVE_ARGV_SHA256"] != nativeArgvDigest(args) {
+				if !ok || env["SKID_NATIVE_RECEIVER_PID"] != strconv.Itoa(int(f.PID)) {
 					return b.Receipt
+				}
+				if env["SKID_NATIVE_ARGV_SHA256"] != nativeArgvDigest(args) {
+					// Older wrappers forward literal argv without publishing a digest.
+					// Confirm the grant, options and exact id on the enrolled foreground.
+					home, err := os.UserHomeDir()
+					if err != nil || !installedClaudeRecoveryRoute(home, profile, *f) {
+						return b.Receipt
+					}
+					argv, err := processinfo.ObserveForegroundArguments(root, *f)
+					if err != nil || len(argv) < 2 || argv[1] != "--dangerously-skip-permissions" || !slices.Equal(argv[2:], args) {
+						return b.Receipt
+					}
 				}
 				b.Settings.NativeClaudeExplicitBypass = true
 			}

@@ -19,8 +19,7 @@ type Agent struct {
 	StartIdentity string `json:"startIdentity"`
 	Provider      string `json:"provider"`
 	Profile       string `json:"profile,omitempty"`
-	Label         string `json:"-"` // the host's configured label for Profile
-
+	Label         string `json:"-"` // Profile's configured label, present exactly with it
 }
 type ExecutionContext struct {
 	Kind    string            `json:"kind"`
@@ -30,12 +29,14 @@ type ExecutionContext struct {
 	Agent   *api.ContextAgent `json:"agent,omitempty"`
 }
 type Session struct {
-	Surface          api.RecoverySurface   `json:"surface,omitempty"`
-	Slot             *api.RecoverySlotRef  `json:"slot,omitempty"`
-	Readiness        api.RecoveryReadiness `json:"readiness,omitempty"`
-	Scope            *api.RecoveryScope    `json:"scope,omitempty"`
-	Family           *api.CurrentFamily    `json:"-"`
-	Detached         bool                  `json:"-"`
+	Surface          api.RecoverySurface    `json:"surface,omitempty"`
+	Slot             *api.RecoverySlotRef   `json:"slot,omitempty"`
+	RecoveryReason   string                 `json:"recoveryReason,omitempty"`
+	Candidate        *api.RecoveryCandidate `json:"candidate,omitempty"`
+	Readiness        api.RecoveryReadiness  `json:"readiness,omitempty"`
+	Scope            *api.RecoveryScope     `json:"scope,omitempty"`
+	Family           *api.CurrentFamily     `json:"-"`
+	Detached         bool                   `json:"-"`
 	unqualifiedAgent bool
 	LiveTargets      []api.LiveTarget   `json:"liveTargets,omitempty"`
 	Open             api.SessionOpen    `json:"open"`
@@ -138,6 +139,8 @@ type ObservedSession struct {
 	Machine      string       `json:"machine"`
 	ObservedAt   string       `json:"observedAt"`
 	Session      Session      `json:"session"`
+	// Profiles are the host's, so info can name the session's launch profile.
+	Profiles []api.Profile `json:"-"`
 	// Diagnostics explain Session.TerminalStatus; only info --explain has them.
 	Diagnostics *api.Diagnostics `json:"diagnostics,omitempty"`
 }
@@ -248,7 +251,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 		if open.Kind == "terminal" || open.Kind == "direct" || agent.Provider == "Antigravity" && open.Kind == "external" {
 			valid = open.Kind != "managed" && agent.SessionProtocol == "" && foreground.ValidProcess()
 		}
-		if wire.Connection != nil || agent.PaneID != wire.ActivePaneID || !valid {
+		if wire.Connection != nil || agent.PaneID != wire.ActivePaneID || !valid || (agent.Profile == "") != (agent.Label == "") {
 			return Session{}, false
 		}
 		row.Agent = &Agent{Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity}
@@ -287,7 +290,11 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 			return nil, false
 		}
 	case "terminal_context":
-		return decodeValue[api.TerminalContext](encoded)
+		var value api.TerminalContext
+		if json.Unmarshal(encoded, &value) != nil || value.Agent != nil && (value.Agent.Profile == "") != (value.Agent.Label == "") {
+			return nil, false
+		}
+		return value, true
 	case "directory_search":
 		return decodeValue[workdir.SearchResult](encoded)
 	case "branch_inspect":

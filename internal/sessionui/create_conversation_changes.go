@@ -251,5 +251,5 @@ func (m *model) savedChangeLines(p *conversationPicker, capacity int) []line {
 		header = "checking original receipt…"
 	}
 	rows := []line{{{text: header, bold: true}}}
-	return append(rows, line{{text: savedChangeLabel(v.change)}}, line{{text: v.change.Request.Profile + " on " + v.change.Machine}}, line{{text: "action " + v.change.ID}})
+	return append(rows, line{{text: savedChangeLabel(v.change)}}, line{{text: m.profileIdentity(v.change.Machine, v.change.Request.Conversation.Provider, v.change.Request.Profile).Mark() + " on " + v.change.Machine}}, line{{text: "action " + v.change.ID}})
 }

@@ -1,6 +1,8 @@
 package sessionui
 
 import (
+	"cmp"
+
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
@@ -15,8 +17,9 @@ const (
 	browserSaved
 	browserPending
 	browserSource
-	browserDraft
 	browserRecovery
+	browserLaunch
+	browserCreateDraft
 )
 
 // The same displayed name can belong to another account, writer, work item or shell.
@@ -66,9 +69,9 @@ func sessionBrowserRow(row *fleetclient.Row) browserRow {
 func sessionSurfaceRefusal(row *fleetclient.Row) string {
 	switch row.Session.Open.Kind {
 	case "external":
-		return "external terminal · open on " + row.Label
+		return row.Session.Name + " is an external terminal · use it on " + row.Label
 	case "unsupported":
-		return "unsupported session"
+		return "skid can't change " + row.Session.Name + " · unsupported session"
 	}
 	return ""
 }
@@ -80,8 +83,10 @@ func (m *model) browserOpenLabel() string {
 			return "review request"
 		case browserTask:
 			return "inspect"
-		case browserDraft:
-			return r.title
+		case browserLaunch:
+			return "check launch"
+		case browserCreateDraft:
+			return "resume draft"
 		case browserSession:
 			if r.key.actor.PID != 0 {
 				return "open chat"
@@ -89,4 +94,32 @@ func (m *model) browserOpenLabel() string {
 		}
 	}
 	return "attach"
+}
+
+func (m *model) appendPendingRows(rows []browserRow) []browserRow {
+	for _, f := range m.launches {
+		if f.settled {
+			continue
+		}
+		r := f.receipt
+		key := browserRowKey{kind: browserLaunch, scope: retainedScope{machine: r.Host}, id: r.Key.String()}
+		rows = append(rows, browserRow{key: key, section: "pending launches",
+			title:  cmp.Or(r.Echo.Name, "session") + " on " + cmp.Or(r.Echo.MachineLabel, r.Host),
+			detail: r.Echo.CWD + " · " + cmp.Or(f.pending, "checking launch"), suffix: "#" + shortID(r.Key.ID)})
+	}
+	for _, saved := range m.parkedCreates {
+		form := saved.form
+		title := "edit launch draft"
+		if form.trust != nil {
+			title = "check workspace approval"
+		}
+		rows = append(rows, browserRow{key: browserRowKey{kind: browserCreateDraft, id: saved.id}, section: "pending launches",
+			title: title + " · " + cmp.Or(form.name, "session"), detail: cmp.Or(form.machine.Label, form.machine.Handle) + " · " + form.checkout().path, suffix: "#" + shortID(saved.id)})
+	}
+	for _, change := range m.savedBrowser.pending {
+		q := change.Request
+		scope := retainedScope{change.Machine, q.Profile, q.Conversation.Provider, q.Conversation.Account}
+		rows = append(rows, browserRow{key: browserRowKey{kind: browserPending, scope: scope, id: change.ID}, section: "pending changes", title: savedChangeLabel(change), detail: "check again · " + m.profileIdentity(scope.machine, scope.provider, scope.profile).Mark() + " on " + scope.machine})
+	}
+	return rows
 }

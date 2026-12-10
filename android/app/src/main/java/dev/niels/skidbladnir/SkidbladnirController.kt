@@ -431,6 +431,15 @@ internal class SkidbladnirController(
     }
     fun machineLabel(machine: MachineHandle) = machines[machine]?.machine?.label?.text ?: machine.encoded
 
+    // An empty provider means the caller only knows the key. If no profile matches, name the provider alone.
+    fun profileIdentity(machine: MachineHandle, profile: String, provider: String): AgentIdentity = machines[machine]?.inventory?.lastSnapshot()
+        ?.profiles?.singleOrNull {
+            it.key.encoded == profile && (provider.isEmpty() || it.provider != null && it.provider == providerNamed(provider))
+        }?.identity ?: AgentIdentity.provider(provider)
+
+    fun targetIdentity(machine: MachineHandle, target: JsonObject) =
+        profileIdentity(machine, target.word("profile").orEmpty(), target.objectAt("foreground")?.word("provider").orEmpty())
+
     fun childProfiles(): List<ChildProfileChoice> = machines.all.flatMap { host ->
         host.inventory.lastSnapshot()?.profiles.orEmpty().filter { it.managed && it.provider != null && it.accountScope != null }
             .map { ChildProfileChoice(host.machine.handle, host.machine.label.text, it) }
@@ -535,7 +544,7 @@ internal class SkidbladnirController(
                         retained.copy(forge = draft.copy(quota = ForgeQuotaState(quota.target, outcome = quotaReceipts[quota.target])))
                     else retained
                     publishDashboard(carry = restored ?: ForgeCarry(null, null))
-                    if (activeForge()?.surface == ForgeSurface.Quota) refreshForgeQuota()
+                    if (activeForge()?.surface is ForgeSurface.Quota) refreshForgeQuota()
                     watchFleet()
                 }
             }
@@ -706,27 +715,44 @@ internal class SkidbladnirController(
         return snapshot.pendingRecovery.singleOrNull { it.slot == slot }.takeIf { machine.canMutate && snapshot.lifecycleAuthority == authority }
     }
 
-    suspend fun recoveryCatalog(authority: HostIdentity, slot: RecoverySlot, query: String, shelf: String): GatewayResult<RetainedConversations> {
+    suspend fun recoveryCatalog(authority: HostIdentity, slot: RecoverySlot, query: String, shelf: String, cursor: String?): GatewayResult<RetainedConversations> {
         val row = currentRecovery(authority, slot)
         val scope = row?.scope
         val credential = machines.credential(authority.host)
         if (row?.state !is RecoveryState.Choose || scope == null || credential == null) return GatewayResult.Failure(GatewayFailure.Transport)
-        val page = GatewayClient.conversationCatalog(credential, scope.profile, null, query, shelf)
-        if (currentRecovery(authority, slot)?.scope != scope) return GatewayResult.Failure(GatewayFailure.Transport)
+        val page = GatewayClient.conversationCatalog(credential, scope.profile, null, query, shelf, view = "history", cursor = cursor)
+        val current = currentRecovery(authority, slot)
+        if (current?.state !is RecoveryState.Choose || current.scope != scope) return GatewayResult.Failure(GatewayFailure.Transport)
         if (page is GatewayResult.Success && page.value.conversations.any {
                 it.conversation.provider != scope.provider || it.conversation.account != scope.account || it.conversation.thread.isBlank()
             }) return GatewayResult.Failure(gatewayApiFailure("CatalogScopeChanged", "The catalog account changed."))
         return page
     }
 
-    suspend fun changeRecovery(authority: HostIdentity, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?): String {
+    fun visitRecovery(authority: HostIdentity, slot: RecoverySlot, conversation: ReviewConversation, offered: TmuxSession): Boolean {
+        val source = currentRecovery(authority, slot) ?: return false
+        if (source.state !is RecoveryState.Choose || source.scope?.provider != conversation.provider || source.scope.account != conversation.account) return false
+        val machine = machines[authority.host] ?: return false
+        val visit = machine.observedVisit(SessionTarget(authority.host, offered, authority.storeIncarnation)) ?: return false
+        if (visit.session.recoverySlot != offered.recoverySlot || !visit.session.matchesRecovery(conversation)) return false
+        claimNavigation()
+        enterTerminal(visit.machineHandle, visit.session, visitStore = visit.visitStore)
+        return true
+    }
+
+    suspend fun changeRecovery(authority: HostIdentity, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?, useProfileSettings: Boolean): String {
         val row = currentRecovery(authority, slot) ?: return "Recovery changed. Select the session again."
-        if (key.storeIncarnation != authority.storeIncarnation || conversation != null &&
-            (row.state !is RecoveryState.Choose || row.scope?.provider != conversation.provider || row.scope?.account != conversation.account)) {
+        val allowed = if (conversation == null) {
+            !useProfileSettings && (row.state is RecoveryState.Choose || row.state is RecoveryState.Blocked)
+        } else {
+            row.state is RecoveryState.Choose && row.scope?.provider == conversation.provider && row.scope.account == conversation.account &&
+                useProfileSettings == (row.state.value.reason == "choose_reopen_settings")
+        }
+        if (key.storeIncarnation != authority.storeIncarnation || !allowed) {
             return "Recovery changed. Select the session again."
         }
         val credential = machines.credential(authority.host) ?: return "Machine unavailable"
-        val result = GatewayClient.changeRecovery(credential, authority, slot, key, conversation)
+        val result = GatewayClient.changeRecovery(credential, authority, slot, key, conversation, useProfileSettings)
         machines.refresh(authority.host)
         return when (result) {
             is GatewayResult.Success -> result.value
@@ -1363,11 +1389,11 @@ internal class SkidbladnirController(
         if (quotaRead?.isActive == true || quota.spending != null || foreground == null) return
         val now = SystemClock.elapsedRealtime()
         if (quotaSummaryStarted?.let { now - it < 60_000 } == true) return
-        if (forge.surface == ForgeSurface.Quota && quota.confirmation == null && quota.selectedGrant == null) {
+        if (forge.surface is ForgeSurface.Quota && quota.confirmation == null && quota.selectedGrant == null) {
             refreshForgeQuota()
             return
         }
-        if (forge.surface != ForgeSurface.Form && forge.surface != ForgeSurface.Quota) return
+        if (forge.surface != ForgeSurface.Form && forge.surface !is ForgeSurface.Quota) return
         quotaSummaryStarted = now
         updateForge { it.copy(quota = quota.copy(
             reading = forge.surface == ForgeSurface.Form, view = quotaViews[quota.target] ?: quota.view, outcome = quotaReceipts[quota.target],
@@ -1396,18 +1422,18 @@ internal class SkidbladnirController(
         }
     }
 
-    fun openForgeQuota() {
+    fun openForgeQuota(provider: AgentProvider) {
         val forge = activeForge() ?: return
         if (forge.surface != ForgeSurface.Form || forge.quota?.declared == false || forge.quota == null) return
         cancelDirectorySearch()
-        updateForge(userEdit = true) { it.copy(surface = ForgeSurface.Quota, directorySearch = DirectorySearchState.Idle) }
+        updateForge(userEdit = true) { it.copy(surface = ForgeSurface.Quota(provider), directorySearch = DirectorySearchState.Idle) }
         refreshForgeQuota()
     }
 
     fun closeForgeQuota() {
         val forge = activeForge() ?: return
         val quota = forge.quota ?: return
-        if (forge.surface != ForgeSurface.Quota || quota.spending != null) return
+        if (forge.surface !is ForgeSurface.Quota || quota.spending != null) return
         cancelForgeQuotaRead()
         updateForge(userEdit = true) { it.copy(
             surface = ForgeSurface.Form,
@@ -1419,7 +1445,7 @@ internal class SkidbladnirController(
     fun refreshForgeQuota(userEdit: Boolean = false) {
         val forge = activeForge() ?: return
         val quota = forge.quota ?: return
-        if (forge.surface != ForgeSurface.Quota || quota.spending != null || foreground == null) return
+        if (forge.surface !is ForgeSurface.Quota || quota.spending != null || foreground == null) return
         quotaRead?.cancel()
         quotaSummaryStarted = SystemClock.elapsedRealtime()
         updateForge(userEdit = userEdit && (quota.selectedGrant != null || quota.confirmation != null)) { it.copy(quota = quota.copy(
@@ -1451,7 +1477,7 @@ internal class SkidbladnirController(
                 quotaViews[quota.target] = detail.view
             }
             updateForge { current ->
-                val active = current.quota?.takeIf { it.target == quota.target && current.surface == ForgeSurface.Quota }
+                val active = current.quota?.takeIf { it.target == quota.target && current.surface is ForgeSurface.Quota }
                     ?: return@updateForge current
                 current.copy(quota = active.copy(
                     view = if (admitted) quotaViews[quota.target] else active.view,
@@ -1468,7 +1494,7 @@ internal class SkidbladnirController(
 
     fun selectForgeQuotaGrant(grant: QuotaGrant) = updateForge(userEdit = true) { forge ->
         val quota = forge.quota ?: return@updateForge forge
-        if (forge.surface != ForgeSurface.Quota || grant !in quota.selectableGrants(Instant.now())) forge
+        if (forge.surface !is ForgeSurface.Quota || grant !in quota.selectableGrants(Instant.now())) forge
         else forge.copy(quota = quota.copy(selectedGrant = grant))
     }
 
@@ -1482,10 +1508,10 @@ internal class SkidbladnirController(
             val grant = quota.selectedGrant ?: return@updateForge forge
             val profile = quota.view ?: return@updateForge forge
             val route = quota.route ?: return@updateForge forge
-            if (forge.surface != ForgeSurface.Quota || quota.confirmation != null ||
+            if (forge.surface !is ForgeSurface.Quota || quota.confirmation != null ||
                 grant !in quota.selectableGrants(Instant.now()) || !machines.polled(route.machine)) return@updateForge forge
             forge.copy(quota = quota.copy(confirmation = QuotaConfirmation(
-                quota.target, route, grant, UUID.randomUUID().toString(), profile.label, profile.accountName,
+                quota.target, route, grant, UUID.randomUUID().toString(), profile.identity.mark(), profile.accountName,
             )))
         }
     }
@@ -1497,7 +1523,7 @@ internal class SkidbladnirController(
     fun confirmForgeQuotaSpend(confirmation: QuotaConfirmation) {
         val forge = activeForge() ?: return
         val quota = forge.quota ?: return
-        if (forge.surface != ForgeSurface.Quota || quota.confirmation !== confirmation) return
+        if (forge.surface !is ForgeSurface.Quota || quota.confirmation !== confirmation) return
         if (quota.route != confirmation.route || !machines.polled(confirmation.route.machine) ||
             confirmation.grant !in quota.selectableGrants(Instant.now())) {
             val feedback = confirmation.receipt("Reset was not sent. Refresh and review the grant again.")
@@ -1540,7 +1566,7 @@ internal class SkidbladnirController(
 
     fun resumeForgeQuota() {
         val forge = activeForge() ?: return
-        if (forge.surface == ForgeSurface.Quota && forge.quota?.reading != true) refreshForgeQuota()
+        if (forge.surface is ForgeSurface.Quota && forge.quota?.reading != true) refreshForgeQuota()
     }
 
     fun forge(shownTrust: WorkspaceTrustDecision?) {
@@ -2709,7 +2735,7 @@ internal class SkidbladnirController(
                     forge = affectedForge?.copy(
                         pending = false,
                         failure = ForgeFailure.Definite(failure),
-                        surface = if (affectedForge.surface == ForgeSurface.Quota) ForgeSurface.Quota else ForgeSurface.Form,
+                        surface = affectedForge.surface.takeIf { it is ForgeSurface.Quota } ?: ForgeSurface.Form,
                         directorySearch = DirectorySearchState.Idle,
                     ) ?: current.forge,
                     close = current.close?.afterAuthorityChange(setOf(handle)),

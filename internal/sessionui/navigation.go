@@ -167,9 +167,6 @@ func (m *model) selectVisit(ref fleetclient.Reference) {
 // selectLinkedRow follows an admitted exact target through the ordinary browser
 // views. A matching folded row becomes visible; a filtered row remains a guest.
 func (m *model) selectLinkedRow(row *fleetclient.Row) {
-	if m.fold.lost != nil {
-		m.parkLostDraft()
-	}
 	m.endSearch()
 	if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
 		m.chooseView(selectedView{})
@@ -235,6 +232,7 @@ func (m *model) chooseView(view selectedView) {
 		return
 	}
 	previous := m.selectedRef()
+	m.bar = nil
 	m.leaveStatusQuestion()
 	m.fold = fold{}
 	m.searchCollapsed = nil
@@ -346,7 +344,6 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	}
 	if m.view.kind == viewResume {
 		m.rows = m.savedBrowserRows()
-		m.rows = append(m.browserDraftRows(api.SessionRef{}), m.rows...)
 		m.rows = m.appendPendingRows(m.rows)
 		m.extent = m.measureExtent()
 		return
@@ -377,7 +374,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		case viewNeedsInput:
 			node.inView = node.queueRank >= 0
 		case viewSearch:
-			fields := []string{s.Name, fleetview.GroupHeading(s.Group), node.row.Label, m.rowCells(node.row)[profileColumn], s.CWD}
+			fields := []string{s.Name, fleetview.GroupHeading(s.Group), node.row.Label, m.rowIdentity(node.row).Words(), s.CWD}
 			for _, pane := range s.RawPanes {
 				fields = append(fields, pane.PaneID, pane.Command, pane.CWD)
 			}
@@ -451,7 +448,6 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	for _, root := range roots {
 		appendBranch(root, 0, root.heading)
 	}
-	m.rows = append(m.browserDraftRows(api.SessionRef{}), m.rows...)
 	for _, peer := range m.peers {
 		for _, r := range peer.Pending {
 			if m.view.kind == viewGroup && r.Group != m.view.label.String() || m.view.kind == viewNeedsInput && r.State.Kind != "choose" && r.State.Kind != "blocked" {

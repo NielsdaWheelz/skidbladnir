@@ -158,7 +158,7 @@ internal fun DashboardScreen(
                 val host = controller.machineLabel(draft.pane.lifetime.machine)
                 TextButton(onClick = { controller.savedComposer = draft to
                     (if (draft.outbox.any { it.note } || draft.note.segments.isNotEmpty()) Composer.Note else Composer.Main) }) {
-                    Text("Saved draft · $host · ${target.word("profile")} · ${target.word("thread")}")
+                    Text("Saved draft · $host · ${controller.targetIdentity(draft.pane.lifetime.machine, target).mark()} · ${target.word("thread")}")
                 }
             }
             DraftRecoveryEntry(controller.draftRecovery)
@@ -279,7 +279,11 @@ private fun DwarfCollection(
     recovery?.let { (host, row) ->
         var showDialog by remember(host, row.slot, discard) { mutableStateOf(false) }
         if (showDialog) {
-            RecoverySelection(host, row, discard, controller) { recovery = null }
+            val owner = machines.singleOrNull { it.machine.handle == host.host && it.canMutate }
+            val snapshot = (owner?.inventory as? InventoryState.Fresh)?.snapshot?.takeIf {
+                it.lifecycleAuthority == host && it.pendingRecovery.any { pending -> pending.slot == row.slot }
+            }
+            RecoverySelection(host, row, discard, snapshot?.sessions, controller) { recovery = null }
         } else {
             BackHandler { recovery = null }
             LaunchedEffect(host, row.slot, discard) {

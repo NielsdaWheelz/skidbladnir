@@ -46,7 +46,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	}
 	if _, wheel := message.(tea.MouseWheelMsg); wheel {
 		// Only the list scrolls; beside a visit the wheel also reaches the dividers and the sidebar.
-		if m.busy && m.fold.lost == nil || mouse.X >= m.width {
+		if m.busy || m.quotaDetails.pending != nil || mouse.X >= m.width {
 			return nil
 		}
 		delta := 1
@@ -162,8 +162,7 @@ func (m *model) foldClick(t pointerTarget) bool {
 	return false
 }
 
-// A row click may park a lost draft and act on the clicked row. A click on a
-// tab follows its numbered shortcut wherever that shortcut is admitted.
+// A tab click follows its numbered shortcut wherever that shortcut is admitted.
 func (m *model) admitsClick(target pointerTarget) bool {
 	if !target.shown.ref.IsZero() && target.shown != m.shown() {
 		return false
@@ -172,10 +171,7 @@ func (m *model) admitsClick(target pointerTarget) bool {
 		_, admitted := m.tabKey(target)
 		return admitted
 	}
-	if m.busy && m.fold.lost == nil {
-		return m.fold.kind == foldNone && target.kind == pointerAttach && target.browser.kind == browserDraft && m.parkedWrite != nil
-	}
-	return m.foldClick(target) || m.fold.kind == foldNone || m.fold.lost != nil
+	return !m.busy && m.quotaDetails.pending == nil && (m.foldClick(target) || m.fold.kind == foldNone)
 }
 
 // click acts on a control its frame admitted: the browser's, or the right
@@ -190,12 +186,6 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 			return m.press(entry)
 		}
 		return nil
-	}
-	if m.fold.lost != nil {
-		if target.kind != pointerAttach && target.kind != pointerDisclose {
-			return nil
-		}
-		m.parkLostDraft()
 	}
 	m.status.begin()
 	m.leaveClose()
@@ -250,7 +240,7 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		}
 		m.navigateRow(index)
 		entry := *m.selectedEntry()
-		if m.busy && entry.key.kind != browserDraft {
+		if m.busy {
 			return nil
 		}
 		switch target.kind {

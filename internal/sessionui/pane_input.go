@@ -22,7 +22,7 @@ type paneClosePark struct {
 }
 
 func (m *model) paneModal() bool {
-	if m.status.inspection != nil || m.side.popup != popupNone || m.fold.kind != foldNone {
+	if m.bar != nil || m.status.inspection != nil || m.side.popup != popupNone || m.fold.kind != foldNone {
 		return true
 	}
 	if p := m.chat(); p != nil {

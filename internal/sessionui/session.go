@@ -40,10 +40,11 @@ type notificationMsg struct {
 type fleetMsg struct{}
 type tickMsg struct{}
 type actionMsg struct {
-	operation        statusOperation
-	owner            *inventoryLane
-	machine, subject string
-	result           fleetclient.Result
+	operation statusOperation
+	owner     *inventoryLane
+	request   fleetclient.Request
+	subject   string
+	result    fleetclient.Result
 }
 type searchMsg struct {
 	machine, text string
@@ -92,13 +93,10 @@ type model struct {
 	unresolvedCloses      []unresolvedClose
 	uncertainInterrupts   []statusIssue
 	activationDisarmed    bool
-	history               []*lostDraft
-	nextDetail            uint64
-	detailIndex           int
-	detailOffset          int
-	metadataChecks        []*metadataEditor
-	parkedWrite           *lostDraft // original editor still owns the outstanding request
-	pending               fleetclient.Request
+	bar                   *question
+	barFrame              barFrame
+	screen                windowScreen
+	enterUntil            time.Time
 	fold                  fold
 	band                  bool
 	reveal                time.Time // start of the active reveal
@@ -106,12 +104,9 @@ type model struct {
 	revealGeneration      int
 	form                  createDraft
 	createRecall          createRecall
-	parkedLaunch          *createDraft
+	parkedCreates         []parkedCreate
 	worktreeRemoval       *worktreeRemoval
 	view                  selectedView
-	parentEditor          *parentEditor
-	parkedParents         map[api.SessionRef]*parentEditor
-	metadata              *metadataEditor
 	top                   int
 	searchRevision        int
 	searchCancel          context.CancelFunc
@@ -216,6 +211,7 @@ func (m *model) initRoster() {
 }
 
 func (m *model) Init() tea.Cmd {
+	defer m.settleBar()
 	var opening tea.Cmd
 	if m.navOpening != nil {
 		opening = m.holdOpeningInput(m.navOpening)
@@ -253,8 +249,7 @@ func (m *model) revealTick() tea.Cmd {
 	return tea.Tick(delay, func(time.Time) tea.Msg { return revealMsg{generation} })
 }
 
-func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
-	m.pending = request
+func (m *model) execute(request fleetclient.Request, subject, pending string) tea.Cmd {
 	m.busy = true
 	machine := request.Ref.Machine
 	var owner *inventoryLane
@@ -264,19 +259,47 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 		owner.writing = true
 		m.rebuild()
 	}
-	ctx, client, operation := m.ctx, m.client, m.status.beginEffect()
+	ctx, client, operation := m.ctx, m.client, m.status.beginWork(pending)
 	return func() tea.Msg {
-		return actionMsg{operation: operation, owner: owner, machine: machine, subject: subject, result: client.Execute(ctx, request)}
+		return actionMsg{operation: operation, owner: owner, request: request, subject: subject, result: client.Execute(ctx, request)}
 	}
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	var enterFrame uint64
+	if enter, ok := message.(paintedEnter); ok {
+		message, enterFrame = enter.press, enter.frame
+	}
+	defer func() {
+		m.settleBar()
+		if m.height >= minimumHeight {
+			next = tea.Batch(next, m.status.wake(m.statusForeground()))
+		}
+	}()
+	m.now = time.Now()
+	if k, ok := message.(tea.KeyPressMsg); ok {
+		if !enterKey(k.String()) {
+			m.enterUntil = time.Time{}
+		} else if m.keysOwner() != keysTenant {
+			held := m.now.Before(m.enterUntil)
+			m.enterUntil = m.now.Add(enterQuiet)
+			if held {
+				return m, nil
+			}
+		}
+	}
 	switch review := message.(type) {
 	case closeReviewAccepted:
 		m.acceptCloseReview(review)
 		return m, nil
 	case closeReviewFinished:
 		return m, m.finishCloseReview(review)
+	}
+	if m.quotaDetails.pending != nil {
+		switch message.(type) {
+		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg:
+			return m, nil
+		}
 	}
 	if m.closeInput != nil {
 		switch message.(type) {
@@ -296,7 +319,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if m.height < minimumHeight {
 		switch input := message.(type) {
 		case tea.KeyPressMsg:
-			_, sending := m.quotaDetails.review.(reviewSending)
+			sending := m.quotaDetails.pending != nil
 			if key := input.String(); !m.busy && !sending && (key == "ctrl+c" || key == "q") {
 				return m, tea.Quit
 			}
@@ -308,8 +331,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if motion, ok := message.(tea.MouseMotionMsg); !ok || motion.Button != tea.MouseNone || m.chatPress != nil {
 		m.chatPaint = stagePaint{}
 	}
-	if m.status.updateClock(message, time.Now()) {
-		return m, m.status.wake(m.statusForeground())
+	if m.status.updateClock(message, m.now) {
+		return m, nil
 	}
 	previousFold := m.fold.kind
 	previousLaunch := m.launchVisit
@@ -355,7 +378,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
 			m.status.inspection = nil
 		}
-		next = tea.Batch(next, m.status.wake(m.statusForeground()))
 	}()
 	switch message := message.(type) {
 	case passageClipboardResult:
@@ -376,6 +398,11 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			}
 		}()
 	}
+	if command, handled := m.barInput(message, enterFrame); handled {
+		return m, command
+	} else if command != nil {
+		defer func() { next = tea.Batch(next, command) }()
+	}
 	if command, handled := m.updateVisitLaunch(message); handled {
 		return m, command
 	}
@@ -383,6 +410,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, command
 	}
 	if _, blurred := message.(tea.BlurMsg); blurred {
+		if m.rail.client == nil {
+			m.bar = nil
+		}
 		m.leaveStatusQuestion()
 	}
 	if m.ownsStatusKeys() {
@@ -390,7 +420,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		case tea.KeyPressMsg:
 			if input.String() == "f2" || m.status.inspection != nil {
 				alreadyOpen := m.status.inspection != nil
-				if m.blurred || (m.chat() != nil && m.chat().blurred) ||
+				if !m.outerFocused() ||
 					(input.String() == "enter" || input.String() == "d") && (!m.statusPainted() || m.rail.moving) {
 					return m, nil
 				}
@@ -486,7 +516,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, tea.Quit
 	}
 	var command tea.Cmd
-	m.now = time.Now()
 	switch message := message.(type) {
 	case tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
 		var settled bool
@@ -616,7 +645,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 		command = tea.Batch(command, m.onAction(message))
 	case parentReadMsg:
-		command = m.onParentRead(message)
+		m.onParentRead(message)
 	case parentWriteMsg:
 		command = m.onParentWrite(message)
 	case exactCloseMsg:
@@ -673,7 +702,7 @@ func (m *model) onFleet() tea.Cmd {
 	if quotaChanged {
 		m.usageFleet, m.usageRevision = fleetID, revision
 		m.usage, m.usageFailed = nil, false
-		if _, sending := m.quotaDetails.review.(reviewSending); !sending {
+		if m.quotaDetails.pending == nil {
 			m.quotaDetails = m.quotaDetails.at(m.quotaDetails.key)
 		}
 	}
@@ -690,81 +719,81 @@ func (m *model) onFleet() tea.Cmd {
 	return tea.Batch(commands...)
 }
 
-// onAction reports a finished action. A lost draft can move independently
-// while the original opening still owns the request.
-func (m *model) onAction(message actionMsg) tea.Cmd {
-	if parked := m.parkedWrite; parked != nil {
-		defer func() {
-			m.releaseDraftOwner(parked)
-			m.parkedWrite = nil
-		}()
-	}
-	operation, result := m.pending.Operation, message.result
-	if operation == "shell" && m.ctx.Err() != nil {
+func (m *model) onAction(msg actionMsg) tea.Cmd {
+	request, subject := msg.request, msg.subject
+	if request.Operation == "shell" && m.ctx.Err() != nil {
 		return nil // the browser is closing: never enter what it created
 	}
 	m.busy = false
-	index := slices.Index(m.inventoryLanes, message.owner)
+	index := slices.Index(m.inventoryLanes, msg.owner)
 	if index >= 0 {
-		message.owner.writing = false
+		msg.owner.writing = false
 	}
-	if !result.OK && index >= 0 {
-		m.invalidateAccess(message.machine, result.Error)
-	}
-	if !result.OK {
-		m.onActionFailure(message.operation, operation, message.subject, result.Error)
-		return m.refreshMutation(index)
-	}
-	switch operation {
-	case "shell":
-		m.fold = fold{}
-		m.clearDirectorySearch()
-		value := result.Value.(fleetclient.ObservedSession)
-		if index >= 0 {
-			return tea.Batch(m.adoptCreated(index, value), m.refreshMutation(index))
-		}
-		m.status.finish(message.operation, nil)
-	case "group", "rename":
-		m.completeMetadata(message.operation, message.subject, nil)
-	default:
-		receipt := result.Value.(api.WriteResult)
-		text := message.subject + ": " + fleetview.WriteText(operation, receipt)
-		switch {
-		case operation == "stop" && receipt.Outcome == "unknown":
-			m.interruptUnconfirmed(message.operation, text)
-		case operation == "stop":
-			ref := m.pending.Ref.Encode()
-			m.uncertainInterrupts = slices.DeleteFunc(m.uncertainInterrupts, func(issue statusIssue) bool { return issue.subject == ref })
-			m.status.finish(message.operation, statusReceipt{"interrupt sent"})
-		case receipt.Outcome == "unknown":
-			m.status.finish(message.operation, statusUnconfirmed{text})
+	var outcome statusResult
+	var enter tea.Cmd
+	if !msg.result.OK {
+		failure := msg.result.Error
+		m.invalidateAccess(request.Ref.Machine, failure)
+		text := fleetview.ErrorMessage(*failure, request)
+		switch request.Operation {
+		case "rename", "group":
+			switch {
+			case failure.Dispatch == "unknown" && request.Operation == "rename":
+				outcome = statusUnconfirmed{"rename of " + subject + " unconfirmed · check its name in the list"}
+			case failure.Dispatch == "unknown":
+				outcome = statusUnconfirmed{"group change for " + subject + " unconfirmed · check the list"}
+			case failure.Code == "SessionNotFound":
+				outcome = statusReceipt{subject + " is gone"}
+			case failure.Code == "SessionNameChanged":
+				outcome = statusFailure{subject + " was renamed meanwhile · press r to try again"}
+			default:
+				verb := "move"
+				if request.Operation == "rename" {
+					verb = "rename"
+				}
+				if failure.Code == "SessionNameConflict" {
+					label := request.Ref.Machine
+					if index >= 0 {
+						label = m.peers[index].Label
+					}
+					text = label + " already has " + request.Naming.Name
+				}
+				outcome = statusFailure{"can't " + verb + " " + subject + " · " + text}
+			}
+		case "stop":
+			if failure.Dispatch == "unknown" {
+				m.interruptUnconfirmed(request.Ref, subject)
+			} else {
+				outcome = statusFailure{"can't interrupt " + subject + " · " + text}
+			}
 		default:
-			m.status.finish(message.operation, nil)
+			outcome = statusFailure{subject + ": " + text}
+		}
+	} else {
+		switch request.Operation {
+		case "shell":
+			if index >= 0 {
+				enter = m.adoptCreated(index, msg.result.Value.(fleetclient.ObservedSession))
+			}
+		case "stop":
+			if msg.result.Value.(api.WriteResult).Outcome == "unknown" {
+				m.interruptUnconfirmed(request.Ref, subject)
+			} else {
+				ref := request.Ref.Encode()
+				m.uncertainInterrupts = slices.DeleteFunc(m.uncertainInterrupts, func(i statusIssue) bool { return i.subject == ref })
+				outcome = statusReceipt{"interrupt sent to " + subject}
+			}
 		}
 	}
-	return m.refreshMutation(index)
+	m.status.finish(msg.operation, outcome)
+	return tea.Batch(enter, m.refreshMutation(index))
 }
 
-func (m *model) onActionFailure(owner statusOperation, operation, subject string, failure *fleetclient.Failure) {
-	if operation == "group" || operation == "rename" {
-		m.completeMetadata(owner, subject, failure)
-		return
-	}
-	text := subject + ": " + fleetview.ErrorMessage(*failure, m.pending)
-	if operation == "stop" && failure.Dispatch == "unknown" {
-		m.interruptUnconfirmed(owner, "interrupt unconfirmed for "+subject)
-	} else {
-		m.status.finish(owner, statusFailure{text})
-	}
-}
-
-func (m *model) interruptUnconfirmed(operation statusOperation, text string) {
-	ref := m.pending.Ref
-	issue := statusIssue{"interrupt", ref.Machine, "terminal", ref.Encode(), text}
+func (m *model) interruptUnconfirmed(ref fleetclient.Reference, subject string) {
+	issue := statusIssue{"interrupt", ref.Machine, "terminal", ref.Encode(), "interrupt unconfirmed for " + subject}
 	if !slices.ContainsFunc(m.uncertainInterrupts, func(i statusIssue) bool { return i.subject == issue.subject }) {
 		m.uncertainInterrupts = append(m.uncertainInterrupts, issue)
 	}
-	m.status.finish(operation, nil)
 }
 
 func (m *model) recordCreated(index int, session fleetclient.Session) {

@@ -12,6 +12,22 @@ the macbook's december 7 predecessor checkpoint contains 33 agent entries and 31
 
 resolve when cold boot reopens each previously open, identified native or detached managed conversation once in its original account, verifies the selected thread after launch, and leaves explicitly closed sessions closed. exercise a rename, an in-pane thread switch and two same-title chats in one directory. an ambiguous identity must produce a visible unresolved session. a gateway-only restart must reuse surviving writers.
 
+## december 10 installed fleet
+
+at 12:13 pst the installed gateways reported recovery blocked for all 17 live native sessions across three hosts. the five managed chats and one shell were ready. each of the 12 codex inner titles matched a saved name in its account. each of the five claude foreground pids had a registry entry and a unique journal. the ordinary wrappers predated launch metadata, and all 17 foreground argument lists showed an explicit bypass. skid discarded the identity when it could not verify the settings. the old row format also forbade retaining an id alongside an unresolved reason.
+
+six lost macbook slots had a replacement pane and a session name but lacked the original pane title, settings and thread id. each name suggested one saved chat. two of those chats were already open. these names can seed the scoped picker. the owner confirms a saved id or visits the existing terminal.
+
+on macbook a read-only probe recovered settings for ten running codex processes. eight supplied a thread title and matched their account catalog. the other two supplied only the project name. a separate copy of the installed store passed format-5 migration and integrity checks. all nine native slots then present with a lost pane offered the owner a profile choice. the aggregate result is in `skid-native-session-recovery-20261210-mac-readonly/result.json` under local dev-server evidence, sha256 `ed18e39cec86d26203865ba8fa6a0b2c5248875b4036d4b7e35fc8f58245c7ee`.
+
+a private stock claude session exercised that choice from the public cli. after terminal loss, choosing the current profile reopened the original thread on the same slot under a new pid. observing the original operation returned its opened receipt. the recovered terminal displayed the original transcript and sent zero model requests. the fixture and checkout were removed. macbook evidence `skid-native-session-recovery-20261210-owner-r2/native-recovery.json` has sha256 `7727492c1d2402d090f7e16961997a2085a21cd3667d585f9c793905cd003f95`.
+
+a private format-4 gateway upgraded with the installed wrappers and retained all three foreground processes. after loss of both private tmux servers, codex and claude reopened their original conversations with fresh pids in the same slots. the duplicate title stayed in the picker. selecting an occupied conversation refused a second writer. quitting claude returned its slot to a ready shell and released the writer. the rehearsal sent zero model requests and removed its private resources. macbook evidence `skid-native-session-recovery-20261210-green-r16/native-recovery.json` has sha256 `20760c308439041274f1d923daee3d9c64d8e4ec9e9bf7985721b1f4b9ba2fe7`.
+
+under heavy macbook load, the private gateway took nearly three minutes to adopt the two codex panes. direct lookups during the same run took about two seconds. a timed gateway trace on the integrated change showed the pane scan and profile lookup succeeding, then a catalog worker hitting its 12-second deadline. the gateway retries this read. the private launchd jobs used the default daemon process type. the installed jobs use interactive priority. elapsed time on the installed service remains unmeasured. at fleet adoption, record the time from a stable title to its durable id and whether a catalog read timed out.
+
+fleet acceptance remains open until an installed gateway adopts the existing live sessions, ordinary launches on the enrolled hosts supply reproducible settings, and the owner can resolve the old slots without duplicating a writer. the december 10 work authorized a merge only.
+
 ## earlier qualification
 
 problem: conversation recovery ships in v0.22.0 and its schema-2 cutover ran on

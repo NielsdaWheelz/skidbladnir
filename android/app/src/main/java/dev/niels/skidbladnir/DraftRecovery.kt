@@ -165,7 +165,7 @@ internal fun DraftRecoveryEntry(recovery: DraftRecovery, priorVisit: Boolean = f
                         Text("Saved answer ${answer.actionId}", style = MaterialTheme.typography.bodySmall)
                     }
                     journal.fork?.let { fork ->
-                        Text("${fork.conversation.provider} · ${fork.profile}", style = MaterialTheme.typography.bodySmall)
+                        Text(AgentIdentity.provider(fork.conversation.provider).mark(), style = MaterialTheme.typography.bodySmall)
                         RecoveryWords("fork conversation id", fork.conversation.thread, copy)
                         RecoveryWords("fork directory", fork.cwd, copy)
                     }

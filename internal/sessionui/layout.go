@@ -10,6 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -112,14 +113,10 @@ func (m *model) chromeFor(dialog fold) frame {
 	f := m.listBody()
 	f.live = m.shelfStart()
 	f.shelf = min(len(m.rows)-f.live, savedRowBudget(f.body))
-	if dialog.kind != foldNone || dialog.lost != nil {
+	if dialog.kind != foldNone {
 		f.shelf = min(f.shelf, 1)
 	}
 	f.body -= f.shelf
-	if dialog.lost != nil && f.body > 0 {
-		// A disabled fold occupies even the last body line.
-		f.fold = m.foldLines(dialog, max(1, f.body-1), f.rowWidth)
-	}
 	pinned := f.shelf > 0
 	picker := dialog.savedConversationPicker()
 	showUsage := dialog.kind != foldUsage &&
@@ -169,9 +166,7 @@ func (m *model) frame() frame {
 		nameRoom-- // the last row cell names the session shown on the stage
 	}
 	f.columns = m.fitColumns(max(0, nameRoom))
-	if len(f.fold) != 0 {
-		f.foldAt = f.body - len(f.fold)
-	} else if m.fold.foot() || m.fold.inline() && m.cursor >= 0 {
+	if m.fold.foot() || m.fold.inline() && m.cursor >= 0 {
 		capacity := m.fold.capacity(f.body)
 		if m.fold.kind == foldKeys {
 			// The map cannot scroll, so it also takes the lines below the list's
@@ -198,7 +193,7 @@ func (m *model) frame() frame {
 // caption is the bar's middle row, across the window. While the list is drawn
 // it describes the selected row. A stage at column 0 covers the list, so the
 // caption describes the shown session with every fact a list would carry.
-func (m *model) caption(f frame) line {
+func (m *model) caption() line {
 	width, margin := m.statusWidth(), line(nil)
 	if width >= 4 {
 		width, margin = width-2, line{{text: " "}}
@@ -230,7 +225,12 @@ func (m *model) caption(f frame) line {
 		}
 		caption = line{{text: ansi.Truncate(label, room, "…")}}
 	case m.cursor >= 0 && m.fold.kind != foldUsage:
-		caption = m.tableCaption(m.selectedEntry(), f, true, room)
+		entry := m.selectedEntry()
+		var f frame
+		if entry != nil && entry.key.kind == browserSession {
+			f = m.frame()
+		}
+		caption = m.tableCaption(entry, f, true, room)
 	}
 	if width >= 12 {
 		rule := append(line{{text: "── ", role: quietRole}}, caption...)
@@ -276,14 +276,15 @@ type columnExtent struct{ name, group, profile int }
 func (m *model) measureExtent() columnExtent {
 	var extent columnExtent
 	for _, peer := range m.peers {
+		// Every agent profile counts, so the lane keeps its width as agents come
+		// and go. An agent's profile always has a provider; a plain one never shows.
 		for _, profile := range peer.Profiles {
-			width := ansi.StringWidth(displaytext.SingleLine(profile.Key))
-			extent.profile = max(extent.profile, width)
+			if profile.Provider != "" {
+				extent.profile = max(extent.profile, ansi.StringWidth(identity.Configured(profile.Provider, profile.Label).Mark()))
+			}
 		}
 		for _, session := range peer.Sessions {
-			if session.Agent != nil && session.Agent.Provider == "Antigravity" && session.Agent.Profile == "" {
-				extent.profile = max(extent.profile, ansi.StringWidth("agy · account unverified"))
-			}
+			extent.profile = max(extent.profile, ansi.StringWidth(m.rowIdentity(peer.Row(session)).Mark()))
 			node := m.tree[session.Ref.SessionRef()]
 			extent.name = max(extent.name, node.depth*2+ansi.StringWidth(displaytext.SingleLine(node.name())))
 			width := ansi.StringWidth(displaytext.SingleLine(fleetview.GroupHeading(session.Group)))
@@ -296,7 +297,7 @@ func (m *model) measureExtent() columnExtent {
 func (m *model) fitColumns(room int) tableColumns {
 	target := min(m.extent.name, 40)
 	columns := tableColumns{width: [columnCount]int{
-		groupColumn: min(m.extent.group, 16), profileColumn: min(max(len("unknown"), m.extent.profile), 16),
+		groupColumn: min(m.extent.group, 16), profileColumn: min(m.extent.profile, 16),
 		selectionColumn: 20, placeColumn: 24,
 	}}
 	// While a tab exists, its column, a blank and a digit, follows the names.
@@ -313,6 +314,10 @@ func (m *model) fitColumns(room int) tableColumns {
 	}
 	used := 0
 	for column := first; column < columnCount; column++ {
+		// A lane with nothing to show would only take its gap from the names.
+		if columns.width[column] == 0 {
+			continue
+		}
 		keep := min(target, 32)
 		if column == placeColumn {
 			keep = target
@@ -347,17 +352,18 @@ func (m *model) rowCells(row fleetclient.Row) [selectionColumn]string {
 		return cells
 	}
 	cells[groupColumn] = displaytext.SingleLine(fleetview.GroupHeading(row.Session.Group))
-	current := row.Current()
-	if agent := current.Agent; agent != nil {
-		cells[profileColumn] = displaytext.SingleLine(agent.Profile)
-		if cells[profileColumn] == "" {
-			cells[profileColumn] = "unknown"
-			if agent.Provider == "Antigravity" {
-				cells[profileColumn] = "agy · account unverified"
-			}
-		}
-	}
+	cells[profileColumn] = m.rowIdentity(row).Mark()
 	return cells
+}
+
+// rowIdentity is the agent the row's lane, caption and search name. A row
+// without an agent, or whose host has not answered, has none.
+func (m *model) rowIdentity(row fleetclient.Row) identity.Identity {
+	agent := row.Current().Agent
+	if agent == nil || !m.rowAttachable(row) {
+		return identity.Identity{}
+	}
+	return identity.Agent(agent.Provider, agent.Profile, agent.Label)
 }
 
 func fitSelection(selection sessionselection.Selection, width int) string {
@@ -628,6 +634,9 @@ func (m *model) tableCaption(entry *browserRow, f frame, listDrawn bool, room in
 	}
 
 	statusEnd := len(caption)
+	if words := m.rowIdentity(*row).Words(); words != "" {
+		caption = append(caption, span{text: "   " + words, role: quietRole})
+	}
 	target, _ := row.Session.ManagedLiveTarget()
 	if binding, managed := target.Binding.(api.ManagedBinding); managed && binding.Account.SubscriberUnverified() {
 		caption = append(caption, span{text: "   subscriber unverified", role: mutedRole})
@@ -643,10 +652,8 @@ func (m *model) tableCaption(entry *browserRow, f frame, listDrawn bool, room in
 		caption = append(caption, span{text: "   group: " + displaytext.SingleLine(fleetview.GroupHeading(row.Session.Group)), role: quietRole})
 	}
 	contextEnd := len(caption)
-	for column, fact := range m.rowCells(*row) {
-		if f.columns.start[column] == 0 && (column != groupColumn || m.view.kind == viewNeedsInput) && fact != "" && fact != "—" {
-			caption = append(caption, span{text: "   " + fact, role: quietRole})
-		}
+	if group := m.rowCells(*row)[groupColumn]; m.view.kind == viewNeedsInput && f.columns.start[groupColumn] == 0 && group != "" && group != "—" {
+		caption = append(caption, span{text: "   " + group, role: quietRole})
 	}
 	placeAt := -1
 	var host, directory string

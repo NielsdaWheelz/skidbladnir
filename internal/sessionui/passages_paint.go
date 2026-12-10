@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/clipperhouse/uax29/v2/graphemes"
@@ -214,7 +215,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		room := max(1, p.height-5)
 		first := max(0, p.switchRow-room+1)
 		for i, profile := range p.switchChoices[first:min(len(p.switchChoices), first+room)] {
-			label := displaytext.SingleLine(profile.Label + " · " + profile.Key)
+			label := identity.Configured(profile.Provider, profile.Label).Mark()
 			if first+i == p.switchRow {
 				label = "› " + label
 			}
@@ -673,20 +674,17 @@ func (p *passageView) paintHeading(place func(int, int, int, string)) {
 		}
 		left = append(left, span{text: " · " + displaytext.SingleLine(label), role: quietRole})
 	}
-	identity, short := "", ""
+	profile := ""
 	if c := p.latest.Conversation; c != nil {
-		identity = strings.ToLower(c.Provider)
+		profile = identity.Provider(c.Provider).Mark()
 	}
 	if r, ok := p.currentRecipient(); ok {
-		identity, short = r.displayLabel(), r.Profile
+		profile = p.browser.profileIdentity(p.ref.Machine, r.Conversation.Provider, r.Profile).Mark()
 	} else if r := p.local.Recipient; r != nil && r.valid(p.ref) && (p.latest.Conversation == nil || r.Conversation == *p.latest.Conversation) {
-		identity, short = "last used "+r.displayLabel(), "last used "+r.Profile
-	}
-	if ansi.StringWidth(identity) > max(1, (p.textW-(x-p.startX))/2) && short != "" {
-		identity = short
+		profile = "last used " + p.browser.profileIdentity(p.ref.Machine, r.Conversation.Provider, r.Profile).Mark()
 	}
 	width := p.textW - (x - p.startX)
-	place(x, 0, width, p.ground.renderLine(frameLine(left, identity, width)))
+	place(x, 0, width, p.ground.renderLine(frameLine(left, profile, width)))
 }
 
 type composerKey uint8

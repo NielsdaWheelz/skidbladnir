@@ -184,7 +184,7 @@ internal data class ForgeState(
         } else scoped
         val target = next.quotaTarget()
         val nextQuota = quota?.takeIf { it.target == target } ?: target?.let(::ForgeQuotaState)
-        val leaveSurface = machineChanged || (surface == ForgeSurface.Quota && nextQuota !== quota) ||
+        val leaveSurface = machineChanged || (surface is ForgeSurface.Quota && nextQuota !== quota) ||
             (surface is ForgeSurface.Conversations && conversationContextChanged)
         val sameSelection = !machineChanged && next.launch == form.launch && next.retained == form.retained
         val retainAttention = sameSelection && failure.launchRejection?.launchAttention != null
@@ -384,7 +384,7 @@ internal fun sessionStatusContent(
             ?: status.detail ?: session.foreground.takeIf { status.evidence == null && session.connection == null },
         evidence = status.evidence,
         secondary = listOfNotNull(
-            when (session.recoveryReadiness) {
+            session.recoveryReason?.let { "Recovery · " + it.replace('_', ' ') } ?: when (session.recoveryReadiness) {
                 RecoveryReadiness.Choose -> "Would need a conversation choice"
                 RecoveryReadiness.Blocked -> "Recovery blocked"
                 else -> null
@@ -394,10 +394,9 @@ internal fun sessionStatusContent(
     )
 }
 
-/** An agent's profile as the owner reads it: the host's configured [label], else its provider. */
-internal val ExecutionContext.profile: String? get() = when (this) {
-    is ExecutionContext.Local -> agent?.let { agentLabel(it.provider, it.profile, it.label) }
-    is ExecutionContext.Remote -> agent?.let { agentLabel(it.provider, it.profile, it.label) }
+internal val ExecutionContext.identity: AgentIdentity? get() = when (this) {
+    is ExecutionContext.Local -> agent?.let { AgentIdentity.agent(it.provider, it.label) }
+    is ExecutionContext.Remote -> agent?.let { AgentIdentity.agent(it.provider, it.label) }
     ExecutionContext.RemoteUnknown -> null
 }
 
@@ -405,12 +404,6 @@ internal val ExecutionContext.remotePlace: String? get() = when (this) {
     is ExecutionContext.Local -> null
     is ExecutionContext.Remote -> "running on ${machine.label.text}"
     ExecutionContext.RemoteUnknown -> "remote context unknown"
-}
-
-private fun agentLabel(provider: AgentProvider, profile: ProfileKey?, label: String?): String = when (provider) {
-    AgentProvider.Antigravity -> if (profile == null) "agy · account unverified" else label ?: profile.encoded
-    AgentProvider.Unsupported -> "unsupported session"
-    else -> label ?: "${provider.name} · profile unknown"
 }
 
 /** Both instants are host clock readings, so the age needs no phone clock and stays as of the latest inventory. */
@@ -430,14 +423,14 @@ internal fun recoveryCardKey(host: MachineHandle, slot: RecoverySlot) = Dashboar
 )
 
 internal val RecoveryState.label: String get() = when (this) {
-    is RecoveryState.Open -> when (value.readiness) {
+    is RecoveryState.Open -> value.reason?.replace('_', ' ') ?: when (value.readiness) {
         RecoveryReadiness.Ready -> "Ready to reopen"
         RecoveryReadiness.Choose -> "Would need a conversation choice"
         RecoveryReadiness.Blocked -> "Recovery blocked"
     }
     is RecoveryState.Opening -> "Reopening…"
-    is RecoveryState.Choose -> "Choose a conversation"
+    is RecoveryState.Choose -> value.reason.replace('_', ' ')
     is RecoveryState.Blocked -> "Blocked · " + value.reason.replace('_', ' ')
     is RecoveryState.Unverified -> if (value.reason == "close_unverified") "Close not yet verified"
-        else "Opened terminal · conversation unverified"
+        else value.reason.replace('_', ' ')
 }

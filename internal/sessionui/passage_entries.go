@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -207,18 +209,22 @@ func entries(page api.ReviewPage) []entry {
 			}
 		}
 	}
-	provider := displaytext.SingleLine(page.TabLabel)
-	if page.Conversation != nil {
-		provider = strings.ToLower(displaytext.SingleLine(page.Conversation.Provider))
-	}
 	var previousModel string
 	for _, turn := range chronological {
-		if turn.author == "" {
-			turn.author = provider
-		}
+		model := ""
 		if turn.Model != "" && turn.Model != previousModel {
-			turn.author += " · " + displaytext.SingleLine(turn.Model)
-			previousModel = turn.Model
+			model, previousModel = turn.Model, turn.Model
+		}
+		switch c := page.Conversation; {
+		case turn.author == "" && c != nil && model != "":
+			turn.author = identity.Model(c.Provider, model).Mark()
+		case turn.author == "" && c != nil:
+			turn.author = identity.Provider(c.Provider).Mark()
+		// A named actor, or a page without a conversation, has no provider to mark.
+		case model != "":
+			turn.author = cmp.Or(turn.author, displaytext.SingleLine(page.TabLabel)) + " · " + displaytext.SingleLine(model)
+		default:
+			turn.author = cmp.Or(turn.author, displaytext.SingleLine(page.TabLabel))
 		}
 		counts := make(map[string]int)
 		var verbs []string

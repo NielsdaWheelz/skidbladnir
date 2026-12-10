@@ -129,7 +129,7 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 
 func (m *model) worktreeLines(p *conversationPicker, capacity, width int) []line {
 	if choice := p.confirmRemoval; choice != nil {
-		confirmation := p.worktreeConfirmationLines(*choice, width)
+		confirmation := m.worktreeConfirmationLines(p, *choice, width)
 		return confirmation[:min(len(confirmation), capacity)]
 	}
 	lines := []line{
@@ -190,10 +190,10 @@ func (p *conversationPicker) selectedWorktreeRemoval() api.AgentWorktreeRemoval 
 	return input
 }
 
-func (p *conversationPicker) worktreeConfirmationLines(input api.AgentWorktreeRemoval, width int) []line {
+func (m *model) worktreeConfirmationLines(p *conversationPicker, input api.AgentWorktreeRemoval, width int) []line {
 	owner := "no attached conversation"
 	if input.OwnerThread != "" {
-		owner = input.Profile + " · " + input.OwnerThread
+		owner = m.profileIdentity(p.scope.machine, p.scope.provider, input.Profile).Mark() + " · " + input.OwnerThread
 	}
 	details := []string{input.Root, "owner · " + owner, "permanently deletes this checkout and its files."}
 	if offer := p.worktreeOffer; offer != nil && input.ConfirmHoldersOf == offer.id {

@@ -230,6 +230,7 @@ func (m *checkoutDiff) read(request api.ReviewPageRequest) (api.ReviewPage, erro
 
 func (m *checkoutDiff) Update(message tea.Msg) (view tea.Model, next tea.Cmd) {
 	if m.owner == nil {
+		defer func() { m.status.record(m.noticeFrame(), false) }()
 		if m.status.updateClock(message, time.Now()) {
 			return m, m.status.wake(m.statusForeground())
 		}
@@ -424,9 +425,7 @@ func (m *checkoutDiff) fileHeading() string {
 }
 
 func (m *checkoutDiff) View() tea.View {
-	shown := m.noticeFrame()
-	m.status.record(shown)
-	return m.render(false, shown)
+	return m.render(false, m.noticeFrame())
 }
 
 func (m *checkoutDiff) noticeFrame() statusPresentation {

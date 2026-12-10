@@ -22,7 +22,7 @@ owner, 2026-12-08. each cost is under [costs accepted](#costs-accepted).
  folded                      open, list body 8           rename fold open
  unassigned                  unassigned                  unassigned
  $  stock-gateway-reo…       $  stock-gateway-reo…       $  stock-gateway-reo…
- · ▸Codex · Personal         · ▸Codex · Personal        ▌· ▸Codex · Personal
+ · ▸codex · personal         · ▸codex · personal        ▌· ▸codex · personal
                                                         ▌   name  hull-two
                             ▌settled 12
                                 fix sidebar scro… 2h

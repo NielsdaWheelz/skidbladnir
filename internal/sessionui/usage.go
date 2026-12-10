@@ -14,6 +14,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/claudeusage"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -73,7 +74,7 @@ func (m *model) acceptUsage(message usageMsg) {
 		if view == nil || view.State != api.QuotaReady ||
 			view.CountAt.After(route.Order.At) && (view.BankedCount == nil || *view.BankedCount != route.Count) ||
 			!sameQuotaAccountLabels(*view, ready.preparation.View) {
-			d.offer, d.review = offerNone{}, reviewNone{}
+			d.offer = offerNone{}
 			d.next = time.Time{}
 		}
 	}
@@ -140,7 +141,7 @@ func (m *model) usageRows() []usageRow {
 	rows := make([]usageRow, 0, len(m.usage))
 	shortNames := make(map[string]bool)
 	for _, view := range m.usage {
-		name := m.quotaName(view)
+		name := identity.Configured(view.Provider, view.Label).Mark()
 		short := ansi.Truncate(name, usageName, "…")
 		base := short
 		for n := 2; shortNames[short]; n++ {
@@ -266,16 +267,6 @@ func pageWindows(view api.QuotaProfileView, now time.Time) []pageWindow {
 		}
 	}
 	return windows
-}
-
-func (m *model) quotaName(view api.QuotaProfileView) string {
-	label := displaytext.SingleLine(view.Label)
-	if label == "" || slices.ContainsFunc(m.usage, func(other api.QuotaProfileView) bool {
-		return other.Key != view.Key && (other.Key == label || displaytext.SingleLine(other.Label) == label)
-	}) {
-		return displaytext.SingleLine(view.Key)
-	}
-	return label
 }
 
 func quotaState(state string) string {
