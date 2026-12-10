@@ -2,12 +2,10 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -15,7 +13,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
-	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
 var errManagedDestinationChanged = fmt.Errorf("managed destination changed: %w", review.ErrStale)
@@ -228,159 +225,6 @@ func (g *Gateway) cancelManagedPending(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (g *Gateway) reviewInteraction(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	encoded, ok := readJSONBody(w, r)
-	if !ok {
-		return
-	}
-	var in api.ReviewInteractionAnswer
-	if strictjson.Decode(encoded, &in) != nil {
-		writeError(w, errorInvalidRequest)
-		return
-	}
-	if in.Target.Session.Address() != r.PathValue("session") {
-		reviewError(w, review.ErrInvalid)
-		return
-	}
-	// A bare receipt-only read predates optional forms. Once the original
-	// offer has disappeared, its durable owner still identifies the response mode.
-	if r.Method == http.MethodPost && in.ReceiptOnly && in.ResponseMode == "" && in.Target.Foreground.Provider == "Codex" {
-		probe := in
-		probe.ResponseMode = "message"
-		if decision, err := g.reviews.ObserveMessageQuestion(id, probe); err == nil {
-			out := api.ReviewInteractionReceipt{ResponseMode: "message", InteractionID: id, ActionID: in.ActionID, Epoch: in.Epoch}
-			receipt, err := g.messageDisposition(r.Context(), out, decision, false)
-			reviewResult(w, receipt, err)
-			return
-		}
-	}
-	// A missing scalar must never be interpreted as the explicit "skip" answer.
-	if in.ResponseMode == "" {
-		var envelope struct {
-			Answer *string `json:"answer"`
-		}
-		if json.Unmarshal(encoded, &envelope) != nil || envelope.Answer == nil || in.Decision != "" || in.Mode != "" || in.Fields != nil {
-			writeError(w, errorInvalidRequest)
-			return
-		}
-	}
-
-	if in.ResponseMode != "" {
-		receipt, err := g.messageQuestion(r.Context(), id, in, r.Method == http.MethodPut)
-		reviewResult(w, receipt, err)
-		return
-	}
-
-	if r.Method == http.MethodPost {
-		receipt, err := g.reviewInteractionReceipt(r.Context(), id, in)
-		reviewResult(w, receipt, err)
-		return
-	}
-	receipt, err := g.answerReviewInteraction(r.Context(), id, in)
-	reviewResult(w, receipt, err)
-}
-
-func validInteractionAnswer(id string, in api.ReviewInteractionAnswer) error {
-	if in.SessionProtocol != api.ManagedSessionProtocol {
-		return managedworker.ErrSessionProtocol
-	}
-	if in.ReceiptOnly && (in.Answer != "" || in.Note != "" || len(in.Attachments) != 0) {
-		return review.ErrInvalid
-	}
-	if len(in.Attachments) > api.QuestionAttachmentCount {
-		return review.ErrOversize
-	}
-	imageBytes := 0
-	for _, a := range in.Attachments {
-		if !a.ValidQuestionFile() {
-			return review.ErrInvalid
-		}
-		if a.Kind == "image" {
-			imageBytes += a.Length
-			if imageBytes > api.QuestionImagesTotalLimit {
-				return review.ErrOversize
-			}
-		}
-	}
-	if !api.ValidUUID(id) || !api.ValidUUID(in.ActionID) || !api.ValidUUID(in.Epoch) || strings.ContainsRune(in.Answer, 0) ||
-		strings.ContainsRune(in.Note, 0) || len(in.Answer)+len(in.Note) > api.ReviewTextLimit ||
-		in.Note != "" && (in.Answer == "" || len(in.Attachments) != 0) {
-		return review.ErrInvalid
-	}
-	return nil
-}
-
-func interactionRefusal(state string) error {
-	switch state {
-	case "invalid":
-		return review.ErrInvalid
-	case "unavailable":
-		return errAnswerUnavailable
-	case "changed":
-		return review.ErrStale
-	default:
-		return nil
-	}
-}
-
-func (g *Gateway) reviewInteractionReceipt(ctx context.Context, id string, in api.ReviewInteractionAnswer) (api.ReviewInteractionReceipt, error) {
-	receipt := api.ReviewInteractionReceipt{ActionID: in.ActionID, InteractionID: id, Epoch: in.Epoch, State: "unknown"}
-	if err := validInteractionAnswer(id, in); err != nil {
-		return receipt, err
-	}
-	socket, err := g.managedActor(ctx, in.Target)
-	if err != nil {
-		return receipt, err
-	}
-	out, err := managedworker.Call(ctx, socket, managedworker.InteractionAnswer("interaction-answer-observe", id, in))
-	if err != nil {
-		return receipt, nil
-	}
-	if err := interactionRefusal(out.State); err != nil {
-		return receipt, err
-	}
-	if managedworker.MatchesInteractionAnswer(id, in, out) &&
-		(api.RecordedInteractionAnswer(out.State, out.NativeID) || out.State == "refused" && interactionRefusal(out.Reason) != nil) {
-		receipt.State, receipt.NativeID, receipt.Reason = out.State, out.NativeID, out.Reason
-	}
-	return receipt, nil
-}
-
-func (g *Gateway) answerReviewInteraction(ctx context.Context, id string, in api.ReviewInteractionAnswer) (api.ReviewInteractionReceipt, error) {
-	var receipt api.ReviewInteractionReceipt
-	if in.ReceiptOnly {
-		return receipt, review.ErrInvalid
-	}
-	if err := validInteractionAnswer(id, in); err != nil {
-		return receipt, err
-	}
-	if !in.Interactive && g.activeAntigravityTarget(in.Target) {
-		return receipt, errAntigravityAccountUnverified
-	}
-	socket, err := g.managedActor(ctx, in.Target)
-	if err != nil {
-		return receipt, err
-	}
-	if err := g.sessions.CheckConversationWriter(ctx, in.Target); err != nil {
-		return receipt, review.ErrStale
-	}
-	out, err := managedworker.Call(ctx, socket, managedworker.InteractionAnswer("interaction-answer", id, in))
-	if err != nil {
-		return receipt, review.ErrDeliveryUnknown
-	}
-	if err := interactionRefusal(out.State); err != nil {
-		return receipt, err
-	}
-	if !api.RecordedInteractionAnswer(out.State, out.NativeID) || !managedworker.MatchesInteractionAnswer(id, in, out) {
-		return receipt, review.ErrDeliveryUnknown
-	}
-	return api.ReviewInteractionReceipt{
-		ActionID: in.ActionID, InteractionID: id, Epoch: in.Epoch, State: out.State, NativeID: out.NativeID,
-	}, nil
-}
-
-// submitManagedDelivery reserves at the owning gateway before reaching the only execution claim.
 func (g *Gateway) submitManagedDelivery(ctx context.Context, handle, id, device string, req api.ReviewDeliveryRequest) (api.ReviewReceipt, error) {
 	if !api.ValidUUID(id) || req.Session == nil || *req.Session != req.Target.Session ||
 		req.Session.Handle() != handle ||

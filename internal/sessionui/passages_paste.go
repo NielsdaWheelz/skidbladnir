@@ -260,42 +260,28 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 	return cmd
 }
 
-func (p *passageView) pasteAnswer(text string) {
-	if p.answerForm != nil {
-		p.answerForm.insert(p.answerFormOffer(), text)
-		return
-	}
-	message := p.answer.ResponseMode == "message"
-	if message && !p.messageQuestionWritable() {
-		return
+func (p *passageView) pasteAnswer(text string) tea.Cmd {
+	if !p.messageQuestionWritable() {
+		return nil
 	}
 	draft := p.questionDraft()
 	value := draft.value(p.answerField)
-	f := p.answerEditor()
+	f := p.messageInput(value.Text)
 	from, to := min(f.at.Anchor, f.at.Caret), max(f.at.Anchor, f.at.Caret)
-	size := len(f.text()) - len(f.doc[from:to].String(nil))
-	if p.questionAllowsFiles() && (message || p.editingAnswerText() && !p.editingChoiceNote()) && text != "" &&
-		(len(text) >= 32<<10 || size+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
+	replaced := len(f.doc[from:to].String(nil))
+	if p.questionAllowsFiles() && text != "" &&
+		(len(text) >= 32<<10 || len(value.Text)-replaced+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
 		part := p.pastedTextFile(text, p.answer.ID, draft.allFiles())
 		if p.questionFilesFit([]passageAttachment{part}) {
 			if err := privatefile.WriteFile(p.attachmentPath(part), []byte(text)); err != nil {
-				p.fail("could not save pasted text · answer kept")
-				return
+				p.fail("could not save pasted attachment")
+				return nil
 			}
 			picker := passageAttachmentPicker{question: p.answer}
 			p.setPickerFiles(&picker, append(slices.Clone(value.Files), part))
-			return
+			return nil
 		}
 	}
-	before, focused := p.answerChoice, p.noteField
-	if message || p.focusCallbackText() {
-		input := p.editAnswerValue(func(f *field) fieldInput {
-			return fieldInput{handled: true, changed: f.paste(text)}
-		})
-		if input.changed {
-			p.browser.selectField(nil)
-			return
-		}
-		p.answerChoice, p.noteField = before, focused
-	}
+	_, command := p.editMessageQuestion(draft, tea.PasteMsg{Content: text})
+	return command
 }

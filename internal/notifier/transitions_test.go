@@ -37,7 +37,7 @@ func TestNativeScreenAttention(t *testing.T) {
 		record, qualified := observe(previous, i != 0, session.Ref.Reference, session, int64(i+1))
 		row := project(record, seen{status: status, qualified: qualified})
 		if !status.Valid() || !record.valid() || row.Delivery != step.delivery || row.Body != step.text || row.Episode != step.episode ||
-			(row.ReadyGeneration != 0) != (step.text == "ready") || row.Decision != (api.PendingDecision{}) {
+			(row.ReadyGeneration != 0) != (step.text == "ready") || row.Decision != (api.RequestDecision{}) {
 			t.Fatalf("step %d: status %+v, notification %+v", i, status, row)
 		}
 		previous = record

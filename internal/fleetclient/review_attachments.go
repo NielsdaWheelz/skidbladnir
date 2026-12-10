@@ -215,34 +215,32 @@ func (file *ReviewAttachmentFile) Snapshot(path string) (*ReviewAttachmentFile, 
 }
 
 func (client *Client) UploadReviewAttachment(ctx context.Context, target api.ReviewTarget, epoch, action string, index int, file *ReviewAttachmentFile) error {
-	return client.uploadAttachment(ctx, target, epoch, action, "", index, file, true)
+	return client.uploadAttachment(ctx, action, index, file, api.ReviewAttachmentStage{Target: target, Epoch: epoch}, true)
 }
 
-func (client *Client) UploadQuestionAttachment(ctx context.Context, target api.ReviewTarget, epoch, action, interaction, responseMode string, index int, file *ReviewAttachmentFile) error {
-	if !api.ValidUUID(interaction) || index >= api.QuestionAttachmentCount {
+// UploadAnswerAttachment stages one file at its index in the canonical answer.
+func (client *Client) UploadAnswerAttachment(ctx context.Context, target api.ReviewTarget, epoch, action string, index int, question api.AttachmentQuestion, file *ReviewAttachmentFile) error {
+	if index >= api.QuestionAttachmentCount {
 		return Failed("invalid_attachment", "not_sent").Error
 	}
-	return client.uploadAttachment(ctx, target, epoch, action, interaction, index, file, responseMode == "message")
+	return client.uploadAttachment(ctx, action, index, file, api.ReviewAttachmentStage{Target: target, Epoch: epoch, Question: &question}, question.Kind == api.AttachmentMessageQuestion)
 }
 
-func (client *Client) uploadAttachment(ctx context.Context, target api.ReviewTarget, epoch, action, interaction string, index int, file *ReviewAttachmentFile, visual bool) error {
+func (client *Client) uploadAttachment(ctx context.Context, action string, index int, file *ReviewAttachmentFile, in api.ReviewAttachmentStage, visual bool) error {
+	if file == nil || !api.ValidUUID(action) || !api.ValidUUID(in.Epoch) || index < 0 || index >= api.ReviewAttachmentCount {
+		return Failed("invalid_attachment", "not_sent").Error
+	}
 	attachment := file.Descriptor
-	if !api.ValidUUID(action) || !api.ValidUUID(epoch) || index < 0 || index >= api.ReviewAttachmentCount ||
-		!(api.ReviewAttachmentManifest{Target: target, Attachment: attachment, InteractionID: interaction}).ValidPart() {
+	if !(api.ReviewAttachmentManifest{Target: in.Target, Attachment: attachment, Question: in.Question}).ValidPart() {
 		return Failed("invalid_attachment", "not_sent").Error
 	}
-	if visual && file.restored && review.NeedsStillImage(target.Foreground.Provider, attachment) {
+	if visual && file.restored && review.NeedsStillImage(in.Target.Foreground.Provider, attachment) {
 		lib, err := InstalledManagedLibexec()
 		if err != nil || review.VerifyStillImage(ctx, filepath.Join(lib, "skid-image-prepare"), file.file, attachment) != nil {
 			return &Failure{Code: "ReviewAttachmentReattach", Message: review.ErrReattachImage.Error(), Dispatch: "not_sent"}
 		}
 	}
-	in := api.ReviewAttachmentStage{
-		InteractionID: interaction, SessionProtocol: api.ManagedSessionProtocol,
-		Target:     target,
-		Epoch:      epoch,
-		Attachment: attachment,
-	}
+	in.SessionProtocol, in.Attachment = api.ManagedSessionProtocol, attachment
 	path := "/v1/review-input/" + action + "/attachments/" + strconv.Itoa(index) + "?offset="
 	var buffer [api.ReviewPageSize]byte
 	for offset := 0; offset < attachment.Length; {
@@ -252,7 +250,7 @@ func (client *Client) uploadAttachment(ctx context.Context, target api.ReviewTar
 		}
 		in.Page = base64.StdEncoding.EncodeToString(page)
 		var out api.ReviewContextProgress
-		if err := client.Review(ctx, target.Session.Machine, http.MethodPut, path+strconv.Itoa(offset), in, &out); err != nil {
+		if err := client.Review(ctx, in.Target.Session.Machine, http.MethodPut, path+strconv.Itoa(offset), in, &out); err != nil {
 			return err
 		}
 		offset += len(page)

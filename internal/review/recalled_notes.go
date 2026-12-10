@@ -85,7 +85,7 @@ type RetainedAttachment struct {
 func (s *Store) retainedAttachmentPath(d *document, socket string, part RetainedAttachment) (string, error) {
 	m, src := part.Manifest, part.Source
 	if !src.Valid() || !api.ValidUUID(m.Epoch) || !validTarget(m.Target) || m.Target.Thread == "" ||
-		m.Target.Session.Machine != s.machine || m.InteractionID != "" || !m.Attachment.Valid(m.Target.Foreground.Provider) {
+		m.Target.Session.Machine != s.machine || m.Question != nil || !m.Attachment.Valid(m.Target.Foreground.Provider) {
 		return "", ErrInvalid
 	}
 	dir, err := s.attachmentDir(socket)
@@ -124,8 +124,8 @@ func (s *Store) retainedAttachmentPath(d *document, socket string, part Retained
 	}
 	// The verified queue/withdrawal names its upload. A question answer kept
 	// the group on that upload's manifest even when it entered the ordinary queue.
-	if q := d.Questions[upload]; q.Decision == "answer" {
-		prior.InteractionID = q.GroupID
+	if q := d.Questions[upload]; q.Decision == api.MessageQuestionAnswerDecision {
+		prior.Question = messageQuestionFile(q.GroupID)
 	}
 	from := filepath.Join(dir, upload, index)
 	record, err := readAttachment(from + ".json")
@@ -139,7 +139,15 @@ func (s *Store) retainedAttachmentPath(d *document, socket string, part Retained
 		// A live queue can retain a sealed upload across worker epochs.
 		prior.Epoch = record.Manifest.Epoch
 	}
-	if !record.Sealed || record.Manifest != prior {
+	// Translate a retired private manifest only when the durable question
+	// decision independently proves the group. Never retarget a live old writer.
+	if record.retiredGroup != "" {
+		if prior.Question == nil || prior.Question.MessageQuestion.ID != record.retiredGroup || record.Manifest.Question != nil {
+			return "", ErrStale
+		}
+		record.Manifest.Question = prior.Question
+	}
+	if !record.Sealed || !sameAttachmentManifest(record.Manifest, prior) {
 		return "", ErrStale
 	}
 	return from, nil
@@ -153,7 +161,8 @@ func (s *Store) recalledUpload(d *document, socket string, part RetainedAttachme
 	r := claim.Receipt
 	if claim.Socket != part.OriginalSocket || claim.Home != r.Target.Session.Handle() || r.ActionID != src.Action ||
 		r.Target.Thread != m.Target.Thread || r.Target.Session.Machine != m.Target.Session.Machine ||
-		(part.OriginalSocket == socket && (r.Target != m.Target || r.Epoch != m.Epoch)) {
+		r.Target.Account != m.Target.Account || r.Target.Foreground.Provider != m.Target.Foreground.Provider ||
+		(src.Edit == "" && part.OriginalSocket == socket && (r.Target != m.Target || r.Epoch != m.Epoch)) {
 		return InputClaim{}, ErrStale
 	}
 	home, err := d.collection(claim.Home)
@@ -264,7 +273,7 @@ func stageRetainedPart(d *document, dir, from, action string, index int, want ap
 	attachment := want.Attachment
 	to := filepath.Join(dir, action, strconv.Itoa(index))
 	if current, err := readAttachment(to + ".json"); err == nil {
-		if current.Manifest != want {
+		if current.retiredGroup != "" || !sameAttachmentManifest(current.Manifest, want) {
 			return out, ErrStale
 		}
 		if current.Sealed {

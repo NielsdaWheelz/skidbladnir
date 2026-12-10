@@ -189,7 +189,7 @@ func (s *Store) ProjectQueueRecovery(delivery *api.ReviewDelivery) {
 	}
 	segments := OriginalSegments(*delivery)
 	if claim, _, err := s.Input(receipt.ActionID, false); err == nil && claim.Socket != "" {
-		if recovered := managedworker.RecoveredQueue(filepath.Dir(s.path), claim.Socket, *receipt); recovered != nil {
+		if recovered := managedworker.RecoveredQueue(filepath.Dir(s.path), claim.Socket, *receipt); recovered != nil && recovered.Edited {
 			delivery.EditedQueue = &recovered.Message
 			if recovered.TextChanged {
 				switch {

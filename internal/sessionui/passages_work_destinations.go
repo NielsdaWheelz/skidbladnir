@@ -10,8 +10,8 @@ import (
 )
 
 type passageWorkVisit struct {
-	target                 api.ReviewTarget
-	epoch, id, interaction string
+	target             api.ReviewTarget
+	epoch, id, request string
 }
 
 // These are the provider and host work kinds with individually addressable output.
@@ -54,14 +54,6 @@ func (p *passageView) inspectTask(target api.ReviewTarget, epoch, workID string)
 	return p.visitWork(passageWorkVisit{target: target, epoch: epoch, id: workID})
 }
 
-func (p *passageView) inspectInteraction(target api.ReviewTarget, epoch, workID, interactionID string) tea.Cmd {
-	if interactionID == "" {
-		p.fail("selected request is unavailable")
-		return nil
-	}
-	return p.visitWork(passageWorkVisit{target: target, epoch: epoch, id: workID, interaction: interactionID})
-}
-
 func (p *passageView) visitWork(visit passageWorkVisit) tea.Cmd {
 	p.cancelScroll()
 	if visit.epoch != "" && visit.target.Session == p.ref.SessionRef() && visit.target.PaneID == p.ref.PaneID {
@@ -70,10 +62,16 @@ func (p *passageView) visitWork(visit passageWorkVisit) tea.Cmd {
 			return nil // The new reader's first ordinary page validates the browser selection.
 		}
 		if p.workScope(visit.target, visit.epoch) {
-			if visit.interaction != "" {
-				for _, q := range p.pageInteractions() {
-					if q.ID == visit.interaction && q.WorkID == visit.id {
-						p.selectAnswer(q)
+			if visit.request != "" {
+				for _, request := range p.latest.Awaiting.Requests {
+					if request.Handle == visit.request {
+						p.readerFocus = readerFocus{focus: passagePending, item: pendingID{kind: pendingRequest, id: request.Handle}}
+						return nil
+					}
+				}
+				for _, question := range p.latest.Awaiting.MessageQuestions {
+					if question.ID == visit.request {
+						p.readerFocus = readerFocus{focus: passagePending, item: pendingID{kind: pendingMessageQuestion, id: question.ID}}
 						return nil
 					}
 				}
@@ -131,13 +129,6 @@ func (p *passageView) openWorkDestination(destination, id string) tea.Cmd {
 		p.work.id = rows[0].work.ID
 	}
 	return nil
-}
-
-func (p *passageView) openQueueItem(id string) tea.Cmd {
-	if id == "" {
-		return nil
-	}
-	return p.openWorkDestination("queue", id)
 }
 
 // Keep controls lost with a reply accessible even after their target disappears.

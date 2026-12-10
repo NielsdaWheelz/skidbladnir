@@ -12,7 +12,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
-	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
@@ -56,7 +55,6 @@ const (
 	pointerPassageModel
 	pointerUsePrompt
 	pointerFigure
-	pointerSelection
 	pointerAttachPasted
 	pointerTab
 	pointerCloseTab
@@ -227,7 +225,6 @@ type windowScreen struct {
 type paintedBrowser struct {
 	lines           []line
 	width, rowWidth int
-	selection       selectionPanel
 	footer          windowFooter
 	fields          []fieldHit
 }
@@ -235,10 +232,6 @@ type paintedBrowser struct {
 func (p paintedBrowser) at(x, y int) pointerHit {
 	if x < 0 || x >= p.width || y < 0 || y >= len(p.lines) {
 		return pointerHit{}
-	}
-	if p.selection.contains(x, y) {
-		panel := p.selection
-		return (paintedBrowser{lines: panel.rows, width: panel.width}).at(x-panel.x, y-panel.y)
 	}
 	if hit := hitField(p.fields, x, y); hit.marker != nil {
 		return pointerHit{field: hit}
@@ -261,9 +254,6 @@ func (m *model) currentPointer(x, y int) pointerHit {
 		return pointerHit{}
 	}
 	painted := m.paintBody()
-	if p := m.chat(); p != nil {
-		painted.selection = m.narrowSelections(p)
-	}
 	if p := m.page(); p != nil {
 		m.pageFieldHits(&painted, p)
 	}
@@ -481,7 +471,7 @@ func (m *model) View() tea.View {
 	// misreads one. A press on the sidebar fills its control until release.
 	hit := painted.at(m.touch.x, m.touch.y)
 	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x, m.touch.y)
-	if hit.target.kind != 0 && !painted.selection.contains(m.touch.x, m.touch.y) && (fill || hit.target == m.touch.hovered) {
+	if hit.target.kind != 0 && (fill || hit.target == m.touch.hovered) {
 		l := slices.Clone(painted.lines[m.touch.y])
 		painted.lines[m.touch.y] = l
 		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
@@ -508,9 +498,6 @@ func (m *model) View() tea.View {
 	if p == nil && page == nil {
 		content = m.render(painted.lines)
 	} else {
-		if p != nil {
-			painted.selection = m.narrowSelections(p)
-		}
 		content = m.stageContent(painted, chat)
 	}
 	view := tea.View{Content: content, AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
@@ -578,11 +565,7 @@ func (m *model) window(list *paintedBrowser) {
 	drawn := m.sideDrawn()
 	var side []line
 	if drawn {
-		section, focused := sideSection{}, -1
-		if p := m.chat(); p != nil {
-			section, focused = p.selections(m.keysOwner() == keysTenant && !m.paneModal() && p.terminalDrawer == nil, compositor.SideColumns)
-		}
-		side = m.sideLines(list.footer.body(), section, focused)
+		side = m.sideLines(list.footer.body())
 	}
 	// Where the terminal's colours are known, the session's keys quiet the
 	// list's default ink as tmux quiets the session's.

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,38 +59,40 @@ const (
 )
 
 type passageLocalEdit struct {
-	next    editDispatch
-	Files   []passageAttachment         `json:"files,omitempty"`
-	StashID string                      `json:"stashId,omitempty"`
-	Threads []api.ReviewThreadReference `json:"threads,omitempty"`
-	Draft   []api.ReviewSegment         `json:"draft"`
-	ID      string                      `json:"id"`
-	Request api.ReviewEditorEdit        `json:"request"`
+	next        editDispatch
+	Files       []passageAttachment         `json:"files,omitempty"`
+	StashInsert bool                        `json:"stashInsert,omitempty"`
+	StashID     string                      `json:"stashId,omitempty"`
+	Threads     []api.ReviewThreadReference `json:"threads,omitempty"`
+	Draft       []api.ReviewSegment         `json:"draft"`
+	ID          string                      `json:"id"`
+	Request     api.ReviewEditorEdit        `json:"request"`
 }
 
 type passageEditorState struct {
 	Store          api.StoreIncarnation `json:"storeIncarnation,omitempty"`
 	VisitReference string               `json:"visitReference,omitempty"`
 
-	Recipient      *passageRecipient               `json:"recipient,omitempty"`
-	StashReceipt   *passageStashReceipt            `json:"stashReceipt,omitempty"`
-	ReceivedSwitch string                          `json:"receivedSwitch,omitempty"`
-	Switch         *passageSwitch                  `json:"switch,omitempty"`
-	MainThreads    []api.ReviewThreadReference     `json:"mainThreads,omitempty"`
-	SideChat       *passageSideChat                `json:"sideChat,omitempty"`
-	Questions      map[string]passageQuestionDraft `json:"questions,omitempty"`
-	AnswerAttempts map[string]passageAnswerAttempt `json:"answerAttempts,omitempty"`
-	NoteThreads    []api.ReviewThreadReference     `json:"noteThreads,omitempty"`
-	WorkReceipt    *passageWorkReceipt             `json:"workReceipt,omitempty"`
-	Fork           *passageForkResult              `json:"fork,omitempty"`
-	WaitUnknown    bool                            `json:"waitUnknown,omitempty"`
-	LastChild      *passageChildDraft              `json:"lastChild,omitempty"`
-	Base           []api.ReviewSegment             `json:"base,omitempty"`
-	FollowUp       []api.ReviewSegment             `json:"followUp,omitempty"`
-	FollowCaret    int                             `json:"followCaret,omitempty"`
-	WaitRevision   int64                           `json:"waitRevision,omitempty"`
-	ID             string                          `json:"id"`
-	Revision       int64                           `json:"revision"`
+	Recipient       *passageRecipient               `json:"recipient,omitempty"`
+	StashReceipt    *passageStashReceipt            `json:"stashReceipt,omitempty"`
+	ReceivedSwitch  string                          `json:"receivedSwitch,omitempty"`
+	Switch          *passageSwitch                  `json:"switch,omitempty"`
+	MainThreads     []api.ReviewThreadReference     `json:"mainThreads,omitempty"`
+	SideChat        *passageSideChat                `json:"sideChat,omitempty"`
+	MessageDrafts   map[string]passageQuestionDraft `json:"messageDrafts,omitempty"`
+	MessageAnswers  map[string]passageAnswerAttempt `json:"messageAnswers,omitempty"`
+	RequestAttempts requestAttempts                 `json:"requestAttempts,omitempty"`
+	NoteThreads     []api.ReviewThreadReference     `json:"noteThreads,omitempty"`
+	WorkReceipt     *passageWorkReceipt             `json:"workReceipt,omitempty"`
+	Fork            *passageForkResult              `json:"fork,omitempty"`
+	WaitUnknown     bool                            `json:"waitUnknown,omitempty"`
+	LastChild       *passageChildDraft              `json:"lastChild,omitempty"`
+	Base            []api.ReviewSegment             `json:"base,omitempty"`
+	FollowUp        []api.ReviewSegment             `json:"followUp,omitempty"`
+	FollowCaret     int                             `json:"followCaret,omitempty"`
+	WaitRevision    int64                           `json:"waitRevision,omitempty"`
+	ID              string                          `json:"id"`
+	Revision        int64                           `json:"revision"`
 
 	Draft                []api.ReviewSegment        `json:"draft"`
 	Caret                int                        `json:"caret"`
@@ -1001,13 +1004,16 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			p.fail("command outcome unknown · choose check delivery")
 			return
 		}
-		p.fail("delivery unknown · inspect " + p.name)
+		notice := p.unknownDeliveryLabel()
+		if delivery.Scope == "main" {
+			notice += " · shift+tab to resolve"
+		}
+		p.fail(notice)
 		if receipt.Reason == "previous_goal_cleared_new_goal_unconfirmed" {
 			p.fail("previous goal cleared · new goal unconfirmed · inspect " + p.name)
 		}
 		if p.local.Delivery.Scope == "main" {
 			p.local.WaitRevision, p.local.WaitUnknown = p.local.Delivery.EditorRevision, true
-			p.appendResult(" · option+u starts a fresh draft")
 		}
 	case "claimed":
 		p.fail("delivery pending")
@@ -1034,20 +1040,37 @@ func (p *passageView) canStartFreshDraft() bool {
 		editor != nil && !editor.PendingClaimed && editor.Revision == local.WaitRevision && editor.ID == local.ID
 }
 
-func (p *passageView) freshDraft() tea.Cmd {
+func (p *passageView) unknownDeliveryLabel() string {
+	provider := "the provider"
+	if c := p.latest.Conversation; c != nil && c.Provider != "" {
+		provider = strings.ToLower(c.Provider)
+	}
+	return "last send · may have reached " + provider
+}
+
+func (p *passageView) stashUnknownDelivery() tea.Cmd {
 	editor, local := p.latest.Editor, &p.local
-	previous := *local
+	notice := "new draft"
+	if len(local.Draft) != 0 {
+		stashID := editor.ID + ":" + strconv.FormatInt(local.WaitRevision, 10)
+		if !p.keepDraft(stashID, local.Draft, local.MainThreads, nil) {
+			return nil
+		}
+		notice = "sent words kept in prompt stash · new draft"
+	}
+	prior := *local
 	local.WaitUnknown, local.WaitRevision = false, 0
 	local.Base, local.Revision = slices.Clone(editor.Segments), editor.Revision
-	local.MainThreads = nil
+	local.MainThreads = matchingThreadReferences(local.FollowUp, local.MainThreads)
 	local.Draft, local.Caret = local.FollowUp, local.FollowCaret
 	local.FollowUp, local.FollowCaret = nil, 0
 	local.promoteFollowFiles()
 	local.Dirty = true
 	if !p.persist() {
-		*local = previous
+		*local = prior
 		return nil
 	}
+	p.receipt(notice)
 	return p.flushEditor()
 }
 

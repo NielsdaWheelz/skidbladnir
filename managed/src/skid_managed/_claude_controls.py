@@ -258,7 +258,7 @@ def _idle(worker: ClaudeWorker) -> bool:
         or worker.queued_payloads
         or worker.tasks.background
         or worker.tasks.stoppable
-        or worker.session.interaction
+        or worker.requests.pending()
     )
 
 

@@ -30,7 +30,7 @@ type passageAttachment struct {
 
 type passageAttachmentPicker struct {
 	queue         *passageWorkConfirmation
-	question      *api.ReviewInteraction
+	question      *api.MessageQuestion
 	follow        *followClipboardScope
 	imageReader   string
 	windowPicker  string
@@ -111,7 +111,7 @@ func (p *passageView) pruneAttachmentCache() {
 			retained[file.CacheID] = true
 		}
 	}
-	for _, draft := range p.local.Questions {
+	for _, draft := range p.local.MessageDrafts {
 		for _, file := range draft.allFiles() {
 			retained[file.CacheID] = true
 		}
@@ -158,14 +158,10 @@ func (p *passageView) setPickerFiles(picker *passageAttachmentPicker, files []pa
 	if picker.question != nil {
 		d := p.questionDraft()
 		v := d.value(p.answerField)
-		if p.answer.ResponseMode != "message" && len(files) > len(v.Files) && d.Choice < len(p.answer.Choices) {
-			d.Choice = len(p.answer.Choices)
-		}
 		v.Files = files
 		if !p.saveQuestion(d) {
 			return false
 		}
-		p.answerChoice = d.Choice
 		return true
 	}
 	existing := p.composerAttachments(picker.note)
@@ -296,9 +292,6 @@ func selectedFilePaths(input string) []string {
 func (p *passageView) pickerAttachmentRoutes(picker *passageAttachmentPicker) []fleetclient.AttachmentRoute {
 	if p.latest.Target == nil {
 		return nil
-	}
-	if picker.question != nil && picker.question.ResponseMode != "message" {
-		return []fleetclient.AttachmentRoute{fleetclient.QuestionAttachmentRoute()}
 	}
 	if picker.follow != nil {
 		return p.followAttachmentRoutes()
@@ -628,11 +621,6 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 		if !p.questionFilesFit(event.files) {
 			discard()
 			p.fail("question file limit reached")
-			return nil
-		}
-		if event.pasted && picker.question.ResponseMode != "message" && slices.ContainsFunc(event.files, func(file passageAttachment) bool { return file.FileOnly }) {
-			discard()
-			p.fail("clipboard image could not be prepared for this answer")
 			return nil
 		}
 	} else if picker.queue != nil {

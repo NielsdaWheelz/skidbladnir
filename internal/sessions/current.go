@@ -41,7 +41,7 @@ type CurrentService struct {
 	mu                sync.Mutex
 	pages             map[string]currentSnapshot
 	durable, revision uint64
-	agents            map[api.SessionBinding]api.Agent
+	agents            map[api.SessionBinding]CurrentAgentSample
 	detached          map[api.SessionBinding]bool
 	observed          map[api.SessionBinding]bool
 	workspace         WorkspaceCoverage
@@ -61,9 +61,16 @@ func NewCurrentService(source CurrentSource) *CurrentService {
 		pages: make(map[string]currentSnapshot), changed: make(chan struct{})}
 }
 
+// CurrentAgentSample joins status to the same managed writer observation as
+// the agent's process and selection. Native samples carry only the agent.
+type CurrentAgentSample struct {
+	Agent  api.Agent
+	Status api.TerminalStatus
+}
+
 // PublishAgents replaces the host's runtime sample. The caller relinquishes
-// the map. Settings belong to the watch and its snapshots, never to the store.
-func (s *CurrentService) PublishAgents(agents map[api.SessionBinding]api.Agent) {
+// the map. Samples belong to the watch and its snapshots, never to the store.
+func (s *CurrentService) PublishAgents(agents map[api.SessionBinding]CurrentAgentSample) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if maps.Equal(s.agents, agents) {
@@ -175,9 +182,10 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 				rows[i].State.Reason = "workspace_layout_not_saved"
 			}
 		}
-		if agent, ok := agents[target.Binding]; ok {
+		if sample, ok := agents[target.Binding]; ok {
+			agent := sample.Agent
 			if _, managed := target.Binding.(api.ManagedBinding); managed {
-				rows[i].ManagedAgent = &agent
+				rows[i].ManagedAgent, rows[i].Status = &agent, &sample.Status
 			} else if display := row.Display; display != nil && display.Agent != nil && display.Connection == nil &&
 				display.Agent.PaneID == agent.PaneID && display.Agent.PID == agent.PID &&
 				display.Agent.StartIdentity == agent.StartIdentity && display.Agent.Provider == agent.Provider {

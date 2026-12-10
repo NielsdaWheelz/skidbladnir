@@ -55,18 +55,37 @@ class AcpRequest:
         # Native string "1" and number 1 are distinct, including in durable UI receipts.
         self.key = connection.visit + ":" + json.dumps(native_id, ensure_ascii=True)
         self._reply_started = False
+        self.cancelled = False
+        self._on_cancel: Callable[[], None] | None = None
 
-    async def respond(self, result: dict[str, Any]) -> None:
-        await self._reply({"result": result})
+    def on_cancel(self, callback: Callable[[], None] | None) -> None:
+        self._on_cancel = callback
+        if callback is not None and self.cancelled:
+            callback()
+
+    def cancel(self) -> None:
+        if not self._reply_started:
+            self.cancelled = True
+            if self._on_cancel is not None:
+                self._on_cancel()
+
+    async def respond(
+        self, result: dict[str, Any], *, before_send: Callable[[], None] | None = None,
+    ) -> None:
+        await self._reply({"result": result}, before_send)
 
     async def reject(self, code: int, message: str) -> None:
         await self._reply({"error": {"code": code, "message": message}})
 
-    async def _reply(self, body: dict[str, Any]) -> None:
-        if self._reply_started:
-            raise ProtocolDefect("The ACP request was already answered")
-        self._reply_started = True
-        await self._connection._reply(self, body)
+    async def _reply(self, body: dict[str, Any], before_send: Callable[[], None] | None = None) -> None:
+        def begin() -> None:
+            if self._reply_started:
+                raise ProtocolDefect("The ACP request was already answered")
+            if before_send is not None:
+                before_send()
+            self._reply_started = True
+
+        await self._connection._reply(self, body, begin)
 
 
 class AcpConnection:
@@ -96,6 +115,13 @@ class AcpConnection:
     @property
     def has_pending_requests(self) -> bool:
         return bool(self._inbound)
+
+    def cancel_other_permissions(self, request: AcpRequest) -> None:
+        session = request.params.get("sessionId")
+        for pending in self._inbound.values():
+            if (pending is not request and pending.method == "session/request_permission"
+                    and pending.params.get("sessionId") == session):
+                pending.cancel()
 
     @asynccontextmanager
     async def listen(
@@ -153,10 +179,12 @@ class AcpConnection:
             elif not result.cancelled():
                 result.exception()
 
-    async def notify(self, method: str, params: dict[str, Any]) -> None:
-        await self._write({"method": method, "params": params})
+    async def notify(
+        self, method: str, params: dict[str, Any], *, before_send: Callable[[], None] | None = None,
+    ) -> None:
+        await self._write({"method": method, "params": params}, before_send)
 
-    async def _write(self, message: dict[str, Any]) -> None:
+    async def _write(self, message: dict[str, Any], before_send: Callable[[], None] | None = None) -> None:
         frame = (
             json.dumps(
                 {"jsonrpc": "2.0", **message}, separators=(",", ":"), allow_nan=False
@@ -168,16 +196,18 @@ class AcpConnection:
                 raise self.failure
             if self._reader is None:
                 raise ProtocolDefect("The ACP connection is unavailable")
+            if before_send is not None:
+                before_send()
             try:
                 await self._process.send(frame)
             except (OSError, RuntimeError) as exc:
                 self._stop(ProtocolDefect("The ACP pipe write failed"))
                 raise ProtocolDefect("The ACP pipe write failed") from exc
 
-    async def _reply(self, request: AcpRequest, body: dict[str, Any]) -> None:
+    async def _reply(self, request: AcpRequest, body: dict[str, Any], begin: Callable[[], None]) -> None:
         if self._inbound.get(request.id) is not request:
             raise ProtocolDefect("The ACP request is no longer outstanding")
-        await self._write({"id": request.id, **body})
+        await self._write({"id": request.id, **body}, begin)
         self._inbound.pop(request.id, None)
 
     async def _read(
@@ -222,7 +252,12 @@ class AcpConnection:
             ):
                 raise ProtocolDefect("Invalid ACP request or notification")
             if "id" not in message:
-                notify(method, params, raw)
+                if method == "$/cancel_request":
+                    ident = params.get("requestId")
+                    if type(ident) in (str, int) and (pending := self._inbound.get(ident)):
+                        pending.cancel()
+                else:
+                    notify(method, params, raw)
                 return
             if (
                 not isinstance(native_id, (str, int))

@@ -161,8 +161,8 @@ class Scope:
     @property
     def label(self) -> str:
         if self.category == "command":
-            return "allow commands in this sandbox for this session"
-        return "allow file edits in these folders for this session"
+            return "allow commands in this sandbox · this session (skid)"
+        return "allow file edits in these folders · this session (skid)"
 
     @property
     def boundary(self) -> str:

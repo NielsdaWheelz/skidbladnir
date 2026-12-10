@@ -54,16 +54,6 @@ func (t OrchestrationTurn) Valid() bool {
 		validLifecycleField(t.ReceivingTurn) && ValidReviewWorkID(t.ReceivingTurn)
 }
 
-type OrchestrationQuestion struct {
-	Conversation  SavedAddress `json:"conversation" required:"true"`
-	WriterEpoch   string       `json:"writerEpoch" required:"true"`
-	InteractionID string       `json:"interactionId" required:"true"`
-}
-
-func (q OrchestrationQuestion) valid() bool {
-	return q.Conversation.Valid() && ValidUUID(q.WriterEpoch) && ValidUUID(q.InteractionID)
-}
-
 type inputScopeFields struct {
 	Input OrchestrationSubject `json:"input" required:"true"`
 }
@@ -170,24 +160,6 @@ func (p waitOutcome) valid() bool {
 	return p.Subject.Valid() && p.Outcome.Kind() != "" && (!ok || r.Matches(p.Subject))
 }
 
-type waitAttention struct {
-	Subject  OrchestrationSubject  `json:"subject" required:"true"`
-	Scope    OrchestrationScope    `json:"scope" required:"true"`
-	Question OrchestrationQuestion `json:"questionRef" required:"true"`
-	Offer    ReviewInteraction     `json:"offer" required:"true"`
-}
-
-func (p waitAttention) valid() bool {
-	if !p.Subject.Valid() || !p.Question.valid() || p.Offer.ID != p.Question.InteractionID || p.Offer.Kind == "" {
-		return false
-	}
-	if input, ok := p.Scope.Input(); ok {
-		return input.Address() == p.Question.Conversation && (p.Subject.Kind() == "task" || input.Matches(p.Subject))
-	}
-	turn, ok := p.Scope.Turn()
-	return ok && turn.Conversation == p.Question.Conversation && turn.WriterEpoch == p.Question.WriterEpoch && (p.Subject.Kind() == "task" || p.Subject.Address() == turn.Conversation)
-}
-
 type waitBlock struct {
 	Subject OrchestrationSubject `json:"subject" required:"true"`
 	Session LiveTarget           `json:"sessionRef" required:"true"`
@@ -222,8 +194,8 @@ func TimedOutWait(s OrchestrationSubject, last OrchestrationProgress) Orchestrat
 func DoneWait(s OrchestrationSubject, out OrchestrationOutcome) OrchestrationWait {
 	return OrchestrationWait{orchestrationValue{"done", &waitOutcome{s, out}}}
 }
-func NeedsAnswerWait(s OrchestrationSubject, scope OrchestrationScope, q OrchestrationQuestion, offer ReviewInteraction) OrchestrationWait {
-	return OrchestrationWait{orchestrationValue{"needs_answer", &waitAttention{s, scope, q, offer}}}
+func NeedsAnswerWait(s OrchestrationSubject, scope OrchestrationScope, offer AnswerOffer) OrchestrationWait {
+	return OrchestrationWait{orchestrationValue{"needs_answer", &needsAnswer{s, scope, offer}}}
 }
 func BlockedWait(s OrchestrationSubject, session LiveTarget, reason string) OrchestrationWait {
 	return OrchestrationWait{orchestrationValue{"blocked", &waitBlock{s, session, reason}}}
@@ -249,7 +221,7 @@ func (w OrchestrationWait) Subject() OrchestrationSubject {
 		return p.Subject
 	case *waitOutcome:
 		return p.Subject
-	case *waitAttention:
+	case *needsAnswer:
 		return p.Subject
 	case *waitBlock:
 		return p.Subject
@@ -273,11 +245,11 @@ func (w OrchestrationWait) Outcome() (OrchestrationOutcome, bool) {
 	}
 	return OrchestrationOutcome{}, false
 }
-func (w OrchestrationWait) Attention() (OrchestrationScope, OrchestrationQuestion, ReviewInteraction, bool) {
-	if p, ok := w.fields.(*waitAttention); ok {
-		return p.Scope, p.Question, p.Offer, true
+func (w OrchestrationWait) Attention() (OrchestrationScope, AnswerOffer, bool) {
+	if p, ok := w.fields.(*needsAnswer); ok {
+		return p.Scope, p.Offer, true
 	}
-	return OrchestrationScope{}, OrchestrationQuestion{}, ReviewInteraction{}, false
+	return OrchestrationScope{}, AnswerOffer{}, false
 }
 func (w OrchestrationWait) Blocker() (LiveTarget, bool) {
 	if p, ok := w.fields.(*waitBlock); ok {
@@ -303,7 +275,7 @@ func (w *OrchestrationWait) UnmarshalJSON(data []byte) error {
 		case "done":
 			return new(waitOutcome)
 		case "needs_answer":
-			return new(waitAttention)
+			return new(needsAnswer)
 		case "blocked":
 			return new(waitBlock)
 		case "unresolved", "unavailable":
