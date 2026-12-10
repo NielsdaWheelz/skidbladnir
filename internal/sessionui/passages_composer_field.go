@@ -90,13 +90,14 @@ func (p *passageView) editorRange() (int, int) {
 }
 
 func (p *passageView) collapseComposerSelection() bool {
-	e := p.activeComposer()
-	_, at := e.state()
-	if at.Anchor == at.Caret {
-		return false
+	_, at := p.activeComposer().state()
+	for _, field := range []*composerField{&p.mainField, &p.noteField, &p.followUpField, &p.childField} {
+		field.at.Anchor = field.at.Caret
 	}
-	e.field.at.Anchor = at.Caret
-	return true
+	if h := p.historyCycle; h != nil {
+		h.field.at.Anchor = h.field.at.Caret
+	}
+	return at.Anchor != at.Caret
 }
 
 func (p *passageView) clearComposer() tea.Cmd {
@@ -137,11 +138,7 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 func (p *passageView) composerResult(e composerEditor, doc textedit.Doc, m textedit.Memory, result textedit.Result) tea.Cmd {
 	switch result := result.(type) {
 	case textedit.Moved:
-		e.remember(m, result.To)
-		if result.To.Anchor != result.To.Caret {
-			p.browser.selectField(nil)
-			p.clearSelection()
-		}
+		p.rememberComposerSelection(e, m, result.To)
 	case textedit.Edited:
 		cmd, _ := p.applyComposer(e, doc, m, result)
 		return cmd
@@ -161,6 +158,17 @@ func (p *passageView) composerResult(e composerEditor, doc textedit.Doc, m texte
 		}
 	}
 	return nil
+}
+
+func (p *passageView) rememberComposerSelection(e composerEditor, m textedit.Memory, at textedit.Cursor) {
+	if at.Anchor != at.Caret {
+		p.collapseComposerSelection()
+		if p.browser != nil {
+			p.browser.selectField(nil)
+		}
+		p.clearSelection()
+	}
+	e.remember(m, at)
 }
 
 func (p *passageView) copyComposer(doc, selected textedit.Doc) tea.Cmd {
@@ -225,7 +233,7 @@ func (p *passageView) applyComposer(e composerEditor, doc textedit.Doc, m texted
 		return nil, false
 	}
 	if edit.Start == edit.End && len(edit.Insert) == 0 {
-		e.remember(m, edit.To)
+		p.rememberComposerSelection(e, m, edit.To)
 		return nil, true
 	}
 	next := doc.Replace(edit.Start, edit.End, edit.Insert)
@@ -259,7 +267,7 @@ func (p *passageView) applyComposer(e composerEditor, doc textedit.Doc, m texted
 		return nil, false
 	}
 	e.field.segments, e.field.doc = segments, next
-	e.remember(m, edit.To)
+	p.rememberComposerSelection(e, m, edit.To)
 	if !main {
 		return nil, true
 	}
@@ -280,44 +288,41 @@ type composerHit struct {
 
 func (p *passageView) composerPointer(msg tea.MouseMsg, painted composerHit) bool {
 	mouse := msg.Mouse()
+	extend := false
 	switch event := msg.(type) {
 	case tea.MouseClickMsg:
 		p.composerDrag = false
-		if event.Button != tea.MouseLeft || !image.Pt(mouse.X, mouse.Y).In(painted.area) {
+		if event.Button != tea.MouseLeft || mouse.Mod != 0 || !image.Pt(mouse.X, mouse.Y).In(painted.area) {
 			return false
 		}
 		if p.composerHit != painted || painted.owner != p.activeComposer().segments {
 			return true
 		}
 		p.composerDrag = true
+		p.collapseComposerSelection()
 		p.browser.selectField(nil)
 		p.clearSelection()
 		p.focus = passageEditor
-	case tea.MouseMotionMsg:
-		if !p.composerDrag {
+	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		if !p.composerDrag || mouse.Button != tea.MouseLeft {
 			return false
 		}
-		if p.composerHit.owner != painted.owner || painted.owner != p.activeComposer().segments || p.composerHit.area.Empty() {
+		if _, released := msg.(tea.MouseReleaseMsg); released {
+			p.composerDrag = false
+		}
+		if p.composerHit.owner != painted.owner || painted.owner != p.activeComposer().segments || p.composerHit.area.Empty() || mouse.Mod != 0 {
 			p.composerDrag = false
 			return true
 		}
-		painted = p.composerHit
-	case tea.MouseReleaseMsg:
-		if event.Button != tea.MouseLeft || !p.composerDrag {
-			return false
-		}
-		p.composerDrag = false
-		return true
+		painted, extend = p.composerHit, true
 	default:
 		return false
 	}
 	e := p.activeComposer()
 	doc, at := e.state()
-	_, extend := msg.(tea.MouseMotionMsg)
-	width := painted.area.Dx()
 	layout := p.composerMotionLayout()
-	row := mouse.Y - painted.area.Min.Y + painted.top
-	column := max(0, min(mouse.X-painted.area.Min.X, width))
+	row := max(0, min(mouse.Y-painted.area.Min.Y, painted.area.Dy()-1)) + painted.top
+	column := max(0, min(mouse.X-painted.area.Min.X, painted.area.Dx()))
 	m, result := e.field.memory.Press(doc, at, layout, textedit.Cell{Row: row, Col: column}, extend)
 	p.composerResult(e, doc, m, result)
 	return true

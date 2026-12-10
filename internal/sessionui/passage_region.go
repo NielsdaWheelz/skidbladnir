@@ -514,6 +514,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
 			p.book.verified, p.book.detached = nil, nil
 			p.book.anchor, p.book.caret = p.dragStart, p.regionAt(row, m.X-p.startX-ledgerMargin)
+			p.releaseFieldSelection()
 		}
 	case tea.MouseReleaseMsg:
 		if pressed := p.pressedRead; pressed.key != "" {
@@ -759,7 +760,17 @@ func (b *transcriptBook) selected(yield func(blockSpan) bool) {
 
 func (p *passageView) selectRange(anchor, caret transcriptPos) {
 	p.book.anchor, p.book.caret, p.book.verified, p.book.detached = anchor, caret, nil, nil
+	p.releaseFieldSelection()
 	p.copy = p.book.selectedText()
+}
+
+func (p *passageView) releaseFieldSelection() {
+	if p.book.anchor != p.book.caret {
+		p.collapseComposerSelection()
+		if p.browser != nil {
+			p.browser.selectField(nil)
+		}
+	}
 }
 
 func (p *passageView) clearSelection() { p.selectRange(p.book.caret, p.book.caret) }

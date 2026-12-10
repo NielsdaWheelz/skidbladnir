@@ -18,7 +18,7 @@ type stagePress struct {
 }
 
 func (p *stagePress) cancel() {
-	p.reader.drag = false
+	p.reader.drag, p.reader.composerDrag = false, false
 	p.reader.pointerPress = passageHit{}
 	p.reader.pressedRead = readingButton{}
 }
