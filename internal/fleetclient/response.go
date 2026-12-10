@@ -41,6 +41,7 @@ type Session struct {
 	LiveTargets      []api.LiveTarget   `json:"liveTargets,omitempty"`
 	Open             api.SessionOpen    `json:"open"`
 	TerminalStatus   api.TerminalStatus `json:"terminalStatus"`
+	StatusThread     string             `json:"-"`
 	StatusObservedAt time.Time          `json:"statusObservedAt,omitzero"`
 	ActivePaneID     string             `json:"activePaneId"`
 	RawPanes         []api.RawPane      `json:"rawPanes,omitempty"`

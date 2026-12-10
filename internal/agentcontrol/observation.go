@@ -214,7 +214,18 @@ func (service *Service) TerminalInspect(parent context.Context, target sessions.
 		bound, accountErr = service.ReviewTarget(machine, session)
 		actor = &bound
 	}
-	return service.observe(ctx, session, actor, review, explain, ""), accountErr
+	observed := service.observe(ctx, session, actor, review, explain, "")
+	if a := session.Agent; a != nil && a.WorkerSocket == "" && session.Connection == nil {
+		if observed.TerminalStatus.Reason == api.ReasonProcessFailed {
+			if err := service.sessions.ConfirmNativeForeground(ctx, session); errors.Is(err, sessions.ErrTerminalTargetChanged) {
+				return api.Inspect{}, err
+			}
+		} else if observed.TerminalStatus.Source != api.SourceUnavailable {
+			observed.Agent = &api.Agent{PaneID: session.ActivePaneID, PID: int64(a.PID), StartIdentity: string(a.StartIdentity),
+				Provider: a.Provider.String(), Profile: string(a.Profile), Label: session.AgentLabel}
+		}
+	}
+	return observed, accountErr
 }
 
 // ManagedInspect reads controls from the process owning the admitted session.

@@ -32,7 +32,7 @@ internal fun decodeCurrentPage(raw: String, first: Boolean): LifecycleCurrentPag
     if ((first || protocol != null) && protocol != JsonPrimitive(CURRENT_PROTOCOL)) throw LifecycleProtocolMismatch()
     require(first || protocol == null)
     val common = setOf("slot", "state", "scope", "candidate", "name", "group", "workspace", "observed_at")
-    val open = common + setOf("display", "parent", "status", "statusObservedAt", "parentRevision", "parentUnresolved", "family", "detached")
+    val open = common + setOf("display", "parent", "statusObservedAt", "statusThread", "parentRevision", "parentUnresolved", "family", "detached")
     for (element in requireNotNull(page["rows"]).jsonArray) {
         val row = element.jsonObject
         val state = Json.decodeFromJsonElement<RecoveryState>(requireNotNull(row["state"]))

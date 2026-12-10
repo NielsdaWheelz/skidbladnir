@@ -140,5 +140,13 @@ func (client *Client) inspect(ctx context.Context, destination resolved, explain
 		operation = "terminal_explain"
 	}
 	encoded, _ := json.Marshal(body)
-	return client.call(ctx, destination.peer, operation, ref.TmuxID, encoded)
+	result := client.call(ctx, destination.peer, operation, ref.TmuxID, encoded)
+	if !result.OK {
+		return result
+	}
+	if a := result.Value.(api.Inspect).Agent; a != nil && (a.PaneID != ref.PaneID || !knownProfileProvider(a.Provider) || a.Provider == "" ||
+		!(api.PeerForeground{PID: a.PID, StartIdentity: a.StartIdentity}).ValidProcess()) {
+		return Failed("protocol_error", "not_sent")
+	}
+	return result
 }

@@ -518,6 +518,15 @@ func (client *Client) info(ctx context.Context, resolved resolved, request Reque
 				observed.Session.Agent = &Agent{Provider: fg.Provider, PID: fg.PID, StartIdentity: fg.StartIdentity, Profile: review.Target.Profile, Label: label}
 			}
 		}
+		if !managed {
+			observed.Session.Agent = nil
+			observed.Session.Selection = sessionselection.Selection{}
+			if a := value.Agent; a != nil {
+				observed.Session.Agent = &Agent{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity, Profile: a.Profile, Label: a.Label}
+				observed.Session.Selection = a.Selection
+			}
+		}
+		observed.Session.StatusObservedAt = time.Now().UTC()
 		observed.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		observed.Session.TerminalStatus, observed.Diagnostics = value.TerminalStatus, value.Diagnostics
 	}

@@ -117,8 +117,7 @@ output and exit
   ordinary output uses short handles and machine labels
   --json emits one full structured envelope, including captured refs, and
   preserves structured results and errors; -- separates literal operands
-  session commands accept --json=screen/2 for independent native activity,
-  interaction and notices. plain --json keeps the v0.38 status contract.
+  --json and --json=screen/2 both include activity, interaction and notices.
   exact wait exits 0 on verified success, 1 on failure, 3 for attention,
   and 4 on timeout. invalid arguments or a missing tty exit 2.
   confirmed terminal input earns exit 0. a partial start, list or close exits 1.

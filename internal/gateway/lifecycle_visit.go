@@ -281,6 +281,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	case <-started:
 	}
 	var latest atomic.Pointer[nativeCurrentSample]
+	var selection atomic.Pointer[sessions.RecoverySelectionBatch]
 	recoveryWake, claudeWake := make(chan struct{}, 1), make(chan struct{}, 1)
 	wake := func(signal chan<- struct{}) {
 		select {
@@ -305,11 +306,8 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 		}
 	})
 	workers.Go(func() {
-		check := time.NewTicker(250 * time.Millisecond)
-		defer check.Stop()
 		sweep := time.NewTicker(30 * time.Second)
 		defer sweep.Stop()
-		var previous sessions.RecoverySelectionBatch
 		var settlements sync.Map
 		for {
 			select {
@@ -317,11 +315,6 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 				return
 			case <-recoveryWake:
 			case <-sweep.C:
-			case <-check.C:
-				if !previous.Changed() {
-					continue
-				}
-				wake(claudeWake)
 			}
 			read, cancel := context.WithTimeout(ctx, 5*time.Second)
 			batch, jobs, err := g.lifecycle.ObserveRecovery(read, g.sessions)
@@ -332,7 +325,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 				}
 				continue
 			}
-			previous = batch
+			selection.Store(&batch)
 			if sample := latest.Load(); sample != nil {
 				detached := make(map[api.SessionBinding]bool)
 				for _, row := range sample.existing {
@@ -359,6 +352,9 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 		}
 	})
 	var previousError string
+	var notified *sessions.RecoverySelectionBatch
+	check := time.NewTicker(250 * time.Millisecond)
+	defer check.Stop()
 	for maintain := true; ctx.Err() == nil; {
 		read, cancel := context.WithTimeout(ctx, 5*time.Second)
 		sample, err := g.reconcileLifecycleCurrent(read)
@@ -387,12 +383,22 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 			}
 		}
 		maintain = false
-		select {
-		case <-ctx.Done():
-			return
-		case <-changed:
-		case <-tick.C:
-			maintain = true
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			case <-tick.C:
+				maintain = true
+			case <-check.C:
+				batch := selection.Load()
+				if batch == nil || batch == notified || !batch.Changed() {
+					continue
+				}
+				notified = batch
+				wake(claudeWake)
+			}
+			break
 		}
 	}
 }
@@ -433,6 +439,9 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 					agent.Selection = session.Selection
 					display.Agent = &agent
 				}
+			}
+			if display.TerminalStatus.Reason == api.ReasonProcessFailed {
+				display.Agent = nil
 			}
 			sample.observed[row.Target.Binding] = sessions.NativeObservation{Display: display, Thread: session.ObservedClaudeThread}
 			saved := display.WithoutObservation()

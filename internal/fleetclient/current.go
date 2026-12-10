@@ -202,7 +202,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			}
 			session.Slot, session.Readiness, session.Surface, session.Scope = &row.Slot, row.State.Readiness, row.State.Surface, row.Scope
 			session.RecoveryReason, session.Candidate = row.State.Reason, row.Candidate
-			session.StatusObservedAt = row.StatusObservedAt
+			session.StatusObservedAt, session.StatusThread = row.StatusObservedAt, row.StatusThread
 			session.LiveTargets = []api.LiveTarget{live}
 			peer.Sessions = append(peer.Sessions, session)
 		}
@@ -278,11 +278,7 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 	if err != nil {
 		return Session{}, false
 	}
-	status := api.UnknownStatus(api.ReasonNativeUnobserved)
-	if row.Status != nil && row.Status.Valid() {
-		status = *row.Status
-	}
-	session := Session{Name: row.Name, CWD: row.Workspace, Group: label, TerminalStatus: status}
+	session := Session{Name: row.Name, CWD: row.Workspace, Group: label, TerminalStatus: api.UnknownStatus(api.ReasonObservationMissing)}
 	if native, ok := RawTerminalForLive(target); ok {
 		session.Ref, session.ActivePaneID, session.ForegroundUnknown = native.cliRef(), native.PaneID, true
 		if native.Root != "" {

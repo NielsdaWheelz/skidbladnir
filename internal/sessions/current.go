@@ -234,14 +234,17 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 				}
 			}
 			display.Status = api.PresentStatus(display.TerminalStatus, display.Agent != nil, open, time.Time{})
-			rows[i].Display, rows[i].Status = &display, &display.TerminalStatus
+			rows[i].Display = &display
 			continue
 		}
 		if sample, found := native[target.Binding]; found && now.Before(nativeAt.Add(currentStatusLifetime)) {
 			display := sample.Display
 			at := nativeAt
 			if slow, ok := claude[target.Binding]; ok && now.Before(claudeAt.Add(currentStatusLifetime)) &&
-				sample.Thread == slow.Thread && sameAgent(display.Agent, slow.Display.Agent) {
+				sample.Thread == slow.Thread && sameAgent(display.Agent, slow.Display.Agent) &&
+				(!nativeAt.After(claudeAt) || display.TerminalStatus.Notice == slow.Display.TerminalStatus.Notice &&
+					(display.TerminalStatus.Interaction == api.InteractionNone || display.TerminalStatus.Interaction == api.InteractionUnknown ||
+						display.TerminalStatus.Interaction == slow.Display.TerminalStatus.Interaction)) {
 				display.TerminalStatus, display.Status = slow.Display.TerminalStatus, slow.Display.Status
 				at = claudeAt
 			}
@@ -251,13 +254,12 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 				foreground.Selection = agent.Selection
 				display.Agent = &foreground
 			}
-			rows[i].Display, rows[i].Status, rows[i].StatusObservedAt = &display, &display.TerminalStatus, at
+			rows[i].Display, rows[i].StatusObservedAt = &display, at
+			rows[i].StatusThread = sample.Thread
 			if expiry := at.Add(currentStatusLifetime); expiry.Before(statusExpires) {
 				statusExpires = expiry
 			}
 		} else {
-			status := api.UnknownStatus(api.ReasonObservationMissing)
-			rows[i].Status = &status
 			if row.Display != nil {
 				display := row.Display.WithoutObservation()
 				rows[i].Display = &display

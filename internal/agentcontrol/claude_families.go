@@ -64,9 +64,10 @@ func claudeViewer(screen *claudeScreen, hint int) (string, api.Interaction, bool
 // claudeSettingsTabs is the settings menu's tab row.
 var claudeSettingsTabs = regexp.MustCompile(`^   Settings +Status +Config +Usage`)
 
-// The 2.1.332 menus share a ruled header and an inset footer. Tab padding
+// These menus share a ruled header and an inset footer. Tab padding
 // depends on selection, and the resume footer changes when sessions exist.
 var claudeMenus = [...]struct{ title, hint, id string }{
+	{"Select model", "↑/↓ to navigate · s to use this session only · enter to save · esc to cancel", "claude.menu.model"},
 	{"Select model", "s to use this session only · Enter to save · Esc to cancel", "claude.menu.model"},
 	{"Help General Commands Custom commands", "←/→ to switch · Esc to close", "claude.menu.help"},
 	{"Settings Status Config Usage Stats", "←/→ to switch · Esc to close", "claude.menu.settings"},
@@ -106,7 +107,7 @@ func claudeDialogTitle(screen *claudeScreen, above, inset int, allowEdge bool) s
 
 // claudeMenu reads the model, settings, theme, resume and side-question menus.
 func claudeMenu(screen *claudeScreen, hint int) (string, api.Interaction, bool) {
-	if text, top, ok := screen.block(2, hint); ok && (strings.HasSuffix(text, "Esc to cancel") || strings.HasSuffix(text, "Esc to close") || strings.HasSuffix(text, "Esc to go back")) {
+	if text, top, ok := screen.block(2, hint); ok {
 		title := claudeDialogTitle(screen, top, 2, true)
 		if strings.HasPrefix(title, "/btw ") {
 			title = "/btw"

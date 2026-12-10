@@ -221,6 +221,7 @@ type ObservedSession struct {
 
 // Inspect answers terminal/inspect. Diagnostics are present only when explained.
 type Inspect struct {
+	Agent          *Agent          `json:"agent,omitempty"`
 	Review         *ReviewControls `json:"review,omitempty"`
 	TerminalStatus TerminalStatus  `json:"terminalStatus"`
 	Diagnostics    *Diagnostics    `json:"diagnostics,omitempty"`
