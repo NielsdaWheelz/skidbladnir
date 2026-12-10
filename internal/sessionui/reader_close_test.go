@@ -24,7 +24,7 @@ func closeFixture(t *testing.T, label string) (model, fleetclient.Row, api.LiveT
 		Agent: &fleetclient.Agent{Provider: "Codex", PID: 1234, StartIdentity: "first"},
 	}}
 	peer := fleetclient.Peer{Machine: host, Label: label, OK: true, Sessions: []fleetclient.Session{row.Session},
-		LifecycleAuthority: &api.LaunchHostCapabilities{HostCapabilities: api.HostCapabilities{Host: host, Enrollment: enrollment, StoreIncarnation: api.StoreIncarnation(api.NewUUID())}}}
+		LifecycleAuthority: &api.HostAdvertisement{HostIdentity: api.HostIdentity{Host: host, Enrollment: enrollment, StoreIncarnation: api.StoreIncarnation(api.NewUUID())}}}
 	return model{ctx: t.Context(), client: &fleetclient.Client{}, width: 80, height: 24,
 		peers: []fleetclient.Peer{peer}, rows: []browserRow{sessionBrowserRow(&row)}}, row, target
 }

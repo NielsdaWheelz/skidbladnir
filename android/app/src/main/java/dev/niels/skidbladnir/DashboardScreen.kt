@@ -274,7 +274,7 @@ private fun DwarfCollection(
             entry.view.matchesGroup(it.group?.let(::groupLabelOf)) && (!needsInputView || it.state is RecoveryState.Choose || it.state is RecoveryState.Blocked)
         }.map { machine to it }
     }
-    var recovery by remember { mutableStateOf<Pair<LifecycleAuthority, LifecycleCurrentRow>?>(null) }
+    var recovery by remember { mutableStateOf<Pair<HostIdentity, LifecycleCurrentRow>?>(null) }
     var discard by remember { mutableStateOf(false) }
     recovery?.let { (host, row) ->
         var showDialog by remember(host, row.slot, discard) { mutableStateOf(false) }

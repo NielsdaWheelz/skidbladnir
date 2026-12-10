@@ -352,7 +352,7 @@ func submitInput(ctx context.Context, client *fleetclient.Client, c command, std
 			address = new(c.subject.Address())
 		}
 		bounded, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
-		caps, err := client.LifecycleCapabilities(bounded, address.Host)
+		caps, err := client.HostIdentity(bounded, address.Host)
 		cancel()
 		if err != nil {
 			return orchestrationFailure(c, stdout, stderr, err)

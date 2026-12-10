@@ -21,7 +21,7 @@ func (g *Gateway) checkoutSession(ctx context.Context, incarnation api.StoreInca
 	if g.lifecycle == nil || !target.Valid() || incarnation != g.lifecycle.Incarnation() {
 		return sessions.Session{}, checkout.ErrChanged
 	}
-	host := g.lifecycle.Capabilities()
+	host := g.lifecycle.Identity()
 	if target.Address.Host != host.Host || target.Address.Enrollment != host.Enrollment {
 		return sessions.Session{}, checkout.ErrChanged
 	}

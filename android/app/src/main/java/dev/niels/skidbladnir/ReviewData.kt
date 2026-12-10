@@ -421,8 +421,8 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         }
     }
 
-    suspend fun lifecycleCapabilities(machine: MachineHandle): LifecycleCapabilities =
-        when (val result = GatewayClient.readLifecycleCapabilities(paired(machine))) {
+    suspend fun hostAdvertisement(machine: MachineHandle): HostAdvertisement =
+        when (val result = GatewayClient.readHostAdvertisement(paired(machine))) {
             is GatewayResult.Success -> result.value
             is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
         }

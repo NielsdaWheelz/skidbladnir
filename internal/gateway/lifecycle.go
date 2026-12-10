@@ -65,7 +65,7 @@ func (g *Gateway) lifecycleCapabilities(w http.ResponseWriter, _ *http.Request) 
 		writeError(w, errorLifecycleVersion)
 		return
 	}
-	caps := api.LaunchHostCapabilities{HostCapabilities: g.lifecycle.Capabilities(), CurrentProtocol: api.CurrentProtocol,
+	caps := api.HostAdvertisement{HostIdentity: g.lifecycle.Identity(), CurrentProtocol: api.CurrentProtocol,
 		Checkout: api.CheckoutProtocol, ManagedOrchestration: api.ManagedOrchestrationProtocol,
 		LaunchProfiles: make(map[string]api.EnrollmentScope),
 	}
@@ -135,7 +135,7 @@ func (g *Gateway) nativeLaunchSetup(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) lifecycleOwner(r *http.Request) string {
 	id, _ := r.Context().Value(deviceContextKey{}).(string)
 	if strings.HasPrefix(id, "local-") {
-		return g.lifecycle.Capabilities().Enrollment
+		return g.lifecycle.Identity().Enrollment
 	}
 	return id
 }

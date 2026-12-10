@@ -43,7 +43,7 @@ func orchestrationSubject(r *http.Request) (api.OrchestrationSubject, bool) {
 }
 
 func (g *Gateway) ownsOrchestration(subject api.OrchestrationSubject) bool {
-	caps := g.lifecycle.Capabilities()
+	caps := g.lifecycle.Identity()
 	address := subject.Address()
 	return address.Host == caps.Host && address.Enrollment == caps.Enrollment && subject.Key().Incarnation == caps.StoreIncarnation
 }

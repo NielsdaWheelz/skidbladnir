@@ -179,7 +179,7 @@ func (m *model) liveActionKeys() []key {
 
 type browserCheckoutRead struct {
 	row       *browserRowKey
-	authority api.LaunchHostCapabilities
+	authority api.HostAdvertisement
 	result    fleetclient.Result
 }
 

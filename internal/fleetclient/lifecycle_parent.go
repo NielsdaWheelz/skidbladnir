@@ -16,9 +16,9 @@ func (c *Client) ReadLifecycleParent(ctx context.Context, t api.LiveTarget) (api
 	}
 	return b, err
 }
-func (c *Client) ReparentAuthority(ctx context.Context) (api.HostCapabilities, string, error) {
+func (c *Client) ReparentAuthority(ctx context.Context) (api.HostIdentity, string, error) {
 	t := c.hubTarget()
-	caps, err := c.LifecycleCapabilities(ctx, t.Machine)
+	caps, err := c.HostIdentity(ctx, t.Machine)
 	if err != nil {
 		return caps, "", err
 	}
@@ -30,7 +30,7 @@ func (c *Client) ReparentAuthority(ctx context.Context) (api.HostCapabilities, s
 	return caps, c.quotaLocal.FleetID, nil
 }
 
-func parentReceipt(r api.ReparentReceipt, h api.HostCapabilities, k api.OperationKey, e error) (api.ReparentReceipt, error) {
+func parentReceipt(r api.ReparentReceipt, h api.HostIdentity, k api.OperationKey, e error) (api.ReparentReceipt, error) {
 	if e != nil {
 		return r, e
 	}
@@ -43,7 +43,7 @@ func parentReceipt(r api.ReparentReceipt, h api.HostCapabilities, k api.Operatio
 	}
 	return r, errors.New("unknown hub grant decision")
 }
-func (c *Client) LifecycleReparent(ctx context.Context, h api.HostCapabilities, k api.OperationKey, request api.ReparentRequest) (api.ReparentReceipt, error) {
+func (c *Client) LifecycleReparent(ctx context.Context, h api.HostIdentity, k api.OperationKey, request api.ReparentRequest) (api.ReparentReceipt, error) {
 	if k.Incarnation != h.StoreIncarnation || request.Hub != h || !request.Addressed() {
 		return api.ReparentReceipt{}, errors.New("invalid parent edit")
 	}
@@ -53,11 +53,11 @@ func (c *Client) LifecycleReparent(ctx context.Context, h api.HostCapabilities, 
 	}
 	return parentReceipt(r, h, k, err)
 }
-func (c *Client) ObserveReparent(ctx context.Context, h api.HostCapabilities, k api.OperationKey) (api.ReparentReceipt, error) {
+func (c *Client) ObserveReparent(ctx context.Context, h api.HostIdentity, k api.OperationKey) (api.ReparentReceipt, error) {
 	r, err := lifecycleCall[api.ReparentReceipt](ctx, c, h.Host, h.Enrollment, http.MethodGet, "/v2/parent-edits/"+k.String(), nil)
 	return parentReceipt(r, h, k, err)
 }
-func (c *Client) ActiveReparent(ctx context.Context, h api.HostCapabilities) (api.ReparentReceipt, error) {
+func (c *Client) ActiveReparent(ctx context.Context, h api.HostIdentity) (api.ReparentReceipt, error) {
 	r, err := lifecycleCall[api.ReparentReceipt](ctx, c, h.Host, h.Enrollment, http.MethodGet, "/v2/parent-edits/active", nil)
 	return parentReceipt(r, h, r.Operation, err)
 }

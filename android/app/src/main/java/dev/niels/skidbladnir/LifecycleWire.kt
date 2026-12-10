@@ -232,7 +232,7 @@ internal fun decodeLifecycleReference(encoded: String): LifecycleReference? = tr
 
 internal class LifecycleProtocolMismatch : IllegalArgumentException()
 
-@Serializable internal data class LifecycleAuthority(
+@Serializable internal data class HostIdentity(
     val protocol: String, val host: MachineHandle, val enrollment: String, val storeIncarnation: String,
 ) {
     init {
@@ -241,25 +241,22 @@ internal class LifecycleProtocolMismatch : IllegalArgumentException()
     }
 }
 
-@Serializable internal data class LifecycleCapabilities(
+@Serializable internal data class HostAdvertisement(
     private val protocol: String, private val host: MachineHandle, private val enrollment: String, private val storeIncarnation: String,
-    val checkout: String? = null,
     val launchProfiles: Map<String, String> = emptyMap(),
-    val managedOrchestration: String? = null,
-    val currentProtocol: String? = null,
 ) {
-    @Transient val identity = LifecycleAuthority(protocol, host, enrollment, storeIncarnation)
+    @Transient val identity = HostIdentity(protocol, host, enrollment, storeIncarnation)
 }
 
-internal fun decodeLifecycleCapabilities(raw: String): LifecycleCapabilities {
+internal fun decodeHostAdvertisement(raw: String): HostAdvertisement {
     val body = productJson.parseToJsonElement(raw).jsonObject
     if (body["currentProtocol"] != JsonPrimitive(CURRENT_PROTOCOL)) throw LifecycleProtocolMismatch()
-    return productJson.decodeFromJsonElement<LifecycleCapabilities>(body)
+    return productJson.decodeFromJsonElement<HostAdvertisement>(body)
 }
 
-internal suspend fun GatewayClient.readLifecycleCapabilities(credential: MachineCredential): GatewayResult<LifecycleCapabilities> =
+internal suspend fun GatewayClient.readHostAdvertisement(credential: MachineCredential): GatewayResult<HostAdvertisement> =
     call(credential, "GET", listOf("v2", "capabilities"), null, 200, { raw ->
-        decodeLifecycleCapabilities(raw).also { require(it.identity.host == credential.machine.handle) }
+        decodeHostAdvertisement(raw).also { require(it.identity.host == credential.machine.handle) }
     })
 
 @Serializable internal data class RecoverySlot(val sessionId: String, val revision: Long) {
@@ -316,7 +313,7 @@ internal sealed interface RecoveryState {
     @SerialName("expires_at") @Serializable(with = InstantSerializer::class) val expiresAt: Instant,
     val rows: List<LifecycleCurrentRow>,
     val next: String? = null,
-    val authority: LifecycleAuthority? = null,
+    val authority: HostIdentity? = null,
     val currentProtocol: String? = null,
     val profiles: List<ProfileChoice> = emptyList(),
 ) {

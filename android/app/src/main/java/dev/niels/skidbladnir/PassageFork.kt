@@ -20,7 +20,7 @@ import kotlinx.serialization.Serializable
     fun workspaceSelection(machine: MachineHandle) = WorkspaceTrustSelection(machine, profile, conversation.account, cwd, id)
 
     suspend fun claim(api: ReviewGateway, machine: MachineHandle, pin: (PassageFork) -> Unit): LifecycleLiveTarget {
-        val capabilities = api.lifecycleCapabilities(machine)
+        val capabilities = api.hostAdvertisement(machine)
         val authority = capabilities.identity
         val credential = api.paired(machine)
         if (operation != null && enrollment != authority.enrollment) throw ReviewCallFailure(null, "Fork host enrollment changed · select the conversation again")

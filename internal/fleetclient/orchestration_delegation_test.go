@@ -104,7 +104,7 @@ func TestManagedDelegationUsesScopedCaller(t *testing.T) {
 					}
 					encode(origin)
 				case "GET /v2/capabilities":
-					encode(api.LaunchHostCapabilities{HostCapabilities: api.HostCapabilities{
+					encode(api.HostAdvertisement{HostIdentity: api.HostIdentity{
 						Host: address.Host, Enrollment: address.Enrollment, StoreIncarnation: key.Incarnation,
 						Protocol: api.LifecycleProtocol,
 					}, CurrentProtocol: api.CurrentProtocol, ManagedOrchestration: api.ManagedOrchestrationProtocol})

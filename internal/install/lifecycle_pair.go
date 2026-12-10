@@ -12,7 +12,7 @@ import (
 )
 
 func frozenFamily(ctx context.Context, old fleet.PredecessorAuthority, store *lifecycle.Store, generation string, targets map[api.SessionBinding]api.LiveTarget, ledger sessions.PredecessorFamily, manager *sessions.Manager) (api.PredecessorSnapshot, error) {
-	snapshot := api.PredecessorSnapshot{Fleet: old.Local.FleetID, Capabilities: store.Capabilities(), Generation: generation, Ledger: ledger.SHA256}
+	snapshot := api.PredecessorSnapshot{Fleet: old.Local.FleetID, Identity: store.Identity(), Generation: generation, Ledger: ledger.SHA256}
 	_, rows, err := store.ReadLiveRows(ctx)
 	if err != nil {
 		return snapshot, err

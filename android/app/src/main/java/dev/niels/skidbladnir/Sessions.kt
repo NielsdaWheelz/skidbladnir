@@ -309,7 +309,7 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
     val profiles: List<ProfileChoice>,
     val sessions: List<TmuxSession>,
     @kotlinx.serialization.Transient val lifecycleRevision: LifecycleCurrentRevision? = null,
-    @kotlinx.serialization.Transient val lifecycleAuthority: LifecycleAuthority? = null,
+    @kotlinx.serialization.Transient val lifecycleAuthority: HostIdentity? = null,
     @kotlinx.serialization.Transient val pendingRecovery: List<LifecycleCurrentRow> = emptyList(),
 ) {
     val sessionsByTmuxId by lazy { sessions.sortedWith(compareBy<TmuxSession> { it.conversationId != null }

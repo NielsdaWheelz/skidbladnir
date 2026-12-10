@@ -12,7 +12,7 @@ import (
 )
 
 func TestCurrentRecoveryKeepsCheckoutAuthoritySeparate(t *testing.T) {
-	caps := api.LaunchHostCapabilities{Checkout: api.CheckoutProtocol, HostCapabilities: api.HostCapabilities{
+	caps := api.HostAdvertisement{Checkout: api.CheckoutProtocol, HostIdentity: api.HostIdentity{
 		Host: "mh-0123456789abcdef0123456789abcdef", Enrollment: "d-0123456789abcdef0123456789abcdef",
 		Protocol: api.LifecycleProtocol, StoreIncarnation: api.StoreIncarnation(api.NewUUID()),
 	}}

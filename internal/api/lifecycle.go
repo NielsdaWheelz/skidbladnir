@@ -31,17 +31,19 @@ func ParseOperationKey(value string) (OperationKey, bool) {
 	return key, found && key.Valid()
 }
 
-// HostCapabilities identifies one enrolled lifecycle store.
-type HostCapabilities struct {
+// HostIdentity identifies one enrolled lifecycle store. It is compared with ==
+// and persisted. Advertisement fields belong on HostAdvertisement.
+type HostIdentity struct {
 	Protocol         string           `json:"protocol" required:"true"`
 	Host             string           `json:"host" required:"true"`
 	Enrollment       string           `json:"enrollment" required:"true"`
 	StoreIncarnation StoreIncarnation `json:"storeIncarnation" required:"true"`
 }
 
-type LaunchHostCapabilities struct {
+// HostAdvertisement preserves the historical JSON member order.
+type HostAdvertisement struct {
 	Checkout string `json:"checkout,omitempty"`
-	HostCapabilities
+	HostIdentity
 	ManagedOrchestration string                     `json:"managedOrchestration,omitempty"`
 	CurrentProtocol      string                     `json:"currentProtocol,omitempty"`
 	LaunchProfiles       map[string]EnrollmentScope `json:"launchProfiles,omitempty"`

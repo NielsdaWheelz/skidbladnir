@@ -33,10 +33,10 @@ private fun LifecycleLaunchReceipt.requireSavedIdentity() {
 }
 
 internal data class SourceShellLaunch(val source: LifecycleLiveTarget, val key: LifecycleOperationKey) {
-    fun matchesEnrollment(authority: LifecycleAuthority): Boolean =
+    fun matchesEnrollment(authority: HostIdentity): Boolean =
         authority.host == source.address.host && authority.enrollment == source.address.enrollment
 
-    fun matchesAuthority(authority: LifecycleAuthority): Boolean =
+    fun matchesAuthority(authority: HostIdentity): Boolean =
         matchesEnrollment(authority) && authority.storeIncarnation == key.storeIncarnation
 
     fun needsDashboardRecovery(snapshot: SessionsResponse): Boolean {
@@ -65,7 +65,7 @@ internal sealed interface SourceShellRecovery {
 }
 
 internal suspend fun GatewayClient.passageForkLaunch(
-    credential: MachineCredential, capabilities: LifecycleCapabilities, fork: PassageFork, key: LifecycleOperationKey,
+    credential: MachineCredential, capabilities: HostAdvertisement, fork: PassageFork, key: LifecycleOperationKey,
     directory: String?, observe: Boolean, retryUnobserved: Boolean,
 ): GatewayResult<LifecycleLiveTarget> {
     val authority = capabilities.identity
@@ -145,13 +145,13 @@ private fun sourceShellReceipt(raw: String, launch: SourceShellLaunch): Lifecycl
 
 // Dashboard observes the existing operation only. A lost source cannot authorize replay.
 internal suspend fun GatewayClient.observeLostSourceShell(
-    credential: MachineCredential, authority: LifecycleAuthority, launch: SourceShellLaunch,
+    credential: MachineCredential, authority: HostIdentity, launch: SourceShellLaunch,
 ): GatewayResult<SourceShellRecovery> {
     if (credential.machine.handle != launch.source.address.host || authority.host != credential.machine.handle) {
         return GatewayResult.Failure(gatewayApiFailure("MachineIdentityMismatch", "Original shell launch host changed"))
     }
     if (!launch.matchesEnrollment(authority)) return GatewayResult.Success(SourceShellRecovery.Historical(null))
-    val current = when (val result = readLifecycleCapabilities(credential)) {
+    val current = when (val result = readHostAdvertisement(credential)) {
         is GatewayResult.Failure -> return result
         is GatewayResult.Success -> result.value.identity
     }
@@ -185,7 +185,7 @@ internal suspend fun GatewayClient.observeLostSourceShell(
                     SourceShellRecovery.Ended(failure.message)
                 }
             }
-            when (val confirmed = readLifecycleCapabilities(credential)) {
+            when (val confirmed = readHostAdvertisement(credential)) {
                 is GatewayResult.Failure -> return confirmed
                 is GatewayResult.Success -> if (!launch.matchesAuthority(confirmed.value.identity)) {
                     return GatewayResult.Success(SourceShellRecovery.Historical(receipt.phase, receipt.reason))
@@ -252,7 +252,7 @@ internal suspend fun GatewayClient.launchShellFrom(
 
 internal suspend fun GatewayClient.executeLifecycleLaunch(
     credential: MachineCredential,
-    authority: LifecycleAuthority,
+    authority: HostIdentity,
     key: LifecycleOperationKey,
     draft: ForgeDraft,
     observe: Boolean,
@@ -675,7 +675,7 @@ internal class CloseActions {
 
 @Serializable private data class PendingCloseResult(val phase: String, val reason: String)
 internal suspend fun GatewayClient.changeRecovery(
-    credential: MachineCredential, authority: LifecycleAuthority, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?,
+    credential: MachineCredential, authority: HostIdentity, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?,
 ): GatewayResult<String> {
     val result = buildJsonObject {
         if (conversation == null) {

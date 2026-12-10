@@ -30,7 +30,7 @@ func TestSessionListNegotiatesScreenStatus(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		err := json.NewEncoder(w).Encode(api.CurrentPage{
 			CurrentProtocol: api.CurrentProtocol,
-			Authority:       &api.LaunchHostCapabilities{HostCapabilities: api.HostCapabilities{Protocol: api.LifecycleProtocol, Host: machine, Enrollment: enrolled, StoreIncarnation: generation}},
+			Authority:       &api.HostAdvertisement{HostIdentity: api.HostIdentity{Protocol: api.LifecycleProtocol, Host: machine, Enrollment: enrolled, StoreIncarnation: generation}},
 			CurrentRevision: api.CurrentRevision{Epoch: string(generation)},
 			ObservedAt:      time.Now(),
 			Rows:            []api.CurrentRow{},

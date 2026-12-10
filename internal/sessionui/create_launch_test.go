@@ -133,7 +133,7 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 	const host = "mh-0123456789abcdef0123456789abcdef"
 	const enrollment = "d-0123456789abcdef0123456789abcdef"
 	key := api.OperationKey{Incarnation: api.StoreIncarnation(api.NewUUID()), ID: api.NewUUID()}
-	caps := api.LaunchHostCapabilities{HostCapabilities: api.HostCapabilities{
+	caps := api.HostAdvertisement{HostIdentity: api.HostIdentity{
 		Host: host, Enrollment: enrollment, StoreIncarnation: key.Incarnation, Protocol: api.LifecycleProtocol,
 	}, CurrentProtocol: api.CurrentProtocol}
 	rotated := caps
@@ -293,10 +293,10 @@ func TestSealedLaunchBytesSurviveReceiptEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	caps := api.HostCapabilities{Host: host.String(), Protocol: api.LifecycleProtocol,
+	caps := api.HostIdentity{Host: host.String(), Protocol: api.LifecycleProtocol,
 		Enrollment: "d-0123456789abcdef0123456789abcdef", StoreIncarnation: api.StoreIncarnation(api.NewUUID())}
 	m := &model{ctx: t.Context(), launchLocks: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{}),
-		peers: []fleetclient.Peer{{Machine: caps.Host, OK: true, LifecycleAuthority: &api.LaunchHostCapabilities{HostCapabilities: caps}}}}
+		peers: []fleetclient.Peer{{Machine: caps.Host, OK: true, LifecycleAuthority: &api.HostAdvertisement{HostIdentity: caps}}}}
 	m.updateLaunch(m.loadLaunches()())
 	m.form.machine.Handle, m.form.reviewed = caps.Host, &caps
 	server := "v1-0123456789abcdef0123456789abcdef.1.1"

@@ -1,6 +1,7 @@
 package dev.niels.skidbladnir
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -13,12 +14,9 @@ class LifecycleParentTest {
         val incarnation = "10000000-0000-4000-8000-000000000001"
         val identityJson = """{"protocol":"$LIFECYCLE_PROTOCOL","host":"$host","enrollment":"$enrollment","storeIncarnation":"$incarnation"}"""
         val advertisedJson = identityJson.dropLast(1) +
-            ""","checkout":"checkout/1","launchProfiles":{"work":"scope"},"managedOrchestration":"managed-orchestration/1","currentProtocol":"$CURRENT_PROTOCOL"}"""
-        val advertised = decodeLifecycleCapabilities(advertisedJson)
-        assertEquals("checkout/1", advertised.checkout)
+            ""","checkout":"checkout/2","launchProfiles":{"work":"scope"},"managedOrchestration":"managed-orchestration/1","currentProtocol":"$CURRENT_PROTOCOL"}"""
+        val advertised = decodeHostAdvertisement(advertisedJson)
         assertEquals(mapOf("work" to "scope"), advertised.launchProfiles)
-        assertEquals("managed-orchestration/1", advertised.managedOrchestration)
-        assertEquals(CURRENT_PROTOCOL, advertised.currentProtocol)
 
         val authority = advertised.identity
         val target = LifecycleLiveTarget(
@@ -44,8 +42,8 @@ class LifecycleParentTest {
         assertEquals("null", transmitted.getValue("next").toString())
         assertEquals(attempt, decodeSavedParentAttempt(saved))
 
-        val advertisement = productJson.parseToJsonElement(advertisedJson).jsonObject
-        for (field in listOf("checkout", "launchProfiles")) {
+        val advertisement = productJson.parseToJsonElement(advertisedJson).jsonObject + ("requests" to JsonPrimitive("requests/1"))
+        for (field in advertisement.keys - identity.jsonObject.keys) {
             val refusedHub = JsonObject(identity.jsonObject + (field to advertisement.getValue(field)))
             val refusedRequest = JsonObject(savedRequest + ("hub" to refusedHub))
             assertNull(decodeSavedParentAttempt(JsonObject(savedObject + ("request" to refusedRequest)).toString()))

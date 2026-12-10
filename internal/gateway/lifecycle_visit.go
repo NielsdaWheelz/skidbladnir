@@ -178,7 +178,7 @@ func (g *Gateway) readLifecycleCurrent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	page, err := g.current.Snapshot(r.Context(), g.lifecycle.Capabilities().Enrollment, query.Get("cursor"))
+	page, err := g.current.Snapshot(r.Context(), g.lifecycle.Identity().Enrollment, query.Get("cursor"))
 	switch {
 	case errors.Is(err, sessions.ErrCurrentCursor):
 		writeError(w, errorInvalidRequest)
@@ -190,7 +190,7 @@ func (g *Gateway) readLifecycleCurrent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInternal)
 	default:
 		if len(cursor) == 0 {
-			page.Authority = &api.LaunchHostCapabilities{HostCapabilities: g.lifecycle.Capabilities(), Checkout: api.CheckoutProtocol}
+			page.Authority = &api.HostAdvertisement{HostIdentity: g.lifecycle.Identity(), Checkout: api.CheckoutProtocol}
 			page.CurrentProtocol = api.CurrentProtocol
 			profiles, levels := g.sessions.LaunchProfiles()
 			for _, profile := range profiles {

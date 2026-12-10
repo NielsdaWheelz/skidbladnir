@@ -60,7 +60,7 @@ func (m *model) reconcileShelfRoom() {
 type recoveryChoice struct {
 	slot      api.RecoverySlotRef
 	scope     retainedScope
-	authority api.HostCapabilities
+	authority api.HostIdentity
 }
 type savedBrowser struct {
 	recovery                      *recoveryChoice
@@ -139,7 +139,7 @@ func (m *model) savedScopeProblem(scope retainedScope) string {
 		return "machine inventory unavailable"
 	}
 	if choice := m.savedBrowser.recovery; choice != nil && scope == choice.scope {
-		if m.peers[i].LifecycleAuthority != nil && m.peers[i].LifecycleAuthority.HostCapabilities == choice.authority {
+		if m.peers[i].LifecycleAuthority != nil && m.peers[i].LifecycleAuthority.HostIdentity == choice.authority {
 			return ""
 		}
 		return "host enrollment changed · select the session again"

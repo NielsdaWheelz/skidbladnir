@@ -303,12 +303,12 @@ func (row Session) ManagedLiveTarget() (api.LiveTarget, bool) {
 }
 
 // ResolveRecovery submits exactly the saved selection under the observed host authority.
-func (c *Client) ResolveRecovery(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, slot api.RecoverySlotRef, conversation api.ReviewConversation) (api.LifecycleLaunchReceipt, error) {
+func (c *Client) ResolveRecovery(ctx context.Context, caps api.HostIdentity, key api.OperationKey, slot api.RecoverySlotRef, conversation api.ReviewConversation) (api.LifecycleLaunchReceipt, error) {
 	return c.PutLifecycleLaunch(ctx, caps, key, api.ResolveRecoveryCreate{SessionID: slot.SessionID, ExpectedRevision: slot.Revision,
 		Saved: api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: conversation}})
 }
 
-func (c *Client) DiscardRecovery(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, slot api.RecoverySlotRef) (api.LifecycleCloseResult, error) {
+func (c *Client) DiscardRecovery(ctx context.Context, caps api.HostIdentity, key api.OperationKey, slot api.RecoverySlotRef) (api.LifecycleCloseResult, error) {
 	return lifecycleJSON[api.LifecycleCloseResult](ctx, c, caps.Host, caps.Enrollment, http.MethodPut, "/v2/closes/"+key.String(), api.CloseCommand{Kind: api.DiscardRecovery, Pending: &slot})
 }
 

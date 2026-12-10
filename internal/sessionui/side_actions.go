@@ -24,7 +24,7 @@ type sideAction struct {
 	operation  statusOperation
 	id         string
 	shown      shownKey
-	authority  api.LaunchHostCapabilities
+	authority  api.HostAdvertisement
 	ref        fleetclient.Reference
 	folder     string
 	key        api.CheckoutKey

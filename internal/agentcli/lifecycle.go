@@ -200,7 +200,7 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 	}
 	incarnation := command.closeIncarnation
 	if incarnation == "" {
-		caps, err := client.LifecycleCapabilities(request, target.Address.Host)
+		caps, err := client.HostIdentity(request, target.Address.Host)
 		if err != nil {
 			return reply(fleetclient.CloseReceipt{}, api.OperationKey{}, err)
 		}

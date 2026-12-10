@@ -12,7 +12,7 @@ import (
 )
 
 func (g *Gateway) checkoutAuthority(r *http.Request, in api.CheckoutEnvelope) bool {
-	caps := g.lifecycle.Capabilities()
+	caps := g.lifecycle.Identity()
 	return r.PathValue("instance") == string(in.Target.Address.Instance) && in.Target.Valid() &&
 		in.Incarnation == caps.StoreIncarnation && in.Target.Address.Host == caps.Host && in.Target.Address.Enrollment == caps.Enrollment
 }

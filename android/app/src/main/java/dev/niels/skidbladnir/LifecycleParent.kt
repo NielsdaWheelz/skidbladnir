@@ -1,6 +1,8 @@
 package dev.niels.skidbladnir
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
@@ -16,7 +18,7 @@ import kotlinx.serialization.json.jsonObject
 }
 
 @Serializable internal data class LifecycleParentRequest(
-    val hub: LifecycleAuthority, val fleet: String, val expected: LifecycleParentBinding, val next: LifecycleParentEndpoint?,
+    val hub: HostIdentity, val fleet: String, val expected: LifecycleParentBinding, val next: LifecycleParentEndpoint?,
 ) {
     init {
         require(fleet.matches(Regex("[a-f0-9]{64}")) && !expected.ended && (expected.parent != null || next != null))
@@ -32,7 +34,7 @@ import kotlinx.serialization.json.jsonObject
 }
 
 @Serializable internal data class LifecycleParentReceipt(
-    val hub: LifecycleAuthority, val operation: LifecycleOperationKey, val request: LifecycleParentRequest,
+    val hub: HostIdentity, val operation: LifecycleOperationKey, val request: LifecycleParentRequest,
     val phase: String, val reason: String? = null, val historical: Boolean = false,
 ) {
     init {
@@ -46,11 +48,13 @@ import kotlinx.serialization.json.jsonObject
 internal enum class ParentEditAction { Observe, Continue, Cancel }
 private val parentJson = Json(productJson) { explicitNulls = true }
 
+@OptIn(ExperimentalSerializationApi::class)
 internal fun decodeSavedParentAttempt(raw: String): LifecycleParentAttempt? {
     val attempt = productJson.parseToJsonElement(raw).jsonObject
     val hub = attempt["request"]?.jsonObject?.get("hub")?.jsonObject
-    // The hub refused advertisements before recording a grant.
-    if (hub != null && hub.keys.any { it in setOf("checkout", "launchProfiles", "managedOrchestration", "currentProtocol") }) return null
+    // The hub refused attempts with extra hub fields before recording a grant.
+    val identityKeys = HostIdentity.serializer().descriptor.elementNames.toSet()
+    if (hub != null && !identityKeys.containsAll(hub.keys)) return null
     return productJson.decodeFromJsonElement<LifecycleParentAttempt>(attempt)
 }
 
@@ -65,7 +69,7 @@ internal suspend fun GatewayClient.readLifecycleParent(
 }
 
 internal suspend fun GatewayClient.parentEdit(
-    credential: MachineCredential, authority: LifecycleAuthority, fleet: String,
+    credential: MachineCredential, authority: HostIdentity, fleet: String,
     attempt: LifecycleParentAttempt?, action: ParentEditAction,
 ): GatewayResult<LifecycleParentReceipt> {
     require(credential.machine.handle == authority.host)

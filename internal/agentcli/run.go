@@ -1838,11 +1838,19 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.request.Operation == "capabilities" {
 		bounded, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
 		defer cancel()
-		caps, err := client.LifecycleCapabilities(bounded, parsed.request.MachineID.String())
+		caps, err := client.HostAdvertisement(bounded, parsed.request.MachineID.String(), "")
 		if err != nil {
 			return report(fleetclient.Failed("host_scope_unavailable", "not_sent"))
 		}
-		return report(fleetclient.Result{OK: true, Value: caps})
+		// This command has a closed response schema independent of the gateway advertisement.
+		return report(fleetclient.Result{OK: true, Value: struct {
+			Checkout             string               `json:"checkout,omitempty"`
+			Protocol             string               `json:"protocol"`
+			Host                 string               `json:"host"`
+			Enrollment           string               `json:"enrollment"`
+			StoreIncarnation     api.StoreIncarnation `json:"storeIncarnation"`
+			ManagedOrchestration string               `json:"managedOrchestration,omitempty"`
+		}{caps.Checkout, caps.Protocol, caps.Host, caps.Enrollment, caps.StoreIncarnation, caps.ManagedOrchestration}})
 	}
 	if parsed.recovery != nil {
 		defer stopStatus()
@@ -1863,7 +1871,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return report(fleetclient.Failed("machine_unknown", "not_sent"))
 		}
 		key, _ := api.ParseOperationKey(parsed.request.ID)
-		caps, err := client.LifecycleCapabilities(bounded, host)
+		caps, err := client.HostIdentity(bounded, host)
 		if err != nil {
 			return lifecycleCLIreply(parsed, stdout, stderr, false, nil, key.String(), err)
 		}

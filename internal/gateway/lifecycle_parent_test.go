@@ -64,7 +64,7 @@ func TestReparentThroughAdvertisedHub(t *testing.T) {
 	defer server.Close()
 	desktop := fleet.Local{Hub: local.Hub, FleetID: local.FleetID, Members: local.Members, Bearer: local.Bearer,
 		Machines: []fleet.Machine{{Machine: local.Hub, Name: "hub", Origin: server.URL}}}
-	var advertised api.LaunchHostCapabilities
+	var advertised api.HostAdvertisement
 	must(fleet.Call(ctx, desktop.Target(local.Hub), http.MethodGet, "/v2/capabilities", nil, &advertised))
 	if advertised.Checkout != api.CheckoutProtocol || advertised.ManagedOrchestration != api.ManagedOrchestrationProtocol {
 		t.Fatalf("missing advertised protocols: %+v", advertised)

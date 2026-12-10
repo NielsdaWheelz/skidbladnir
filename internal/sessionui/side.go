@@ -43,7 +43,7 @@ type sideReport struct {
 	checkout.Report
 	selectedFolder                         string
 	key                                    api.CheckoutKey
-	authority                              api.LaunchHostCapabilities
+	authority                              api.HostAdvertisement
 	detailState, reviewState, sharingState string
 	core                                   *checkout.Report
 	detail, review                         *checkout.Observation
@@ -84,7 +84,7 @@ func (r *sideReport) compose() {
 }
 
 type checkoutMsg struct {
-	authority  api.LaunchHostCapabilities
+	authority  api.HostAdvertisement
 	part       string
 	shown      shownKey
 	generation uint64
@@ -242,15 +242,15 @@ func (m *model) followSide() tea.Cmd {
 	return tea.Batch(read, m.sidePoll())
 }
 
-func sameCheckoutHost(a, b api.LaunchHostCapabilities) bool {
-	return a.HostCapabilities == b.HostCapabilities && a.Checkout == b.Checkout
+func sameCheckoutHost(a, b api.HostAdvertisement) bool {
+	return a.HostIdentity == b.HostIdentity && a.Checkout == b.Checkout
 }
 
-func (m *model) checkoutAuthority(machine string) api.LaunchHostCapabilities {
+func (m *model) checkoutAuthority(machine string) api.HostAdvertisement {
 	if i := m.peerIndex(machine); i >= 0 && m.peers[i].LifecycleAuthority != nil {
 		return *m.peers[i].LifecycleAuthority
 	}
-	return api.LaunchHostCapabilities{}
+	return api.HostAdvertisement{}
 }
 
 // A reply belongs to the exact selection, enrollment, core read and section.
