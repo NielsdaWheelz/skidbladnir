@@ -258,6 +258,10 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if p.answerForm != nil {
+		if editor, input := p.answerForm.edit(p.answerFormOffer(), key); editor != nil && input.handled {
+			return p.browser.fieldEffect(editor, input)
+		}
+		p.browser.selectField(nil)
 		switch key.String() {
 		case "esc":
 			p.answerForm = nil
@@ -267,7 +271,6 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 		case "ctrl+n":
 			p.answerForm = nil
 		default:
-			p.answerForm.edit(p.answerFormOffer(), key)
 			return nil
 		}
 	}
@@ -286,7 +289,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 	if key.String() == "f" && prompt.Form != nil && p.answerManaged && prompt.AnswerUnavailableReason == "" &&
 		p.answerAttempt() == nil && p.answerFeedback == "" && p.answerBusy == "" {
 		if offer := p.answerFormOffer(); actionFormSupported(offer) {
-			p.answerForm = &passageActionForm{values: make(map[string]string)}
+			p.answerForm = &passageActionForm{}
 			for _, field := range prompt.Form.Fields {
 				if len(field.Default) == 0 {
 					continue
@@ -297,10 +300,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 						continue
 					}
 				}
-				p.answerForm.values[field.Key] = value
-			}
-			if len(prompt.Form.Fields) > 0 {
-				p.answerForm.caret = len(p.answerForm.values[prompt.Form.Fields[0].Key])
+				p.answerForm.set(field.Key, value)
 			}
 		}
 		return nil

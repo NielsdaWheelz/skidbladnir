@@ -76,8 +76,7 @@ func (p *passageView) providerCommands() []passageCommand {
 			commands = append(commands, passageCommand{id: "native:" + offer.Operation + "\x00" + offer.Target, name: name, label: label, owner: provider, reason: reason, help: strings.TrimSpace(native.Description + " " + native.ArgumentHint), offer: &offer, takesArgs: textField, run: func(arg string) tea.Cmd {
 				cmd := p.openOfferedAction(offer)
 				if arg != "" && p.work != nil && p.work.confirm != nil && reflect.DeepEqual(p.work.confirm.offer, offer) {
-					p.work.confirm.form.values = map[string]string{"text": arg}
-					p.work.confirm.form.caret = len(arg)
+					p.work.confirm.form.set("text", arg)
 				}
 				return cmd
 			}})

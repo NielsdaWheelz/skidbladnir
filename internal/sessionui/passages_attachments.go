@@ -429,7 +429,7 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 			if index >= 0 && index < len(selected) {
 				localIndex := index - (len(selected) - len(files))
 				if localIndex < 0 {
-					picker.queue.form.values[fmt.Sprintf("keep%d", selected[index].Source.Index)] = "Remove"
+					picker.queue.form.set(fmt.Sprintf("keep%d", selected[index].Source.Index), "Remove")
 				} else {
 					if source := files[localIndex].Source; picker.queue == nil && picker.question == nil && !picker.note && source.Edit != "" {
 						cmd, _ := p.saveDraftFiles(nil, &source, nil)

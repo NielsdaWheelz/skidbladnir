@@ -208,7 +208,7 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		row := picker.threads[picker.row]
 		reference := row.WithContext(newUUID())
 		if confirm := picker.queue; confirm != nil {
-			text := confirm.form.values["text"]
+			text := confirm.form.text("text")
 			used := matchingThreadReferences([]api.ReviewSegment{{Text: &text}}, confirm.queue.refs)
 			if len(used) >= 64 || row.EnvironmentID == picker.environment && row.ThreadID == picker.target.Thread ||
 				slices.ContainsFunc(used, func(ref api.ReviewThreadReference) bool {
@@ -218,9 +218,10 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 				return nil
 			}
 			confirm.form.field = 0
-			confirm.form.caret = len(text)
-			confirm.form.insert(confirm.inputOffer(), " "+fleetclient.ThreadReferenceLink(reference)+" ")
-			if confirm.form.problem == "" {
+			offer := confirm.inputOffer()
+			editor := &confirm.form.currentTextSlot(offer).input
+			editor.at.Caret, editor.at.Anchor, editor.at.End = len(editor.doc), len(editor.doc), false
+			if confirm.form.insert(offer, " "+fleetclient.ThreadReferenceLink(reference)+" ") {
 				confirm.queue.refs = append(used, reference)
 			}
 			p.threadPicker = nil

@@ -69,11 +69,15 @@ func (p *passageView) closeAnswer() {
 func (p *passageView) cancelAnswer() {
 	d := p.questionDraft()
 	if p.answerForm != nil {
-		for _, value := range p.answerForm.values {
-			if value != "" {
-				p.receipt("esc closes")
-				return
-			}
+		offer := p.answerFormOffer()
+		if p.answerForm.clearText(offer) {
+			p.browser.selectField(nil)
+			p.receipt("cleared · cmd+z restores")
+			return
+		}
+		if p.answerForm.hasText(offer) {
+			p.receipt("esc closes")
+			return
 		}
 		if !p.answerHasText() && len(d.allFiles()) == 0 {
 			p.answerForm = nil

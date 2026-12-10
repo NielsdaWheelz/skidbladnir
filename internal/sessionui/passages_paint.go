@@ -237,6 +237,9 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 	}
 	if p.work != nil && p.threadPicker == nil && p.answer == nil {
 		p.paintWork(stage)
+		if ownsKeys {
+			return lines, p.ground.fieldCaret(p.panelFieldHits)
+		}
 		return lines, nil
 	}
 	if p.inputHistory != nil {

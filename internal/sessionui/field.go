@@ -18,6 +18,7 @@ type field struct {
 	mode          textedit.Mode
 	width, scroll int
 	accept        func(string) bool
+	masked        bool
 }
 
 func newField(value string, mode textedit.Mode, accept func(string) bool) field {
@@ -107,7 +108,7 @@ func (f *field) layout(width int) textedit.Layout {
 	cells := make(textedit.Layout, len(f.doc)+1)
 	row, col := 0, 0
 	for i, atom := range f.doc {
-		raw, _ := atom.Text()
+		raw := f.glyph(atom)
 		kind := fieldCell(raw)
 		if f.mode == textedit.Lines && col > 0 && (col >= width || kind != lineBreak && col+cellWidth(kind, col) > width) {
 			row, col = row+1, 0
@@ -124,6 +125,14 @@ func (f *field) layout(width int) textedit.Layout {
 	}
 	cells[len(f.doc)] = textedit.Cell{Row: row, Col: col}
 	return cells
+}
+
+func (f *field) glyph(atom textedit.Atom) string {
+	if f.masked {
+		return "•"
+	}
+	text, _ := atom.Text()
+	return text
 }
 
 func fieldCell(raw string) byte {
@@ -151,7 +160,7 @@ func (f *field) paint(width, rows int, focused bool, focus func()) []line {
 	caret := layout[f.at.Caret]
 	if f.at.End && f.at.Caret > 0 && layout[f.at.Caret-1].Row < caret.Row {
 		caret = layout[f.at.Caret-1]
-		raw, _ := f.doc[f.at.Caret-1].Text()
+		raw := f.glyph(f.doc[f.at.Caret-1])
 		caret.Col = min(width-1, caret.Col+cellWidth(fieldCell(raw), caret.Col))
 	}
 	offset := textedit.Cell{}
@@ -176,7 +185,7 @@ func (f *field) paint(width, rows int, focused bool, focus func()) []line {
 		if y < 0 || y >= rows || x < 0 || x >= width {
 			continue
 		}
-		raw, _ := atom.Text()
+		raw := f.glyph(atom)
 		kind := fieldCell(raw)
 		selected := focused && i >= lo && i < hi
 		shown, cells := displayCell(raw, kind, cell.Col)

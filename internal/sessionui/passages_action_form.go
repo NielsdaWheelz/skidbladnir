@@ -11,15 +11,110 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type passageActionForm struct {
 	variant int
 	field   int
-	values  map[string]string
-	nulls   map[string]bool
-	caret   int
+	drafts  map[int]map[string]*actionFormValue
 	problem string
+}
+
+type formPresence uint8
+
+const (
+	formUnset formPresence = iota
+	formPresent
+	formNull
+)
+
+type actionFormValue struct {
+	input    field
+	presence formPresence
+}
+
+func (f *passageActionForm) value(key string) (string, formPresence) {
+	if v := f.drafts[f.variant][key]; v != nil {
+		return v.input.text(), v.presence
+	}
+	return "", formUnset
+}
+
+func (f *passageActionForm) text(key string) string {
+	value, _ := f.value(key)
+	return value
+}
+
+func (f *passageActionForm) set(key, value string) {
+	v := f.slot(key)
+	v.input = newField(value, textedit.Line, nil)
+	v.presence = formPresent
+}
+
+func (f *passageActionForm) slot(key string) *actionFormValue {
+	if f.drafts == nil {
+		f.drafts = make(map[int]map[string]*actionFormValue)
+	}
+	draft := f.drafts[f.variant]
+	if draft == nil {
+		draft = make(map[string]*actionFormValue)
+		f.drafts[f.variant] = draft
+	}
+	if draft[key] == nil {
+		draft[key] = &actionFormValue{}
+	}
+	return draft[key]
+}
+
+func formTextField(spec api.ReviewActionField) bool {
+	return spec.Kind != "choice" && spec.Kind != "boolean"
+}
+
+func (f *passageActionForm) textSlot(offer api.ReviewAvailableAction, spec api.ReviewActionField) *actionFormValue {
+	v := f.slot(spec.Key)
+	v.input.masked = isMCPCallback(offer.Operation)
+	if offer.Operation == "queue.edit" && spec.Key == "text" {
+		v.input.mode = textedit.Lines
+		v.input.accept = func(value string) bool {
+			f.problem = promptProblem(value)
+			return f.problem == ""
+		}
+	} else {
+		v.input.accept = validAnswerText
+	}
+	return v
+}
+
+func (f *passageActionForm) currentTextSlot(offer api.ReviewAvailableAction) *actionFormValue {
+	if len(offer.Forms) == 0 {
+		return nil
+	}
+	fields := offer.Forms[f.variant].Fields
+	if len(fields) == 0 || !formTextField(fields[f.field]) {
+		return nil
+	}
+	return f.textSlot(offer, fields[f.field])
+}
+
+func (f *passageActionForm) hasText(offer api.ReviewAvailableAction) bool {
+	for i, form := range offer.Forms {
+		for _, spec := range form.Fields {
+			if v := f.drafts[i][spec.Key]; formTextField(spec) && v != nil && len(v.input.doc) != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *passageActionForm) clearText(offer api.ReviewAvailableAction) bool {
+	if v := f.currentTextSlot(offer); v != nil && v.input.clear() {
+		v.presence = formPresent
+		return true
+	}
+	return false
 }
 
 func actionOfferLabel(offer api.ReviewAvailableAction) string {
@@ -67,7 +162,7 @@ func (f *passageActionForm) choices(field api.ReviewActionField) []string {
 	case "boolean":
 		return []string{"true", "false"}
 	case "choice":
-		if value := f.values[field.DependsOn]; value != "" && field.DependsOn != "" {
+		if value := f.text(field.DependsOn); value != "" && field.DependsOn != "" {
 			return field.ChoicesBy[value]
 		}
 		return field.Choices
@@ -75,38 +170,16 @@ func (f *passageActionForm) choices(field api.ReviewActionField) []string {
 	return nil
 }
 
-func (f *passageActionForm) insert(offer api.ReviewAvailableAction, text string) {
-	if text == "" {
-		return
-	}
-	fields := offer.Forms[f.variant].Fields
-	if len(fields) == 0 {
-		return
-	}
-	field := fields[f.field]
-	if field.Kind == "choice" || field.Kind == "boolean" {
-		return
-	}
-	current := f.values[field.Key]
-	next := current[:f.caret] + text + current[f.caret:]
-	if offer.Operation == "queue.edit" && field.Key == "text" {
-		if problem := promptProblem(next); problem != "" {
-			f.problem = problem
-			return
-		}
-	} else if len(next) > api.ReviewTextLimit {
-		return
-	}
-	if f.values == nil {
-		f.values = make(map[string]string)
-	}
-	f.values[field.Key] = next
-	delete(f.nulls, field.Key)
-	f.caret += len(text)
+func (f *passageActionForm) insert(offer api.ReviewAvailableAction, text string) bool {
 	f.problem = ""
+	if v := f.currentTextSlot(offer); v != nil && v.input.paste(text) {
+		v.presence = formPresent
+		return true
+	}
+	return false
 }
 
-func (f *passageActionForm) edit(offer api.ReviewAvailableAction, event tea.KeyPressMsg) {
+func (f *passageActionForm) edit(offer api.ReviewAvailableAction, event tea.KeyPressMsg) (*field, fieldInput) {
 	key := event.String()
 	f.problem = ""
 	if (key == "pgup" || key == "pgdown") && len(offer.Forms) > 1 {
@@ -117,90 +190,72 @@ func (f *passageActionForm) edit(offer api.ReviewAvailableAction, event tea.KeyP
 			variant = min(len(offer.Forms)-1, variant+1)
 		}
 		if variant != f.variant {
-			*f = passageActionForm{variant: variant}
+			f.variant, f.field = variant, 0
 		}
-		return
+		return nil, fieldInput{}
 	}
 	fields := offer.Forms[f.variant].Fields
 	if len(fields) == 0 {
-		return
+		return nil, fieldInput{}
 	}
-	if key == "tab" || key == "shift+tab" || key == "up" || key == "down" {
+	spec := fields[f.field]
+	if key == "ctrl+l" && (spec.Nullable || offer.Operation == "" && spec.Kind == "text" && !spec.Required) {
+		v := f.slot(spec.Key)
+		if spec.Nullable && v.presence != formNull {
+			*v = actionFormValue{presence: formNull}
+		} else {
+			*v = actionFormValue{}
+		}
+		return nil, fieldInput{}
+	}
+	if formTextField(spec) {
+		v := f.textSlot(offer, spec)
+		input := v.input.key(tea.Key(event))
+		if input.changed {
+			v.presence = formPresent
+		}
+		if input.handled && input.edge == 0 {
+			return &v.input, input
+		}
+	}
+	switch key {
+	case "tab", "shift+tab", "up", "down":
 		step := 1
 		if key == "shift+tab" || key == "up" {
 			step = -1
 		}
 		f.field = (f.field + step + len(fields)) % len(fields)
-		f.caret = len(f.values[fields[f.field].Key])
-		return
-	}
-	if f.values == nil {
-		f.values = make(map[string]string)
-	}
-	field := fields[f.field]
-	value := f.values[field.Key]
-	if key == "ctrl+l" && field.Nullable {
-		if f.nulls == nil {
-			f.nulls = make(map[string]bool)
-		}
-		f.nulls[field.Key] = !f.nulls[field.Key]
-		f.values[field.Key], f.caret = "", 0
-		return
-	}
-	if field.Kind == "choice" || field.Kind == "boolean" {
-		if key == "left" || key == "right" || key == "space" {
-			choices := append([]string{""}, f.choices(field)...)
-			at := max(0, slices.Index(choices, value))
+	case "left", "right", "space":
+		if !formTextField(spec) {
+			choices := append([]string{""}, f.choices(spec)...)
+			at := max(0, slices.Index(choices, f.text(spec.Key)))
 			step := 1
 			if key == "left" {
 				step = -1
 			}
-			f.values[field.Key] = choices[(at+step+len(choices))%len(choices)]
-			delete(f.nulls, field.Key)
+			f.set(spec.Key, choices[(at+step+len(choices))%len(choices)])
 			for _, dependent := range fields {
-				if dependent.DependsOn == field.Key && !slices.Contains(f.choices(dependent), f.values[dependent.Key]) {
-					delete(f.values, dependent.Key)
+				if dependent.DependsOn == spec.Key && !slices.Contains(f.choices(dependent), f.text(dependent.Key)) {
+					delete(f.drafts[f.variant], dependent.Key)
 				}
 			}
 		}
-		return
 	}
-	switch key {
-	case "left":
-		f.caret = prevByte(value, f.caret)
-	case "right":
-		f.caret = nextByte(value, f.caret)
-	case "home", "ctrl+a":
-		f.caret = 0
-	case "end", "ctrl+e":
-		f.caret = len(value)
-	case "backspace":
-		at := prevByte(value, f.caret)
-		f.values[field.Key] = value[:at] + value[f.caret:]
-		f.caret = at
-	case "delete":
-		f.values[field.Key] = value[:f.caret] + value[nextByte(value, f.caret):]
-	case "ctrl+u":
-		delete(f.values, field.Key)
-		f.caret = 0
-		delete(f.nulls, field.Key)
-	default:
-		f.insert(offer, event.Text)
-	}
+	return nil, fieldInput{}
 }
 
 func (f *passageActionForm) arguments(offer api.ReviewAvailableAction) (api.ReviewArguments, string) {
 	form := offer.Forms[f.variant]
 	args := make(api.ReviewArguments)
 	for _, field := range form.Fields {
-		if field.Nullable && f.nulls[field.Key] {
+		value, presence := f.value(field.Key)
+		if field.Nullable && presence == formNull {
 			args[field.Key] = json.RawMessage("null")
 			continue
 		}
-		value, present := f.values[field.Key]
 		blank := strings.TrimSpace(value) == ""
 		if offer.Operation == "" && field.Kind == "text" && !field.Required {
-			blank = !present
+			blank = presence != formPresent
 		}
 		if offer.Operation == "queue.edit" && field.Key == "text" {
 			if problem := promptProblem(value); problem != "" {
@@ -279,37 +334,48 @@ func (f *passageActionForm) panel(offer api.ReviewAvailableAction, width int) *p
 			panel.cursor = len(panel.rows)
 		}
 
-		value := f.values[field.Key]
-		if _, present := f.values[field.Key]; offer.Operation == "" && field.Kind == "text" && !field.Required && value == "" && present {
-			value = "(empty string)"
-		} else if f.nulls[field.Key] {
-			value = "(clear)"
-		} else if value == "" && field.Required {
-			value = "(required)"
-		}
-		marker := "  "
-		if focused {
-			marker = "› "
-		}
-		if focused && value == f.values[field.Key] && field.Kind != "choice" && field.Kind != "boolean" {
-			// Keep the caret visible when a long value scrolls horizontally.
-			start := f.caret
-			for n := max(0, width-len(field.Label)-8); n > 0 && start > 0; n-- {
-				start = prevByte(value, start)
+		value, presence := f.value(field.Key)
+		placeholder := ""
+		if presence == formNull {
+			placeholder = "(unset)"
+		} else if offer.Operation == "" && field.Kind == "text" && !field.Required && value == "" {
+			placeholder = "(unset)"
+			if presence == formPresent {
+				placeholder = "(empty string)"
 			}
-			value = value[start:f.caret] + "▏" + value[f.caret:]
+		} else if value == "" && field.Required {
+			placeholder = "(required)"
 		}
-		label := field.Label
-		if field.Required && offer.Operation == "" && value != "(required)" {
+		lead := "  "
+		if focused {
+			lead = "› "
+		}
+		label := displaytext.SingleLine(field.Label)
+		if field.Required && offer.Operation == "" && placeholder != "(required)" {
 			label += " (required)"
 		}
-		if title := field.ChoiceLabels[f.values[field.Key]]; field.Kind == "choice" && title != "" {
-			value = title
+		prefix := lead + label + " · "
+		if !formTextField(field) {
+			if title := field.ChoiceLabels[value]; title != "" {
+				value = title
+			}
+			add(prefix + value + placeholder)
+			continue
 		}
-		if isMCPCallback(offer.Operation) && f.values[field.Key] != "" {
-			value = "(address entered)"
+		v := f.textSlot(offer, field)
+		rows := appendAnswerRows(nil, &v.input, prefix, width, 3, focused, func() { f.field = i })
+		for _, row := range rows {
+			for _, span := range row {
+				if span.field != nil && span.field.caret >= 0 {
+					panel.cursor = len(panel.rows)
+				}
+			}
+			if placeholder != "" {
+				space := max(0, width-ansi.StringWidth(prefix))
+				row = append(row, span{text: ansi.Truncate(placeholder, space, "…"), role: quietRole})
+			}
+			panel.rows = append(panel.rows, row)
 		}
-		add(marker + label + " · " + value)
 	}
 	help := "enter confirms · esc cancels"
 	if offer.Operation == "" {
@@ -319,37 +385,23 @@ func (f *passageActionForm) panel(offer api.ReviewAvailableAction, width int) *p
 		}
 	}
 	if signInURL(offer) != "" {
-		help = "ctrl+y copies sign-in link · " + help
+		help = "ctrl+p copies sign-in link · " + help
 	}
 	if len(form.Fields) > 0 {
 		field := form.Fields[f.field]
 		if field.Kind == "choice" || field.Kind == "boolean" {
 			help = "←/→ choose · " + help
 		}
-		if field.Nullable {
-			help = "ctrl+l clear · " + help
+		if field.Nullable || offer.Operation == "" && field.Kind == "text" && !field.Required {
+			help = "ctrl+l unset · " + help
 		}
 		if len(form.Fields) > 1 {
 			help = "tab next field · " + help
 		}
 	}
-	if offer.Operation == "" && len(form.Fields) > 0 && form.Fields[f.field].Kind == "text" {
-		help = "ctrl+u unset · " + help
+	if f.problem != "" {
+		panel.status, panel.statusFailed = f.problem, true
 	}
 	panel.hint = help
 	return panel
-}
-
-// Work confirmations occupy their existing full screen. Native conversation
-// decisions use the same form, with the transcript above its bottom panel.
-func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(int, string), end, width int) {
-	panel := f.panel(offer, width)
-	stage(2, panel.title)
-	room := max(0, end-4)
-	start := max(0, panel.cursor-room+1)
-	for i, row := range panel.rows[start:min(len(panel.rows), start+room)] {
-		stage(3+i, row[0].text)
-	}
-	stage(end-1, panel.status)
-	stage(end, panel.hint)
 }

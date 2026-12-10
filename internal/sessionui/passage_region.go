@@ -95,8 +95,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		confirm := p.work.confirm
 		confirm.queueBase = row.Digest
-		confirm.form.values = map[string]string{"text": row.Text}
-		confirm.form.caret = len(row.Text)
+		confirm.form.set("text", row.Text)
 		if row.RichEdit {
 			confirm.openQueueEdit(*row)
 		}

@@ -1123,7 +1123,7 @@ func (p *passageView) openFeedback(offer api.ReviewAvailableAction, reason strin
 	cmd := p.openOfferedAction(offer)
 	if p.work != nil && p.work.confirm != nil && p.work.confirm.offer.Operation == offer.Operation && p.work.confirm.offer.Target == offer.Target {
 		p.work.confirm.feedback = source
-		p.work.confirm.form = passageActionForm{values: map[string]string{"reason": reason}, caret: len(reason)}
+		p.work.confirm.form.set("reason", reason)
 	}
 	return cmd
 }
