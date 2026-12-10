@@ -554,8 +554,17 @@ func (m *model) header(room int) line {
 		if label, ok := m.savedGroup(); ok {
 			title += " · " + fleetview.GroupHeading(label)
 		}
-		if m.savedBrowser.typing || m.savedBrowser.query != "" {
-			title += "  / " + displaytext.SingleLine(m.savedBrowser.query)
+		b := &m.savedBrowser
+		if b.typing && m.fold.kind == foldNone && !m.busy {
+			label := ansi.Truncate(title+"  / ", max(0, room-1), "…")
+			row := line{{text: label, bold: true}}
+			if fields := b.query.paint(room-row.width(), 1, true, nil); len(fields) > 0 {
+				return append(row, fields[0]...)
+			}
+			return row
+		}
+		if query := b.query.text(); b.typing || query != "" {
+			title += "  / " + displaytext.SingleLine(query)
 		}
 		return line{{text: ansi.Truncate(title, room, "…"), role: inkRole, bold: true}}
 	}

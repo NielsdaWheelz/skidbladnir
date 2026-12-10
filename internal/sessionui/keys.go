@@ -55,17 +55,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 	case m.busy:
 	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
 		return nil
-	case m.fold.kind == foldConversations && m.fold.conversations.bulkCustom:
-		p := m.fold.conversations
-		value := change(p.bulkWake)
-		if len(value) <= 16 {
-			p.bulkWake = value
-		}
-	case m.fold.kind == foldConversations && !m.fold.conversations.bulk && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil:
-		query := m.fold.conversations.query
-		if value := change(query); value != query {
-			return m.searchConversations(value)
-		}
 	case m.fold.kind == foldDraft && m.form.defaults != nil:
 		if m.form.defaults.editor != nil {
 			m.editDefaultsText(change)
@@ -95,7 +84,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		action, back := p.lifecycle.key(message, m.statusCanConfirm())
 		if back {
 			p.lifecycle = nil
-			return m.searchConversations(p.query)
+			return m.searchConversations()
 		}
 		return action
 	}

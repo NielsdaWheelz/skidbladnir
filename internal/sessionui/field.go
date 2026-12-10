@@ -300,6 +300,16 @@ func (m *model) activeBrowserField() (*field, func() tea.Cmd) {
 		return m.metadataField(), func() tea.Cmd { m.metadataChanged(); return nil }
 	case m.fold.kind == foldParent && m.parentEditor.choosing():
 		return &m.parentEditor.query, m.parentQueryChanged
+	case m.fold.kind == foldConversations:
+		p := m.fold.conversations
+		if p.worktrees != nil && p.confirmRemoval == nil {
+			return &p.worktreeQuery, m.searchConversations
+		}
+		if p.bulk && p.bulkCustom && !m.triage.busy {
+			return &p.bulkWake, nil
+		}
+	case m.fold.kind == foldNone && m.view.kind == viewResume && m.savedBrowser.typing:
+		return &m.savedBrowser.query, m.savedSearchChanged
 	case m.fold.kind == foldNone && m.sessionSearch.typing:
 		return &m.sessionSearch.input, func() tea.Cmd {
 			m.activationDisarmed = false

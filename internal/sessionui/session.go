@@ -539,7 +539,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		wasBlurred := m.blurred
 		m.blurred = false
 		if p := m.fold.conversations; p != nil && wasBlurred {
-			command = m.searchConversations(p.query)
+			command = m.searchConversations()
 		}
 	case tickMsg:
 		proof := m.checkOutstandingCloses(true)
@@ -650,11 +650,11 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case triageBatch:
 		message.notice.accept(message)
 		if p := m.fold.conversations; p != nil {
-			command = m.searchConversations(p.query)
+			command = m.searchConversations()
 		}
 	case triageSynced:
 		if p := m.fold.conversations; p != nil {
-			command = m.searchConversations(p.query)
+			command = m.searchConversations()
 		}
 	case lifecycleReply:
 		message.menu.accept(message)

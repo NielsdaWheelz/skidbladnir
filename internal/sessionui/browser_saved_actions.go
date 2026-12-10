@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -19,26 +18,25 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	}
 	k := msg.String()
 	if b.typing {
+		if input := b.query.key(tea.Key(msg)); input.handled {
+			command := m.fieldEffect(&b.query, input)
+			if input.changed {
+				command = tea.Batch(command, m.savedSearchChanged())
+			}
+			return command, true
+		}
 		switch k {
 		case "esc":
 			return m.leaveSavedBrowser(), true
 		case "enter":
 			b.typing = false
+			m.selectField(nil)
 			b.landAfter = &browserRowKey{}
 			m.rebuild()
 			m.landSavedRows(false)
 			return nil, true
-		case "backspace":
-			_, n := utf8.DecodeLastRuneInString(b.query)
-			b.query = b.query[:len(b.query)-n]
-		default:
-			if msg.Text == "" || len(b.query)+len(msg.Text) > 256 || strings.ContainsFunc(msg.Text, displaytext.IsControl) {
-				return nil, true
-			}
-			b.query += msg.Text
 		}
-		b.limit = savedPageSize
-		return m.refreshSavedBrowser(), true
+		return nil, true
 	}
 	if m.activationDisarmed && (k == "enter" || k == "shift+enter") {
 		return nil, true
@@ -58,6 +56,11 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return m.moreSaved(), true
 	}
 	return nil, false
+}
+
+func (m *model) savedSearchChanged() tea.Cmd {
+	m.savedBrowser.limit = savedPageSize
+	return m.refreshSavedBrowser()
 }
 
 func (m *model) moreSaved() tea.Cmd {
@@ -372,7 +375,7 @@ func (m *model) savedDetailKeys(p *conversationPicker) []key {
 	return keys
 }
 
-func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
+func (m *model) savedDetailLines(p *conversationPicker, capacity, width int) []line {
 	title := map[string]string{"discard recovery": "discard this recovery slot?", "filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "open chat", "order": "reorder in this profile", "delete": "native history", "bulk": "selected chats"}[p.screen]
 	var out []line
 	if p.bulk {
@@ -386,7 +389,15 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 			return out[:min(capacity, len(out))]
 		}
 		if p.bulkCustom {
-			title = "wake at · local yyyy-mm-dd hh:mm  " + p.bulkWake
+			label := "wake at · local yyyy-mm-dd hh:mm  "
+			if len(label)+1 > width {
+				label = "wake at  "
+			}
+			row := line{{text: label, bold: true}}
+			if fields := p.bulkWake.paint(width-row.width(), 1, !m.triage.busy, nil); len(fields) > 0 {
+				row = append(row, fields[0]...)
+			}
+			return append([]line{row}, out...)
 		}
 	}
 	if p.screen == "open" && p.search == nil {

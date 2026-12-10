@@ -10,6 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type retainedScope struct {
@@ -30,6 +31,7 @@ type conversationPicker struct {
 	scope          retainedScope
 	cwd, query     string
 	worktrees      *api.AgentWorktreePage
+	worktreeQuery  field
 	cursor         int
 	search         *conversationSearch
 	problem        string
@@ -50,7 +52,7 @@ type conversationPicker struct {
 	page                          api.AgentConversationPage
 	selected                      []retainedSelection
 	bulk, bulkConfirm, bulkCustom bool
-	bulkWake                      string
+	bulkWake                      field
 }
 type conversationSearch struct{ cancel context.CancelFunc }
 type conversationSearchMsg struct {
@@ -71,10 +73,14 @@ func (m *model) retainedScope() (retainedScope, string) {
 
 func (m *model) openWorktrees() tea.Cmd {
 	scope, _ := m.retainedScope()
-	p := &conversationPicker{draft: m.fold, scope: scope, cwd: m.form.checkout().path, worktrees: &api.AgentWorktreePage{}}
+	p := &conversationPicker{draft: m.fold, scope: scope, cwd: m.form.checkout().path, worktrees: &api.AgentWorktreePage{}, worktreeQuery: newField("", textedit.Line, acceptConversationSearch)}
 	m.fold = fold{kind: foldConversations, conversations: p}
 	m.clearDirectorySearch()
-	return m.searchConversations("")
+	return m.searchConversations()
+}
+
+func acceptConversationSearch(query string) bool {
+	return len(query) <= 256 && !strings.ContainsFunc(query, displaytext.IsControl)
 }
 
 func (p *conversationPicker) stop() {
@@ -105,7 +111,7 @@ func (m *model) conversationScopeProblem() string {
 	return ""
 }
 
-func (m *model) searchConversations(query string) tea.Cmd {
+func (m *model) searchConversations() tea.Cmd {
 	p := m.fold.conversations
 	if p == nil {
 		return nil
@@ -119,12 +125,8 @@ func (m *model) searchConversations(query string) tea.Cmd {
 	}
 	p.stop()
 	p.confirmRemoval = nil
-	p.query, p.cursor, p.problem = query, 0, ""
+	p.cursor, p.problem = 0, ""
 	if m.conversationScopeProblem() != "" {
-		return nil
-	}
-	if len(query) > 256 || strings.ContainsFunc(query, displaytext.IsControl) {
-		p.problem = "use search text of at most 256 bytes"
 		return nil
 	}
 	if p.worktrees.Account != "" {
@@ -203,7 +205,7 @@ func (m *model) conversationLines(capacity, width int) []line {
 		}
 		return result
 	default:
-		return m.savedDetailLines(p, capacity)
+		return m.savedDetailLines(p, capacity, width)
 	}
 }
 
