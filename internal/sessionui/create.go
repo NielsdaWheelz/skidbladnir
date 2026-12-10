@@ -386,22 +386,14 @@ func (m *model) applyForm(next createForm) {
 	}
 }
 
-func (m *model) settleForCreate() string {
-	f := m.form.createForm
-	if f.text != "" {
+func (m *model) submitForm() tea.Cmd {
+	if f := m.form.createForm; f.text != "" {
 		w := m.createWorld()
 		if _, ok := f.chosen(w, f.candidates(w)); !ok {
-			return f.choiceProblem()
+			return m.refuseForm(f.focus, f.choiceProblem())
 		}
 	}
 	m.settleForm(0)
-	return ""
-}
-
-func (m *model) submitForm() tea.Cmd {
-	if refusal := m.settleForCreate(); refusal != "" {
-		return m.refuseForm(m.form.focus, refusal)
-	}
 	request, refusal, field := m.draftRequest()
 	if refusal != "" {
 		return m.refuseForm(field, refusal)
@@ -415,7 +407,7 @@ func (m *model) submitForm() tea.Cmd {
 			return m.refuseForm(formProfile, "the selected Claude account could not be verified")
 		}
 		request.ID = newUUID()
-		return m.inspectCreateWorkspace(request, request.ExpectedAccount)
+		return m.inspectCreateWorkspace(request)
 	}
 	return m.submitDraftLaunch(request, m.captureRecall(request))
 }

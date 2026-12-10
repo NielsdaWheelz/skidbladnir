@@ -1,9 +1,6 @@
 package sessionui
 
-import (
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-)
+import "github.com/NielsdaWheelz/skidbladnir/internal/api"
 
 // The worker refuses a worktree create or remove whose project layout command
 // has no approval. The desktop cannot approve one; the CLI and android can.
@@ -11,13 +8,6 @@ const (
 	layoutUnapprovedCode = "project_worktree_layout_requires_approval"
 	layoutUnapproved     = "layout unapproved · run skid worktree-layout approve"
 )
-
-func launchRefusalText(reason string) string {
-	if reason == layoutUnapprovedCode {
-		return layoutUnapproved
-	}
-	return displaytext.SingleLine(reason)
-}
 
 func launchRefusalField(code, reason string) formField {
 	switch code {

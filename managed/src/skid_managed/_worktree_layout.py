@@ -164,8 +164,6 @@ def base_commit(repo, ref, from_origin, *, inspect=False):
     advertised = git(repo, "ls-remote", "--refs", "--", remote, remote_ref)
     if not advertised:
         return local()
-    if inspect:
-        return advertised.split("\t", 1)[0], True
     tracking = "refs/remotes/" + remote + "/" + branch
     git(repo, "fetch", "--no-tags", "--", remote, "+" + remote_ref + ":" + tracking)
     return git(repo, "rev-parse", "--verify", tracking + "^{commit}"), True

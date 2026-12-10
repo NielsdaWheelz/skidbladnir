@@ -142,17 +142,16 @@ type createTrustResponse struct {
 	problem string
 }
 
-func (m *model) inspectCreateWorkspace(request fleetclient.Request, account string) tea.Cmd {
+func (m *model) inspectCreateWorkspace(request fleetclient.Request) tea.Cmd {
 	attempt := &createTrust{request: request}
 	m.form.trust, m.busy = attempt, true
 	ctx, client := m.ctx, m.client
-	profile := request.Profile
 	trustID := request.ID
 	if key, ok := api.ParseOperationKey(trustID); ok {
 		trustID = key.ID
 	}
 	return func() tea.Msg {
-		result, problem := inspectWorkspace(ctx, client, request.MachineID, profile, account, request.CWD, trustID, request.Conversation != nil, request.Scratch)
+		result, problem := inspectWorkspace(ctx, client, request.MachineID, request.Profile, request.ExpectedAccount, request.CWD, trustID, request.Conversation != nil, request.Scratch)
 		return createTrustResponse{attempt, result, problem}
 	}
 }

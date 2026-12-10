@@ -11,10 +11,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
-func validGitOID(oid string) bool {
-	return (len(oid) == 40 || len(oid) == 64) && strings.Trim(oid, "0123456789abcdef") == ""
-}
-
 var ErrWorktreeAccountChanged = errors.New("the selected worktree account changed")
 
 func (manager *Manager) AgentWorktrees(ctx context.Context, input api.AgentWorktreesRequest) (api.AgentWorktreePage, error) {
@@ -51,7 +47,7 @@ func (manager *Manager) AgentWorktrees(ctx context.Context, input api.AgentWorkt
 	previous := input.After
 	for _, row := range page.Worktrees {
 		if !validWorkspacePath(row.Root) || row.Root <= previous ||
-			!validGitOID(row.Head) {
+			len(row.Head) != 40 && len(row.Head) != 64 || strings.Trim(row.Head, "0123456789abcdef") != "" {
 			return api.AgentWorktreePage{}, ErrRetainedUnavailable
 		}
 		switch row.State {

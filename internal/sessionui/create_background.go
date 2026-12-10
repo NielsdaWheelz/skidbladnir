@@ -225,64 +225,57 @@ func (m *model) retryDraftLaunches() tea.Cmd {
 }
 
 func (m *model) advanceDraftLaunch(run *desktopLaunch) tea.Cmd {
+	client, ctx, draft := m.client, m.ctx, run.draft
 	var cmds []tea.Cmd
-	for i := range run.draft.Choices {
-		row := run.rows[i]
+	for i, row := range run.rows {
 		if run.running[i] || row.State == "refused" || row.State == "created" {
 			continue
 		}
-		cmds = append(cmds, m.advanceDraftRow(run, i))
+		run.running[i] = true
+		cmds = append(cmds, func() tea.Msg { return advanceDraftChoice(ctx, client, draft, i) })
 	}
 	return tea.Batch(cmds...)
 }
 
-func (m *model) advanceDraftRow(run *desktopLaunch, i int) tea.Cmd {
-	client, ctx, draft := m.client, m.ctx, run.draft
-	run.running[i] = true
-	return func() tea.Msg { return advanceDraftChoice(ctx, client, draft, i) }
-}
-
-func (m *model) openLaunchResult(run *desktopLaunch, i int) tea.Cmd {
-	row := run.rows[i]
-	index := m.peerIndex(run.draft.Machine)
-	if !row.Live.Valid() || row.State != "created" {
-		return nil
-	}
-	options := run.draft.Choices[i].Request
-	name, label := "", ""
-	if options.OptionalTmuxName != nil {
-		name = *options.OptionalTmuxName
-	}
-	if options.Group != nil {
-		label = *options.Group
-	}
-	run.open = false
-	value := fleetclient.ObservedLifecycleLaunch(row.Live, name, options.CWD, label)
-	if index >= 0 {
-		value.Label = m.peers[index].Label
-	}
-	key, _ := api.ParseOperationKey(row.LaunchID)
-	m.form.submission = nil
-	m.fold = fold{}
-	m.clearDirectorySearch()
-	return m.adoptDraftCreated(key, value)
-}
-
 func (m *model) settleForegroundLaunch(run *desktopLaunch) tea.Cmd {
-	if run.rows[0].State == "refused" {
-		row := run.rows[0]
+	row := run.rows[0]
+	switch row.State {
+	case "refused":
 		inspection, _ := fleetclient.DecodeReference(row.Inspection)
 		m.form.submission, m.form.inspection = nil, fleetclient.Ref{Reference: inspection}
+		reason := displaytext.SingleLine(row.Reason)
+		if row.Reason == layoutUnapprovedCode {
+			reason = layoutUnapproved
+		}
 		if field := launchRefusalField("launch_refused", row.Reason); field < formFieldCount {
 			m.focusForm(field)
-			m.form.refusal = launchRefusalText(row.Reason)
+			m.form.refusal = reason
 		}
-		m.fail("agent launch refused · " + launchRefusalText(row.Reason))
+		m.fail("agent launch refused · " + reason)
 		run.open = false
 		return nil
-	}
-	if run.rows[0].State == "created" {
-		return m.openLaunchResult(run, 0)
+	case "created":
+		if !row.Live.Valid() {
+			return nil
+		}
+		options := run.draft.Choices[0].Request
+		name, label := "", ""
+		if options.OptionalTmuxName != nil {
+			name = *options.OptionalTmuxName
+		}
+		if options.Group != nil {
+			label = *options.Group
+		}
+		run.open = false
+		value := fleetclient.ObservedLifecycleLaunch(row.Live, name, options.CWD, label)
+		if index := m.peerIndex(run.draft.Machine); index >= 0 {
+			value.Label = m.peers[index].Label
+		}
+		key, _ := api.ParseOperationKey(row.LaunchID)
+		m.form.submission = nil
+		m.fold = fold{}
+		m.clearDirectorySearch()
+		return m.adoptDraftCreated(key, value)
 	}
 	return m.advanceDraftLaunch(run)
 }
@@ -453,14 +446,12 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 					m.fail(err.Error())
 				}
 			}
-			if run.open {
-				if m.fold.kind == foldDraft && m.form.isAgentFlight(run.draft.ID) {
-					if v.row.State == "refused" || v.row.State == "created" {
-						return m.settleForegroundLaunch(run), true
-					}
-					if v.row.Reason != "" {
-						m.receipt("check launch · " + displaytext.SingleLine(v.row.Reason))
-					}
+			if run.open && m.fold.kind == foldDraft && m.form.isAgentFlight(run.draft.ID) {
+				if v.row.State == "refused" || v.row.State == "created" {
+					return m.settleForegroundLaunch(run), true
+				}
+				if v.row.Reason != "" {
+					m.receipt("check launch · " + displaytext.SingleLine(v.row.Reason))
 				}
 			}
 			break

@@ -16,8 +16,7 @@ import (
 type fieldEdit int
 
 const (
-	insertTyped fieldEdit = iota
-	insertPaste
+	insertRunes fieldEdit = iota
 	eraseLast
 )
 
@@ -135,7 +134,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		m.closeFold()
 		return nil
 	}
-	return m.editText(message.Text, insertTyped)
+	return m.editText(message.Text, insertRunes)
 }
 
 // press is an admitted key's entry pressed, by its key or by a click on a
