@@ -44,8 +44,14 @@ func (p *passageView) cancelComposer() tea.Cmd {
 	if p.latest.CurrentRoot != "" {
 		return p.stopTurn()
 	}
-	if p.focus == passageEditor && len(p.local.FollowUp) != 0 && p.activeComposer().segments == &p.local.FollowUp {
-		return p.clearComposer()
+	if p.activeComposer().segments == &p.local.FollowUp {
+		if p.focus == passageEditor && len(p.local.FollowUp) != 0 {
+			return p.clearComposer()
+		}
+		if len(p.local.FollowAttachments) != 0 {
+			p.receipt("esc closes")
+			return nil
+		}
 	}
 	if len(p.local.Draft) != 0 || len(p.local.MainThreads) != 0 {
 		return p.requestCancelStash()
