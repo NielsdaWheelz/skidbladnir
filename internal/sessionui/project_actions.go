@@ -195,7 +195,7 @@ func (p *passageView) projectActionKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) paintProjectActions(line func(int, string), width int) {
+func (p *passageView) paintProjectActions(line func(int, string), x, width int) {
 	d := p.terminalDrawer
 	menu := d.project
 	line(1, "project actions")
@@ -216,11 +216,11 @@ func (p *passageView) paintProjectActions(line func(int, string), width int) {
 			prefix += label + " · "
 			switch i {
 			case 0:
-				p.paintReaderField(line, y, prefix, &menu.name, 1, menu.field == i, func() { menu.field = i })
+				p.paintStageField(line, x, y, width, prefix, &menu.name, 1, menu.field == i, func() bool { menu.field = i; return true })
 				y++
 			case 1:
 				rows := min(4, max(1, p.height-y-7))
-				p.paintReaderField(line, y, prefix, &menu.command, rows, menu.field == i, func() { menu.field = i })
+				p.paintStageField(line, x, y, width, prefix, &menu.command, rows, menu.field == i, func() bool { menu.field = i; return true })
 				y += rows
 			default:
 				line(y, prefix+strconv.FormatBool(flags[i-2]))

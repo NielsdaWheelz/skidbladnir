@@ -673,7 +673,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 			if i == 3 {
 				input = &e.effort
 			}
-			rows = append(rows, settingsField(label, input, "provider default", width, e.field == i, func() { e.field = i }))
+			rows = append(rows, settingsField(label, input, "provider default", width, e.field == i, func() bool { e.field = i; return true }))
 			continue
 		}
 		rows = append(rows, sessionFormField(label, displaytext.SingleLine(values[i]), width, e.field == i, i == 0 || i == 1 || i == 4 || i == 5, false))
@@ -693,7 +693,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 	return rows
 }
 
-func settingsField(label string, f *field, placeholder string, width int, focused bool, focus func()) line {
+func settingsField(label string, f *field, placeholder string, width int, focused bool, focus func() bool) line {
 	row := line{{text: label + "  ", role: quietRole}}
 	if fields := f.paint(width-row.width(), 1, focused, focus); len(fields) > 0 {
 		row = append(row, fields[0]...)

@@ -520,7 +520,7 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 	line := func(y int, s string) { place(x, y, width, displaytext.SingleLine(s)) }
 	line(0, "host terminal")
 	if strings.HasPrefix(d.mode, "project") {
-		p.paintProjectActions(line, width)
+		p.paintProjectActions(line, x, width)
 		return
 	}
 	switch d.mode {
