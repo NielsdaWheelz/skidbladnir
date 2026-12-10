@@ -36,7 +36,7 @@ func TestMetadataQuestionsFollowSessionAcrossPaneSelection(t *testing.T) {
 	}}
 	m := &model{}
 	for _, q := range []*question{m.newRename(row), m.newGroup(row)} {
-		q.slot.text = "field"
+		q.slot.input = newBarField("field")
 		current := row
 		current.Session.Ref.PaneID = "%3"
 		m.tree = map[api.SessionRef]*treeNode{ref.SessionRef(): {row: current}}

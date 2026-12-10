@@ -147,6 +147,7 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 	if m.view.words != "" || m.cursor != 0 {
 		t.Fatal("enlarge edited the search or moved the hidden cursor")
 	}
+	m.sessionSearch.typing = false
 	for _, state := range []struct {
 		name    string
 		busy    bool
@@ -160,8 +161,16 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 					if cmd != nil {
 						t.Fatalf("enlarge acted on %s during a write", key)
 					}
-				} else if cmd == nil || cmd() != (tea.QuitMsg{}) {
-					t.Fatalf("%s did not quit from enlarge", key)
+				} else {
+					if key.String() == "ctrl+c" {
+						if slot, armed := m.status.slot.(statusSettled); !armed || slot.cancel == nil {
+							t.Fatal("first ctrl+c did not arm quit")
+						}
+						_, cmd = m.Update(key)
+					}
+					if cmd == nil || cmd() != (tea.QuitMsg{}) {
+						t.Fatalf("%s did not quit from enlarge", key)
+					}
 				}
 			}
 		})
@@ -332,7 +341,7 @@ func TestBarKeepsMouseFromTheList(t *testing.T) {
 	}
 	m.View().OnMouse(click)
 	m.Update(click)
-	if m.bar != nil || q.slot.text != "" {
+	if m.bar != nil || q.slot.text() != "" {
 		t.Fatal("option click must dismiss the question without selecting or performing")
 	}
 }
@@ -345,7 +354,7 @@ func TestBarEnterRefusals(t *testing.T) {
 		m.rebuild()
 		q := &question{verb: "rename", check: func(*model) barFacts { return barFacts{subject: "a", why: tc.why} }}
 		if tc.why == "" {
-			q.slot = &slot{kind: textSlot, text: strings.Repeat("x", m.width)}
+			q.slot = &slot{kind: textSlot, input: newBarField(strings.Repeat("x", m.width))}
 		}
 		m.ask(q)
 		m.settleBar()

@@ -3,85 +3,39 @@ package sessionui
 import (
 	"slices"
 	"strconv"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
 
-type fieldEdit int
-
-const (
-	insertRunes fieldEdit = iota
-	eraseLast
-)
-
-func (m *model) backspace() tea.Cmd {
-	return m.editText("", eraseLast)
-}
-
-// editText changes the active field. Erasing is a key action, so an empty
-// insertion leaves even an accepted parent and its candidate alone.
-func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
-	u := m.usagePlace()
-	if m.page() != nil && (u == nil || !u.spend) {
-		return nil
-	}
-	erase := edit == eraseLast
-	if !erase && text == "" {
-		return nil
-	}
-	change := func(previous string) string {
-		if erase {
-			_, size := utf8.DecodeLastRuneInString(previous)
-			return previous[:len(previous)-size]
-		}
-		return previous + text
-	}
-	switch {
-	case u != nil && u.spend:
-		// A switch case cannot bind pageSpend's result.
-		// A `mixed` or `unread` field holds no value, so the first character
-		// replaces it.
-		editing, ok := m.spend.price.(priceEditing)
-		if !ok || strings.Trim(text, "0123456789.,") != "" {
-			return nil
-		}
-		d := &editing.draft
-		if next := change(d.fields[d.field]); next != d.fields[d.field] {
-			d.fields[d.field], d.touched[d.field], d.error = next, true, ""
-			m.spend.price = editing
-		}
-	case m.busy:
-	case m.sessionSearch.typing:
-		if !erase {
-			m.activationDisarmed = false
-		}
-		m.editSearch(change(m.view.words))
-	}
-	return nil
-}
-
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	m.browserNavigated = true
+	pressed := message.String()
+	if m.quotaDetails.pending != nil {
+		return nil
+	}
+	if pressed == "ctrl+c" {
+		return m.cancelBrowserInput()
+	}
+	if f, changed := m.activeBrowserField(); f != nil {
+		if input := f.key(tea.Key(message)); input.handled {
+			command := m.fieldEffect(f, input)
+			if input.changed && changed != nil {
+				return tea.Batch(command, changed())
+			}
+			return command
+		}
+	}
 	if m.page() == nil && m.view.kind == viewResume {
 		if cmd, handled := m.savedBrowserInput(message); handled {
 			return cmd
 		}
 	}
-	pressed := message.String()
-	if m.quotaDetails.pending != nil {
-		return nil
-	}
 	if m.page() == nil && m.activationDisarmed && enterKey(pressed) {
 		return nil
-	}
-	if !m.busy && pressed == "ctrl+c" {
-		return tea.Quit
 	}
 
 	for _, entry := range m.keys() {
@@ -96,7 +50,51 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		m.status.begin()
 		return m.refreshManually()
 	}
-	return m.editText(message.Text, insertRunes)
+	return nil
+}
+
+func (m *model) statusSurface() statusSurface {
+	return statusSurface{m.shown(), m.view}
+}
+
+func (m *model) quitOnCancel() tea.Cmd {
+	if m.status.pressCancel(m.statusSurface(), "ctrl+c again quits") {
+		return tea.Quit
+	}
+	return nil
+}
+
+func (m *model) cancelBrowserInput() tea.Cmd {
+	if m.busy {
+		return nil
+	}
+	if f, changed := m.activeBrowserField(); f != nil && len(f.doc) != 0 {
+		if f.clear() {
+			m.selectField(nil)
+			m.receipt("cleared · cmd+z restores")
+			if changed != nil {
+				return changed()
+			}
+		}
+		return nil
+	}
+	if m.page() != nil {
+		for _, entry := range m.keys() {
+			if slices.Contains(entry.keys, "esc") {
+				return m.press(entry)
+			}
+		}
+		return nil
+	}
+	if m.view.kind == viewResume && m.savedBrowser.typing {
+		m.finishSavedSearch()
+		return nil
+	}
+	if m.sessionSearch.typing {
+		m.endSearch()
+		return nil
+	}
+	return m.quitOnCancel()
 }
 
 // press is an admitted key's entry pressed, by its key or by a click on a
@@ -148,12 +146,9 @@ func (m *model) keys() []key {
 			{keys: []string{"enter"}, show: "enter", label: m.browserOpenLabel(), rank: 1,
 				can: (*model).browserAttachGuard, act: (*model).attach},
 			m.newTabKey(),
-			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 2,
-				act: func(m *model) tea.Cmd { m.editSearch(""); return nil }},
 			{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "move", rank: 3,
 				act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(-1); return nil }},
 			{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(1); return nil }},
-			{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 			{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
 				act: func(m *model) tea.Cmd { m.endSearch(); return nil }},
 		}
@@ -215,11 +210,7 @@ func (m *model) tableKeys() []key {
 				return ""
 			},
 			act: func(m *model) tea.Cmd {
-				// Returning to the box keeps where the search began.
-				if m.view.kind != viewSearch {
-					m.sessionSearch.from, m.sessionSearch.row = m.view, m.selectedRef()
-				}
-				m.sessionSearch.typing = true
+				m.beginSearch()
 				return nil
 			}},
 		{keys: []string{"D"}, show: "D", label: "defaults", group: "create", rank: 9, act: (*model).openDefaults},

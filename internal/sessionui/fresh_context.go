@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // An arm belongs to this browser and app thread. Its id prevents a late
@@ -88,7 +89,7 @@ func (p *passageView) clearProblem() string {
 func (p *passageView) clearForNextMessage(words []api.ReviewSegment) tea.Cmd {
 	var cmd tea.Cmd
 	if words != nil {
-		cmd = p.changeEditor(0, passageDraftSize(words), nil)
+		cmd = p.changeEditor(0, textedit.SegmentsSize(words), nil)
 	}
 	if words == nil || len(p.local.Draft) == 0 {
 		p.armFresh("")

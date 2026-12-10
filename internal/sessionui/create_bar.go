@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -72,17 +71,21 @@ func (d *createDraft) facts(m *model, q *question) barFacts {
 		if d.focus == formPaths && d.isWorktree() {
 			s.label = "repos"
 		}
+		s.input = d.editorField()
 		if d.textField() {
-			s.kind, s.text = textSlot, d.fieldText()
-			s.caret = d.caret
-			if s.caret < 0 || s.caret > utf8.RuneCountInString(s.text) {
-				s.caret = utf8.RuneCountInString(s.text)
-			}
+			s.kind = textSlot
 			if d.focus == formDirectory || d.focus == formGroup {
 				s.placeholder = d.current(w, d.focus).label
 			}
-			if d.focus == formPaths && len(d.activePaths().kept) != 0 {
-				facts.note = strings.Join(d.activePaths().kept, " · ")
+			if d.focus == formDirectory {
+				s.hints = []key{{show: "ctrl+t", label: "worktrees"}}
+			}
+			if d.focus == formPaths {
+				s.hints = []key{{show: "ctrl+l", label: "keep path"}}
+				if len(d.activePaths().kept) != 0 {
+					facts.note = strings.Join(d.activePaths().kept, " · ")
+					s.hints = append(s.hints, key{show: "ctrl+x", label: "drop last"})
+				}
 			}
 		}
 		choices := d.candidates(w)
@@ -138,13 +141,34 @@ func (d *createDraft) fieldText() string {
 	return d.text
 }
 
-func (d *createDraft) edit(m *model, q *question, key, insert string) tea.Cmd {
+func (d *createDraft) activeEditor() **field {
+	if d.focus == formPaths && d.isWorktree() {
+		return &d.repoEditor
+	}
+	return &d.editors[d.focus]
+}
+
+func (d *createDraft) editorField() *field {
+	editor, value := d.activeEditor(), d.fieldText()
+	if *editor == nil || (*editor).text() != value {
+		*editor = newBarField(value)
+	}
+	return *editor
+}
+
+func (d *createDraft) edit(m *model, q *question, message tea.Msg) tea.Cmd {
 	if d.setup != nil || d.target == nil {
 		return nil
 	}
 	w := m.createWorld()
+	var key string
+	if press, ok := message.(tea.KeyPressMsg); ok {
+		key = press.String()
+	}
 	switch key {
 	case "tab", "shift+tab":
+		m.fieldDrag = nil
+		m.selectField(nil)
 		m.clearDirectorySearchCommand()
 		d.apply(m, d.leave(w, d.focus))
 		at := slices.Index(createSlots[:], d.focus)
@@ -165,13 +189,13 @@ func (d *createDraft) edit(m *model, q *question, key, insert string) tea.Cmd {
 			m.clearDirectorySearchCommand()
 			return m.openWorktrees(q)
 		}
-	case "ctrl+a":
+	case "ctrl+l":
 		if d.focus == formPaths {
 			paths := d.activePaths()
 			if paths.canKeep() {
 				paths.kept = append(paths.kept, path.Clean(paths.pending))
 				paths.pending = ""
-				d.caret = -1
+				*d.activeEditor() = nil
 			}
 			return nil
 		}
@@ -205,26 +229,19 @@ func (d *createDraft) edit(m *model, q *question, key, insert string) tea.Cmd {
 	if d.focus == formTrust {
 		return nil
 	}
-	// Use the bar's editor for caret motion, erasing and inserting. The editor
-	// holds no draft state. The form decides what a text edit means.
-	value := d.fieldText()
-	s := &slot{kind: textSlot, text: value, caret: d.caret}
-	if d.caret < 0 || d.caret > utf8.RuneCountInString(value) {
-		s.caret = utf8.RuneCountInString(value)
-	}
-	editor := question{slot: s}
-	editor.edit(key, insert, barFacts{})
-	d.caret = s.caret
-	if s.text == value {
-		return nil
+	f := d.editorField()
+	input := f.edit(message)
+	command := m.fieldEffect(f, input)
+	if !input.changed {
+		return command
 	}
 	m.clearDirectorySearchCommand()
-	next, search := d.typed(w, s.text)
+	next, search := d.typed(m.createWorld(), f.text())
 	d.apply(m, next)
 	if search {
-		return d.searchDirectory(m)
+		return tea.Batch(command, d.searchDirectory(m))
 	}
-	return nil
+	return command
 }
 
 func (d *createDraft) choose(m *model, previous bool) {
@@ -251,7 +268,7 @@ func (d *createDraft) choose(m *model, previous bool) {
 		d.pinHost(m)
 	}
 	d.apply(m, f)
-	d.caret = -1
+	*d.activeEditor() = nil
 }
 
 func (m *model) requestRowLaunch(row fleetclient.Row) tea.Cmd {
@@ -400,8 +417,11 @@ func (m *model) returnFromWorktrees(q *question, folder string) tea.Cmd {
 		next := d.pickValue(m.createWorld(), formDirectory, textValue(folder))
 		next.text, next.pick.choice, next.search = "", nil, searchIdle{}
 		d.apply(m, next)
-		d.caret = -1
+		*d.activeEditor() = nil
 	}
 	m.ask(q)
+	if m.bar == q {
+		m.selectField(q.create.editorField())
+	}
 	return nil
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -189,6 +190,25 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 	if key != "esc" && key != "ctrl+c" && panel.confirm != nil && panel.confirm.queue != nil && panel.confirm.queue.staging {
 		return nil
 	}
+	if confirm := panel.confirm; confirm != nil && (key == "esc" || key == "ctrl+c") {
+		form, offer := &confirm.form, confirm.inputOffer()
+		if key == "esc" {
+			if v := form.currentTextSlot(offer); v != nil && v.input.collapse() {
+				p.browser.selectField(nil)
+				return nil
+			}
+		} else if confirm.queue != nil && confirm.queue.staging {
+			p.receipt("esc closes")
+			return nil
+		} else if form.clearText(offer) {
+			p.browser.selectField(nil)
+			p.receipt("cleared · cmd+z restores")
+			return nil
+		} else if form.hasText(offer) || confirm.queue != nil && len(confirm.queue.added) != 0 {
+			p.receipt("esc closes")
+			return nil
+		}
+	}
 	if key == "esc" || key == "ctrl+c" {
 		p.cancelScroll()
 		p.windowGeneration++
@@ -209,14 +229,14 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 			confirm.form.problem = "control changed · esc to return and choose again"
 			return nil
 		}
-		if key == "ctrl+y" {
+		if key == "ctrl+p" {
 			if link := signInURL(confirm.offer); link != "" {
 				return terminalClipboard(link, p.browser.status.beginEffect(), "sign-in link")
 			}
 		}
 		if confirm.queue != nil {
 			switch key {
-			case "alt+f":
+			case attachmentChord:
 				p.attachmentPicker = &passageAttachmentPicker{queue: confirm}
 				if len(p.attachmentTypes("queue")) > 0 {
 					p.attachmentPicker.choices = []string{"attach"}
@@ -232,14 +252,8 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 				return p.saveQueueEdit(confirm)
 			}
 		}
-		if confirm.offer.Operation == "queue.edit" {
-			if confirm.queueBase == "" {
-				return nil
-			}
-			if key == "alt+enter" {
-				confirm.form.insert(confirm.inputOffer(), "\n")
-				return nil
-			}
+		if confirm.offer.Operation == "queue.edit" && confirm.queueBase == "" {
+			return nil
 		}
 		if key == "enter" {
 			args, problem := confirm.form.arguments(confirm.offer)
@@ -250,7 +264,10 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 			panel.confirm = nil
 			return p.confirmWork(*confirm, args)
 		}
-		confirm.form.edit(confirm.inputOffer(), event)
+		if editor, input := confirm.form.edit(confirm.inputOffer(), event); editor != nil && input.handled {
+			return p.browser.fieldEffect(editor, input)
+		}
+		p.browser.selectField(nil)
 		return nil
 	}
 	if key == "r" && p.local.WorkReceipt != nil {
@@ -566,7 +583,7 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 			(src.Note || p.latest.Editor != nil && p.latest.Editor.Revision == src.Revision) &&
 			(receipt.State == "applied" || receipt.Reason == "native_action_partial" && receipt.NativeID != "") {
 			words, _ := p.editorText()
-			return p.changeEditor(0, passageDraftSize(*words), nil)
+			return p.changeEditor(0, textedit.SegmentsSize(*words), nil)
 		}
 	default:
 		p.workNotice = "control outcome " + displaytext.SingleLine(receipt.State) + " · check result"
@@ -638,10 +655,19 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		stage(3, "reading the queued message…")
 	} else if panel.confirm != nil {
 		if panel.confirm.queue != nil {
-			stage(end, fmt.Sprintf("alt+f files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
+			stage(end, fmt.Sprintf(""+attachmentChord+" files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
 			end--
 		}
-		panel.confirm.form.paint(panel.confirm.inputOffer(), stage, end, p.textW)
+		form := panel.confirm.form.panel(panel.confirm.inputOffer(), p.textW)
+		stage(2, form.title)
+		room := max(0, end-4)
+		start := max(0, form.cursor-room+1)
+		for i, row := range form.rows[start:min(len(form.rows), start+room)] {
+			p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, 3+i)
+			stage(3+i, p.ground.renderLine(row))
+		}
+		stage(end-1, form.status)
+		stage(end, form.hint)
 	} else if panel.detail != "" {
 		var paragraphs []string
 		if panel.detail == "usage limits" {

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
@@ -264,6 +265,13 @@ func (client *Client) Paint(quiet string) error {
 	_, err := client.run("set-option", "-w", "window-style", "fg="+quiet,
 		";", "set-option", "-w", "window-active-style", "fg=terminal",
 		";", "set-option", "-p", "-t", "%0", "window-style", "fg=terminal")
+	return err
+}
+
+// SetTitle sets the outer window title independently of the pane title used
+// by the renderer to acknowledge a frame.
+func (client *Client) SetTitle(title string) error {
+	_, err := client.run(escapeSemicolons([]string{"set-option", "-s", "@skid_title", displaytext.SingleLine(title)})...)
 	return err
 }
 

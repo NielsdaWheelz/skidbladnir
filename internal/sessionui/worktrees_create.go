@@ -26,6 +26,10 @@ func (m *model) openWorktrees(q *question) tea.Cmd {
 	if m.page() != p {
 		return retired
 	}
+	// The parked owner keeps its selection until it is visible again.
+	if m.selectedField == *d.activeEditor() {
+		m.selectedField = nil
+	}
 	m.parked = q
 	return tea.Batch(retired, w.load(m, p))
 }

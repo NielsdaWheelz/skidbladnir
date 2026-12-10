@@ -231,12 +231,12 @@ func (d *defaultsPlace) askEdit(m *model, p *page, row defaultLine) tea.Cmd {
 	case defaultModel, defaultEffort:
 		slot.kind, slot.placeholder = textSlot, "provider default"
 		if a := before.Selection; a != nil {
-			slot.text = a.Model
+			value := a.Model
 			if row.field == defaultEffort {
-				slot.text = a.Effort
+				value = a.Effort
 			}
+			slot.input = newBarField(value)
 		}
-		slot.caret = utf8.RuneCountInString(slot.text)
 	}
 	slot.selected.key = selected
 	q := &question{verb: "save", slot: slot}
@@ -322,11 +322,11 @@ func (row defaultLine) amend(prefs api.NewThreadPreferences, s *slot, profiles [
 		}
 		a := *prefs.Selection
 		if row.field == defaultModel {
-			a.Model = s.text
+			a.Model = s.text()
 		} else {
-			a.Effort = s.text
+			a.Effort = s.text()
 		}
-		if len(a.Model) > 255 || len(a.Effort) > 64 || !utf8.ValidString(s.text) || strings.TrimSpace(s.text) != s.text || strings.ContainsFunc(s.text, displaytext.IsControl) {
+		if len(a.Model) > 255 || len(a.Effort) > 64 || !utf8.ValidString(s.text()) || strings.TrimSpace(s.text()) != s.text() || strings.ContainsFunc(s.text(), displaytext.IsControl) {
 			return prefs, nil, "enter a valid provider option or clear the field"
 		}
 		prefs.Selection = &a
@@ -399,8 +399,7 @@ func (m *model) settleCompaction(msg compactionRead) {
 	if msg.err == nil {
 		s := &slot{kind: textSlot, label: e.label, placeholder: "profile default"}
 		if n := msg.window.AutoCompactWindow; n != nil {
-			s.text = strconv.Itoa(*n)
-			s.caret = len(s.text)
+			s.input = newBarField(strconv.Itoa(*n))
 		}
 		e.question.slot = s
 	}
@@ -424,12 +423,12 @@ func (d *defaultsPlace) askCompaction(m *model, p *page, row defaultLine) tea.Cm
 		case e.read.err != nil:
 			facts.why = reviewError(e.read.err)
 		default:
-			_, facts.why = compactionValue(q.slot.text)
+			_, facts.why = compactionValue(q.slot.text())
 		}
 		return facts
 	}
 	q.perform = func(m *model) tea.Cmd {
-		value, why := compactionValue(q.slot.text)
+		value, why := compactionValue(q.slot.text())
 		if why != "" || reflect.DeepEqual(value, e.read.window.AutoCompactWindow) {
 			return nil
 		}

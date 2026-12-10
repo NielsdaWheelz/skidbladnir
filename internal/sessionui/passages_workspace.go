@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageWorkspacePicker struct {
@@ -20,7 +21,7 @@ type passageWorkspacePicker struct {
 	caret        int
 	draft        []api.ReviewSegment
 	editor       *[]api.ReviewSegment
-	typed        string
+	path         field
 	loading      bool
 	list         api.ReviewWorkspace
 	row          int
@@ -69,7 +70,7 @@ func (p *passageView) openWorkspacePicker() tea.Cmd {
 	p.sendAfterEdit = nil
 	p.workspacePicker = &passageWorkspacePicker{
 		target: *p.latest.Target, epoch: p.latest.Epoch, note: p.note, caret: *caret,
-		draft: slices.Clone(*draft), editor: draft,
+		draft: slices.Clone(*draft), editor: draft, path: readerQuery("", 4096),
 	}
 	return p.workspaceRequest(".", "")
 }
@@ -101,7 +102,7 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 			draft, caret := p.editorText()
 			p.workspacePicker = nil
 			if !p.canAddContext() || *p.latest.Target != picker.target || p.latest.Epoch != picker.epoch ||
-				draft != picker.editor || *caret != picker.caret || !slices.EqualFunc(*draft, picker.draft, passageSameSegment) {
+				draft != picker.editor || *caret != picker.caret || !slices.EqualFunc(*draft, picker.draft, textedit.SameSegment) {
 				p.fail("draft or conversation changed · reopen add context")
 				return nil
 			}
@@ -112,18 +113,17 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if input := picker.path.key(tea.Key(key)); input.handled {
+		return p.browser.fieldEffect(&picker.path, input)
+	}
 	switch key.String() {
 	case "esc", "ctrl+c":
 		p.workspacePicker = nil
-
-	case "backspace":
-		_, width := utf8.DecodeLastRuneInString(picker.typed)
-		picker.typed = picker.typed[:len(picker.typed)-width]
 	case "up":
 		picker.row = max(picker.row-1, 0)
 	case "down":
 		picker.row = max(0, min(picker.row+1, len(picker.list.Entries)-1))
-	case "left":
+	case "ctrl+p":
 		if !picker.loading && picker.list.Parent != "" {
 			return p.workspaceRequest(picker.list.Parent, "")
 		}
@@ -137,12 +137,12 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return p.openWorkspaceFile(path, "", nil)
-	case "enter", "right", "tab":
+	case "enter", "tab":
 		if picker.loading {
 			return nil
 		}
-		if picker.typed != "" {
-			return p.workspaceRequest("", picker.typed)
+		if picker.path.text() != "" {
+			return p.workspaceRequest("", picker.path.text())
 		}
 		if len(picker.list.Entries) != 0 {
 			entry := picker.list.Entries[picker.row]
@@ -151,15 +151,13 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 			}
 			return p.workspaceRequest("", entry.Path)
 		}
-	default:
-		p.workspaceType(key.Key().Text)
 	}
 	return nil
 }
 
 func (picker *passageWorkspacePicker) fileToView() string {
-	if picker.typed != "" {
-		return picker.typed
+	if picker.path.text() != "" {
+		return picker.path.text()
 	}
 	if len(picker.list.Entries) != 0 {
 		if entry := picker.list.Entries[picker.row]; entry.Kind == "file" {
@@ -176,13 +174,6 @@ func (p *passageView) canInspectWorkspaceFile() bool {
 		slices.Contains(page.Capabilities, api.ReviewWorkspaceFileCapability)
 }
 
-func (p *passageView) workspaceType(text string) {
-	picker := p.workspacePicker
-	if !picker.chooseSource && !strings.ContainsFunc(text, displaytext.IsControl) && len(picker.typed)+len(text) <= 4096 {
-		picker.typed += text
-	}
-}
-
 func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
 	picker := p.workspacePicker
 	if picker != event.picker {
@@ -192,7 +183,7 @@ func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
 	draft, caret := p.editorText()
 	if !p.canReferenceWorkspace() || *p.latest.Target != picker.target || p.latest.Epoch != picker.epoch ||
 		p.note != picker.note || p.child != nil || draft != picker.editor || *caret != picker.caret ||
-		!slices.EqualFunc(*draft, picker.draft, passageSameSegment) {
+		!slices.EqualFunc(*draft, picker.draft, textedit.SameSegment) {
 		p.workspacePicker = nil
 		p.fail("draft or workspace changed · reopen workspace references")
 		return nil
@@ -210,7 +201,7 @@ func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
 		p.fail("workspace reference unavailable")
 		return nil
 	}
-	left, right := passageSplit(*draft, *caret)
+	left, right := textedit.SplitSegments(*draft, *caret)
 	if len(left) != 0 {
 		if last := left[len(left)-1].Text; last != nil {
 			r, _ := utf8.DecodeLastRuneInString(*last)
@@ -253,14 +244,10 @@ func (p *passageView) paintWorkspace(stage func(int, string)) {
 		return
 	}
 	stage(2, "workspace reference · "+displaytext.SingleLine(picker.list.Directory))
-	if picker.typed == "" {
-		stage(3, "type a relative path")
-	} else {
-		stage(3, "relative path  "+displaytext.SingleLine(picker.typed))
-	}
+	p.paintReaderField(stage, 3, "relative path  ", &picker.path, 1, true)
 	hints := []string{"↑↓ select"}
 	if !picker.loading {
-		if picker.typed != "" {
+		if picker.path.text() != "" {
 			hints = append(hints, "enter/tab insert path")
 		} else if len(picker.list.Entries) > 0 && picker.list.Entries[picker.row].Kind == "directory" {
 			hints = append(hints, "enter open folder", "tab insert folder")
@@ -271,7 +258,7 @@ func (p *passageView) paintWorkspace(stage func(int, string)) {
 			hints = append(hints, "ctrl+o view file")
 		}
 		if picker.list.Parent != "" {
-			hints = append(hints, "← parent folder")
+			hints = append(hints, "ctrl+p parent folder")
 		}
 	}
 	rows := keyHintRows(p.textW, append(hints, "esc close")...)

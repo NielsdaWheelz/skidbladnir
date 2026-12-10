@@ -60,6 +60,8 @@ type model struct {
 	chatMouse             tea.MouseMsg
 	chatPress             *stagePress
 	chromePress           bool
+	fieldDrag             *field
+	selectedField         *field
 	discardMouse          bool
 	triage                triageNotice
 	launches              []*launchFlight
@@ -151,6 +153,7 @@ type model struct {
 	// a search returns to.
 	sessionSearch struct {
 		typing bool
+		input  field
 		from   selectedView
 		row    fleetclient.Reference
 	}
@@ -258,9 +261,27 @@ func (m *model) execute(request fleetclient.Request, subject, pending string) te
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	if result, ok := message.(titleSet); ok {
+		m.rail.titleBusy = false
+		if result.err != nil {
+			m.rail.title = ""
+			return m, nil
+		}
+		m.rail.title = result.title
+		return m, m.updateTitle()
+	}
+
 	var enterFrame uint64
 	if enter, ok := message.(paintedEnter); ok {
 		message, enterFrame = enter.press, enter.frame
+	}
+	switch input := message.(type) {
+	case tea.KeyPressMsg:
+		if input.String() != "ctrl+c" {
+			m.status.disarmCancel()
+		}
+	case tea.MouseClickMsg, tea.PasteMsg, tea.BlurMsg:
+		m.status.disarmCancel()
 	}
 	if m.rail.client == nil {
 		switch message.(type) {
@@ -283,9 +304,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 				m.settleBar()
 			}
 		}
-		if m.height >= minimumHeight {
-			next = tea.Batch(next, m.status.wake(m.statusForeground()))
-		}
+		next = tea.Batch(next, m.status.wake(m.statusForeground()), m.updateTitle())
 	}()
 	m.now = time.Now()
 	if command, handled := m.rowActionInput(message); handled {
@@ -327,8 +346,14 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		switch input := message.(type) {
 		case tea.KeyPressMsg:
 			sending := m.quotaDetails.pending != nil
-			if key := input.String(); !m.busy && !sending && (key == "ctrl+c" || key == "q") {
-				return m, tea.Quit
+			if key := input.String(); !m.busy && !sending {
+				if key == "q" {
+					return m, tea.Quit
+				}
+				if key == "ctrl+c" && m.tenant == nil && m.bar == nil && !m.sessionSearch.typing && !m.savedBrowser.typing {
+					m.status.updateClock(nil, m.now)
+					return m, m.quitOnCancel()
+				}
 			}
 			return m, nil
 		case tea.PasteMsg:

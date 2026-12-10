@@ -10,6 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 	"image/color"
 	"slices"
@@ -24,6 +25,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		return nil
 	}
 	if r.kind == passageLatest {
+		if !r.page.Unchanged || p.parkedRoot != nil {
+			defer p.countNewBelow()
+		}
 		p.latestReading = false
 		if r.parked {
 			// Keep the original editor and effects bound to their visit. The
@@ -64,7 +68,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		p.work.limits = append([]string{identity.Configured(profile.Provider, profile.Label).Mark()}, ConversationUsageLines(*profile, p.browser.now)...)
 		if command, _ := p.draftCommand(p.composerDraft()); profile.State == api.QuotaReady && command == commandUsage {
 			words, _ := p.editorText()
-			return p.changeEditor(0, passageDraftSize(*words), nil)
+			return p.changeEditor(0, textedit.SegmentsSize(*words), nil)
 		}
 		return nil
 	}
@@ -93,8 +97,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		confirm := p.work.confirm
 		confirm.queueBase = row.Digest
-		confirm.form.values = map[string]string{"text": row.Text}
-		confirm.form.caret = len(row.Text)
+		confirm.form.set("text", row.Text)
 		if row.RichEdit {
 			confirm.openQueueEdit(*row)
 		}
@@ -187,6 +190,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			default:
 				p.workCurrent = sameLive && same && wasCurrent
 				p.latest.Revision = ""
+				p.countNewBelow()
 				p.latestFailure, p.sourceProblem = "refreshing", "conversation window changed · refreshing"
 				return tea.Batch(p.read(passageLatest, "", nil), p.pollComposer())
 			}
@@ -300,6 +304,7 @@ func (p *passageView) showPage(page api.ReviewPage) {
 		}
 	}
 	p.book = b
+	p.countNewBelow()
 }
 
 func (p *passageView) highlight(parts []api.ReviewAnchor) bool {
@@ -515,6 +520,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
 			p.book.verified, p.book.detached = nil, nil
 			p.book.anchor, p.book.caret = p.dragStart, p.regionAt(row, m.X-p.startX-ledgerMargin)
+			p.releaseFieldSelection()
 		}
 	case tea.MouseReleaseMsg:
 		if pressed := p.pressedRead; pressed.key != "" {
@@ -758,7 +764,17 @@ func (b *transcriptBook) selected(yield func(blockSpan) bool) {
 
 func (p *passageView) selectRange(anchor, caret transcriptPos) {
 	p.book.anchor, p.book.caret, p.book.verified, p.book.detached = anchor, caret, nil, nil
+	p.releaseFieldSelection()
 	p.copy = p.book.selectedText()
+}
+
+func (p *passageView) releaseFieldSelection() {
+	if p.book.anchor != p.book.caret {
+		p.collapseComposerSelection()
+		if p.browser != nil {
+			p.browser.selectField(nil)
+		}
+	}
 }
 
 func (p *passageView) clearSelection() { p.selectRange(p.book.caret, p.book.caret) }

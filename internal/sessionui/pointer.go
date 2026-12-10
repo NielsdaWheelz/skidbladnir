@@ -43,6 +43,9 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	if mouse.Mod != 0 {
 		return nil
 	}
+	if m.browserFieldPointer(message, painted.field) {
+		return nil
+	}
 	if _, wheel := message.(tea.MouseWheelMsg); wheel {
 		if p := m.page(); p != nil {
 			if m.inStage(mouse.X, mouse.Y) {
@@ -250,4 +253,68 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// fieldPointer handles selection from the field under the press through its
+// release. The current frame must still display that same field.
+func (m *model) fieldPointer(message tea.MouseMsg, painted fieldHit, fields []fieldHit) bool {
+	point := message.Mouse()
+	if point.Button != tea.MouseLeft || point.Mod != 0 {
+		return false
+	}
+	switch message.(type) {
+	case tea.MouseClickMsg:
+		m.fieldDrag = nil
+		if painted.marker == nil {
+			return false
+		}
+		current := hitField(fields, point.X, point.Y)
+		if current.same(painted) {
+			if focus := current.marker.focus; focus != nil && !focus() {
+				return true
+			}
+			current.press(point.X, point.Y, false)
+			m.fieldDrag = current.marker.owner
+			m.selectField(m.fieldDrag)
+		}
+		return true
+	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		drag := m.fieldDrag
+		if drag == nil {
+			return false
+		}
+		if _, release := message.(tea.MouseReleaseMsg); release {
+			m.fieldDrag = nil
+		}
+		for _, hit := range fields {
+			if hit.marker.owner == drag {
+				hit.press(point.X, point.Y, true)
+				m.selectField(drag)
+				return true
+			}
+		}
+		m.fieldDrag = nil
+		return true
+	}
+	return false
+}
+
+func (m *model) browserFieldPointer(message tea.MouseMsg, painted fieldHit) bool {
+	if m.keysOwner() != keysList || m.rail.moving || !m.outerFocused() || m.busy ||
+		painted.marker == nil && m.fieldDrag == nil {
+		return false
+	}
+	if q := m.bar; q != nil {
+		if q.slot == nil || q.slot.input == nil {
+			return false
+		}
+		if painted.marker != nil && painted.marker.owner != q.slot.input {
+			painted = fieldHit{}
+		}
+	}
+	chrome := m.paintBody()
+	if p := m.page(); p != nil && m.bar == nil {
+		m.pageFieldHits(&chrome, p)
+	}
+	return m.fieldPointer(message, painted, chrome.fields)
 }

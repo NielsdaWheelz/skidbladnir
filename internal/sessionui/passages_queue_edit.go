@@ -30,11 +30,11 @@ type passageQueueStaged struct {
 func (c *passageWorkConfirmation) openQueueEdit(row api.ReviewQueuedMessage) {
 	fields := []api.ReviewActionField{{Key: "text", Label: "Message", Kind: "text"}}
 	fields = append(fields, api.ReviewActionField{Key: "model", Label: "Model (blank follows thread)", Kind: "choice", Choices: row.Models})
-	c.form.values["model"] = row.Model
+	c.form.set("model", row.Model)
 	for i, part := range row.Attachments {
 		key := "keep" + strconv.Itoa(i)
 		fields = append(fields, api.ReviewActionField{Key: key, Label: part.Name, Kind: "choice", Choices: []string{"Keep", "Remove"}})
-		c.form.values[key] = "Keep"
+		c.form.set(key, "Keep")
 	}
 	offer := c.offer
 	offer.Forms = []api.ReviewActionForm{{Fields: fields}}
@@ -56,7 +56,7 @@ func (p *passageView) queueFormCurrent(c *passageWorkConfirmation) bool {
 func (c *passageWorkConfirmation) queueFiles(added []passageAttachment) []passageAttachment {
 	var files []passageAttachment
 	for i, part := range c.queue.original.Attachments {
-		if c.form.values["keep"+strconv.Itoa(i)] != "Remove" {
+		if c.form.text("keep"+strconv.Itoa(i)) != "Remove" {
 			files = append(files, passageAttachment{Descriptor: part, Source: api.ReviewAttachmentSource{Queue: true, Action: c.offer.Target, Index: i}})
 		}
 	}
@@ -68,7 +68,7 @@ func (p *passageView) saveQueueEdit(c *passageWorkConfirmation) tea.Cmd {
 		c.form.problem = "queued message changed · reopen it"
 		return nil
 	}
-	text := c.form.values["text"]
+	text := c.form.text("text")
 	files := c.queueFiles(c.queue.added)
 	if problem := promptProblem(text); problem != "" {
 		c.form.problem = problem
@@ -88,7 +88,7 @@ func (p *passageView) saveQueueEdit(c *passageWorkConfirmation) tea.Cmd {
 		}
 		args["threadReferences"], _ = json.Marshal(refs)
 	}
-	if model := c.form.values["model"]; model != row.Model {
+	if model := c.form.text("model"); model != row.Model {
 		args["model"], _ = json.Marshal(model)
 	}
 	c.queueID = newUUID()

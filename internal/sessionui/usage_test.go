@@ -29,6 +29,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // A change to the offered reset ends the question without sending. Each
@@ -534,12 +535,12 @@ func TestSpendLinesFit(t *testing.T) {
 	}{
 		{priceClosed{}, nil},
 		// Input shared, output mixed, and the caret alone in an emptied cache read.
-		{priceEditing{priceDraft{model: "gpt-5.5-codex", targets: targets, originals: allRead, fields: [4]string{"1.25"}, mixed: [4]bool{1: true}, touched: [4]bool{2: true}, field: 2}},
-			[]string{"usd per million tokens", "saves to", "input 1.25", "output mixed", "cache read ▏"}},
+		{priceEditing{&priceDraft{model: "gpt-5.5-codex", targets: targets, originals: allRead, fields: [4]field{newField("1.25", textedit.Line, nil)}, mixed: [4]bool{1: true}, touched: [4]bool{2: true}, field: 2}},
+			[]string{"usd per million tokens", "saves to", "input 1.25", "output mixed", "cache read"}},
 		// long's prices were not read: every field reads unread but the typed one.
-		{priceEditing{priceDraft{model: "gpt-5.5-codex", targets: targets, originals: map[string]map[string]api.UsagePrice{"macbook": nil, "dev-server": nil},
-			fields: [4]string{"12.5"}, touched: [4]bool{true}}},
-			[]string{"usd per million tokens", "saves to", "input 12.5▏", "output unread"}},
+		{priceEditing{&priceDraft{model: "gpt-5.5-codex", targets: targets, originals: map[string]map[string]api.UsagePrice{"macbook": nil, "dev-server": nil},
+			fields: [4]field{newField("12.5", textedit.Line, nil)}, touched: [4]bool{true}}},
+			[]string{"usd per million tokens", "saves to", "input 12.5", "output unread"}},
 		{priceWriting{&priceSave{draft: priceDraft{model: "gpt-5.5-codex", targets: targets}, prepared: map[string]api.UsagePriceChange{"dev-server": {}},
 			results: map[string]error{"macbook": nil, "dev-server": &fleetclient.Failure{Dispatch: "not_sent", HTTPStatus: 503, Message: "machine unavailable"}}}},
 			[]string{"usd per million tokens", "saves to", "macbook saved", "dev-server rejected", "saving…"}},
