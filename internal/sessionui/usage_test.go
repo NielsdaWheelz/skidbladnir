@@ -36,7 +36,7 @@ import (
 func TestQuotaResetSpendsWhatWasShown(t *testing.T) {
 	now := time.Date(2026, 12, 9, 15, 10, 0, 0, time.UTC)
 	expires := now.Add(21 * 24 * time.Hour)
-	view := api.QuotaProfileView{QuotaProfile: api.QuotaProfile{Key: "personal", Provider: "Codex"}, State: api.QuotaReady,
+	view := api.QuotaProfileView{QuotaProfile: api.QuotaProfile{Key: "personal", Provider: "Codex", Label: "personal"}, State: api.QuotaReady,
 		AccountLabel: "me@example.com", WorkspaceLabel: "Personal", Plan: "pro",
 		BankedCount: new(2), CountAt: now.Add(-3 * time.Minute), WindowsAt: now.Add(-2 * time.Minute)}
 	twin := view
@@ -104,7 +104,7 @@ func TestQuotaResetSpendsWhatWasShown(t *testing.T) {
 			command, _ := m.barInput(key, m.navOutput.statusFrame.Load())
 			if c.refused {
 				settled, _ := m.status.slot.(statusSettled)
-				if command != nil || m.bar != nil || m.quotaDetails.pending != nil || settled.outcome != (statusFailure{"reset offer for personal changed · review it again"}) {
+				if command != nil || m.bar != nil || m.quotaDetails.pending != nil || settled.outcome != (statusFailure{"reset offer for codex · personal changed · review it again"}) {
 					t.Fatalf("stale offer should end without sending: status %#v", m.status.slot)
 				}
 				return

@@ -13,6 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/claudeusage"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -209,7 +210,8 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 		return nil
 	}
 	route, view := ready.preparation.Route, ready.preparation.View
-	key, profile, machine := d.key, m.quotaName(view), route.Machine
+	key, machine := d.key, route.Machine
+	profile := identity.Configured(view.Provider, view.Label).Words()
 	count := route.Count
 	input := api.QuotaRedeem{AccountScope: route.AccountScope, Seat: route.Seat, Count: &count, Order: route.Order, Grant: *ready.marked, RequestID: newUUID()}
 	account := quotaAccount(view.AccountLabel, view.WorkspaceLabel, view.Plan)
