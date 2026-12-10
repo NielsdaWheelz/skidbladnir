@@ -1,78 +1,49 @@
-------------------------- MODULE NewSessionSubmission -------------------------
+---- MODULE NewSessionSubmission ----
 EXTENDS Naturals
-
-VARIABLES state, draft, prepare, pending, sent, memory, nextPrepare, nextID
-vars == <<state, draft, prepare, pending, sent, memory, nextPrepare, nextID>>
-NoRevision == 0
-NoDraft == [target |-> "none", kind |-> "none"]
-Kinds == {"fresh", "scratch", "native", "terminal", "retained", "recovered"}
-Drafts == [target : {"a", "b"}, kind : Kinds]
-Eligible(d) == d.kind \in {"fresh", "scratch", "native"}
-NeedsRevision(d) == d.kind \in {"fresh", "scratch"}
-Request(d, id, r, a) == [selection |-> d, id |-> id, revision |-> r, approved |-> a]
-NoRequest == Request(NoDraft, 0, NoRevision, FALSE)
-Init == /\ state = "editing" /\ draft \in Drafts
-        /\ prepare = NoRevision /\ pending = NoRequest /\ sent = NoRequest
-        /\ memory = NoDraft /\ nextPrepare = 0 /\ nextID = 0
-
-Edit(d) == /\ state = "editing" /\ draft' = d
-           /\ UNCHANGED <<state, prepare, pending, sent, memory, nextPrepare, nextID>>
-Enter == /\ state = "editing" /\ nextPrepare < 2 /\ nextID < 2
-         /\ IF NeedsRevision(draft)
-            THEN /\ state' = "preparing" /\ prepare' = nextPrepare + 1
-                 /\ nextPrepare' = prepare' /\ UNCHANGED <<pending, sent, nextID>>
-            ELSE /\ state' = "submitted" /\ nextID' = nextID + 1
-                 /\ pending' = Request(draft, nextID', NoRevision, FALSE)
-                 /\ sent' = pending' /\ UNCHANGED <<prepare, nextPrepare>>
-         /\ UNCHANGED <<draft, memory>>
-Answer(ticket, outcome) ==
-    /\ state = "preparing" /\ ticket = prepare
-    /\ prepare' = NoRevision
-    /\ IF outcome = "failed"
-       THEN /\ state' = "editing" /\ pending' = NoRequest /\ sent' = NoRequest
-            /\ UNCHANGED nextID
-       ELSE /\ nextID' = nextID + 1
-            /\ pending' = Request(draft, nextID', ticket, FALSE)
-            /\ IF outcome = "trust"
-               THEN /\ state' = "trust" /\ sent' = NoRequest
-               ELSE /\ state' = "submitted" /\ sent' = pending'
-    /\ UNCHANGED <<draft, memory, nextPrepare>>
-Approve == /\ state \in {"trust", "trustUnknown"}
-           /\ state' = "submitted" /\ pending' = [pending EXCEPT !.approved = TRUE]
-           /\ sent' = pending' /\ UNCHANGED <<draft, prepare, memory, nextPrepare, nextID>>
-Cancel == /\ state \in {"preparing", "trust"}
-          /\ state' = "editing" /\ prepare' = NoRevision /\ pending' = NoRequest
-          /\ UNCHANGED <<draft, sent, memory, nextPrepare, nextID>>
-Transition(from, to) ==
-    /\ state = from /\ state' = to
-    /\ UNCHANGED <<draft, prepare, pending, sent, memory, nextPrepare, nextID>>
-Refused == /\ state = "submitted" /\ state' = "editing"
-           /\ pending' = NoRequest /\ sent' = NoRequest
-           /\ UNCHANGED <<draft, prepare, memory, nextPrepare, nextID>>
-Created == /\ state \in {"submitted", "unresolved"} /\ state' = "closed"
-           /\ memory' = IF Eligible(sent.selection) THEN sent.selection ELSE memory
-           /\ UNCHANGED <<draft, prepare, pending, sent, nextPrepare, nextID>>
-Reopen == /\ state = "closed" /\ state' = "editing"
-          /\ pending' = NoRequest /\ sent' = NoRequest
-          /\ UNCHANGED <<draft, prepare, memory, nextPrepare, nextID>>
-Next == Enter \/ Approve \/ Cancel \/ Created \/ Refused \/ Reopen
-     \/ (\E d \in Drafts : Edit(d))
-     \/ (\E i \in 1..2, r \in {"failed", "trust", "ready"} : Answer(i,r))
-     \/ Transition("trust", "trustUnknown")
-     \/ Transition("trustUnknown", "parkedApproval") \/ Transition("parkedApproval", "trustUnknown")
-     \/ Transition("submitted", "unresolved")
-     \/ Transition("unresolved", "parked") \/ Transition("parked", "unresolved")
-     \/ Transition("unresolved", "submitted")
+CONSTANT Weak
+VARIABLES draft, shown, trust, flight, used, key, memory
+vars == <<draft, shown, trust, flight, used, key, memory>>
+Kinds == {"terminal", "fresh", "saved"}
+Drafts == [kind : Kinds, rev : 1..2]
+NoDraft == [kind |-> "none", rev |-> 0]
+NoTrust == [draft |-> NoDraft, key |-> 0]
+NoFlight == [draft |-> NoDraft, key |-> 0, attached |-> FALSE]
+Init == /\ draft \in Drafts /\ shown = NoDraft /\ trust = NoTrust /\ flight = NoFlight
+        /\ used = {} /\ key = 1 /\ memory = NoDraft
+Inspect == /\ draft.kind = "fresh" /\ flight = NoFlight
+           /\ trust' = [draft |-> draft, key |-> key]
+           /\ UNCHANGED <<draft, shown, flight, used, key, memory>>
+Paint == /\ shown' = draft /\ UNCHANGED <<draft, trust, flight, used, key, memory>>
+Edit(d) == /\ flight = NoFlight /\ d # draft
+           /\ draft' = d /\ trust' = IF Weak = "keep-verdict" THEN trust ELSE NoTrust
+           /\ UNCHANGED <<shown, flight, used, key, memory>>
+Put == /\ draft # NoDraft /\ flight = NoFlight
+       /\ (draft = shown \/ Weak = "launch-first")
+       /\ (draft.kind # "fresh" \/ trust = [draft |-> draft, key |-> key])
+       /\ flight' = [draft |-> draft, key |-> key, attached |-> TRUE]
+       /\ draft' = NoDraft /\ used' = used \cup {key}
+       /\ memory' = IF Weak = "memory-early" /\ draft.kind = "fresh" THEN draft ELSE memory
+       /\ UNCHANGED <<shown, trust, key>>
+Leave(d) == /\ flight # NoFlight /\ draft' = d
+            /\ flight' = [flight EXCEPT !.attached = FALSE]
+            /\ UNCHANGED <<shown, trust, used, key, memory>>
+Refusal == /\ flight # NoFlight /\ key < 2
+           /\ draft' = IF (draft = NoDraft /\ flight.attached) \/ Weak = "reopen-over"
+                       THEN flight.draft ELSE draft
+           /\ flight' = NoFlight /\ key' = IF Weak = "keep-key" THEN key ELSE key + 1
+           /\ shown' = NoDraft /\ trust' = NoTrust
+           /\ UNCHANGED <<used, memory>>
+Birth(eligible) == /\ flight # NoFlight /\ key < 2
+                   /\ memory' = IF eligible /\ flight.draft.kind = "fresh" THEN flight.draft ELSE memory
+                   /\ key' = key + 1 /\ flight' = NoFlight /\ trust' = NoTrust
+                   /\ UNCHANGED <<draft, shown, used>>
+Next == Inspect \/ Paint \/ Put \/ Refusal \/ (\E b \in BOOLEAN : Birth(b))
+        \/ (\E d \in Drafts : Edit(d) \/ Leave(d))
 Spec == Init /\ [][Next]_vars
-
-Frozen == (sent # NoRequest) => pending = sent /\ sent.id = nextID
-Shown == (pending # NoRequest) => pending.selection = draft
-RevisionBeforeDispatch == (sent # NoRequest /\ NeedsRevision(sent.selection)) =>
-                           sent.revision \in 1..nextPrepare
-MemoryOnlyAfterCreation == [][(memory' # memory => Created /\ Eligible(sent.selection))]_vars
-NoStalePreparation == [][(state = "preparing" /\ state' \in {"trust", "submitted"}
-                         => pending'.revision = prepare)]_vars
-NextIDOnlyAfterPrepare == [][(nextID' # nextID /\ NeedsRevision(draft) =>
-                               state = "preparing" /\ pending'.revision = prepare)]_vars
-NoReplayRewrite == [][(sent # NoRequest /\ sent' # NoRequest => sent' = sent)]_vars
-=============================================================================
+GrantBeforePut == [][Put => draft = shown]_vars
+NoRefusedReuse == (flight = NoFlight) => key \notin used
+TrustBound == (flight = NoFlight /\ trust # NoTrust) => trust.draft = draft /\ trust.key = key
+NoClobber == [][(Refusal /\ draft # NoDraft) => UNCHANGED draft]_vars
+MemoryOnlyAfterCreation == [][(memory' # memory) => Birth(TRUE) /\ flight.draft.kind = "fresh"]_vars
+NeverGranted == flight = NoFlight
+====
