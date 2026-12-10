@@ -161,6 +161,7 @@ type model struct {
 	// a search returns to.
 	sessionSearch struct {
 		typing bool
+		input  field
 		from   selectedView
 		row    fleetclient.Reference
 	}

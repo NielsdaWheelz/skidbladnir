@@ -39,9 +39,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		return previous + text
 	}
 	switch {
-	case m.fold.lost != nil:
-		draft := m.fold.lost
-		draft.text = change(draft.text)
 	case m.fold.usage.spendEntered:
 		// A switch case cannot bind pageSpend's result.
 		// A `mixed` or `unread` field holds no value, so the first character
@@ -56,13 +53,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 			m.spend.price = editing
 		}
 	case m.busy:
-	case m.fold.kind == foldNone && m.sessionSearch.typing:
-		if !erase {
-			m.activationDisarmed = false
-		}
-		m.editSearch(change(m.view.words))
-	case m.fold.kind == foldParent && m.parentEditor.choosing():
-		m.editParentQuery(change(m.parentEditor.query))
 	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
 		return nil
 	case m.fold.kind == foldConversations && m.fold.conversations.bulkCustom:
@@ -119,12 +109,13 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		}
 		return m.quitOnCancel()
 	}
-	if field := m.metadataField(); field != nil {
+	if field, changed := m.activeBrowserField(); field != nil {
 		if input := field.key(tea.Key(message)); input.handled {
-			if input.changed {
-				m.metadataChanged()
+			command := m.fieldEffect(field, input)
+			if input.changed && changed != nil {
+				return tea.Batch(command, changed())
 			}
-			return m.fieldEffect(field, input)
+			return command
 		}
 	}
 
@@ -300,12 +291,9 @@ func (m *model) keys() []key {
 			{keys: []string{"enter"}, show: "enter", label: m.browserOpenLabel(), rank: 1,
 				can: (*model).browserAttachGuard, act: (*model).attach},
 			m.newTabKey(),
-			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 2,
-				act: func(m *model) tea.Cmd { m.editSearch(""); return nil }},
 			{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "move", rank: 3,
-				act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(-1); return nil }},
-			{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(1); return nil }},
-			{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
+				act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.selectField(nil); m.move(-1); return nil }},
+			{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.selectField(nil); m.move(1); return nil }},
 			{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
 				act: func(m *model) tea.Cmd { m.endSearch(); return nil }},
 		}
@@ -368,11 +356,7 @@ func (m *model) tableKeys() []key {
 				return ""
 			},
 			act: func(m *model) tea.Cmd {
-				// Returning to the box keeps where the search began.
-				if m.view.kind != viewSearch {
-					m.sessionSearch.from, m.sessionSearch.row = m.view, m.selectedRef()
-				}
-				m.sessionSearch.typing = true
+				m.beginSearch()
 				return nil
 			}},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,

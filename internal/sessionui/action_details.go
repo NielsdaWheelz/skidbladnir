@@ -8,13 +8,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 func (m *model) historyText() []string {
 	d := m.history[m.detailIndex]
 	lines := []string{
 		fmt.Sprintf("%d of %d · #%d", len(m.history)-m.detailIndex, len(m.history), d.id),
-		d.field + " for " + d.name + " on " + d.host, d.verdict(m), d.field + "  " + d.text, "session  " + d.ref.Handle(),
+		d.field + " for " + d.name + " on " + d.host, d.verdict(m), d.field + "  " + d.draft.text(), "session  " + d.ref.Handle(),
 	}
 	if d.field == "parent" {
 		lines = append(lines, "selected parent  "+d.selectedLabel)
@@ -106,7 +107,8 @@ func (m *model) scrollDetail(delta int) {
 type lostDraft struct {
 	id                              uint64
 	ref                             fleetclient.Reference
-	field, name, host, text         string
+	field, name, host               string
+	draft                           field
 	selectedLabel, highlightedLabel string
 	selected                        *api.SessionRef
 	metadata                        *metadataEditor
@@ -137,18 +139,19 @@ func (d *lostDraft) verdict(m *model) string {
 }
 
 func (d *lostDraft) copyText() string {
-	if d.field == "parent" && d.text == "" {
+	text := d.draft.text()
+	if d.field == "parent" && text == "" {
 		return d.selectedLabel
 	}
-	return d.text
+	return text
 }
 
 func (e *metadataEditor) lostDraft() *lostDraft {
-	field := "name"
+	kind := "name"
 	if e.request.Operation == "group" {
-		field = "group"
+		kind = "group"
 	}
-	return &lostDraft{name: e.name, host: e.host, field: field, metadata: e, text: e.draft.text()}
+	return &lostDraft{name: e.name, host: e.host, field: kind, metadata: e, draft: newField(e.draft.text(), textedit.Line, nil)}
 }
 
 func (m *model) captureLostDraft() {
@@ -157,7 +160,7 @@ func (m *model) captureLostDraft() {
 		return
 	}
 	e := m.parentEditor
-	d := &lostDraft{name: m.fold.name, host: m.fold.machine, field: "parent", text: e.query, parent: e, selected: e.parent}
+	d := &lostDraft{name: m.fold.name, host: m.fold.machine, field: "parent", draft: newField(e.query.text(), textedit.Line, nil), parent: e, selected: e.parent}
 	d.selectedLabel = m.parentLabel(d.selected)
 	if d.selected != nil {
 		if previous := m.relatedNode(*d.selected); previous != nil {
@@ -206,13 +209,10 @@ func (m *model) releaseDraftOwner(d *lostDraft) {
 }
 
 func (m *model) lostKeys() []key {
-	d := m.fold.lost
 	return []key{
-		{keys: []string{"enter", "ctrl+s", "ctrl+a", "tab", "shift+tab"}, act: func(m *model) tea.Cmd { return nil }},
+		{keys: []string{"enter", "ctrl+s", "tab", "shift+tab"}, act: func(m *model) tea.Cmd { return nil }},
 		{keys: []string{"esc"}, show: "esc", label: "park draft", keep: true, act: func(m *model) tea.Cmd { m.parkLostDraft(); return nil }},
 		{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "park and move", rank: 1, act: func(m *model) tea.Cmd { m.parkLostDraft(); m.move(-1); return nil }},
 		{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.parkLostDraft(); m.move(1); return nil }},
-		{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear field", rank: 2, act: func(*model) tea.Cmd { d.text = ""; return nil }},
-		{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 	}
 }

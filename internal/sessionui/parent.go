@@ -13,7 +13,7 @@ type parentEditor struct {
 	ref      fleetclient.Reference
 	expected api.Relationship
 	parent   *api.SessionRef
-	query    string
+	query    field
 	choice   fieldSelection[api.SessionRef]
 	review   bool
 }
@@ -74,28 +74,28 @@ func (m *model) parentMoveExcluded(id, root api.SessionRef) bool {
 
 func (m *model) parentEditorChoices() []api.SessionRef {
 	id := m.parentEditor.ref.SessionRef()
-	return m.parentChoices(m.parentEditor.query, &id)
+	return m.parentChoices(m.parentEditor.query.text(), &id)
 }
 
 func (m *model) parentCandidate() {
 	e := m.parentEditor
 	e.choice.choice = nil
 	choices := m.parentEditorChoices()
-	if e.query == "" && e.parent == nil {
+	query := e.query.text()
+	if query == "" && e.parent == nil {
 		e.choice.choice = &choices[0]
-	} else if e.query == "" && e.parent != nil && slices.Contains(choices, *e.parent) {
+	} else if query == "" && e.parent != nil && slices.Contains(choices, *e.parent) {
 		e.choice.choice = e.parent
-	} else if e.query != "" && len(choices) > 0 {
+	} else if query != "" && len(choices) > 0 {
 		e.choice.choice = &choices[0]
 	}
 }
-func (m *model) editParentQuery(text string) {
-	e := m.parentEditor
-	e.query = text
-	if text == "" {
-		e.parent = nil
+func (m *model) parentQueryChanged() tea.Cmd {
+	if m.parentEditor.query.text() == "" {
+		m.parentEditor.parent = nil
 	}
 	m.parentCandidate()
+	return nil
 }
 func (m *model) parentLabel(ref *api.SessionRef) string {
 	if ref == nil || *ref == (api.SessionRef{}) {
@@ -109,7 +109,7 @@ func (m *model) parentLabel(ref *api.SessionRef) string {
 }
 func (m *model) parentRefusal() string {
 	e := m.parentEditor
-	if e.query != "" {
+	if e.query.text() != "" {
 		return "choose a parent first"
 	}
 	row := m.rowForReference(e.ref)
@@ -155,7 +155,7 @@ func (m *model) parentKeys() []key {
 	}
 	entries = append(entries, save,
 		key{keys: []string{"enter", "tab"}, show: "enter", label: "choose", rank: 2, can: func(*model) string {
-			if e.query != "" && e.choice.choice == nil || e.choice.choice != nil && !slices.Contains(m.parentEditorChoices(), *e.choice.choice) {
+			if e.query.text() != "" && e.choice.choice == nil || e.choice.choice != nil && !slices.Contains(m.parentEditorChoices(), *e.choice.choice) {
 				return "choose a matching parent or clear the field"
 			}
 			if e.choice.choice != nil {
@@ -174,17 +174,16 @@ func (m *model) parentKeys() []key {
 				}
 				e.parent = parent
 			}
-			e.query = ""
+			m.selectField(nil)
+			e.query = field{}
 			if !m.pinParentChoice(e) {
 				return nil
 			}
 			e.review = true
 			return nil
 		}},
-		key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "choose", rank: 3, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), true); return nil }},
-		key{keys: []string{"right"}, keepsResult: true, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), false); return nil }},
-		key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 4, act: func(*model) tea.Cmd { m.editParentQuery(""); return nil }},
-		key{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
+		key{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "choose", rank: 3, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), true); return nil }},
+		key{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), false); return nil }},
 	)
 	return entries
 }
@@ -219,12 +218,16 @@ func (m *model) parentLines(width int) []line {
 		}
 		lines = append(lines, line{{text: "save", bold: true}})
 	} else {
-		value := e.query
-		if value == "" {
-			value = m.parentLabel(e.parent)
+		query := e.query.text()
+		row := line{{text: "parent  "}}
+		if fields := e.query.paint(width-8, 1, !m.busy, nil); len(fields) > 0 {
+			row = append(row, fields[0]...)
 		}
-		lines = append(lines, line{{text: "parent  "}, {text: trimField(value, max(0, width-8), true)}})
-		if e.query != "" || e.choice.choice != nil && (e.parent == nil && *e.choice.choice != (api.SessionRef{}) || e.parent != nil && *e.choice.choice != *e.parent) {
+		if query == "" {
+			row = append(row, span{text: trimField(m.parentLabel(e.parent), max(0, width-8), true), role: quietRole})
+		}
+		lines = append(lines, row)
+		if query != "" || e.choice.choice != nil && (e.parent == nil && *e.choice.choice != (api.SessionRef{}) || e.parent != nil && *e.choice.choice != *e.parent) {
 			label := "no matching sessions"
 			if e.choice.choice != nil && slices.Contains(m.parentEditorChoices(), *e.choice.choice) {
 				label = "‹ " + m.parentLabel(e.choice.choice) + " ›"

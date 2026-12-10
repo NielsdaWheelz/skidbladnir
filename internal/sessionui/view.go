@@ -456,7 +456,7 @@ func (m *model) View() tea.View {
 		caret := *chat.caret
 		caret.X, caret.Y = caret.X+left, caret.Y+top
 		view.Cursor = &caret
-	} else if m.keysOwner() == keysList && !m.busy && m.status.inspection == nil {
+	} else if m.keysOwner() == keysList && (!m.busy || m.fold.lost != nil) && m.status.inspection == nil {
 		view.Cursor = m.ground.fieldCaret(painted.fields)
 	}
 	stage := stagePress{shown: m.shown(), reader: p, left: left, top: top, width: stageWidth, height: stageHeight, pointer: chat.pointer}
@@ -556,12 +556,14 @@ func (m *model) header(room int) line {
 		return line{{text: ansi.Truncate(title, room, "…"), role: inkRole, bold: true}}
 	}
 	if m.sessionSearch.typing || m.view.kind == viewSearch {
-		slash, words := span{text: "/", role: quietRole}, span{text: displaytext.SingleLine(m.view.words)}
-		if m.sessionSearch.typing {
-			slash.role, words.bold = goldRole, true
+		focused := m.sessionSearch.typing && m.fold.kind == foldNone && m.fold.lost == nil
+		box := line{{text: "/", role: quietRole}, {text: "  "}}
+		if focused {
+			box[0].role = goldRole
 		}
-		box := line{slash, {text: "  "}}
 		room -= box.width()
+		words := displaytext.SingleLine(m.view.words)
+		count := ""
 		if m.view.kind == viewSearch {
 			listed := 0
 			for _, node := range m.nodes {
@@ -569,13 +571,20 @@ func (m *model) header(room int) line {
 					listed++
 				}
 			}
-			count := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(len(m.nodes)) + " sessions"
-			if ansi.StringWidth(words.text+count) <= room {
-				return append(box, words, span{text: count, role: quietRole})
+			label := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(len(m.nodes)) + " sessions"
+			if ansi.StringWidth(words+label) < room {
+				count = label
+				room -= ansi.StringWidth(count)
 			}
 		}
-		words.text = trimField(words.text, room, true)
-		return append(box, words)
+		if focused {
+			if rows := m.sessionSearch.input.paint(room, 1, true, nil); len(rows) > 0 {
+				box = append(box, rows[0]...)
+			}
+		} else {
+			box = append(box, span{text: trimField(words, room, true)})
+		}
+		return append(box, span{text: count, role: quietRole})
 	}
 	options, current := []stripView{}, 0
 	for index, view := range m.viewOptions() {

@@ -288,3 +288,23 @@ func (m *model) fieldEffect(f *field, input fieldInput) tea.Cmd {
 	}
 	return nil
 }
+
+func (m *model) activeBrowserField() (*field, func() tea.Cmd) {
+	switch {
+	case m.fold.lost != nil:
+		return &m.fold.lost.draft, nil
+	case m.busy:
+		return nil, nil
+	case m.fold.metadata():
+		return m.metadataField(), func() tea.Cmd { m.metadataChanged(); return nil }
+	case m.fold.kind == foldParent && m.parentEditor.choosing():
+		return &m.parentEditor.query, m.parentQueryChanged
+	case m.fold.kind == foldNone && m.sessionSearch.typing:
+		return &m.sessionSearch.input, func() tea.Cmd {
+			m.activationDisarmed = false
+			m.editSearch(m.sessionSearch.input.text())
+			return nil
+		}
+	}
+	return nil, nil
+}

@@ -258,11 +258,19 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 	switch {
 	case dialog.lost != nil:
 		d := dialog.lost
-		lines = append(lines, line{{text: d.field + "  "}, {text: trimField(d.copyText(), max(0, width-len(d.field)-3), true), bold: true}})
+		room := max(0, width-len(d.field)-2)
+		row := line{{text: d.field + "  "}}
+		if fields := d.draft.paint(room, 1, true, nil); len(fields) > 0 {
+			row = append(row, fields[0]...)
+		}
+		if d.draft.text() == "" && d.field == "parent" {
+			row = append(row, span{text: trimField(d.selectedLabel, room, true), role: quietRole})
+		}
+		lines = append(lines, row)
 		for _, s := range wrapped(d.name+" on "+d.host+" is no longer listed · "+d.verdict(m), width) {
 			lines = append(lines, line{{text: s, role: quietRole}})
 		}
-		if d.field == "parent" && d.text != "" {
+		if d.field == "parent" && d.draft.text() != "" {
 			for _, s := range wrapped("selected parent  "+d.selectedLabel, width) {
 				lines = append(lines, line{{text: s, role: quietRole}})
 			}

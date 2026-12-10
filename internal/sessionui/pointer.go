@@ -44,7 +44,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	if mouse.Mod != 0 {
 		return nil
 	}
-	if m.keysOwner() == keysList && !m.busy && (painted.field.marker != nil || m.fieldDrag != nil) &&
+	if m.keysOwner() == keysList && (!m.busy || m.fold.lost != nil) && (painted.field.marker != nil || m.fieldDrag != nil) &&
 		m.fieldPointer(message, painted.field, m.paint().fields) {
 		return nil
 	}
