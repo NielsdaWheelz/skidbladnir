@@ -1909,6 +1909,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok {
 			parsed.request.Ref = raw.Reference
+			parsed.request.Ref.Generation = raw.Generation
 		} else if binding, ok := parsed.live.Binding.(api.ManagedBinding); ok {
 			if parsed.request.Epoch != "" && parsed.request.Epoch != binding.Epoch {
 				return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
