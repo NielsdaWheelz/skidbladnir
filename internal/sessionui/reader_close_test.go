@@ -34,7 +34,7 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	m := &fixture
 	ref := row.Session.Ref.Reference
 	p := &passageView{browser: m, ref: ref, name: "visible", live: &target, width: 80, height: 24, ground: &m.ground, triage: &m.triage}
-	m.standalone, p.height = true, m.height-2
+	m.standalone, p.height = true, m.height-3
 	m.tenant = p
 	// Reserve the tty owner. This test inspects the dialog handed to it.
 	m.closeInput = &branchDialog{}

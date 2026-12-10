@@ -7,8 +7,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestBrowserErrorsAboveFooter(t *testing.T) {
@@ -34,11 +36,26 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 		t.Fatalf("stale condition after recovery: %v", got)
 	}
 
-	m.width, m.height = 18, 3
+	m.width, m.height = 18, 4
 	m.fail("could not close session")
 	painted = m.paint().lines
-	if len(painted) != m.height || !strings.Contains(m.render([]line{painted[1]}), "error · could") || painted[1].width() > m.width {
-		t.Fatalf("narrow browser failed to show the error above its footer: %v", painted)
+	if len(painted) != m.height || !strings.Contains(m.render(painted[m.footer().status:m.footer().status+1]), "error · could") {
+		t.Fatalf("narrow browser failed to show the error on its status row: %v", painted)
+	}
+	for _, l := range painted {
+		if l.width() > m.width {
+			t.Fatalf("a line is wider than the window: %v", l)
+		}
+	}
+
+	m.height = 3
+	if got := ansi.Strip(m.View().Content); got != "\n\nenlarge" {
+		t.Fatalf("a window below the minimum height painted more than enlarge: %q", got)
+	}
+	m.width, m.fold = 80, fold{kind: foldConfirm, name: "a", machine: "b"}
+	m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if m.browserNavigated || m.fold.kind != foldConfirm {
+		t.Fatal("enlarge dispatched a confirmation for the hidden question")
 	}
 }
 
@@ -73,5 +90,109 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if m.status.inspection != nil || m.fold.kind != foldConversations {
 		t.Fatal("issues view did not restore browser fold")
+	}
+}
+
+func TestEnlargeWithdrawsPaneControlsAndReviewFocus(t *testing.T) {
+	m := model{width: 120, height: minimumHeight - 1, cursor: -1}
+	m.rail.client = &compositor.Client{}
+	m.rail.state = compositor.State{Columns: m.width, Rows: m.height, FocusEvents: 2}
+	p := &passageView{rootPainted: true}
+	m.tenant = p
+	binding := m.currentPaneBinding()
+	m.navFrame[navWork] = []navItem{{target: binding, verb: "type"}}
+	m.navFrame[navSidebar] = []navItem{{target: navPointer{target: pointerTarget{kind: pointerEditor}}, verb: "open editor"}}
+	if !m.beginPaneNavigation(binding) {
+		t.Fatal("fixture cannot enter pane navigation")
+	}
+	*m.nav = m.nav.enter(navSidebar, m.navFrame)
+	r := &desktopReviewFocus{event: 1, focused: true, changed: make(chan struct{}, 1)}
+	r.show(reviewFocusTarget{epoch: "previously shown"})
+	<-r.changed
+	m.recapFocus = r
+
+	m.View()
+	if m.navFrame.canBegin(binding) || m.nav.items[navSidebar].target != nil {
+		t.Fatal("enlarge retained pane controls")
+	}
+	if p.rootPainted || r.display.epoch != "" || r.display.focused || r.display.event != 2 {
+		t.Fatalf("enlarge retained the review display: %+v", r.display)
+	}
+}
+
+func TestEnlargeDropsInputExceptQuit(t *testing.T) {
+	m, _, _ := closeFixture(t, "host")
+	m.height = minimumHeight - 1
+	m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.browserNavigated || m.fold.kind != foldNone {
+		t.Fatal("enlarge dispatched an action on the hidden list")
+	}
+	m.sessionSearch.typing = true
+	m.Update(tea.PasteMsg{Content: "invisible paste"})
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	if m.view.words != "" || m.cursor != 0 {
+		t.Fatal("enlarge edited the search or moved the hidden cursor")
+	}
+	for _, state := range []struct {
+		name    string
+		busy    bool
+		pending *quotaConfirmation
+	}{{name: "idle"}, {name: "busy", busy: true}, {name: "quota pending", pending: &quotaConfirmation{}}} {
+		t.Run(state.name, func(t *testing.T) {
+			m.busy, m.quotaDetails.pending = state.busy, state.pending
+			for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
+				_, cmd := m.Update(key)
+				if state.busy || state.pending != nil {
+					if cmd != nil {
+						t.Fatalf("enlarge acted on %s during a write", key)
+					}
+				} else if cmd == nil || cmd() != (tea.QuitMsg{}) {
+					t.Fatalf("%s did not quit from enlarge", key)
+				}
+			}
+		})
+	}
+	t.Run("at minimum height", func(t *testing.T) {
+		m, _, _ := closeFixture(t, "host")
+		m.height = minimumHeight
+		m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+		if m.fold.kind != foldKeys {
+			t.Fatal("key map did not open at minimum height")
+		}
+	})
+}
+
+func TestRegrowRequiresFreshStatusFrame(t *testing.T) {
+	m := model{width: 80, height: 24, cursor: -1, ctx: t.Context(), ground: ground{noColor: true},
+		client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"})}
+	m.rebuild()
+	m.navOutput = &paneOutput{}
+	m.fold = fold{kind: foldConfirm, name: "a", machine: "b"}
+	m.View()
+	m.navOutput.statusFrame.Store(m.status.version)
+	if !m.statusCanConfirm() {
+		t.Fatal("the initial painted question did not grant confirmation")
+	}
+	m.height = minimumHeight - 1
+	m.View()
+	m.height = 24
+	if m.statusCanConfirm() {
+		t.Fatal("regrowing restored the old grant before painting")
+	}
+	m.View()
+	if m.statusCanConfirm() {
+		t.Fatal("an unwritten frame granted confirmation")
+	}
+	m.navOutput.statusFrame.Store(m.status.version)
+	if !m.statusCanConfirm() {
+		t.Fatal("the newly painted frame did not restore the grant")
+	}
+}
+
+func TestEnlargeMarksLaunchFrame(t *testing.T) {
+	m := model{width: 80, height: minimumHeight - 1, launchVisit: &visitLaunch{paint: 7}}
+	if got := m.View().WindowTitle; got != paneFrameTitle+"7" {
+		t.Fatalf("enlarge launch frame title = %q", got)
 	}
 }

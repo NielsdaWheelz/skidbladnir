@@ -1,6 +1,6 @@
 # the bar
 
-status: spec, 2026-12-10, desktop only; phone follows. none of it is implemented. code references are to `main` at `2b141af9`. when the last cut lands, delete §10 and §11. the rest becomes the contract and supersedes the conflicting clauses in `desktop-status-bar.md`, `desktop-window-notices.md`, `session-shortcuts.md`, `session-launch-shortcuts.md`, `desktop-frame.md` and `design-language.md` §17.
+status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is implemented. code references are to `main` at `2b141af9`. when the last cut lands, delete §10 and §11. the rest becomes the contract and supersedes the conflicting clauses in `desktop-status-bar.md`, `desktop-window-notices.md`, `session-shortcuts.md`, `session-launch-shortcuts.md`, `desktop-frame.md` and `design-language.md` §17.
 
 ## 1. problem
 
@@ -86,11 +86,11 @@ status: spec, 2026-12-10, desktop only; phone follows. none of it is implemented
 - rows counted from the bottom: keys at h−1, caption at h−2, status at h−3.
 - this holds in the table (<110), rail (110–161) and wide (162+) layouts, with or without a stage, and in standalone managed `skid enter`.
 - the stage ends at h−4 and its size is fixed for a given window size.
-- the minimum window height is 4. below it skid paints only `enlarge`.
+- the minimum window height is 4. below it skid paints only `enlarge`. `q` and `ctrl+c` quit unless a browser write or a quota redemption is in flight. skid drops other key presses, pastes and mouse events.
 - direct native `skid enter` has no bar. the guest owns the tty.
-- while idle, every layout shows the same three rows. the table layout with a stage and standalone mode have no caption row today, and now gain one.
+- while idle, every layout shows the same three rows, including a table with a stage and standalone mode.
   - status: notices, by today's priority.
-  - caption: the shown or selected row's caption (`tableCaption`).
+  - caption: the selected row's caption when the list is visible, otherwise the shown session's caption (`tableCaption`).
   - keys: hints.
 
 ### 4.2 anatomy
@@ -506,7 +506,7 @@ good content:
 
 - **deleted**:
   - `fold.go`, all of it: fold kinds, `foldLines`, `composeInline`, `composeFoot`, `capacity`, `foldRoom`, the lost fold.
-  - `statusQuestion` with its `[y/n]`, `yes`, `bodyFits`, `consequence` and `statusAtFooter`.
+  - `statusQuestion` with its `[y/n]`, `yes`, `bodyFits` and `consequence`.
   - `leaveStatusQuestion`.
   - `close_review.go` except `CloseReviewResult` and `CloseReviewProgress`.
   - the y grant of `review_input.go`: `explicitPress`, `earlyY`, the question counters, `WorkYHandled`, `EarlyConfirmation`, `ErrEarlyConfirm`. `Park`, `drainTTY` and framing stay.
@@ -549,11 +549,11 @@ each cut is one PR to `main`, small, and net negative in lines except cut 0. not
 | 4 | `close` in the bar: list, stage chord, chat and drawer chords, managed direct. direct native keeps `d`; its `x`, `n` and `c` go. the provider-binary pin (O17) | `branch.go`, `lifecycle_close.go`, `close_review.go`, `pane_input.go`, `terminalclient/*`, `agentcli/lifecycle.go`, `sessions/lifecycle_close.go`, compositor | raw review, the y grant, the close arms of the browser park, `closed N` | 2, 3 |
 | 5 | `create-trim`: drop the prompt, attachments, fan-out, base, layout approval, window capture. adds `docs/issues/layout-approval-desktop.md` and `docs/issues/attachments-at-birth.md` | `create_*` | `create_prompt.go`, `create_layout_commands.go` | 0 |
 | 6 | `launch-receipt` + `LaunchReceipt.tla` | `launch_receipt.go`, `create_background.go`, `create_shell.go`, `fleetclient/start.go` | two journals | 5 |
-| 7 | `create` in the bar: `N n c`, `ctrl+] n/c`, saved resume, trust slot | `create*.go`, `workspace_trust.go`, `browser_saved_open.go`, `pane_input.go`, compositor | `visit_launch.go`, `create_paint.go`, the draft fold, the rest of the browser park | 2, 4, 6 |
+| 7 | `create` in the bar: `N n c`, `ctrl+] n/c`, saved resume, trust slot. until then the full-window launch draft keeps its two-row footer (`visitLaunchView`) | `create*.go`, `workspace_trust.go`, `browser_saved_open.go`, `pane_input.go`, compositor | `visit_launch.go`, `create_paint.go`, the draft fold, the rest of the browser park | 2, 4, 6 |
 | 8 | worktrees place | `place.go`, `create.go`, `close_status.go` | `create_worktrees.go`, the worktree-removal `statusQuestion` (`close_status.go:125`) | 7 |
 | 9 | defaults place (`D`) | `place.go`, new `defaults.go` | `create_defaults.go` | 7 |
 | 10 | browser places and which-key: `? f2 U`, the saved preview, `a`, `ctrl+]`. agent history's folds (O16): its confirms (native history delete, `close_status.go:131`; bulk delete, `:133`; saved actions and the discard recovery slot, `browser_saved_actions.go`) and the browser half of the lifecycle menu (D22) | `place.go`, `keys.go`, `view.go`, `close_status.go`, `browser_saved_actions.go`, `browser_saved_open.go`, `conversation_lifecycle.go` | `fold.go`, `leaveStatusQuestion` | 4, 8, 9 |
-| 11 | chat page frame | `passages_paint.go`, `passages_view.go`, place owners | `paintModalFooter`, the `stage()` chain, per-place scroll | 10 |
+| 11 | chat page frame. the full-window chat diff gains the bar; until then it keeps its two-row footer (`view.go` `statusFrame`, `checkout_diff.go` `frame`) | `passages_paint.go`, `passages_view.go`, place owners | `paintModalFooter`, the `stage()` chain, per-place scroll | 10 |
 | 12 | chat questions to the bar, including `passages_status.go`, `passages_stash.go`, `passages_listeners.go`, and the chat entry (`ctrl+l`) of the lifecycle menu | `passages_*` question owners, `conversation_lifecycle.go` | per-surface key and paint arms; `statusQuestion` and the old `statusCanConfirm` | 11 |
 | 13 | child form on create's slots | `passages_child.go` | the duplicate selection | 7, 12 |
 | 14 | docs: supersede the clauses listed in the status line | docs | — | 13 |

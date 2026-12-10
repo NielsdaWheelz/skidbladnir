@@ -21,6 +21,19 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+type popupPhase uint8
+
+const (
+	popupNone popupPhase = iota
+	popupFetching
+	popupShown // the browser has dispatched display-popup
+)
+
+type diffFetched struct {
+	operation statusOperation
+	data      []byte
+}
+
 type diffClosed struct {
 	operation statusOperation
 	err       error
@@ -37,23 +50,10 @@ func pageRequest(ref fleetclient.Reference, kind string, file *api.ReviewFile, c
 	return api.ReviewPageRequest{Target: ref.Target(), Kind: kind, File: file, Cursor: cursor}
 }
 
-func checkoutRequest(ref fleetclient.Reference, folder string, file *api.ReviewFile, section, oid string) api.ReviewPageRequest {
-	if file != nil {
-		req := pageRequest(ref, "diff", file, "")
-		req.Worktree = folder
-		return req
-	}
+func (m *model) openCheckoutReader(ref fleetclient.Reference, folder, section, oid string) tea.Cmd {
 	req := pageRequest(ref, "checkout", nil, "")
 	req.Worktree, req.Checkout = folder, &api.ReviewCheckout{Section: section, OID: oid}
-	return req
-}
-
-func (m *model) openCheckoutReader(ref fleetclient.Reference, folder, section, oid string) tea.Cmd {
-	return m.openDiff(ref, checkoutRequest(ref, folder, nil, section, oid))
-}
-
-func (m *model) openFileDiff(ref fleetclient.Reference, folder string, file api.ReviewFile) tea.Cmd {
-	return m.openDiff(ref, checkoutRequest(ref, folder, &file, "", ""))
+	return m.openDiff(ref, req)
 }
 
 func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) tea.Cmd {
@@ -69,11 +69,11 @@ func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) t
 			scope: &checkoutDiffScope{target: *p.latest.Target, epoch: p.latest.Epoch}}
 		return p.diff.fetch("")
 	}
-	if m.side.popup {
+	if m.side.popup != popupNone {
 		return nil
 	}
-	m.side.popup = true
-	ctx, client, comp, operation := m.ctx, m.client, m.rail.client, m.status.operation
+	m.side.popup = popupFetching
+	ctx, client, operation := m.ctx, m.client, m.status.operation
 	return func() tea.Msg {
 		var page api.ReviewPage
 		if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", req, &page); err != nil {
@@ -83,13 +83,16 @@ func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) t
 		if err != nil {
 			return diffClosed{operation, err}
 		}
-		return diffClosed{operation, comp.CheckoutDiff(ctx, data)}
+		return diffFetched{operation, data}
 	}
 }
 
 func reviewError(err error) string {
-	var failure *fleetclient.Failure
-	if !errors.As(err, &failure) {
+	if _, small := errors.AsType[compositor.ErrStageSmall](err); small {
+		return "enlarge to show changes"
+	}
+	failure, ok := errors.AsType[*fleetclient.Failure](err)
+	if !ok {
 		return err.Error()
 	}
 	if failure.Message != "" {
@@ -427,7 +430,7 @@ func (m *checkoutDiff) View() tea.View {
 }
 
 func (m *checkoutDiff) noticeFrame() statusPresentation {
-	return m.status.frame(m.statusForeground(), m.statusConditions(), m.width, m.width, measureFooter(m.height, false).body())
+	return m.status.frame(m.statusForeground(), m.statusConditions(), m.width, m.width, max(0, m.height-2))
 }
 
 func (m *checkoutDiff) windowStatus() *windowStatus {
@@ -470,7 +473,7 @@ func (m *checkoutDiff) statusConditions() []statusCondition {
 
 func (m *checkoutDiff) render(editor bool, shown statusPresentation) tea.View {
 	m.copyButton = false
-	if m.height <= 0 || m.width <= 0 {
+	if m.height < 2 || m.width <= 0 {
 		return tea.NewView("")
 	}
 	if m.width < 5 || m.height < 5 {
@@ -627,8 +630,7 @@ func (m *checkoutDiff) render(editor bool, shown statusPresentation) tea.View {
 }
 
 func (m *checkoutDiff) frame(lines []string, shown statusPresentation) tea.View {
-	f := measureFooter(len(lines), false)
-	last := lines[f.hints]
+	last := lines[len(lines)-1]
 	count := shown.issueCount
 	hints := statusHints(line{{text: ansi.Truncate(last, statusHintRoom(m.width, count), "…")}}, count, m.width)
 	if m.windowStatus().inspection != nil {
@@ -639,8 +641,8 @@ func (m *checkoutDiff) frame(lines []string, shown statusPresentation) tea.View 
 		}
 		hints = shown.inspectionHints
 	}
-	lines[f.hints] = m.ground.renderLine(hints)
-	f.paintStatus(shown.row, func(y int, row line) { lines[y] = m.ground.renderLine(row) })
+	lines[len(lines)-1] = m.ground.renderLine(hints)
+	lines[len(lines)-2] = m.ground.renderLine(shown.row)
 	for i, line := range lines {
 		lines[i] = ansi.Truncate(line, m.width, "")
 	}
