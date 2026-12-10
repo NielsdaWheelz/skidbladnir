@@ -203,11 +203,7 @@ func (m *model) conversationLines(capacity, width int) []line {
 	case p.changes != nil:
 		return m.savedChangeLines(p, capacity)
 	case p.lifecycle != nil:
-		var result []line
-		for _, s := range p.lifecycle.lines() {
-			result = append(result, line{{text: s}})
-		}
-		return result
+		return p.lifecycle.lines(width)
 	default:
 		return m.savedDetailLines(p, capacity, width)
 	}

@@ -20,10 +20,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if p := m.fold.conversations; p != nil && p.lifecycle != nil {
-		if pressed == "ctrl+c" {
-			message = tea.KeyPressMsg{Code: tea.KeyEscape}
-		}
-		action, back := p.lifecycle.key(message, m.statusCanConfirm())
+		action, back := p.lifecycle.key(message, m)
 		if back {
 			p.lifecycle = nil
 			return m.searchConversations()

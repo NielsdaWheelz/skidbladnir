@@ -321,6 +321,12 @@ func (m *model) activeBrowserField() (*field, func() tea.Cmd) {
 		return &m.parentEditor.query, m.parentQueryChanged
 	case m.fold.kind == foldConversations:
 		p := m.fold.conversations
+		if l := p.lifecycle; l != nil {
+			if l.custom && !l.busy && (l.undo == nil || !l.undo.busy) {
+				return &l.date, nil
+			}
+			return nil, nil
+		}
 		if p.worktrees != nil && p.confirmRemoval == nil {
 			return &p.worktreeQuery, m.searchConversations
 		}

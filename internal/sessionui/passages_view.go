@@ -908,6 +908,9 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if p.work != nil && p.answer == nil {
 			return p, p.workPointer(event)
 		}
+		if p.lifecycle != nil {
+			return p, nil
+		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
 		if p.local.Switch != nil {
@@ -917,6 +920,12 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if m := p.commandsMenu; m != nil {
 			if m.query.paste(event.Content) {
 				p.chooseCommand()
+			}
+			return p, nil
+		}
+		if l := p.lifecycle; l != nil {
+			if l.custom && !l.busy && (l.undo == nil || !l.undo.busy) && l.date.paste(event.Content) {
+				p.browser.selectField(nil)
 			}
 			return p, nil
 		}
@@ -1075,7 +1084,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.terminalKey(key)
 	}
 	if p.lifecycle != nil {
-		cmd, back := p.lifecycle.key(key, p.browser.statusCanConfirm())
+		cmd, back := p.lifecycle.key(key, p.browser)
 		if back {
 			p.lifecycle = nil
 		}
