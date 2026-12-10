@@ -64,8 +64,36 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		inspected.TerminalStatus = workerObservationFailure(ctx, err)
 		return inspected
 	}
-	inspected.TerminalStatus = workerStatus(value)
-	if p := value.PendingInteraction; target != nil && p != nil && inspected.TerminalStatus.Interaction.Request() && p.Kind == value.Interaction {
+	var composition managedworker.ReviewComposition
+	var handshakeOK bool
+	if value.State == "needs-input" && value.Request == nil || eligible && value.Thread != "" && value.State != "unavailable" {
+		probe, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		version, err := managedworker.BoundSessionHandshake(probe, socket, session.Agent.PID, session.Agent.StartIdentity)
+		cancel()
+		composition, handshakeOK = version, err == nil
+		if err != nil && eligible {
+			inspected.Review = nil
+			inspected.TerminalStatus = workerObservationFailure(ctx, err)
+			return inspected
+		}
+	}
+	serves := handshakeOK && composition.ServesRequests(value.Thread) && composition.Epoch == value.Epoch
+	predates := handshakeOK && composition.Requests != api.RequestsCapability
+	if eligible && handshakeOK && !predates && !serves {
+		inspected.Review = nil
+		inspected.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
+		return inspected
+	}
+	if eligible && serves && value.State == "needs-input" && value.Request == nil && len(value.Awaiting.Requests) != 0 {
+		pending := value.Awaiting.Requests[0]
+		value.Request = &api.PendingRequest{
+			Handle: pending.Handle, Kind: pending.Kind,
+			Summary: api.RequestName(pending.Display.Summary), Requester: api.RequestName(pending.Requester.Label),
+		}
+	}
+	inspected.TerminalStatus = workerStatus(value, predates)
+	// Keep the old decision carrier until attention and the observer migrate together.
+	if p := value.PendingInteraction; predates && target != nil && p != nil && p.ResponseMode != "message" && inspected.TerminalStatus.Interaction.Request() {
 		decision := api.PendingDecision{Account: target.Account, Thread: value.Thread, Epoch: value.Epoch, ID: p.ID, RequestID: p.RequestID}
 		if decision.Valid() {
 			inspected.TerminalStatus.Decision = decision
@@ -91,7 +119,12 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		}
 		controls.Editor = value.Editor
 		controls.PendingInteraction, controls.PendingInteractions = value.PublicInteractions()
-		if value.SessionProtocol == api.ManagedSessionProtocol || managedworker.CheckSessionProtocol(ctx, socket) == nil {
+		controls.Awaiting = value.Awaiting
+		current := handshakeOK && composition.Protocol == api.ManagedSessionProtocol && composition.ExecutionBackend == managedworker.ExecutionBackend
+		if serves {
+			controls.Capabilities = append(controls.Capabilities, api.RequestsCapability)
+		}
+		if value.SessionProtocol == api.ManagedSessionProtocol || current {
 			controls.SessionProtocol = api.ManagedSessionProtocol
 		}
 		controls.Work = value.PublicWork()

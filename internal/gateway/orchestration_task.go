@@ -390,9 +390,8 @@ func (g *Gateway) joinTask(ctx context.Context, t api.AgentDelegation) (taskComp
 		switch {
 		case errors.Is(err, review.ErrResultPending):
 			if q, ok := g.orchestrationAttention(ctx, m.input, r); ok {
-				scope, ref, offer, attention := q.Attention()
-				if attention {
-					return taskCompletion{Wait: api.NeedsAnswerWait(subject, scope, ref, offer)}, nil
+				if scope, offer, ok := q.Attention(); ok {
+					return taskCompletion{Wait: api.NeedsAnswerWait(subject, scope, offer)}, nil
 				}
 			}
 			if m.order == 0 {
@@ -443,8 +442,8 @@ func (g *Gateway) joinTask(ctx context.Context, t api.AgentDelegation) (taskComp
 			if child.State != "delivered" {
 				if child.TaskRef != nil && child.Reason == "needs_answer" {
 					q := g.observeOrchestrationTask(ctx, *child.TaskRef)
-					if scope, ref, offer, ok := q.Attention(); ok {
-						return taskCompletion{Wait: api.NeedsAnswerWait(subject, scope, ref, offer)}, nil
+					if scope, offer, ok := q.Attention(); ok {
+						return taskCompletion{Wait: api.NeedsAnswerWait(subject, scope, offer)}, nil
 					}
 				}
 				waiting = "joining"

@@ -17,7 +17,7 @@ import (
 // The gateway authorizes the source offer. Recheck its durable disposition under
 // the same store lock as every source page and bind.
 func (d *document) requireOpenQuestionUpload(action, group string, target api.ReviewTarget) error {
-	q, err := d.questionWinner(group, api.ReviewInteractionAnswer{ActionID: action, Target: target, ReceiptOnly: true})
+	q, err := d.questionWinner(group, action, target)
 	if err == nil && q.ActionID != "" {
 		return ErrStale
 	}

@@ -173,9 +173,13 @@ func (p *passageView) stashReady() bool {
 	return true
 }
 
+func (p *passageView) stashCommandAvailable() bool {
+	return p.child == nil && !p.note && (p.candidatePage() || p.canKeepParkedDraft())
+}
+
 func (p *passageView) promptStash(browse bool) tea.Cmd {
 	p.browser.status.begin()
-	if p.canKeepParkedDraft() {
+	if p.child == nil && !p.note && p.canKeepParkedDraft() {
 		// The previous visit no longer owns the live editor. Only this client's
 		// local words and verified file copies move into the ordinary stash.
 		prior := p.local
@@ -318,12 +322,12 @@ func (p *passageView) keepDraft(id string, draft []api.ReviewSegment, refs []api
 // The original stays usable until its text, references and local file snapshots are durable.
 func (p *passageView) appendStash(s *passageStashStore, id string, draft []api.ReviewSegment, threads []api.ReviewThreadReference, files []passageAttachment) bool {
 	if len(s.entries) >= promptStashLimit {
-		p.fail("prompt stash full (100) · open commands → draft stash to delete an entry")
+		p.fail("prompt stash full (100) · ctrl+g stash to delete an entry")
 		return false
 	}
 	entry := passageStashEntry{ID: id, Origin: p.stashOrigin(), Segments: draft, Threads: matchingThreadReferences(draft, threads)}
 	if entry.semantic() && (entry.Origin.Environment == "" || entry.Origin.Conversation.Thread == "") {
-		p.fail("cannot verify the conversation for these references · draft kept")
+		p.fail("cannot verify the conversation for these references")
 		return false
 	}
 	now := time.Now()
@@ -347,7 +351,7 @@ func (p *passageView) appendStash(s *passageStashStore, id string, draft []api.R
 		entry.Files = append(entry.Files, copy)
 	}
 	if err := s.write(append([]passageStashEntry{entry}, s.entries...)); err != nil {
-		p.fail("could not save prompt stash · draft kept")
+		p.fail("could not save prompt stash")
 		return false
 	}
 	return true
@@ -395,7 +399,9 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	if !p.stashAvailable(entry) {
 		return nil
 	}
-	if passageDraftSize(p.local.Draft) > 0 || len(p.local.MainAttachments) > 0 {
+	quote := len(entry.Files)+len(entry.Threads) == 0 && len(entry.Segments) != 0 &&
+		!slices.ContainsFunc(entry.Segments, func(segment api.ReviewSegment) bool { return segment.Citation == nil })
+	if !quote && (passageDraftSize(p.local.Draft) > 0 || len(p.local.MainAttachments) > 0 || len(p.local.MainThreads) > 0) {
 		p.fail("stash or clear the current draft before restoring")
 		return nil
 	}
@@ -435,7 +441,23 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	// Both records carry the original edit identity before its one dispatch.
 	// If reservation fails, the journal cannot dispatch an unclaimed edit.
 	old := p.local
-	if !p.installStashDraft(entry.Segments, entry.Threads, files, entry.ID) {
+	if quote {
+		left, right := passageSplit(old.Draft, old.Caret)
+		left = passageJoin(append(left, entry.Segments...))
+		draft := passageJoin(slices.Concat(left, right))
+		if problem := composerProblem(draft); problem != "" {
+			p.fail(problem)
+			return nil
+		}
+		p.local.Draft, p.local.Caret, p.local.Dirty = draft, passageDraftSize(left), true
+		p.local.Edit = p.newLocalEdit(true)
+		p.local.Edit.StashID = entry.ID
+		p.local.Edit.StashInsert = true
+		if !p.persist() {
+			p.local = old
+			return nil
+		}
+	} else if !p.installStashDraft(entry.Segments, entry.Threads, files, entry.ID) {
 		return nil
 	}
 	s.entries[index].Restoring, s.entries[index].RestoreEdit = p.journal, p.local.Edit.ID
@@ -446,6 +468,7 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 		return nil
 	}
 	p.stashPicker = nil
+	p.readerFocus = readerFocus{focus: passageEditor}
 	if missing {
 		p.fail("file expired or unavailable · remove or replace it with option+f before sending")
 	}
@@ -489,7 +512,9 @@ func (p *passageView) stopStashEdit(edit *passageLocalEdit, editor api.ReviewEdi
 	// Both directions keep their source until acceptance. Adopt the winning
 	// editor without offering to reapply a clear over another writer's words.
 	p.local.Edit, p.local.Dirty, p.local.Conflict = nil, false, false
-	p.local.MainAttachments = nil
+	if !edit.StashInsert {
+		p.local.MainAttachments = nil
+	}
 	p.sendAfterEdit = nil
 	if editor.ID != "" {
 		p.latest.Editor, p.latest.EditorRevision = &editor, editor.Revision

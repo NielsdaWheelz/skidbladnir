@@ -543,7 +543,7 @@ func (p *passageView) openTranscriptMatch(index int) tea.Cmd {
 	client := p.client
 	request := p.transcriptRequest(scope)
 	generation := p.windowGeneration
-	operation := p.browser.status.operation
+	operation := p.browser.status.begin()
 	return func() tea.Msg {
 		defer cancel()
 		result := passageTranscriptResult{statusOperation: operation, view: p, tool: state, kind: "match", index: index, match: match, generation: generation}
@@ -609,18 +609,26 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 	}
 	scope, ok := p.transcriptScope()
 	if !ok || scope != state.scope || result.generation != p.windowGeneration {
-		state.mode = ""
 		return nil
 	}
+	reportMatch := func(text string, failed bool) {
+		if state.index > 0 {
+			text += " · ctrl+g earlier"
+		}
+		if state.index+1 < len(state.matches) {
+			text += " · ctrl+g later"
+		}
+		p.result(text, failed)
+	}
 	if result.err != nil {
-		state.mode = ""
 		if errors.Is(result.err, context.Canceled) {
 			return nil
 		}
-		p.fail(reviewError(result.err))
 		if result.kind == "match" {
 			state.index = result.index
-			p.fail("transcript match unavailable · option+, earlier · option+. later")
+			reportMatch("transcript match unavailable", true)
+		} else {
+			p.fail(reviewError(result.err))
 		}
 		return nil
 	}
@@ -641,17 +649,17 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 		p.readAt(result.page, false)
 		if !p.highlight([]api.ReviewAnchor{result.match}) {
 			p.restoreReader(before)
-			p.fail("transcript match unavailable · option+, earlier · option+. later")
+			reportMatch("transcript match unavailable", true)
 			return nil
 		}
 		if p.reveal == nil {
 			p.reveal = before
 		}
-		p.receipt(fmt.Sprintf("match %d of %d", state.index+1, len(state.matches)))
+		text := fmt.Sprintf("match %d of %d", state.index+1, len(state.matches))
 		if state.omission != "" {
-			p.appendResult(" · " + state.omission)
+			text += " · " + state.omission
 		}
-		p.appendResult(" · option+, earlier · option+. later")
+		reportMatch(text, false)
 	case api.ReviewTranscriptLastResponse:
 		if result.text == "" {
 			p.fail("no retained response")

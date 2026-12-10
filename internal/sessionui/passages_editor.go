@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,13 +51,14 @@ func composerProblem(segments []api.ReviewSegment) string {
 }
 
 type passageLocalEdit struct {
-	unsent  bool                        // Only the reader that prepared this edit may make its first dispatch.
-	Files   []passageAttachment         `json:"files,omitempty"`
-	StashID string                      `json:"stashId,omitempty"`
-	Threads []api.ReviewThreadReference `json:"threads,omitempty"`
-	Draft   []api.ReviewSegment         `json:"draft"`
-	ID      string                      `json:"id"`
-	Request api.ReviewEditorEdit        `json:"request"`
+	unsent      bool                        // Only the reader that prepared this edit may make its first dispatch.
+	Files       []passageAttachment         `json:"files,omitempty"`
+	StashID     string                      `json:"stashId,omitempty"`
+	StashInsert bool                        `json:"stashInsert,omitempty"`
+	Threads     []api.ReviewThreadReference `json:"threads,omitempty"`
+	Draft       []api.ReviewSegment         `json:"draft"`
+	ID          string                      `json:"id"`
+	Request     api.ReviewEditorEdit        `json:"request"`
 }
 
 type passageEditorState struct {
@@ -532,11 +534,11 @@ func (p *passageView) replaceEditor(start, end int, insert []api.ReviewSegment) 
 	saved, oldCaret, oldDirty := *current, *caret, p.local.Dirty
 	*caret = passageDraftSize(left)
 	*current = next
-	if p.child != nil {
-		p.child.Manifest = nil
-		return nil, p.persist()
-	}
-	if !p.note && current == &p.local.Draft {
+	child := p.child
+	var manifest *api.ReviewContextManifest
+	if child != nil {
+		manifest, child.Manifest = child.Manifest, nil
+	} else if !p.note && current == &p.local.Draft {
 		p.local.Dirty = true
 		if p.sendAfterEdit != nil {
 			p.sendAfterEdit = nil
@@ -545,10 +547,13 @@ func (p *passageView) replaceEditor(start, end int, insert []api.ReviewSegment) 
 	}
 	if !p.persist() {
 		*current, *caret, p.local.Dirty = saved, oldCaret, oldDirty
+		if child != nil {
+			child.Manifest = manifest
+		}
 		return nil, false
 	}
 	p.selection = nil
-	if p.note || current == &p.local.FollowUp {
+	if child != nil || p.note || current == &p.local.FollowUp {
 		return nil, true
 	}
 	p.editGeneration++
@@ -1116,13 +1121,16 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			p.fail("command outcome unknown · choose check delivery")
 			return
 		}
-		p.fail("delivery unknown · inspect " + p.name)
+		notice := p.unknownDeliveryLabel()
+		if delivery.Scope == "main" {
+			notice += " · shift+tab to resolve"
+		}
+		p.fail(notice)
 		if receipt.Reason == "previous_goal_cleared_new_goal_unconfirmed" {
 			p.fail("previous goal cleared · new goal unconfirmed · inspect " + p.name)
 		}
 		if p.local.Delivery.Scope == "main" {
 			p.local.WaitRevision, p.local.WaitUnknown = p.local.Delivery.EditorRevision, true
-			p.appendResult(" · option+u starts a fresh draft")
 		}
 	case "claimed":
 		p.fail("delivery pending")
@@ -1230,23 +1238,36 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) canStartFreshDraft() bool {
-	editor, local := p.latest.Editor, &p.local
-	return p.workCurrent && !p.note && local.WaitUnknown && local.WaitRevision != 0 && local.Delivery == nil &&
-		editor != nil && !editor.PendingClaimed && editor.Revision == local.WaitRevision && editor.ID == local.ID
+func (p *passageView) unknownDeliveryLabel() string {
+	provider := "the provider"
+	if c := p.latest.Conversation; c != nil && c.Provider != "" {
+		provider = strings.ToLower(c.Provider)
+	}
+	return "last send · may have reached " + provider
 }
 
-func (p *passageView) freshDraft() tea.Cmd {
+func (p *passageView) stashUnknownDelivery() tea.Cmd {
 	editor, local := p.latest.Editor, &p.local
+	notice := "new draft"
+	if len(local.Draft) != 0 {
+		stashID := editor.ID + ":" + strconv.FormatInt(local.WaitRevision, 10)
+		if !p.keepDraft(stashID, local.Draft, local.MainThreads, nil) {
+			return nil
+		}
+		notice = "sent words kept in prompt stash · new draft"
+	}
+	prior := *local
 	local.WaitUnknown, local.WaitRevision = false, 0
 	local.Base, local.Revision = slices.Clone(editor.Segments), editor.Revision
-	local.MainThreads = nil
+	local.MainThreads = matchingThreadReferences(local.FollowUp, local.MainThreads)
 	local.Draft, local.Caret = local.FollowUp, local.FollowCaret
 	local.FollowUp, local.FollowCaret = nil, 0
 	local.Dirty = true
 	if !p.persist() {
+		*local = prior
 		return nil
 	}
+	p.receipt(notice)
 	return p.flushEditor()
 }
 

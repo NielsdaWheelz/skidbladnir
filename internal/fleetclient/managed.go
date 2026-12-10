@@ -53,31 +53,31 @@ type ManagedProposedPlan struct {
 }
 
 type ManagedView struct {
-	OrchestrationModes  []api.OrchestrationDeliveryMode `json:"orchestrationModes,omitempty"`
-	SavedRef            string                          `json:"savedRef,omitempty"`
-	RunningTurnRef      string                          `json:"runningTurnRef,omitempty"`
-	UsageLimits         *api.QuotaProfileView           `json:"usageLimits,omitempty"`
-	ProposedPlans       []ManagedProposedPlan           `json:"proposedPlans,omitempty"`
-	ResumeCompaction    *api.ReviewResumeCompaction     `json:"resumeCompaction,omitempty"`
-	Lifecycle           *api.AppLifecycle               `json:"lifecycle,omitempty"`
-	EnvironmentID       string                          `json:"environmentId,omitempty"`
-	Target              *api.ReviewTarget               `json:"target,omitempty"`
-	Epoch               string                          `json:"epoch,omitempty"`
-	Work                []api.ReviewWork                `json:"work,omitempty"`
-	AvailableActions    []api.ReviewAvailableAction     `json:"availableActions,omitempty"`
-	Commands            []api.ReviewCommand             `json:"commands,omitempty"`
-	CurrentRoot         string                          `json:"currentRoot,omitempty"`
-	Capabilities        []string                        `json:"capabilities,omitempty"`
-	AttachmentLimits    []api.ReviewAttachmentLimits    `json:"attachmentLimits,omitempty"`
-	AttachmentTypes     map[string][]string             `json:"attachmentTypes,omitempty"`
-	Revision            string                          `json:"revision,omitempty"`
-	Model               string                          `json:"model,omitempty"`
-	Activity            string                          `json:"activity,omitempty"`
-	Modes               []string                        `json:"modes,omitempty"`
-	UnavailableModes    map[string]string               `json:"unavailableModes,omitempty"`
-	Gaps                []string                        `json:"gaps,omitempty"`
-	PendingInteractions []api.ReviewInteraction         `json:"pendingInteractions,omitempty"`
-	RecalledInput       *api.ReviewRecalledInput        `json:"recalledInput,omitempty"`
+	OrchestrationModes []api.OrchestrationDeliveryMode `json:"orchestrationModes,omitempty"`
+	SavedRef           string                          `json:"savedRef,omitempty"`
+	RunningTurnRef     string                          `json:"runningTurnRef,omitempty"`
+	UsageLimits        *api.QuotaProfileView           `json:"usageLimits,omitempty"`
+	ProposedPlans      []ManagedProposedPlan           `json:"proposedPlans,omitempty"`
+	ResumeCompaction   *api.ReviewResumeCompaction     `json:"resumeCompaction,omitempty"`
+	Lifecycle          *api.AppLifecycle               `json:"lifecycle,omitempty"`
+	EnvironmentID      string                          `json:"environmentId,omitempty"`
+	Target             *api.ReviewTarget               `json:"target,omitempty"`
+	Epoch              string                          `json:"epoch,omitempty"`
+	Work               []api.ReviewWork                `json:"work,omitempty"`
+	AvailableActions   []api.ReviewAvailableAction     `json:"availableActions,omitempty"`
+	Commands           []api.ReviewCommand             `json:"commands,omitempty"`
+	CurrentRoot        string                          `json:"currentRoot,omitempty"`
+	Capabilities       []string                        `json:"capabilities,omitempty"`
+	AttachmentLimits   []api.ReviewAttachmentLimits    `json:"attachmentLimits,omitempty"`
+	AttachmentTypes    map[string][]string             `json:"attachmentTypes,omitempty"`
+	Revision           string                          `json:"revision,omitempty"`
+	Model              string                          `json:"model,omitempty"`
+	Activity           string                          `json:"activity,omitempty"`
+	Modes              []string                        `json:"modes,omitempty"`
+	UnavailableModes   map[string]string               `json:"unavailableModes,omitempty"`
+	Gaps               []string                        `json:"gaps,omitempty"`
+	Awaiting           api.Awaiting                    `json:"awaiting,omitzero"`
+	RecalledInput      *api.ReviewRecalledInput        `json:"recalledInput,omitempty"`
 }
 
 func (client *Client) managedPeer(request Request) (peer, bool) {
@@ -285,12 +285,20 @@ type managedPage struct {
 }
 
 func (client *Client) managedPage(ctx context.Context, ref Reference, expected *api.ReviewConversation, epoch string) (managedPage, error) {
+	host, ok := client.peerByMachine(ref.Machine)
+	if !ok {
+		return managedPage{}, Failed("machine_unknown", "not_sent").Error
+	}
+	return client.managedPageAt(ctx, host, ref, expected, epoch)
+}
+
+func (client *Client) managedPageAt(ctx context.Context, host peer, ref Reference, expected *api.ReviewConversation, epoch string) (managedPage, error) {
 	in := api.ReviewPageRequest{
 		Kind: "conversation", Latest: true, Conversation: expected, Epoch: epoch,
 		Target: ref.Target(),
 	}
 	var out managedPage
-	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", in, &out); err != nil {
+	if err := client.reviewAt(ctx, host, http.MethodPost, "/v1/review-pages", in, &out); err != nil {
 		return managedPage{}, err
 	}
 	if out.Target == nil || !managedTargetMatches(ref, *out.Target) ||
@@ -324,8 +332,8 @@ func (client *Client) managedWorkPage(ctx context.Context, ref Reference, reques
 	}
 	if in.Conversation == nil || out.Conversation == nil || *out.Conversation != *in.Conversation ||
 		out.Session != ref.SessionRef() || out.WorkID != in.WorkID || !api.ValidUUID(out.Epoch) || in.Epoch != "" && out.Epoch != in.Epoch ||
-		out.Target != nil || out.Editor != nil || out.Interaction != nil || out.CurrentRoot != "" ||
-		len(out.AvailableActions) != 0 || len(out.Commands) != 0 || len(out.PendingInteractions) != 0 || len(out.Modes) != 0 ||
+		out.Target != nil || out.Editor != nil || out.CurrentRoot != "" ||
+		len(out.AvailableActions) != 0 || len(out.Commands) != 0 || !out.Awaiting.IsZero() || len(out.Modes) != 0 ||
 		slices.ContainsFunc(out.Blocks, func(b api.ReviewBlock) bool { return b.WorkID != in.WorkID }) {
 		return Failed("ReviewStale", "not_sent")
 	}

@@ -19,6 +19,7 @@ type passageFocus uint8
 const (
 	passageEditor passageFocus = iota
 	passageConversation
+	passagePending
 	passageShelf
 )
 
@@ -74,6 +75,10 @@ type passageChip struct {
 }
 
 type passageView struct {
+	readerFocus
+	painted         []paintedRow
+	pendingHits     map[int]pendingHit
+	clickedPending  pendingHit
 	keysPaint       passageKeys
 	now             func() time.Time
 	heardAt         time.Time
@@ -200,7 +205,6 @@ type passageView struct {
 	child                            *passageChild
 	width                            int
 	height                           int
-	focus                            passageFocus
 	book                             transcriptBook
 	window                           api.ReviewPage
 	live                             *api.LiveTarget
@@ -343,8 +347,8 @@ func (p *passageView) Init() tea.Cmd {
 
 func (p *passageView) tick() tea.Cmd {
 	delay := time.Second
-	if p.visible() && p.workCurrent && !p.blurred && p.following() && p.rootPainted &&
-		(p.sending || p.latest.Activity == "working" && !p.hasBlockingInteraction()) {
+	if p.visible() && (p.answerInFlight() || p.sending ||
+		p.workCurrent && (p.latest.Activity == "working" || p.hasOpenRequest())) {
 		delay = 100 * time.Millisecond
 	}
 	p.pollGeneration++
@@ -440,6 +444,7 @@ func (p *passageView) copyText() tea.Cmd {
 }
 
 func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	defer p.clearMissingPendingFocus()
 	// A late reply still settles its domain state. The original operation alone
 	// can publish the result into the window shared by the reader and checkout.
 	if r, ok := msg.(interface{ receiptOperation() statusOperation }); ok {
@@ -457,7 +462,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if p.historyCycle != nil {
 		if k, ok := msg.(tea.KeyPressMsg); ok && (k.String() == "esc" || k.String() == "ctrl+c") {
 			p.endPromptHistory()
-			p.lastEscape = time.Time{}
 			return p, nil
 		}
 		if !p.preparePromptHistory(msg) {
@@ -471,15 +475,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.cancelSeek()
 		}
 	}
-	switch k := msg.(type) {
-	case tea.KeyPressMsg:
-		if k.String() != "esc" {
-			p.lastEscape = time.Time{}
-		}
-	case tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
-		p.lastEscape = time.Time{}
-	}
-
 	switch msg.(type) {
 	case tea.KeyPressMsg, tea.PasteMsg, tea.MouseClickMsg, tea.MouseWheelMsg:
 		p.wantedWork = nil
@@ -491,7 +486,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch input := msg.(type) {
 		case tea.KeyPressMsg:
 			switch input.String() {
-			case "enter", "tab", "alt+c":
+			case "enter", "tab":
 				return p, nil
 			}
 			p.fail("finishing stash edit · ctrl+] d detaches")
@@ -843,6 +838,17 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, nil
 	case tea.MouseMsg:
+		panel := p.clickedAnswer
+		p.clickedAnswer = answerHit{}
+		if p.readerModal() {
+			p.pointerPress, p.pressedRead, p.drag = passageHit{}, readingButton{}, false
+		}
+		defer func() {
+			p.clickedPending = pendingHit{}
+			p.wheelTranscript = false
+		}()
+		click, left := event.(tea.MouseClickMsg)
+		left = left && click.Button == tea.MouseLeft
 		if wheel, ok := event.(tea.MouseWheelMsg); ok && p.wheelTranscript {
 			switch wheel.Button {
 			case tea.MouseWheelUp:
@@ -852,21 +858,18 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if p.commandsMenu != nil {
-			hit := p.clickedAnswer
-			p.clickedAnswer = answerHit{}
-			if click, ok := event.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && hit.menu == p.commandsMenu && hit.command != "" {
-				return p, p.runCommand(hit.command, hit.nativeOffer)
+			if left && panel.menu == p.commandsMenu && panel.command != "" {
+				return p, p.runCommand(panel.command, panel.nativeOffer)
 			}
 			return p, nil
 		}
 		if p.modelOpen() {
 			return p, nil
 		}
-		if hit := p.clickedAnswer.activity; hit.kind != "" {
-			p.clickedAnswer = answerHit{}
-			return p, p.openActivity(hit)
-		}
 		if p.waiting != nil {
+			if left && panel.activity.kind != "" {
+				return p, p.openActivity(panel.activity)
+			}
 			return p, nil
 		}
 		if p.terminalDrawer != nil {
@@ -892,22 +895,25 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if p.answer != nil {
-			hit := p.clickedAnswer
-			p.clickedAnswer = answerHit{}
-			if click, ok := event.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && hit.offer != nil && hit.offer == p.answer {
-				return p, p.instantChoice(hit.choice)
+			if left && panel.offer == p.answer {
+				return p, p.instantChoice(panel.choice)
 			}
 			return p, nil
 		}
-		if p.work != nil && p.answer == nil {
+		if p.work != nil {
 			return p, p.workPointer(event)
+		}
+		if p.readerModal() {
+			return p, nil
+		}
+		if cmd, handled := p.pendingInput(event); handled {
+			return p, cmd
+		}
+		if p.local.Switch != nil {
+			return p, nil
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
-		if p.local.Switch != nil {
-			p.fail("provider switch pending")
-			return p, nil
-		}
 		if m := p.commandsMenu; m != nil {
 			m.query += displaytext.SingleLine(event.Content)
 			p.chooseCommand()
@@ -982,15 +988,20 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return p, nil
 		}
-		if p.work == nil && p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
+		if cmd, handled := p.pendingInput(event); handled {
+			return p, cmd
+		}
+		if p.readerModal() {
+			return p, nil
+		}
+		if p.local.Switch != nil {
+			p.fail(p.switchNotice())
+			return p, nil
+		}
+		if p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
 			return p, p.pasteComposer(event.Content, plain)
 		}
 	case tea.KeyPressMsg:
-		if p.waiting != nil && p.commandsMenu == nil && !p.modelOpen() {
-			if handled, cmd := p.waitingKey(event); handled {
-				return p, cmd
-			}
-		}
 		return p, p.key(event)
 	}
 	return p, nil
@@ -1003,14 +1014,37 @@ func (p *passageView) takePlainPaste() bool {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
-	previousEscape := p.lastEscape
-	p.lastEscape = time.Time{}
-
+	if cmd, handled := p.pendingInput(key); handled {
+		return cmd
+	}
+	if p.local.Switch != nil && !p.readerModal() {
+		switch key.String() {
+		case "shift+tab", "esc", "ctrl+g", "ctrl+f":
+		case "up", "down":
+			if p.focus == passageEditor {
+				return nil
+			}
+		case "/":
+			draft := p.composerDraft()
+			if p.focus == passageEditor && !p.note && p.child == nil && len(draft.words)+len(draft.refs)+len(draft.files) == 0 {
+				return p.openCommands()
+			}
+			fallthrough
+		default:
+			p.fail(p.switchNotice())
+			return nil
+		}
+	}
 	if p.commandsMenu != nil {
 		return p.actionPanelKey(key)
 	}
 	if p.modelOpen() {
 		return p.modelKey(key)
+	}
+	if p.waiting != nil {
+		if handled, cmd := p.waitingKey(key); handled {
+			return cmd
+		}
 	}
 	// Each overlay handles escape at its own depth. A live raw terminal receives
 	// the original key. Only a cancel that reaches the composer may stop a turn.
@@ -1099,19 +1133,12 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	if p.local.Switch != nil && key.String() != "ctrl+g" && key.String() != "ctrl+f" {
-		switch key.String() {
-		case "enter", "tab", "alt+c":
-			return nil
-		}
-		if key.Text == "/" && p.focus == passageEditor && !p.note && p.child == nil && p.answer == nil && len(p.switchChoices) == 0 && passageDraftSize(p.local.Draft) == 0 && len(p.local.MainThreads) == 0 {
-			return p.openCommands()
-		}
-		p.fail("provider switch pending · /switch checks it")
-		return nil
-	}
 	if len(p.switchChoices) > 0 {
-		return p.switchKey(key.String())
+		cmd := p.switchKey(key.String())
+		if p.local.Switch != nil {
+			p.painted = nil
+		}
+		return cmd
 	}
 	if p.threadPicker != nil {
 		return p.threadPickerKey(key)
@@ -1140,17 +1167,33 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if p.work != nil && p.answer == nil {
 		return p.workKey(key)
 	}
-	if cancel && p.child == nil && !p.note && p.focus == passageEditor && p.seekCancel == nil && !p.jumpBack && p.reveal == nil {
+	if cancel && p.child == nil && !p.note && p.focus == passageEditor && p.seekCancel == nil && p.reveal == nil {
 		p.sendAfterEdit = nil
-		return p.stopTurn()
+		if offer, ok := p.stopOffer(); ok {
+			return p.stopCurrentOffer(offer)
+		}
+		return nil
 	}
 	if handled, cmd := p.shortcut(key); handled {
 		return cmd
 	}
-	return p.conversationKey(key, previousEscape)
+	if p.readerModal() {
+		return nil
+	}
+	if p.focus == passagePending {
+		if p.item == (pendingID{}) {
+			p.receipt("nothing selected · ↑ to choose")
+		}
+		return nil
+	}
+	if p.focus == passageEditor && p.child == nil && key.String() == "shift+tab" {
+		live, _, _ := p.livePending(p.item)
+		return p.moveReaderFocus("shift+tab", live)
+	}
+	return p.conversationKey(key)
 }
 
-func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.Time) tea.Cmd {
+func (p *passageView) conversationKey(key tea.KeyPressMsg) tea.Cmd {
 	if p.child != nil && p.focus == passageEditor {
 		if handled, command := p.childKey(key); handled {
 			return command
@@ -1159,17 +1202,10 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 	switch key.String() {
 	case "esc":
 		p.sendAfterEdit = nil
-		if p.focus == passageShelf {
-			p.focus = passageEditor
-			return nil
-		}
 		if p.seekCancel != nil {
 			p.windowGeneration++
 
 			return p.cancelSeek()
-		}
-		if p.jumpBack {
-			return p.back()
 		}
 		if back := p.reveal; back != nil {
 			p.restoreReader(back)
@@ -1178,40 +1214,17 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 
 			return nil
 		}
+		if p.focus == passageConversation {
+			return p.moveReaderFocus("esc", nil)
+		}
 		if cmd, handled := p.takePrompt(true); handled {
 			return cmd
 		}
 		if p.child != nil || p.note {
 			p.child = nil
 			p.note = false
-			p.focus = passageEditor
-			return nil
-		}
-		if p.focus != passageEditor {
-			p.book.prefix = 0
-			p.focus = passageEditor
-			return nil
-		}
-		if p.latest.CurrentRoot == "" && p.workCurrent && p.composerEmpty() && !p.unsettledAction() && !p.hasBlockingInteraction() {
-			now := p.now()
-			if !previousEscape.IsZero() && now.Sub(previousEscape) <= 750*time.Millisecond {
-				return p.focusMessage(true)
-			}
-			p.lastEscape = now
 		}
 		return nil
-	case "ctrl+up":
-		return p.focusMessage(false)
-	case "ctrl+right":
-		if len(p.shelf) > 0 {
-			p.focus = passageShelf
-		}
-		return nil
-	case "ctrl+end":
-		if p.canGoLive() {
-			p.goLive()
-			return p.cancelSeek()
-		}
 	case "pgup", "pgdown":
 		step := max(1, p.transcriptHeight-1)
 		if p.window.WorkInspection != nil {
@@ -1223,32 +1236,6 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 		return p.scroll(step)
 	}
 	switch p.focus {
-	case passageShelf:
-		if len(p.shelf) == 0 {
-			return nil
-		}
-		switch key.String() {
-		case "up":
-			p.row = max(0, p.row-1)
-		case "down":
-			p.row = min(len(p.shelf)-1, p.row+1)
-		case "x":
-			p.shelf = append(p.shelf[:p.row], p.shelf[p.row+1:]...)
-			p.row = max(0, min(len(p.shelf)-1, p.row))
-			if len(p.shelf) == 0 {
-				p.focus = passageEditor
-			}
-		case "j", "enter":
-			return p.jump(p.shelf[p.row])
-		case "q", "n":
-			p.child = nil
-			p.note, p.focus = key.String() == "n", passageEditor
-			_, caret := p.editorText()
-			citation := p.shelf[p.row]
-			return p.changeEditor(*caret, *caret, []api.ReviewSegment{{Citation: &citation}})
-		case "a":
-			return p.ask(p.shelf[p.row])
-		}
 	case passageEditor:
 		return p.editKey(key)
 	case passageConversation:
@@ -1310,9 +1297,6 @@ func (p *passageView) observeWriter(previous api.ReviewPage) {
 	}
 	if previous.CurrentRoot != p.latest.CurrentRoot {
 		p.stoppedRoot = ""
-	}
-	if previous.Epoch != p.latest.Epoch || previous.CurrentRoot != p.latest.CurrentRoot {
-		p.lastEscape = time.Time{}
 	}
 	if p.answer != nil {
 		if p.answer.ResponseMode != "message" {
@@ -1396,12 +1380,4 @@ func (p *passageView) unsettledAction() bool {
 	return p.workBusy || local.WorkReceipt != nil || p.answerBusy != "" || len(local.AnswerAttempts) > 0 ||
 		p.sending || local.Delivery != nil || local.WaitUnknown || local.Edit != nil && local.Edit.Request.RequireIdle ||
 		local.Switch != nil || local.SideChat != nil || local.Child != nil && local.Child.Confirmed
-}
-
-func (p *passageView) stopTurn() tea.Cmd {
-	offer, ok := p.stopOffer()
-	if !ok {
-		return nil
-	}
-	return p.stopCurrentOffer(offer)
 }

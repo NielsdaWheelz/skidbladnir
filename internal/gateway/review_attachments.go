@@ -30,26 +30,52 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, managedworker.ErrSessionProtocol)
 		return
 	}
-	if !api.ValidUUID(req.Epoch) || !(api.ReviewAttachmentManifest{Target: req.Target, Attachment: req.Attachment, InteractionID: req.InteractionID}).ValidPart() || req.InteractionID != "" && (req.Source != nil || index >= api.QuestionAttachmentCount) {
+	manifest := api.ReviewAttachmentManifest{Target: req.Target, Attachment: req.Attachment, InteractionID: req.InteractionID, Question: req.Question}
+	if !api.ValidUUID(req.Epoch) || !manifest.ValidPart() ||
+		(req.InteractionID != "" || req.Question != nil) && (req.Source != nil || index >= api.QuestionAttachmentCount) {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
-	socket, err := g.managedActor(r.Context(), req.Target)
-	messageFile := false
-	if req.InteractionID != "" {
-		var offer api.ReviewInteraction
+	out, err := g.stageReviewAttachment(r.Context(), id, index, offset, req)
+	if errors.Is(err, review.ErrContextChecksum) {
+		writeError(w, apiError{api.Error{Code: "ReviewAttachmentChecksum", Message: "attachment bytes changed. restart upload at offset zero."}, http.StatusConflict})
+		return
+	}
+	reviewResult(w, out, err)
+}
+
+func (g *Gateway) stageReviewAttachment(ctx context.Context, id string, index, offset int, req api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
+	if req.Question != nil && req.Question.Kind == api.AttachmentRequest {
+		// Only the answer operation checks the handle against the provider.
+		socket, err := g.resolveManagedActor(ctx, req.Target)
+		if err != nil {
+			return api.ReviewContextProgress{}, err
+		}
+		return g.reviews.StageAttachment(ctx, socket, id, index, offset, req)
+	}
+	socket, err := g.managedActor(ctx, req.Target)
+	group := req.InteractionID
+	if req.Question != nil {
+		group = req.Question.MessageQuestion.ID
+	}
+	if group != "" {
+		var message api.MessageQuestion
+		var interaction api.ReviewInteraction
 		if err == nil {
 			var status managedworker.Response
-			status, err = managedworker.Call(r.Context(), socket, managedworker.Request{Op: "review-controls"})
+			status, err = managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
 			if err == nil {
 				if status.Thread != req.Target.Thread || status.Epoch != req.Epoch {
 					err = errManagedDestinationChanged
 				} else {
-					_, pending := status.PublicInteractions()
-					for _, q := range pending {
-						if q.ID == req.InteractionID {
-							offer = q
-							break
+					message = pendingMessageQuestion(status.Awaiting, group)
+					if message.ID == "" && req.Question == nil {
+						_, pending := status.PublicInteractions()
+						for _, q := range pending {
+							if q.ID == group && q.ResponseMode != "message" {
+								interaction = q
+								break
+							}
 						}
 					}
 				}
@@ -58,30 +84,28 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, errManagedDestinationChanged) {
 			// Staging is local. Only the later complete group answer may wake
 			// this exact retired owner; a live callback cannot be reopened.
-			offer, _, err = g.savedMessageQuestion(r.Context(), req.InteractionID, req.Target)
+			message, _, err = g.savedMessageQuestion(ctx, group, req.Target)
 		}
-		if err == nil {
-			messageFile = offer.ResponseMode == "message"
-			if offer.ID != req.InteractionID || offer.AnswerUnavailableReason != "" {
-				err = review.ErrStale
-			} else if messageFile {
-				open, e := g.currentQuestionOffers(r.Context(), req.Target, []api.ReviewInteraction{offer})
-				if e != nil {
-					err = e
-				} else if len(open) != 1 || !slices.ContainsFunc(offer.Fields, func(f api.ReviewQuestionField) bool { return f.AllowsAttachments }) {
-					err = review.ErrStale
-				} else if !req.Attachment.Valid(req.Target.Foreground.Provider) {
-					err = review.ErrInvalid
-				}
-			} else if !offer.AllowsAttachments {
-				err = review.ErrStale
-			} else if req.Attachment.Window != (api.CapturedWindow{}) {
-				_, err = attachmentTypes(r.Context(), socket, req.Target.Thread, req.Epoch)
+		if err != nil {
+			return api.ReviewContextProgress{}, err
+		}
+		if message.ID != "" {
+			if message.Status != "" || message.Reason != "" || !slices.ContainsFunc(message.Fields, func(f api.ReviewQuestionField) bool { return f.AllowsAttachments }) {
+				return api.ReviewContextProgress{}, review.ErrStale
 			}
+			// The worker's ordinary input path reads the group from interactionId.
+			req.InteractionID, req.Question = group, nil
+			return g.reviews.StageMessageQuestionAttachment(ctx, id, index, offset, req)
+		}
+		if interaction.ID == "" || interaction.AnswerUnavailableReason != "" || !interaction.AllowsAttachments {
+			return api.ReviewContextProgress{}, review.ErrStale
+		}
+		if req.Attachment.Window != (api.CapturedWindow{}) {
+			_, err = attachmentTypes(ctx, socket, req.Target.Thread, req.Epoch)
 		}
 	} else if err == nil {
 		var types map[string][]string
-		types, err = attachmentTypes(r.Context(), socket, req.Target.Thread, req.Epoch)
+		types, err = attachmentTypes(ctx, socket, req.Target.Thread, req.Epoch)
 		if err == nil &&
 			!slices.Contains(types["send"], req.Attachment.MediaType) &&
 			!slices.Contains(types["steer"], req.Attachment.MediaType) &&
@@ -90,28 +114,19 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		reviewError(w, err)
-		return
+		return api.ReviewContextProgress{}, err
 	}
-	var out api.ReviewContextProgress
-	if messageFile {
-		out, err = g.reviews.StageMessageQuestionAttachment(r.Context(), id, index, offset, req)
-	} else if req.Source == nil {
-		out, err = g.reviews.StageAttachment(r.Context(), socket, id, index, offset, req)
-	} else if offset != 0 || req.Page != "" || id == req.Source.Action {
-		err = review.ErrInvalid
-	} else {
-		var part review.RetainedAttachment
-		part, err = g.retainedAttachment(r.Context(), socket, req.Target, req.Epoch, *req.Source, req.Attachment)
-		if err == nil {
-			out, err = g.reviews.StageRetainedAttachment(r.Context(), socket, id, index, part)
-		}
+	if req.Source == nil {
+		return g.reviews.StageAttachment(ctx, socket, id, index, offset, req)
 	}
-	if errors.Is(err, review.ErrContextChecksum) {
-		writeError(w, apiError{api.Error{Code: "ReviewAttachmentChecksum", Message: "attachment bytes changed. restart upload at offset zero."}, http.StatusConflict})
-		return
+	if offset != 0 || req.Page != "" || id == req.Source.Action {
+		return api.ReviewContextProgress{}, review.ErrInvalid
 	}
-	reviewResult(w, out, err)
+	part, err := g.retainedAttachment(ctx, socket, req.Target, req.Epoch, *req.Source, req.Attachment)
+	if err != nil {
+		return api.ReviewContextProgress{}, err
+	}
+	return g.reviews.StageRetainedAttachment(ctx, socket, id, index, part)
 }
 
 func attachmentTypes(ctx context.Context, socket, thread, epoch string) (map[string][]string, error) {

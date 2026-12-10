@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -73,7 +72,7 @@ sessions
   send             deliver a message to a managed agent
   action           apply a typed control to a managed session
   workflow         list this machine's enabled workflow hooks
-  answer           answer or observe an exact managed interaction
+  answer           list, answer or observe what a managed session awaits
   result, ack      read or acknowledge a verified managed answer
   reply            send an interim note through a received input
   wait             wait for an input or a delegated task
@@ -434,12 +433,32 @@ skid switch --ref REF --id UUID --observe --json
   --file, --image and --document keep their explicit byte-exact modes.
   --epoch pins the worker lifetime from the same snapshot.
 `},
-	{"answer", `skid answer QUESTION_REF --id OPERATION_KEY --stdin [--attach PATH]... [--json]
-  answer the exact offered question. copy its field ordinals, choices and attachment limits.
-  for a native callback pass {"answer":"choice","note":"optional"}. empty text with no file requests a permitted skip.
-  for a message question pass {"responseMode":"message","decision":"answer","mode":"direct","fields":[{"ordinal":0,"values":["choice or text"]}]}.
-  repeat --attach in field order and include attachmentCount for those fields. dismiss with {"responseMode":"message","decision":"dismiss"}.
-  retry with the original question, answer and scoped operation key. resume the original wait after submission.
+	{"answer", `skid answer SESSION_REF [--json]
+skid answer REQUEST_REF --option ID [--note TEXT] [--id OPERATION_KEY] [--use-selected-login] [--json]
+skid answer REQUEST_REF --stdin [--attach FIELD=PATH]... [--id OPERATION_KEY] [--use-selected-login] [--json]
+skid answer QUESTION_REF --stdin [--attach PATH]... [--id OPERATION_KEY] [--json]
+skid answer REQUEST_REF|QUESTION_REF --observe --id OPERATION_KEY [--json]
+  SESSION_REF (s2.…) lists requests and message questions. * marks a required
+  field and +files takes --attach. --json includes the prompts and choice ids.
+  --option sends an approval choice or a question's skip, decline or cancel.
+  --note rides on an option marked (takes --note).
+  --stdin takes a json object keyed by field id. each value has one shape:
+    text    {"kind":"text","text":{"value":"card copy"}}
+    choice  {"kind":"choice","choice":{"chosen":["eng"],"other":"other","note":"why"}}
+    number  {"kind":"number","number":{"value":"3"}}
+    boolean {"kind":"boolean","boolean":{"value":true}}
+  choice ids go in byte order; other and note apply where offered.
+  a number is a quoted literal.
+  --attach FIELD=PATH adds a file to FIELD in flag order. for files alone,
+  include the field with {"kind":"text","text":{"value":""}}.
+  a message question takes {"decision":"answer","mode":"direct","fields":[{"ordinal":0,"values":["…"]}]}
+  or {"decision":"dismiss"}. repeat --attach in field order with attachmentCount.
+  --use-selected-login: you, not an agent, are answering on your own login.
+  a send without --id prints the observe command before sending. --json on
+  a send requires --id. after a lost reply, observe with the same key.
+  send again, without --id, only once it reads void or not sent.
+  exit 0 for a listing, a sent answer, or a message question sent, queued,
+  dismissed, superseded or removed. otherwise exit 1.
 `},
 	{"result", `skid result SUBJECT [--json]
 skid result --assignment-id UUID --machine-id HOST [--after-attention N] [--json]
@@ -451,7 +470,8 @@ skid ack --assignment-id UUID --machine-id HOST [--stdin] [--json]
 `},
 	{"wait", `skid wait SUBJECT [--timeout DURATION] [--json]
   use the in/ or task/ reference from submission. an answered wait prints exact answer bytes.
-  exit 3 requires attention. exit 4 preserves the last known state at timeout.
+  exit 3 requires attention, with a blocker or a ref to pass to skid answer.
+  exit 4 preserves the last known state at timeout.
   repeat the same wait to resume. interrupting the wait stops observation.
 `},
 	{"stop", `skid stop INPUT_REF|TASK_REF|TURN_REF|LIVE_MANAGED_REF --id OPERATION_KEY [--json]
@@ -560,7 +580,7 @@ type command struct {
 	rawTerminal                bool
 	saved                      *api.SavedAddress
 	steer                      *api.OrchestrationTurn
-	question                   *api.OrchestrationQuestion
+	answer                     answerCommand
 	stopScope                  *api.OrchestrationStopScope
 	controlRef                 string
 	controlKey                 api.OperationKey
@@ -625,7 +645,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--steer", "--view", "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--interface", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--recover-session", "--if-revision", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of", "--assignment-id", "--after-attention":
+		case "--steer", "--view", "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--interface", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--recover-session", "--if-revision", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of", "--assignment-id", "--after-attention", "--option", "--note":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -769,6 +789,14 @@ func parse(args []string) (command, error) {
 	}
 	result.request.Operation = operands[0]
 	operands = operands[1:]
+	if result.request.Operation == "answer" {
+		answer, err := parseAnswer(result, operands, values)
+		result.answer = answer
+		return result, err
+	}
+	if values.has("--option") || values.has("--note") {
+		return result, errors.New("--option and --note require answer")
+	}
 	if result.request.Operation == "close" && len(operands) > 0 && operands[0] == "group" {
 		result.closeGroup, operands = true, operands[1:]
 	}
@@ -915,7 +943,7 @@ func parse(args []string) (command, error) {
 	if values.has("--view") {
 		return result, errors.New("--view requires a managed read")
 	}
-	if !result.rawTerminal && (result.request.Operation == "stop" || result.request.Operation == "answer") {
+	if !result.rawTerminal && result.request.Operation == "stop" {
 		err := result.parseControl(operands, values)
 		return result, err
 	}
@@ -1603,6 +1631,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				parsed.json = true
 			}
 		}
+		if parsed.request.Operation == "answer" || len(args) > 0 && args[0] == "answer" {
+			return invalidAnswer(parsed, stdout, stderr, err)
+		}
 		if parsed.json {
 			encoded, _ := fleetclient.Failed("invalid_input", "not_sent").Encode("")
 			stdout.Write(encoded)
@@ -1613,6 +1644,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if parsed.help != "" {
 		return parsed.help.Print(stdout)
+	}
+	if parsed.request.Operation == "answer" {
+		return runAnswer(ctx, parsed, stdin, stdout, stderr)
 	}
 	if (parsed.request.Assignment != nil || parsed.request.DelegatedAssignment != nil) && (parsed.request.Model != nil || parsed.request.Effort != nil) {
 		return render(parsed, fleetclient.Failed("selection_unqualified", "not_sent"), stdout, stderr)
@@ -1681,8 +1715,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		switch parsed.request.Operation {
 		case "ack":
 			limit = fleetclient.MaximumManagedResultBytes
-		case "answer":
-			limit = api.QuestionAnswerWireLimit
 		case "send", "reply", "start", "action", "draft-edit":
 			limit = api.PromptWireLimit
 		case "workspace-reference", "worktree-remove", "worktree-layout", "project-action":
@@ -1715,7 +1747,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				return render(parsed, fleetclient.Failed("input_limit", "not_sent"), stdout, stderr)
 			}
 			valid = api.TrimPromptText(parsed.request.Text) != "" || len(parsed.attachments) != 0 || len(parsed.request.PullRequests) != 0 || len(parsed.request.ThreadReferences) != 0
-		case "ack", "answer", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout", "project-action":
+		case "ack", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout", "project-action":
 			valid = len(text) > 0
 		case "input-history":
 			valid = true // The fleet read validates even an empty query.
@@ -1759,13 +1791,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		parsed.request.Text = in.Brief
 		parsed.request.DelegatedAssignment = &api.DelegatedAssignment{OwnConversationTaskControl: in.OwnConversationTaskControl, Files: in.Files, Billing: in.Billing}
 	}
-	messageQuestion := false
-	if parsed.request.Operation == "answer" && len(parsed.attachments) > 0 {
-		var form struct {
-			ResponseMode string `json:"responseMode"`
-		}
-		messageQuestion = json.Unmarshal([]byte(parsed.request.Text), &form) == nil && form.ResponseMode == "message"
-	}
 	for index, source := range parsed.attachments {
 		if source.kind == "queue-part" {
 			n, err := strconv.Atoi(source.path)
@@ -1778,16 +1803,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			parsed.request.QueueParts[index] = n
 			continue
 		}
-		var attachment *fleetclient.ReviewAttachmentFile
-		var err error
-		if parsed.request.Operation == "answer" && !messageQuestion && source.kind != "attach" {
-			if source.kind != "file" {
-				return render(parsed, fleetclient.Failed("invalid_attachment", "not_sent"), stdout, stderr)
-			}
-			attachment, err = fleetclient.OpenQuestionAttachment(source.path)
-		} else {
-			attachment, err = fleetclient.OpenReviewAttachment(source.path, source.kind)
-		}
+		attachment, err := fleetclient.OpenReviewAttachment(source.path, source.kind)
 		if err != nil {
 			return render(parsed, fleetclient.Failed("invalid_attachment", "not_sent"), stdout, stderr)
 		}
@@ -2137,26 +2153,6 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			if value.Reason != "" {
 				fmt.Fprintln(output, displaytext.NativeActionReason(value.Reason))
 			}
-		case api.ReviewInteractionReceipt:
-			label := "answer " + value.State
-			switch value.State {
-			case "claimed":
-				label += " · check the original receipt with --observe"
-			case "recorded":
-				label += " · full response unconfirmed"
-			case "submitted":
-				label += " · native response written"
-			case "closed":
-				label = "answer recorded · native request closed before submission"
-			case "unknown":
-				label += " · check the original receipt with --observe"
-			case "refused":
-				label += " · " + displaytext.SingleLine(value.Reason)
-			}
-			if value.WinnerActionID != "" && value.WinnerActionID != value.ActionID {
-				label += " · won by action " + value.WinnerActionID
-			}
-			fmt.Fprintf(output, "%s · action %s\n", label, value.ActionID)
 		case fleetclient.ManagedResult:
 			if _, err := io.WriteString(output, value.Answer); err != nil {
 				return 1

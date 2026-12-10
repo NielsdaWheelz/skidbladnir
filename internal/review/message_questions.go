@@ -16,10 +16,10 @@ type QuestionDecision struct {
 	Handle       string
 	Target       api.ReviewTarget
 	Epoch        string
-	Decision     string
-	Mode         string
+	Decision     api.MessageQuestionDecision
+	Mode         api.MessageQuestionMode
 	AnswerDigest string
-	Offer        api.ReviewInteraction
+	Offer        api.MessageQuestion
 	Fields       []api.ReviewQuestionAnswer
 }
 
@@ -31,14 +31,12 @@ func questionScope(t api.ReviewTarget) api.ReviewTarget {
 	return t
 }
 
-func (s *Store) validQuestionCaller(group string, in api.ReviewInteractionAnswer) bool {
-	return api.ValidUUID(group) && api.ValidUUID(in.ActionID) && api.ValidUUID(in.Epoch) &&
-		in.ResponseMode == "message" && in.SessionProtocol == api.ManagedSessionProtocol &&
-		in.Answer == "" && in.Note == "" && len(in.Attachments) == 0 && validTarget(in.Target) &&
-		in.Target.Session.Machine == s.machine && in.Target.Foreground.Provider == "Codex" && api.ValidUUID(in.Target.Thread) && api.ValidSHA256(in.Target.Account)
+func (s *Store) validQuestionCaller(group string, target api.ReviewTarget) bool {
+	return api.ValidUUID(group) && validTarget(target) && target.Session.Machine == s.machine &&
+		target.Foreground.Provider == "Codex" && api.ValidUUID(target.Thread) && api.ValidSHA256(target.Account)
 }
 
-func questionAnswerDigest(in api.ReviewInteractionAnswer) string {
+func questionAnswerDigest(in api.MessageQuestionAnswer) string {
 	in.Target = questionScope(in.Target)
 	in.Epoch = ""
 	in.Composer = false
@@ -47,19 +45,21 @@ func questionAnswerDigest(in api.ReviewInteractionAnswer) string {
 
 // MessageQuestionReply validates the complete group and renders its ordinary note.
 // Attachment staging and the choice of a live delivery target belong to the gateway.
-func MessageQuestionReply(offer api.ReviewInteraction, in api.ReviewInteractionAnswer) (string, []api.ReviewAttachment, error) {
-	if in.Decision == "dismiss" && in.Mode == "" && len(in.Fields) == 0 {
+func MessageQuestionReply(offer api.MessageQuestion, in api.MessageQuestionAnswer) (string, []api.ReviewAttachment, error) {
+	if !in.Valid() {
+		return "", nil, ErrInvalid
+	}
+	if in.Decision == api.MessageQuestionDismissDecision {
 		return "", nil, nil
 	}
-	if in.Decision != "answer" || in.Mode != "direct" && in.Mode != "queue" ||
-		len(offer.Fields) == 0 || len(in.Fields) != len(offer.Fields) {
+	if len(in.Fields) != len(offer.Fields) {
 		return "", nil, ErrInvalid
 	}
 	var parts []string
 	var files []api.ReviewAttachment
 	for i, field := range offer.Fields {
 		cell := in.Fields[i]
-		if field.Ordinal != i || cell.Ordinal != i || cell.Values == nil || len(cell.Values) > 1 ||
+		if field.Ordinal != i || len(cell.Values) > 1 ||
 			!field.AllowsAttachments && len(cell.Attachments) != 0 {
 			return "", nil, ErrInvalid
 		}
@@ -87,30 +87,25 @@ func MessageQuestionReply(offer api.ReviewInteraction, in api.ReviewInteractionA
 	return brief, files, nil
 }
 
-func (d *document) questionWinner(group string, in api.ReviewInteractionAnswer) (QuestionDecision, error) {
-	if q, ok := d.Questions[in.ActionID]; ok {
-		if questionScope(q.Target) != questionScope(in.Target) || q.GroupID != group || !in.ReceiptOnly && q.AnswerDigest != questionAnswerDigest(in) {
+func (d *document) questionWinner(group, action string, target api.ReviewTarget) (QuestionDecision, error) {
+	if q, ok := d.Questions[action]; ok {
+		if questionScope(q.Target) != questionScope(target) || q.GroupID != group {
 			return QuestionDecision{}, ErrStale
 		}
 		return q, nil
 	}
-	if _, workflow := d.WorkflowStarts[in.ActionID]; workflow || d.reserved(in.ActionID) {
+	if _, workflow := d.WorkflowStarts[action]; workflow || d.reserved(action) {
 		return QuestionDecision{}, ErrStale
 	}
 	for aside, child := range d.AsideLaunches {
-		if aside == in.ActionID || child.ContextAction == in.ActionID {
+		if aside == action || child.ContextAction == action {
 			return QuestionDecision{}, ErrStale
 		}
 	}
 	for _, q := range d.Questions {
 		if q.GroupID == group {
-			if questionScope(q.Target) != questionScope(in.Target) {
+			if questionScope(q.Target) != questionScope(target) {
 				return QuestionDecision{}, ErrStale
-			}
-			if !in.ReceiptOnly {
-				if _, _, err := MessageQuestionReply(q.Offer, in); err != nil {
-					return QuestionDecision{}, err
-				}
 			}
 			return q, nil
 		}
@@ -118,15 +113,41 @@ func (d *document) questionWinner(group string, in api.ReviewInteractionAnswer) 
 	return QuestionDecision{}, nil
 }
 
-func (s *Store) ObserveMessageQuestion(group string, in api.ReviewInteractionAnswer) (out QuestionDecision, err error) {
-	if !s.validQuestionCaller(group, in) || in.ReceiptOnly && (in.Decision != "" || in.Mode != "" || len(in.Fields) != 0) {
-		return out, ErrInvalid
+func (q QuestionDecision) checkAnswer(in api.MessageQuestionAnswer) error {
+	if q.ActionID == "" {
+		return nil
 	}
-	err = s.read(func(d *document) error {
-		out, err = d.questionWinner(group, in)
-		if err == nil && out.ActionID == "" {
-			return ErrMissing
+	if q.ActionID == in.ActionID {
+		if q.AnswerDigest != questionAnswerDigest(in) {
+			return ErrStale
 		}
+		return nil
+	}
+	_, _, err := MessageQuestionReply(q.Offer, in)
+	return err
+}
+
+func (s *Store) FindMessageQuestionAnswer(group string, in api.MessageQuestionAnswer) (QuestionDecision, error) {
+	if !in.Valid() || !s.validQuestionCaller(group, in.Target) {
+		return QuestionDecision{}, ErrInvalid
+	}
+	winner, err := s.readQuestionWinner(group, in.ActionID, in.Target)
+	if err != nil {
+		return QuestionDecision{}, err
+	}
+	return winner, winner.checkAnswer(in)
+}
+
+func (s *Store) ObserveMessageQuestion(group string, in api.MessageQuestionObserve) (QuestionDecision, error) {
+	if !in.Valid() || !s.validQuestionCaller(group, in.Target) {
+		return QuestionDecision{}, ErrInvalid
+	}
+	return s.readQuestionWinner(group, in.ActionID, in.Target)
+}
+
+func (s *Store) readQuestionWinner(group, action string, target api.ReviewTarget) (out QuestionDecision, err error) {
+	err = s.read(func(d *document) error {
+		out, err = d.questionWinner(group, action, target)
 		return err
 	})
 	return
@@ -219,7 +240,7 @@ func (d *document) unstartedQuestion(machine, handle string, delivery api.Review
 	_, started := d.Inputs[delivery.ID]
 	_, retired := d.Retired[delivery.ID]
 	input := delivery.Input
-	ok := winner && !started && !retired && !d.frozen(delivery.ID) && delivery.Receipt == nil && q.Decision == "answer" &&
+	ok := winner && !started && !retired && !d.frozen(delivery.ID) && delivery.Receipt == nil && q.Decision == api.MessageQuestionAnswerDecision &&
 		api.ValidUUID(delivery.ID) && q.ActionID == delivery.ID && api.ValidUUID(q.Epoch) &&
 		api.ValidUUID(q.GroupID) && input.MessageQuestionID == q.GroupID && input.Scope == "note" &&
 		q.Handle == handle && input.Home == handle && input.Target.Session.Handle() == handle &&
@@ -228,27 +249,24 @@ func (d *document) unstartedQuestion(machine, handle string, delivery api.Review
 	return q, ok
 }
 
-func (s *Store) ReserveMessageQuestion(handle, id string, in api.ReviewInteractionAnswer, group string, req *api.ReviewDeliveryRequest) (QuestionDecision, error) {
-	offer := in.MessageQuestionOffer
-	if !s.validQuestionCaller(group, in) || id != in.ActionID || in.ReceiptOnly || offer == nil ||
-		offer.ID != group || offer.ResponseMode != "message" || offer.Kind != "question" || offer.Status != "" ||
-		!api.ValidReviewWorkID(offer.WorkID) || len(offer.Fields) == 0 || offer.AnswerUnavailableReason != "" {
+func (s *Store) ReserveMessageQuestion(handle, id string, in api.MessageQuestionAnswer, offer api.MessageQuestion, group string, req *api.ReviewDeliveryRequest) (QuestionDecision, error) {
+	if !s.validQuestionCaller(group, in.Target) || id != in.ActionID || offer.ID != group || !offer.Valid() || offer.Status != "" {
 		return QuestionDecision{}, ErrInvalid
 	}
-	brief, files, err := MessageQuestionReply(*offer, in)
+	brief, files, err := MessageQuestionReply(offer, in)
 	if err != nil {
 		return QuestionDecision{}, err
 	}
 	session := &in.Target.Session
 	var pending reservation
-	if in.Decision == "dismiss" {
+	if in.Decision == api.MessageQuestionDismissDecision {
 		if req != nil {
 			return QuestionDecision{}, ErrInvalid
 		}
 	} else {
 		if req == nil || req.MessageQuestionID != group || req.Scope != "note" || req.Session == nil ||
 			questionScope(req.Target) != questionScope(in.Target) ||
-			in.Mode == "queue" && req.Mode != "queue" || req.Automatic != "" || req.FreshContext || req.WantResult ||
+			in.Mode == api.MessageQuestionQueue && req.Mode != "queue" || req.Automatic != "" || req.FreshContext || req.WantResult ||
 			req.CompactBeforeSend != "" || req.CompactCommand || req.GoalCommand || len(req.OutputSchema) != 0 ||
 			req.MCPAppSource != "" || req.WorkflowSource != (api.ReviewWorkflowSource{}) || len(req.ThreadReferences) != 0 ||
 			!slices.Equal(req.Attachments, files) {
@@ -274,9 +292,12 @@ func (s *Store) ReserveMessageQuestion(handle, id string, in api.ReviewInteracti
 			return ErrStale
 		}
 		var err error
-		winner, err = d.questionWinner(group, in)
-		if err != nil || winner.ActionID != "" {
+		winner, err = d.questionWinner(group, in.ActionID, in.Target)
+		if err != nil {
 			return err
+		}
+		if winner.ActionID != "" {
+			return winner.checkAnswer(in)
 		}
 		if req != nil {
 			if _, err := d.reserveDelivery(c, pending); err != nil {
@@ -297,7 +318,7 @@ func (s *Store) ReserveMessageQuestion(handle, id string, in api.ReviewInteracti
 		}
 		winner = QuestionDecision{
 			GroupID: group, ActionID: id, Handle: handle, Epoch: in.Epoch, Target: in.Target,
-			Decision: in.Decision, Mode: in.Mode, Offer: *offer, Fields: fields, AnswerDigest: questionAnswerDigest(in),
+			Decision: in.Decision, Mode: in.Mode, Offer: offer, Fields: fields, AnswerDigest: questionAnswerDigest(in),
 		}
 		if d.Questions == nil {
 			d.Questions = make(map[string]QuestionDecision)

@@ -262,41 +262,77 @@ func (g *Gateway) orchestrationAttention(ctx context.Context, subject api.Orches
 	if err != nil || session.Agent == nil || !conversationMatches(address, target) {
 		return api.OrchestrationWait{}, false
 	}
-	out, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "orchestration-attention"})
+	out, err := managedworker.CallWriter(ctx, session.Agent.WorkerSocket, session.Agent.PID, session.Agent.StartIdentity,
+		managedworker.Request{Op: "orchestration-attention"})
 	if err != nil || out.SessionProtocol != api.ManagedSessionProtocol || out.Thread != target.Thread ||
 		!api.ValidUUID(out.Epoch) || out.EnvironmentID != address.Host {
 		return api.OrchestrationWait{}, false
 	}
-	if receipt.State == "queued" && receipt.DispatchEpoch == "" {
-		const controlBlock = "session_control_in_progress"
-		if out.UnavailableModes["queue"] != controlBlock || out.UnavailableModes["direct"] != controlBlock {
-			return api.OrchestrationWait{}, false
+	queued := receipt.State == "queued" && receipt.DispatchEpoch == ""
+	turn := api.OrchestrationTurn{Conversation: address, WriterEpoch: receipt.DispatchEpoch, ReceivingTurn: receipt.ActualRoot}
+	if !queued && !turn.Valid() {
+		return api.OrchestrationWait{}, false
+	}
+	if len(out.Awaiting.Requests) != 0 {
+		request := out.Awaiting.Requests[0]
+		ref := api.RequestRef{Conversation: address, Handle: request.Handle}
+		scope := api.TurnScope(turn)
+		if queued {
+			scope = api.InputScope(subject)
 		}
+		return api.NeedsAnswerWait(subject, scope, api.AnswerOffer{
+			Kind: api.OfferRequest, Request: &api.RequestOffer{Ref: ref, Request: request},
+		}), true
+	}
+	const controlBlock = "session_control_in_progress"
+	var block string
+	if queued && out.UnavailableModes["queue"] == controlBlock && out.UnavailableModes["direct"] == controlBlock {
 		for _, item := range out.Work {
 			if item.ID == receipt.ActionID && item.Kind == "queued input" && item.State == "queued" {
-				live, err := g.lifecycle.ManageTarget(ctx, target.Thread)
-				binding, managed := live.Binding.(api.ManagedBinding)
-				if err == nil && managed && binding.Epoch == out.Epoch && binding.Account.Scope() == address.Conversation.Account {
-					return api.BlockedWait(subject, live, controlBlock), true
+				block = controlBlock
+				break
+			}
+		}
+	}
+	if !queued && turn.WriterEpoch == out.Epoch {
+		if awaiting, err := g.currentAwaiting(ctx, target, out.Awaiting); err == nil {
+			for _, question := range awaiting.MessageQuestions {
+				if question.WorkID == turn.ReceivingTurn {
+					ref := api.MessageQuestionRef{Conversation: address, WriterEpoch: turn.WriterEpoch, InteractionID: question.ID}
+					return api.NeedsAnswerWait(subject, api.TurnScope(turn), api.AnswerOffer{
+						Kind: api.OfferMessageQuestion, MessageQuestion: &api.MessageQuestionOffer{Ref: ref, Question: question},
+					}), true
+				}
+			}
+		}
+	}
+	if block == "" && !queued && turn.WriterEpoch == out.Epoch && len(out.Awaiting.MessageQuestions) == 0 {
+		// A pre-contract writer still reports legacy message groups. Give wait
+		// a recovery state instead of silently waiting for an answer it can't route.
+		_, pending := out.PublicInteractions()
+		for _, question := range pending {
+			if question.ResponseMode == "message" && question.WorkID == turn.ReceivingTurn {
+				open, err := g.currentQuestionOffers(ctx, target, []api.ReviewInteraction{question})
+				if err == nil && len(open) != 0 {
+					probe, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+					version, err := managedworker.BoundSessionHandshake(probe, session.Agent.WorkerSocket, session.Agent.PID, session.Agent.StartIdentity)
+					cancel()
+					if err == nil && version.Requests != api.RequestsCapability {
+						block = "requests_unsupported"
+					}
 				}
 				break
 			}
 		}
-		return api.OrchestrationWait{}, false
 	}
-	turn := api.OrchestrationTurn{Conversation: address, WriterEpoch: out.Epoch, ReceivingTurn: receipt.ActualRoot}
-	if out.Epoch != receipt.DispatchEpoch || !turn.Valid() {
-		return api.OrchestrationWait{}, false
+	if block == "" && out.Awaiting.Unshown > 0 {
+		block = "request_unshown"
 	}
-	_, pending := out.PublicInteractions()
-	offers, err := g.currentQuestionOffers(ctx, target, pending)
-	if err != nil {
-		return api.OrchestrationWait{}, false
-	}
-	for _, offer := range offers {
-		if offer.WorkID == receipt.ActualRoot && api.ValidUUID(offer.ID) && offer.AnswerUnavailableReason == "" {
-			question := api.OrchestrationQuestion{Conversation: address, WriterEpoch: out.Epoch, InteractionID: offer.ID}
-			return api.NeedsAnswerWait(subject, api.TurnScope(turn), question, offer), true
+	if block != "" {
+		live, err := g.lifecycle.ManageTarget(ctx, target.Thread)
+		binding, managed := live.Binding.(api.ManagedBinding)
+		if err == nil && managed && binding.Epoch == out.Epoch && binding.Account.Scope() == address.Conversation.Account {
+			return api.BlockedWait(subject, live, block), true
 		}
 	}
 	return api.OrchestrationWait{}, false

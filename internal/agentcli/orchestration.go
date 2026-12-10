@@ -150,17 +150,13 @@ func runSubject(ctx context.Context, client *fleetclient.Client, c command, stdo
 		case "needs_answer":
 			code = 3
 			if !c.json {
-				scope, question, offer, _ := wait.Attention()
-				fmt.Fprintf(stderr, "answer needed · %s\n", ref)
+				scope, offer, _ := wait.Attention()
+				fmt.Fprintf(stderr, "the session awaits an answer · %s\n", ref)
 				if turn, ok := scope.Turn(); ok {
 					turnRef, _ := turn.Ref()
 					fmt.Fprintln(stderr, "shared turn", turnRef)
 				}
-				questionRef, _ := question.Ref()
-				fmt.Fprintln(stderr, "question", questionRef)
-				// The offer carries the provider's field ordinals and choices.
-				b, _ := api.EncodeJSON(offer)
-				fmt.Fprintln(stderr, string(b))
+				printWaitAnswer(stderr, offer)
 			}
 		case "blocked":
 			code = 3
@@ -168,6 +164,14 @@ func runSubject(ctx context.Context, client *fleetclient.Client, c command, stdo
 				target, _ := wait.Blocker()
 				live, _ := api.EncodeLifecycleReference(target)
 				fmt.Fprintf(stderr, "blocked · %s · %s\ninspect %s\n", displaytext.SingleLine(wait.Reason()), ref, live)
+				if wait.Reason() == "request_unshown" {
+					fmt.Fprintf(stderr, "a request can't be shown · skid here or on %s may be out of date\n", answerHostName(client, target.Address.Host))
+					fmt.Fprintf(stderr, "stop its turn with: skid stop %s --id KEY\n", live)
+					fmt.Fprintf(stderr, "get the key scope with: skid capabilities --machine-id %s --json\n", target.Address.Host)
+				}
+				if wait.Reason() == "requests_unsupported" {
+					fmt.Fprintln(stderr, "this session predates approvals · restart it to answer")
+				}
 			}
 		case "timed_out":
 			code = 4
@@ -393,12 +397,8 @@ func (c *command) parseControl(args []string, values optionValues) error {
 		len(c.request.AdditionalDirectories) != 0 || c.request.WorktreeRepositories != nil {
 		return fmt.Errorf("%s requires the exact target reference", op)
 	}
-	allowed := []string{"--json", "--id", "--config"}
-	if op == "answer" {
-		allowed = append(allowed, "--stdin", "--use-selected-login")
-	}
 	for flag := range values {
-		if !slices.Contains(allowed, flag) {
+		if flag != "--json" && flag != "--id" && flag != "--config" {
 			return fmt.Errorf("%s does not take %s", op, flag)
 		}
 	}
@@ -407,23 +407,6 @@ func (c *command) parseControl(args []string, values optionValues) error {
 		return fmt.Errorf("%s requires a scoped operation key", op)
 	}
 	c.controlRef, c.controlKey = args[0], key
-	if op == "answer" {
-		q, err := api.ParseOrchestrationQuestion(args[0])
-		if err != nil || !c.stdin {
-			return errors.New("answer requires the exact question reference and --stdin")
-		}
-		if len(c.attachments) > api.QuestionAttachmentCount {
-			return errors.New("too many question attachments")
-		}
-		for _, part := range c.attachments {
-			if part.kind == "queue-part" {
-				return errors.New("a queued message part cannot answer a question")
-			}
-		}
-		c.question = &q
-		c.request.Interactive = values.has("--use-selected-login")
-		return nil
-	}
 	if len(c.attachments) != 0 {
 		return errors.New("stop takes no attachments")
 	}
@@ -453,23 +436,6 @@ func (c *command) parseControl(args []string, values optionValues) error {
 }
 
 func runControl(ctx context.Context, client *fleetclient.Client, c command, stdout, stderr io.Writer) int {
-	if c.question != nil {
-		receipt, err := client.AnswerOrchestration(ctx, *c.question, c.controlKey, c.request)
-		if err != nil {
-			return orchestrationFailure(c, stdout, stderr, err)
-		}
-		if c.json {
-			if err := json.NewEncoder(stdout).Encode(api.OrchestrationOK(receipt)); err != nil {
-				return 1
-			}
-		} else {
-			fmt.Fprintf(stderr, "answer %s · %s\n", displaytext.SingleLine(receipt.State), c.controlRef)
-			if receipt.Reason != "" {
-				fmt.Fprintln(stderr, displaytext.SingleLine(receipt.Reason))
-			}
-		}
-		return (fleetclient.Result{OK: true, Value: receipt}).ExitCode("answer")
-	}
 	receipt, err := client.StopOrchestration(ctx, *c.stopScope, c.controlKey)
 	if err != nil {
 		return orchestrationFailure(c, stdout, stderr, err)

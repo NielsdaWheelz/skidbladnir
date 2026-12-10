@@ -243,32 +243,6 @@ func (c *Client) StopOrchestration(ctx context.Context, scope api.OrchestrationS
 	return stopped, nil
 }
 
-func (c *Client) AnswerOrchestration(ctx context.Context, question api.OrchestrationQuestion, key api.OperationKey, request Request) (api.ReviewInteractionReceipt, error) {
-	address := question.Conversation
-	if _, err := question.Ref(); err != nil || !key.Valid() {
-		return api.ReviewInteractionReceipt{}, Failed("invalid_input", "not_sent").Error
-	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
-	defer cancel()
-	caps, err := c.LifecycleCapabilities(ctx, address.Host)
-	if err != nil {
-		return api.ReviewInteractionReceipt{}, err
-	}
-	if caps.ManagedOrchestration != api.ManagedOrchestrationProtocol {
-		return api.ReviewInteractionReceipt{}, Failed("OrchestrationProtocolMismatch", "not_sent").Error
-	}
-	if caps.Enrollment != address.Enrollment || caps.StoreIncarnation != key.Incarnation {
-		return api.ReviewInteractionReceipt{}, Failed("authority_changed", "not_sent").Error
-	}
-	request.Operation, request.ID, request.AnswerActionID = "answer", question.InteractionID, key.ID
-	request.Epoch, request.Conversation = question.WriterEpoch, &address.Conversation
-	out := c.answerInteraction(ctx, Reference{Machine: address.Host, ConversationID: address.Conversation.Thread}, request)
-	if !out.OK {
-		return api.ReviewInteractionReceipt{}, out.Error
-	}
-	return out.Value.(api.ReviewInteractionReceipt), nil
-}
-
 func (c *Client) ReplyOrchestration(ctx context.Context, subject api.OrchestrationSubject, key api.OperationKey, text string) (api.OrchestrationReceipt, error) {
 	var receipt api.OrchestrationReceipt
 	if !subject.Valid() || subject.Kind() != "input" || !key.Valid() || text == "" || !api.ValidPromptText(text) {

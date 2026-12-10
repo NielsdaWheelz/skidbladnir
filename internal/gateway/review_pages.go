@@ -42,7 +42,8 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if in.ComposerOnly {
 		c := in.Conversation
 		return in == (api.ReviewPageRequest{Kind: "conversation", Target: t, Conversation: c, Epoch: in.Epoch, Latest: true, ComposerOnly: true}) &&
-			c != nil && c.Provider != "" && c.Account != "" && c.Thread != "" && api.ValidUUID(in.Epoch)
+			c != nil && c.Provider != "" && c.Account != "" && c.Thread != "" &&
+			api.ValidUUID(in.Epoch)
 	}
 	if q := in.LinkedFile; q != nil {
 		return in == (api.ReviewPageRequest{Kind: "conversation", Target: t, Conversation: in.Conversation, Epoch: in.Epoch, Detail: in.Detail, LinkedFile: q}) &&
@@ -327,6 +328,25 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	}
 	before := actor
 	actor.Thread = view.Thread
+	socket := session.Agent.WorkerSocket
+	var composition managedworker.ReviewComposition
+	var currentProtocol, requests bool
+	if in.LinkedFile == nil {
+		probe, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		version, err := managedworker.BoundSessionHandshake(probe, socket, session.Agent.PID, session.Agent.StartIdentity)
+		cancel()
+		requests = err == nil && version.ServesRequests(view.Thread) && version.Epoch == view.Epoch
+		if err != nil || version.Requests == api.RequestsCapability && !requests {
+			writeError(w, errorReviewSourceOffline)
+			return
+		}
+		currentProtocol = version.Protocol == api.ManagedSessionProtocol && version.ExecutionBackend == managedworker.ExecutionBackend
+		bound := version.Thread == view.Thread && version.Epoch == view.Epoch && api.ValidUUID(view.Epoch)
+		if currentProtocol && bound && !first && !in.ComposerOnly && (version.Workspace != "" ||
+			version.Attachments == api.ReviewAttachmentsCapability || version.InputHistory == api.ReviewInputHistoryCapability) {
+			composition = version
+		}
+	}
 	if view.Citation != nil {
 		view.Citation.Route = actor.Session
 		view.Citation.WorkID = in.WorkID
@@ -365,7 +385,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			out.EnvironmentID = view.EnvironmentID
 			out.Capabilities = append(out.Capabilities, api.ReviewSideChatCapability, api.ReviewThreadReferencesCapability)
 		}
-		if view.SessionProtocol == api.ManagedSessionProtocol || !exact && managedworker.CheckSessionProtocol(ctx, session.Agent.WorkerSocket) == nil {
+		if view.SessionProtocol == api.ManagedSessionProtocol || !exact && currentProtocol {
 			out.Capabilities = append(out.Capabilities, api.ManagedSessionProtocol)
 			out.AvailableActions = view.AvailableActions
 			if g.lifecycle != nil && actor.Session.ConversationID == view.Thread {
@@ -390,10 +410,6 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 				if view.FeedbackLogsAvailable {
 					out.Capabilities = append(out.Capabilities, api.ReviewFeedbackLogsCapability)
 				}
-			}
-			var composition managedworker.ReviewComposition
-			if !first && !in.ComposerOnly {
-				composition, _ = managedworker.ReviewCompositionTarget(ctx, session.Agent.WorkerSocket, view.Thread, view.Epoch)
 			}
 			if composition.LinkedFile == api.ReviewLinkedFileCapability {
 				out.Capabilities = append(out.Capabilities, api.ReviewLinkedFileCapability)
@@ -506,12 +522,25 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	}
 	if in.Kind == "edits" {
 		out = editReviewPage(out, in.Turn)
-		if origin, err := managedworker.ReviewCompositionTarget(ctx, session.Agent.WorkerSocket, view.Thread, view.Epoch); err == nil &&
-			origin.ComposerCodeQuotes == api.ReviewCodeQuoteCapability && validDiffWorkspace(origin.Workspace) {
-			out.CodeWorkspace = origin.Workspace
-			out.CodeRepository = g.checkout.RepositoryRoot(ctx, origin.Workspace)
+		if composition.ComposerCodeQuotes == api.ReviewCodeQuoteCapability && validDiffWorkspace(composition.Workspace) {
+			out.CodeWorkspace = composition.Workspace
+			out.CodeRepository = g.checkout.RepositoryRoot(ctx, composition.Workspace)
 		}
 		out, err = review.CodePage(out, in)
+		if err != nil {
+			reviewError(w, err)
+			return
+		}
+	}
+	if requests {
+		out.Capabilities = append(out.Capabilities, api.RequestsCapability)
+	}
+	out.Awaiting = view.Awaiting
+	if first || in.ComposerOnly || in.Kind != "conversation" || in.WorkID != "" || view.SessionProtocol != api.ManagedSessionProtocol {
+		out.Awaiting, err = g.currentAwaiting(ctx, actor, out.Awaiting)
+	}
+	if out.Awaiting.Unshown > 0 && !view.Unchanged && (in.Since == "" || in.Since != view.Revision) {
+		g.logger.Warn("Awaiting.Unshown", "skidbladnir.session.thread", actor.Thread, "skidbladnir.awaiting.revision", view.Revision, "skidbladnir.awaiting.count", out.Awaiting.Unshown)
 	}
 	reviewResult(w, out, err)
 }

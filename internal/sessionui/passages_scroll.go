@@ -177,8 +177,8 @@ func (p *passageView) restoreReader(saved *passageReturn) {
 }
 
 func (p *passageView) canGoLive() bool {
-	return p.window.WorkID == "" && p.answer == nil &&
-		(p.focus == passageConversation || p.focus == passageEditor && p.child == nil && !p.note)
+	return p.window.WorkID == "" && p.answer == nil && p.local.Switch == nil &&
+		(p.focus == passageConversation || p.focus == passagePending || p.focus == passageEditor && p.child == nil && !p.note)
 }
 
 func (p *passageView) goLive() {
