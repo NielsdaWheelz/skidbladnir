@@ -113,7 +113,7 @@ func TestTwoOwnersSealFrozenFamily(t *testing.T) {
 			t.Fatal(err)
 		}
 		l := sessions.PredecessorFamily{Bytes: bytes, SHA256: closeDigest(bytes), Nodes: []sessions.PredecessorFamilyNode{local}}
-		err = s.StagePredecessorSnapshot(ctx, api.PredecessorSnapshot{Fleet: fleet, Capabilities: s.Capabilities(), Generation: s.generation, Ledger: l.SHA256, Roster: roster, Nodes: []api.PredecessorNode{n}}, l)
+		err = s.StagePredecessorSnapshot(ctx, api.PredecessorSnapshot{Fleet: fleet, Identity: s.Identity(), Generation: s.generation, Ledger: l.SHA256, Roster: roster, Nodes: []api.PredecessorNode{n}}, l)
 		if err != nil {
 			t.Fatal(err)
 		}

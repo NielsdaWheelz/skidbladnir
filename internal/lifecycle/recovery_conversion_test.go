@@ -41,8 +41,8 @@ func TestRecoveryUpgradePreservesWALHistory(t *testing.T) {
 	exec("INSERT INTO restore_peer VALUES(?,'restore',1,'held')", enrollment)
 	exec("INSERT INTO edge(parent,admission,request,state) VALUES(?,'child',x'AB','reserved')", id)
 	snapshot, err := api.EncodeJSON(api.PredecessorSnapshot{
-		Capabilities: api.HostCapabilities{Protocol: api.LifecycleProtocol, Host: host, Enrollment: enrollment, StoreIncarnation: api.StoreIncarnation(inc)},
-		Generation:   from,
+		Identity:   api.HostIdentity{Protocol: api.LifecycleProtocol, Host: host, Enrollment: enrollment, StoreIncarnation: api.StoreIncarnation(inc)},
+		Generation: from,
 	})
 	must(err)
 	exec("INSERT INTO predecessor_cutover(singleton,snapshot,ledger,decision) VALUES(1,?,x'0123','frozen')", snapshot)

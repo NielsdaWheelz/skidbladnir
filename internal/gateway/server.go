@@ -79,7 +79,7 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 				if err := gateway.lifecycle.ReconcileMoved(ctx, gateway.peers); err != nil && ctx.Err() == nil {
 					gateway.logger.Warn("Parent.CleanupPending", "error", err)
 				}
-				if gateway.enrolledHub(gateway.lifecycle.Capabilities()) {
+				if gateway.enrolledHub(gateway.lifecycle.Identity()) {
 					if r, err := gateway.lifecycle.ActiveReparent(ctx); err == nil && !r.Historical && gateway.ownsParent(r.Request) {
 						_, _ = gateway.lifecycle.RunReparent(ctx, r.Operation, r.Request, gateway)
 					}

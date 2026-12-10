@@ -39,7 +39,8 @@ func (observation Observation) ExecutableBase() string { return filepath.Base(ob
 // Observe is one kernel sample of pid, never retried: a transient read error
 // fails it. Exec keeps PID and StartIdentity, so one sample proves identity
 // (recovery's server check); it can mix two images' other fields, so a
-// foreground decision requires a bracket that closes with an equal sample.
+// foreground decision that must not read stale requires a bracket that closes
+// with an equal sample. A display that tolerates one stale tick needs none.
 func Observe(pid PID) (Observation, error) {
 	if pid <= 0 {
 		return Observation{}, errors.New("invalid process id")

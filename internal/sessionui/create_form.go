@@ -107,7 +107,7 @@ type createForm struct {
 }
 
 type createWorld struct {
-	retained    func(string) *api.HostCapabilities
+	retained    func(string) *api.HostIdentity
 	peers       []fleetclient.Peer
 	viewGroup   group.Label
 	directories map[string]string

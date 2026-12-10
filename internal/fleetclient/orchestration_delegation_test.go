@@ -104,10 +104,10 @@ func TestManagedDelegationUsesScopedCaller(t *testing.T) {
 					}
 					encode(origin)
 				case "GET /v2/capabilities":
-					encode(api.LaunchHostCapabilities{HostCapabilities: api.HostCapabilities{
+					encode(api.HostAdvertisement{HostIdentity: api.HostIdentity{
 						Host: address.Host, Enrollment: address.Enrollment, StoreIncarnation: key.Incarnation,
-						Protocol: api.LifecycleProtocol, ManagedOrchestration: api.ManagedOrchestrationProtocol,
-					}, CurrentProtocol: api.CurrentProtocol})
+						Protocol: api.LifecycleProtocol,
+					}, CurrentProtocol: api.CurrentProtocol, ManagedOrchestration: api.ManagedOrchestrationProtocol})
 				case "POST /v1/review-pages":
 					var in api.ReviewPageRequest
 					if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Conversation == nil || *in.Conversation != address.Conversation ||

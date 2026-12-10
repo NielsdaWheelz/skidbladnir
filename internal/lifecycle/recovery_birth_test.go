@@ -215,7 +215,7 @@ func TestBirthMembershipAcrossRecovery(t *testing.T) {
 		}
 		to, err := peers.ReadLifecycleParent(ctx, destination)
 		must(err)
-		request := api.ReparentRequest{Hub: parent.store.Capabilities(), Fleet: strings.Repeat("e", 64), Expected: prior, Next: &to.Child}
+		request := api.ReparentRequest{Hub: parent.store.Identity(), Fleet: strings.Repeat("e", 64), Expected: prior, Next: &to.Child}
 		key := api.OperationKey{Incarnation: parent.store.Incarnation(), ID: api.NewUUID()}
 		grant, err := parent.store.RunReparent(ctx, key, request, peers)
 		must(err)
@@ -249,7 +249,7 @@ func TestBirthMembershipAcrossRecovery(t *testing.T) {
 		}
 		claimed, err := peers.ReadLifecycleParent(ctx, p2)
 		must(err)
-		cycle := api.ReparentRequest{Hub: parent.store.Capabilities(), Fleet: request.Fleet, Expected: claimed, Next: &now.Child}
+		cycle := api.ReparentRequest{Hub: parent.store.Identity(), Fleet: request.Fleet, Expected: claimed, Next: &now.Child}
 		blocked, err := parent.store.RunReparent(ctx, api.OperationKey{Incarnation: key.Incarnation, ID: api.NewUUID()}, cycle, peers)
 		must(err)
 		if blocked.Phase != "aborted" {

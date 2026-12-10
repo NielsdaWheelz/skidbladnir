@@ -13,7 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
-func (c *Client) CheckoutObservation(ctx context.Context, authority api.HostCapabilities, target api.LiveTarget, part string, key *api.CheckoutKey) Result {
+func (c *Client) CheckoutObservation(ctx context.Context, authority api.HostAdvertisement, target api.LiveTarget, part string, key *api.CheckoutKey) Result {
 	request := api.CheckoutReadRequest{Kind: part, Key: key}
 	if authority.Host == "" {
 		return Result{Error: &Failure{Code: "CheckoutUnavailable", Message: "checkout host unavailable", Dispatch: "not_sent"}}

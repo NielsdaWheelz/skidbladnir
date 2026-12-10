@@ -47,7 +47,7 @@ func (g *Gateway) orchestrationCaller(ctx context.Context, caller api.Orchestrat
 				session, actor, err := g.conversationActor(ctx, thread)
 				if err == nil && session.Agent != nil && session.Agent.WorkerSocket == env["SKID_MANAGED_SOCKET"] &&
 					actor.Foreground.PID == int64(proc.PID) && actor.Foreground.StartIdentity == string(proc.StartIdentity) {
-					caps := g.lifecycle.Capabilities()
+					caps := g.lifecycle.Identity()
 					saved := api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment,
 						Conversation: api.ReviewConversation{Thread: thread, Provider: actor.Foreground.Provider, Account: actor.Account}}
 					origin := api.OrchestrationSender{Address: saved, Incarnation: caps.StoreIncarnation}

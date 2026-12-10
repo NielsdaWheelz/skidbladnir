@@ -187,16 +187,16 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 	if !request.validLaunchParent() {
 		return Failed("SessionIdentityMismatch", "not_sent")
 	}
-	caps, err := client.launchHostCapabilities(ctx, host.Machine)
+	caps, err := client.HostAdvertisement(ctx, host.Machine, "")
 	if err != nil {
 		return reviewFailure(err)
 	}
-	return client.launchAt(ctx, caps.HostCapabilities, request.withLaunchEnrollment(caps))
+	return client.launchAt(ctx, caps.HostIdentity, request.withLaunchEnrollment(caps))
 }
 
 // An explicit client selection wins. An ordinary CLI choice can take the
 // enrollment from the authority read already needed for its operation id.
-func (request Request) withLaunchEnrollment(caps api.LaunchHostCapabilities) Request {
+func (request Request) withLaunchEnrollment(caps api.HostAdvertisement) Request {
 	if request.Profile == "" || request.Observe || request.ResumeFrom != "" {
 		return request
 	}

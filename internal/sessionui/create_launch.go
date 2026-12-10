@@ -9,31 +9,16 @@ const (
 	layoutUnapproved     = "layout unapproved · run skid worktree-layout approve"
 )
 
-func launchRefusalField(code, reason string) formField {
-	switch code {
-	case "WorkingDirectoryInvalid", "WorkingDirectoryUnavailable":
+func launchRefusalField(reason string) formField {
+	switch reason {
+	case api.AdditionalDirectoryTrustRequired:
+		return formPaths
+	case layoutUnapprovedCode, "That directory is unavailable.", "Use an absolute directory path or ~/… without terminal controls.":
 		return formDirectory
-	case "SessionNameInvalid", "SessionNameConflict":
+	case "A tmux session already uses that name.", "Use 1–64 letters, numbers, underscores, or hyphens, beginning with a letter or number.":
 		return formName
-	case "ProfileUnknown":
+	case "Choose an available profile.", "the selected profile account changed", "new_thread_defaults_changed":
 		return formProfile
-	case "GroupInvalid":
-		return formGroup
-	case "Unauthenticated", "MachineIdentityMismatch":
-		return formMachine
-	case "launch_refused":
-		// The current launch receipt carries typed codes for provider-specific
-		// outcomes and the session validator's exact error text for birth fields.
-		switch reason {
-		case api.AdditionalDirectoryTrustRequired:
-			return formPaths
-		case layoutUnapprovedCode, "That directory is unavailable.", "Use an absolute directory path or ~/… without terminal controls.":
-			return formDirectory
-		case "A tmux session already uses that name.", "Use 1–64 letters, numbers, underscores, or hyphens, beginning with a letter or number.":
-			return formName
-		case "Choose an available profile.", "the selected profile account changed", "new_thread_defaults_changed":
-			return formProfile
-		}
 	}
 	return formFieldCount
 }

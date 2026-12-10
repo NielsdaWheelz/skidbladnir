@@ -251,7 +251,7 @@ func (p *passageView) submitChild() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(p.ctx, 40*time.Second)
 		defer cancel()
-		caps, err := p.client.LifecycleCapabilities(ctx, request.Destination.Machine)
+		caps, err := p.client.HostIdentity(ctx, request.Destination.Machine)
 		if err != nil {
 			return passageChildResponse{view: p, child: child, err: err}
 		}

@@ -155,7 +155,7 @@ func (g *Gateway) resumeConversation(ctx context.Context, key api.OperationKey, 
 	}
 	enrollment := api.EnrollmentScope(agentruntime.ConfiguredAccountScope(profile))
 	request := api.AgentLaunchRequest{EnrollmentScope: enrollment, LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account, SelectedRetained: true}
-	host := g.lifecycle.Capabilities()
+	host := g.lifecycle.Identity()
 	return g.launchScheduledDestination(ctx, key, api.ResumeCreate{
 		Saved: api.SavedAddress{Host: host.Host, Enrollment: host.Enrollment, Conversation: conversation}, Options: request,
 	}, scope, launch)

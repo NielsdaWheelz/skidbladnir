@@ -21,7 +21,7 @@ func (g *Gateway) checkoutSession(ctx context.Context, incarnation api.StoreInca
 	if g.lifecycle == nil || !target.Valid() || incarnation != g.lifecycle.Incarnation() {
 		return sessions.Session{}, checkout.ErrChanged
 	}
-	host := g.lifecycle.Capabilities()
+	host := g.lifecycle.Identity()
 	if target.Address.Host != host.Host || target.Address.Enrollment != host.Enrollment {
 		return sessions.Session{}, checkout.ErrChanged
 	}
@@ -123,7 +123,7 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 	case "detail":
 		result.SelectedFolder = session.CWD
 		result.State, result.Report, result.History = "ready", &report, g.checkout.HistorySubject(ctx, report)
-		report.ApplyActionOffers(profile, session.Connection != nil || session.ForegroundFailed())
+		report.ApplyActionOffers(profile, session.Connection != nil || session.ActiveProcessFailed())
 	case "sharing":
 		result.State = "complete"
 		candidates, incomplete, err := g.lifecycle.CheckoutLocations(ctx, in.Target)
@@ -138,7 +138,7 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 		}
 	case "review":
 		ready, err := g.checkout.Review(ctx, &report, profile)
-		if session.Connection != nil || session.ForegroundFailed() {
+		if session.Connection != nil || session.ActiveProcessFailed() {
 			report.ReviewCommand = nil
 		}
 		if report.Run != nil && report.Run.Target != in.Target {

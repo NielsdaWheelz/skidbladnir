@@ -237,7 +237,7 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		request.OrchestrationMode = input.Orchestration.Mode
 		request.OrchestrationNotice = input.Orchestration.Notice != nil
 		request.OrchestrationTaskReturn = request.OrchestrationNotice && input.Orchestration.Notice.TaskContinuation()
-		caps := g.lifecycle.Capabilities()
+		caps := g.lifecycle.Identity()
 		address := api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: api.ReviewConversation{
 			Provider: input.Target.Foreground.Provider, Account: input.Target.Account, Thread: input.Target.Thread,
 		}}
