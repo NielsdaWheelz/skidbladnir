@@ -368,6 +368,21 @@ func TestQuotaLinesFit(t *testing.T) {
 		{ID: "weekly", Type: "weekly_limit_reset", Title: "weekly limit reset", Description: "resets your weekly usage now and every window it covers", ExpiresAt: at(400 * 24 * time.Hour)},
 		{ID: "bare", Type: "five_hour_limit_reset"},
 	}
+	blankDescription, blankTitle := grants[0], grants[0]
+	blankDescription.Description, blankTitle.Title = " ", " "
+	for _, grant := range []api.QuotaGrant{blankDescription, blankTitle} {
+		o := offerReady{preparation: api.QuotaPreparation{Route: &api.QuotaResetRoute{Count: 1, Grants: []api.QuotaGrant{grant}}}, marked: &grant}
+		expiry := usageDate(*grant.ExpiresAt, now.Local(), true)
+		for _, width := range []int{23, 80} {
+			lines := newQuotaGrid(nil, width).resets(o, now)
+			if !slices.ContainsFunc(lines, func(l line) bool {
+				return slices.ContainsFunc(l, func(s span) bool { return s.text == expiry })
+			}) {
+				t.Fatalf("width %d, title %q, description %q: missing expiry %q", width, grant.Title, grant.Description, expiry)
+			}
+		}
+	}
+
 	offers := []offer{offerNone{}, offerReading{}, offerFailed{},
 		offerReady{preparation: api.QuotaPreparation{Route: &api.QuotaResetRoute{Count: 2, Grants: grants}}, marked: &grants[1]}}
 

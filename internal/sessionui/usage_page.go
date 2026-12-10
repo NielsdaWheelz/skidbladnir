@@ -310,6 +310,10 @@ func usagePacked(parts [][]span, width int) []line {
 		current = append(current, space, word)
 	}
 	for _, part := range parts {
+		// A host's label can be only whitespace.
+		if len(part) == 0 {
+			continue
+		}
 		cells := len(part) - 1
 		for _, word := range part {
 			cells += ansi.StringWidth(word.text)
