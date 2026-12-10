@@ -95,7 +95,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.quotaDetails.pending != nil {
 		return nil
 	}
-	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter") {
+	if m.activationDisarmed && m.fold.kind == foldNone && enterKey(pressed) {
 		return nil
 	}
 	if !m.busy && pressed == "ctrl+c" {
@@ -131,9 +131,6 @@ func (m *model) press(entry key) tea.Cmd {
 		m.leaveClose()
 	}
 	if refusal := entry.refusal(m); refusal != "" {
-		if entry.onRefusal != nil {
-			entry.onRefusal(m)
-		}
 		m.refuse(refusal)
 		return nil
 	}
@@ -162,7 +159,6 @@ type key struct {
 	keep        bool
 	keepsResult bool
 	can         func(*model) string
-	onRefusal   func(*model)
 	act         func(*model) tea.Cmd
 }
 
@@ -313,10 +309,10 @@ func (m *model) tableKeys() []key {
 			},
 			act: func(m *model) tea.Cmd { return m.requestRowLaunch(*m.selectedRow()) }},
 		{keys: []string{"x"}, show: "x", label: "close session…", group: "session", rank: 5,
-			can: rowGuard, act: (*model).openClose},
+			can: surfaceGuard, act: (*model).openClose},
 		{keys: []string{"s"}, show: "s", label: "interrupt", group: "session", rank: 9,
 			can: func(m *model) string {
-				if refusal := rowGuard(m); refusal != "" {
+				if refusal := surfaceGuard(m); refusal != "" {
 					return refusal
 				}
 				if m.selectedRow().Session.Open.Kind == "managed" {
@@ -325,7 +321,8 @@ func (m *model) tableKeys() []key {
 				return ""
 			}, act: func(m *model) tea.Cmd {
 				row := m.selectedRow()
-				return m.execute(fleetclient.Request{Operation: "stop", Ref: row.Session.Ref.Reference}, m.barSubject(*row), nil)
+				subject := m.barSubject(*row)
+				return m.execute(fleetclient.Request{Operation: "stop", Ref: row.Session.Ref.Reference}, subject, "interrupting "+subject+"…")
 			}},
 		{keys: []string{"T"}, show: "T", label: "terminal here", group: "create", rank: 10,
 			can: func(m *model) string {
@@ -336,7 +333,7 @@ func (m *model) tableKeys() []key {
 			},
 			act: func(m *model) tea.Cmd {
 				row := m.selectedRow()
-				return m.execute(fleetclient.Request{Operation: "shell", Ref: row.Session.Ref.Reference}, row.Session.Name+" on "+row.Label, nil)
+				return m.execute(fleetclient.Request{Operation: "shell", Ref: row.Session.Ref.Reference}, row.Session.Name+" on "+row.Label, "opening terminal…")
 			}},
 		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: metadataGuard, act: func(m *model) tea.Cmd { m.ask(m.newRename(*m.selectedRow())); return nil }},
 		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: metadataGuard, act: func(m *model) tea.Cmd { m.ask(m.newGroup(*m.selectedRow())); return nil }},
@@ -466,7 +463,17 @@ func rowGuard(m *model) string {
 	if !row.Available {
 		return m.rowRefusal(*row)
 	}
-	return sessionSurfaceRefusal(row)
+	if row.Session.Open.Kind == "unsupported" {
+		return sessionSurfaceRefusal(row)
+	}
+	return ""
+}
+
+func surfaceGuard(m *model) string {
+	if refusal := rowGuard(m); refusal != "" {
+		return refusal
+	}
+	return sessionSurfaceRefusal(m.selectedRow())
 }
 
 // attachGuard is why row cannot be attached to, or "". The session shown, in a
@@ -549,10 +556,10 @@ func (m *model) tabKey(target pointerTarget) (key, bool) {
 }
 
 func localRowGuard(m *model) string {
-	row := m.selectedRow()
-	if row == nil || !row.Available || row.Session.Open.Kind == "unsupported" {
-		return rowGuard(m)
+	if refusal := rowGuard(m); refusal != "" {
+		return refusal
 	}
+	row := m.selectedRow()
 	if row.Session.Connection != nil {
 		return row.Session.Name + " on " + row.Label + " has a remote connection; nothing was sent. use n to choose a machine."
 	}

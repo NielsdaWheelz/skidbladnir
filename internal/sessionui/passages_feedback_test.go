@@ -18,6 +18,9 @@ func TestReaderErrorAboveFooter(t *testing.T) {
 		p.latest.Activity = "offline"
 		p.focus = passageEditor
 		m.settleBar()
+		if m.chatPaint.rows != nil {
+			t.Fatal("settling the bar painted the reader")
+		}
 		quiet := strings.Split(ansi.Strip(m.View().Content), "\n")
 		if strings.TrimSpace(quiet[p.height]) != "" {
 			t.Fatalf("quiet status: %q", quiet[p.height])

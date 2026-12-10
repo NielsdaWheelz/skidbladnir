@@ -212,11 +212,25 @@ func (m *model) rowSign(row fleetclient.Row) span {
 	return sign
 }
 
+type screenKind uint8
+
+const (
+	screenEnlarge screenKind = iota
+	screenLaunch
+	screenDiff
+	screenBrowser
+)
+
+type windowScreen struct {
+	kind   screenKind
+	status statusPresentation
+	layout *frame // measured when the caption needs the count of hidden list rows
+}
+
 type paintedBrowser struct {
 	version         uint64
 	lines           []line
 	width, rowWidth int
-	status          statusPresentation
 	selection       selectionPanel
 	footer          windowFooter
 }
@@ -246,21 +260,23 @@ func (m *model) currentPointer(x, y int) pointerHit {
 	if m.height < minimumHeight {
 		return pointerHit{}
 	}
-	var f frame
-	if !m.standalone {
-		f = m.frame()
-	}
-	painted := m.paintBody(f, m.statusPresentation(), m.barFrame.lips)
-	copy(painted.lines[painted.footer.status:], m.barFrame.lines[:])
+	painted := m.paintBody(nil)
 	if p := m.chat(); p != nil {
 		painted.selection = m.narrowSelections(p)
 	}
 	return painted.at(x, y)
 }
 
-func (m *model) paintBody(f frame, shown statusPresentation, lips []fleetclient.Reference) paintedBrowser {
+func (m *model) paintBody(f *frame) paintedBrowser {
+	lines := make([]line, m.height)
+	painted := paintedBrowser{lines: lines, width: m.width, footer: m.footer(), version: m.status.version}
+	copy(lines[painted.footer.status:], m.barFrame.lines[:])
 	if m.standalone {
-		return paintedBrowser{lines: make([]line, m.height), width: m.width, footer: m.footer(), status: shown}
+		return painted
+	}
+	if f == nil {
+		layout := m.frame()
+		f = &layout
 	}
 	margin := func(l line) line {
 		if m.width >= 4 {
@@ -268,7 +284,6 @@ func (m *model) paintBody(f frame, shown statusPresentation, lips []fleetclient.
 		}
 		return l
 	}
-	lines := make([]line, m.height)
 	var y int
 	if f.strip {
 		lines[y] = margin(m.header(f.width))
@@ -281,7 +296,7 @@ func (m *model) paintBody(f frame, shown statusPresentation, lips []fleetclient.
 	if f.blank {
 		y++
 	}
-	body := m.tableLines(f, lips)
+	body := m.tableLines(*f)
 	if len(m.rows) == 0 && len(body) > 0 {
 		body[0] = margin(line{{text: ansi.Truncate(m.emptyTable(), f.width, "…")}})
 	}
@@ -293,35 +308,30 @@ func (m *model) paintBody(f frame, shown statusPresentation, lips []fleetclient.
 
 	if m.status.inspection != nil && m.chat() == nil {
 		clear(lines[:f.footer.body()])
-		copy(lines[:f.footer.body()], shown.inspector)
+		copy(lines[:f.footer.body()], m.screen.status.inspector)
 	}
-	painted := paintedBrowser{lines: lines, width: m.width, rowWidth: f.rowWidth, status: shown, footer: f.footer}
+	painted.rowWidth = f.rowWidth
 	if m.hasStage() {
 		m.window(&painted)
 	}
 	return painted
 }
 
-func (m *model) paintFooter(painted *paintedBrowser, caption line) {
-	f, shown := painted.footer, painted.status
+func (m *model) footerHints(shown statusPresentation, width int) line {
 	count := 0
 	if m.ownsStatusKeys() {
 		count = shown.issueCount
 	}
-	var hints line
-	switch p := m.chat(); {
+	switch {
 	case m.side.popup == popupShown:
-		hints = statusLine("esc back", quietRole, painted.width)
+		return statusLine("esc back", quietRole, width)
 	case m.status.inspection != nil:
-		hints = shown.inspectionHints
-	case p != nil && m.keysOwner() == keysTenant:
-		hints = p.keysLine(painted.width, count)
+		return shown.inspectionHints
+	case m.chat() != nil && m.keysOwner() == keysTenant:
+		return nil // The reader paints its hints with its active panel.
 	default:
-		hints = statusHints(m.keyHints(statusHintRoom(painted.width, count)), count, painted.width)
+		return statusHints(m.keyHints(statusHintRoom(width, count)), count, width)
 	}
-	painted.lines[f.hints] = hints
-	painted.lines[f.caption] = caption
-	painted.lines[f.status] = shown.row
 }
 
 func (m *model) settleBar() {
@@ -336,49 +346,36 @@ func (m *model) settleBar() {
 		facts = q.check(m)
 		if facts.ended != nil {
 			m.bar = nil
-			m.activationDisarmed = true
+			m.enterUntil = m.now.Add(enterQuiet)
 			m.status.publish(facts.ended)
 		}
 	}
+	var screen windowScreen
 	switch {
-	case height < minimumHeight, m.launchVisit != nil && m.launchVisit.park == nil:
-		m.screen = paintedBrowser{}
+	case height < minimumHeight:
+		screen.kind = screenEnlarge
+		m.updatePaneFrame(navFrame{})
+	case m.launchVisit != nil && m.launchVisit.park == nil:
+		screen.kind = screenLaunch
 		m.updatePaneFrame(navFrame{})
 	case p != nil && p.diff != nil && m.status.inspection == nil && (m.fold.branch == nil || m.fold.branch.reader != p):
-		m.screen = paintedBrowser{status: m.statusFrame(width, width, max(0, height-2))}
-		next.lines[0] = m.screen.status.row
+		screen.kind = screenDiff
+		screen.status = m.statusFrame(width, width, max(0, height-2))
+		next.lines[0] = screen.status.row
 	default:
+		screen.kind = screenBrowser
+		screen.status = m.statusPresentation()
 		if q := m.bar; q != nil {
-			next.question, next.facts, next.width = q, facts, width
+			next.facts = facts
 			next.lines, next.fits = q.paint(facts, width, &m.ground)
-			if q.tone == destructive {
-				next.lips = slices.Clone(q.affected)
-			}
-			if len(q.slots) != 0 {
-				next.focused = q.slots[q.focus]
-			}
-		}
-		if p != nil && m.status.inspection == nil && m.chatPaint.rows == nil {
-			owns := m.keysOwner() == keysTenant && !m.rail.moving && m.closeInput == nil && m.parkClose == nil &&
-				m.fold.kind == foldNone && m.side.popup == popupNone
-			_, _, w, h := m.stage()
-			m.chatPaint = p.paint(w, h, owns)
-		}
-		var f frame
-		if !m.standalone {
-			f = m.frame()
-		}
-		m.screen = m.paintBody(f, m.statusPresentation(), next.lips)
-		if m.bar == nil {
-			m.paintFooter(&m.screen, m.caption(f))
 		} else {
-			copy(m.screen.lines[m.screen.footer.status:], next.lines[:])
+			next.lines[0] = screen.status.row
+			next.lines[1], screen.layout = m.caption()
+			next.lines[2] = m.footerHints(screen.status, width)
 		}
-		m.paintControls(m.screen)
-		copy(next.lines[:], m.screen.lines[m.screen.footer.status:])
 	}
-	m.status.record(m.screen.status, !reflect.DeepEqual(m.barFrame, next))
-	m.screen.version = m.status.version
+	m.status.record(screen.status, !reflect.DeepEqual(m.barFrame, next))
+	m.screen = screen
 	m.barFrame = next
 }
 
@@ -389,7 +386,7 @@ func (m *model) paintControls(painted paintedBrowser) {
 		m.markPaneFrame(painted, region, choice)
 		count := 0
 		if m.ownsStatusKeys() {
-			count = painted.status.issueCount
+			count = m.screen.status.issueCount
 		}
 		hint := m.paneHint(region, statusHintRoom(painted.width, count))
 		painted.lines[painted.footer.hints] = statusHints(hint, count, painted.width)
@@ -407,7 +404,8 @@ func (m *model) paintControls(painted paintedBrowser) {
 	hit := painted.at(m.touch.x, m.touch.y)
 	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x, m.touch.y)
 	if hit.target.kind != 0 && !painted.selection.contains(m.touch.x, m.touch.y) && (fill || hit.target == m.touch.hovered) {
-		l := painted.lines[m.touch.y]
+		l := slices.Clone(painted.lines[m.touch.y])
+		painted.lines[m.touch.y] = l
 		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
 			if fill {
 				l[index].background, l[index].inverse = m.ground.raise, m.ground.raise == nil
@@ -422,11 +420,7 @@ func (m *model) paintControls(painted paintedBrowser) {
 func (m *model) View() tea.View {
 	p := m.chat()
 	width, height := m.windowSize()
-	small := height < minimumHeight
-	launch := m.launchVisit != nil && m.launchVisit.park == nil
-	branch := m.fold.branch
-	showDiff := p != nil && p.diff != nil && (branch == nil || branch.reader != p)
-	if p != nil && (small || launch || showDiff || m.status.inspection != nil) {
+	if p != nil && (m.screen.kind != screenBrowser || m.status.inspection != nil) {
 		p.setTranscriptHeight(0)
 		p.rootPainted, p.readPainted, p.appPainted = false, "", ""
 		m.chatPaint = stagePaint{}
@@ -438,7 +432,8 @@ func (m *model) View() tea.View {
 		}
 		defer func() { r.show(scope) }()
 	}
-	if small {
+	switch m.screen.kind {
+	case screenEnlarge:
 		lines := make([]line, max(0, height))
 		if height > 0 {
 			lines[height-1] = statusLine("enlarge", quietRole, width)
@@ -448,40 +443,51 @@ func (m *model) View() tea.View {
 			view.WindowTitle = paneFrameTitle + strconv.FormatUint(v.paint, 10)
 		}
 		return view
-	}
-	if launch {
+	case screenLaunch:
 		return m.visitLaunchView()
+	case screenDiff:
+		for diff := p.diff; diff != nil; diff = diff.parent {
+			diff.width, diff.height = width, height
+		}
+		shown := m.screen.status
+		p.paintCodeQuotes()
+		view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), shown)
+		view.ReportFocus = true
+		view.MouseMode = tea.MouseModeAllMotion
+		pointer, diff, owner := view.OnMouse, p.diff, m.shown()
+		view.OnMouse = func(message tea.MouseMsg) tea.Cmd {
+			if m.height < minimumHeight || owner != m.shown() || p != m.chat() || diff != p.diff || m.status.inspection != nil {
+				m.discardMouse = true
+				return nil
+			}
+			return m.diffPointer(pointer, message)
+		}
+		return m.panePaint(view)
 	}
 	left, top, stageWidth, stageHeight := m.stage()
 	if p != nil {
-		if showDiff && m.status.inspection == nil {
-			for diff := p.diff; diff != nil; diff = diff.parent {
-				diff.width, diff.height = width, height
-			}
-			shown := m.screen.status
-			p.paintCodeQuotes()
-			view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), shown)
-			view.ReportFocus = true
-			view.MouseMode = tea.MouseModeAllMotion
-			pointer, diff, owner := view.OnMouse, p.diff, m.shown()
-			view.OnMouse = func(message tea.MouseMsg) tea.Cmd {
-				if m.height < minimumHeight || owner != m.shown() || p != m.chat() || diff != p.diff || m.status.inspection != nil {
-					m.discardMouse = true
-					return nil
-				}
-				return m.diffPointer(pointer, message)
-			}
-			return m.panePaint(view)
+		if m.status.inspection == nil && m.chatPaint.rows == nil {
+			owns := m.keysOwner() == keysTenant && !m.rail.moving && m.closeInput == nil && m.parkClose == nil &&
+				m.fold.kind == foldNone && m.side.popup == popupNone
+			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
 		}
 		if m.keysOwner() == keysTenant {
 			scope = p.displayedFocusTarget()
 		}
 	}
-	painted := m.screen
+	painted := m.paintBody(m.screen.layout)
+	if p != nil && m.keysOwner() == keysTenant && m.status.inspection == nil && m.side.popup != popupShown {
+		count := 0
+		if m.ownsStatusKeys() {
+			count = m.screen.status.issueCount
+		}
+		painted.lines[painted.footer.hints] = p.keysLine(painted.width, count)
+	}
+	m.paintControls(painted)
 	chat := m.chatPaint
 	if p != nil && m.status.inspection != nil {
 		chat = stagePaint{rows: make([]string, max(0, stageHeight))}
-		for i, row := range painted.status.inspector {
+		for i, row := range m.screen.status.inspector {
 			if i >= len(chat.rows) {
 				break
 			}

@@ -44,7 +44,6 @@ type actionMsg struct {
 	owner     *inventoryLane
 	request   fleetclient.Request
 	subject   string
-	question  *question
 	result    fleetclient.Result
 }
 type searchMsg struct {
@@ -96,7 +95,7 @@ type model struct {
 	activationDisarmed    bool
 	bar                   *question
 	barFrame              barFrame
-	screen                paintedBrowser
+	screen                windowScreen
 	enterUntil            time.Time
 	fold                  fold
 	band                  bool
@@ -250,7 +249,7 @@ func (m *model) revealTick() tea.Cmd {
 	return tea.Tick(delay, func(time.Time) tea.Msg { return revealMsg{generation} })
 }
 
-func (m *model) execute(request fleetclient.Request, subject string, q *question) tea.Cmd {
+func (m *model) execute(request fleetclient.Request, subject, pending string) tea.Cmd {
 	m.busy = true
 	machine := request.Ref.Machine
 	var owner *inventoryLane
@@ -260,24 +259,9 @@ func (m *model) execute(request fleetclient.Request, subject string, q *question
 		owner.writing = true
 		m.rebuild()
 	}
-	var text string
-	switch request.Operation {
-	case "stop":
-		text = "interrupting " + subject + "…"
-	case "rename":
-		text = "renaming " + subject + "…"
-	case "group":
-		if request.Group.IsUnassigned() {
-			text = "ungrouping " + subject + "…"
-		} else {
-			text = "moving " + subject + " to " + request.Group.String() + "…"
-		}
-	case "shell":
-		text = "opening terminal…"
-	}
-	ctx, client, operation := m.ctx, m.client, m.status.beginWork(text)
+	ctx, client, operation := m.ctx, m.client, m.status.beginWork(pending)
 	return func() tea.Msg {
-		return actionMsg{operation: operation, owner: owner, request: request, subject: subject, question: q, result: client.Execute(ctx, request)}
+		return actionMsg{operation: operation, owner: owner, request: request, subject: subject, result: client.Execute(ctx, request)}
 	}
 }
 
@@ -290,19 +274,14 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}()
 	m.now = time.Now()
 	if k, ok := message.(tea.KeyPressMsg); ok {
-		switch {
-		case !enterKey(k.String()):
+		if !enterKey(k.String()) {
 			m.enterUntil = time.Time{}
-		case decideEnter(m.keysOwner() != keysTenant, m.now, m.enterUntil, nil, 0, 0, "") == holdEnter:
-			// Even a hidden or busy list must absorb the entire held stream.
+		} else if m.keysOwner() != keysTenant {
+			held := m.now.Before(m.enterUntil)
 			m.enterUntil = m.now.Add(enterQuiet)
-			return m, nil
-		case m.bar == nil:
-			defer func() {
-				if m.bar != nil {
-					m.enterUntil = m.now.Add(enterQuiet)
-				}
-			}()
+			if held {
+				return m, nil
+			}
 		}
 	}
 	switch review := message.(type) {

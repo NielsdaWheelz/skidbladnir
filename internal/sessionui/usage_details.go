@@ -185,21 +185,20 @@ func (m *model) quotaGrants() ([]api.QuotaGrant, string) {
 	if fleetID != d.preparation.FleetID || revision != d.preparation.ConfigRevision || fleetID != m.usageFleet || revision != m.usageRevision {
 		return nil, ""
 	}
+	at := m.peerIndex(route.Machine)
+	if at < 0 {
+		return nil, route.Machine + " is unavailable · wait for it to answer"
+	}
+	if host := m.peers[at]; !host.OK || accessRejected(host.Error) {
+		return nil, host.Label + " is unavailable · wait for it to answer"
+	}
 	var grants []api.QuotaGrant
 	for _, grant := range route.Grants {
 		if grant.ExpiresAt == nil || grant.ExpiresAt.After(m.now) {
 			grants = append(grants, grant)
 		}
 	}
-	at := m.peerIndex(route.Machine)
-	if at >= 0 {
-		host := m.peers[at]
-		if host.OK && !accessRejected(host.Error) {
-			return grants, ""
-		}
-		return grants, host.Label + " is unavailable · wait for it to answer"
-	}
-	return grants, route.Machine + " is unavailable · wait for it to answer"
+	return grants, ""
 }
 
 func (m *model) activateQuotaDetail() tea.Cmd {
@@ -210,8 +209,8 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 			return quotaHandoffMsg{operation, openDesktopURL(ctx, claudeUsageSettings)}
 		}
 	}
-	grants, why := m.quotaGrants()
-	if why != "" || d.grant == nil || !slices.ContainsFunc(grants, d.grant.Equal) {
+	grants, _ := m.quotaGrants()
+	if d.grant == nil || !slices.ContainsFunc(grants, d.grant.Equal) {
 		return nil
 	}
 	route, view := d.preparation.Route, d.preparation.View
@@ -220,14 +219,13 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 	input := api.QuotaRedeem{AccountScope: route.AccountScope, Seat: route.Seat, Count: &count, Order: route.Order, Grant: *d.grant, RequestID: newUUID()}
 
 	account := quotaAccount(view.AccountLabel, view.WorkspaceLabel, view.Plan)
-	expiry := "no expiry"
-	if at := input.Grant.ExpiresAt; at != nil {
+	expiry := quotaGrantExpiry(input.Grant, func(at time.Time) string {
 		layout := "Jan 2 15:04"
 		if at.Local().Year() != m.now.Local().Year() {
 			layout = "Jan 2 2006 15:04"
 		}
-		expiry = "expires " + strings.ToLower(at.Local().Format(layout))
-	}
+		return strings.ToLower(at.Local().Format(layout))
+	})
 	banked := fmt.Sprintf("%d banked", count)
 	evidence := []string{
 		strings.Join([]string{account, quotaGrantTitle(input.Grant), cmp.Or(input.Grant.Description, "coverage unavailable"), expiry, banked}, " · "),
@@ -235,15 +233,17 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 		account + " · " + expiry,
 		account,
 	}
-	m.ask(&question{verb: "use", subject: "a banked reset for " + profile,
+	m.ask(&question{verb: "use",
 		check: func(m *model) barFacts {
 			grants, why := m.quotaGrants()
+			facts := barFacts{subject: "a banked reset for " + profile, evidence: evidence, why: why}
 			// Preparation is suspended while asking. Replacing the route retires its offer.
-			if m.fold.kind != foldQuota || d.key != key || d.preparation.Route != route || !slices.ContainsFunc(grants, input.Grant.Equal) ||
+			if m.fold.kind != foldQuota || d.key != key || d.preparation.Route != route || why == "" && !slices.ContainsFunc(grants, input.Grant.Equal) ||
+				input.Grant.ExpiresAt != nil && !input.Grant.ExpiresAt.After(m.now) ||
 				m.quotaName(*m.quotaProfile(key)) != profile {
-				return barFacts{ended: statusFailure{"reset offer for " + profile + " changed · review it again"}}
+				facts.ended = statusFailure{"reset offer for " + profile + " changed · review it again"}
 			}
-			return barFacts{evidence: evidence, why: why}
+			return facts
 		},
 		perform: func(m *model) tea.Cmd {
 			redeem := &quotaRedemption{profile: profile, machine: route.Machine, operation: m.status.beginWork("using a reset for " + profile + "…")}
@@ -300,8 +300,8 @@ func (m *model) quotaDetailKeys() []key {
 		{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(1); return nil }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 3, act: (*model).refreshManually},
 	}
-	grants, why := m.quotaGrants()
-	if why == "" && len(grants) > 0 {
+	grants, _ := m.quotaGrants()
+	if len(grants) > 0 {
 		selected := slices.IndexFunc(grants, func(grant api.QuotaGrant) bool { return d.grant != nil && grant.Equal(*d.grant) })
 		if selected >= 0 {
 			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "use reset…", keep: true, act: (*model).activateQuotaDetail})

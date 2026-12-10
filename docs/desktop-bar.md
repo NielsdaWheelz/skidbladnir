@@ -55,7 +55,7 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 | D9 | input history, stash, output actions, conversation reference and pull requests are places. their effects ask in the bar. |
 | D10 | unsolicited offers (the `f4 relaunch · f5 stay` issue) stay notices. a question opens only from a key the user pressed. |
 | D11 | the CLI's prompts (`skid close` asks for `yes`) are out of scope. |
-| D12 | every enter that opens a question or performs one arms a latch in the browser. while it is armed, enters are ignored. any other key disarms it, and so does 750 ms without an enter. tmux's `csi-u` keys carry no event types, so `IsRepeat` never fires in `%0` (`compositor.conf:4-5`). the latch assumes the keyboard's delay before its first autorepeat is under 750 ms (x11's default is 660 ms). `BarSlowRepeatWeak` shows what fails if it isn't. |
+| D12 | every enter the browser reads arms the latch. while it is armed, enters are ignored. any other key disarms it, and so does 750 ms without an enter. tmux's `csi-u` keys carry no event types, so `IsRepeat` never fires in `%0` (`compositor.conf:4-5`). the latch assumes the keyboard's delay before its first autorepeat is under 750 ms (x11's default is 660 ms). `BarSlowRepeatWeak` shows what fails if it isn't. |
 | D13 | "focus" means the outer client's focus (`State.Focused`, `@skid_focus`). bubble tea's pane focus events don't count: every `select-pane` fires them. |
 | D14 | on a text slot, ↑ and ↓ cycle its suggestions into the text, ranked by the text as last typed. enter always performs; it never accepts a suggestion. |
 | D15 | an empty rename means the automatic title. |
@@ -153,13 +153,13 @@ every other key does nothing.
 this is `docs/models/Bar.tla`. enter performs only if all five hold:
 
 1. the bar holds the keys, the outer client has focus (D13), and the rail is not moving.
-2. the enter latch is disarmed (D12). pastes never produce enter.
+2. the latch was disarmed before this press. every enter the browser reads arms the latch (D12). pastes never produce enter.
 3. the last frame written whole to the tty carries the current version (`statusFrame == version`, recorded by `paneOutput.Write`, `pane_opening.go:359-365`). the version rules:
    - there is one window-global counter, and it is never reset.
    - at the end of every Update, the browser computes the three bar lines and the set of ember lips. both are pure functions of the model, and View paints exactly those lines. if either differs from the last Update's, the counter bumps. bumping in View would be wrong: two Updates between Views would let a changed question be granted against a frame of its old text.
    - the frame marker (`paneFrameTitle` + `n<version>`) is emitted on every frame while asking.
    - today `record` bumps only when the `statusQuestion` struct changes, and `panePaint` marks frames only while a question is up (`status.go:362-370`, `pane_opening.go:381-392`). both change.
-4. the decisive text paints whole: the verb, the subject with its counts, and a confirmation's evidence at its designed degradation level (§8). today's `fits` check does this job (`status_sources.go:192-197`). if the text doesn't fit, enter refuses with `widen to VERB`.
+4. the verb, subject with its counts, slot labels and values (including all typed text), and a confirmation's evidence at its designed degradation level (§8) must be wholly visible for enter to perform, or enter refuses with `widen to VERB`.
 5. the owner's refusal is empty.
 
 **when a check fails:**
@@ -303,7 +303,6 @@ type question struct {
 	slots    []slot
 	focus    int
 	visit    string                  // stage visit that gets the keys back; "" = list or chat
-	latched  bool                    // opened by enter (D12)
 	affected []fleetclient.Reference // rows painted with ember lips
 	check    func(w world, q *question) (evidence line, slot int, why string) // pure; why == "" means enter may perform
 	perform  func(m *model) tea.Cmd  // shell; captures client and bound subject
@@ -494,16 +493,17 @@ the model's state:
 
 | config | result |
 |---|---|
-| `Bar.cfg` | no error, 3,384 distinct states |
+| `Bar.cfg` | no error, 9,096 distinct states |
 | `BarStaleGrantWeak` | `AffirmSeen` violated, trace 6. grant by any written frame |
 | `BarRenderGrantWeak` | `AffirmSeen` violated, trace 4. grant at render, not at write |
 | `BarResetVersionWeak` | `AffirmSeen` violated, trace 7. a per-question version lets the last question's frame grant the next one |
+| `BarIgnoredEnterWeak` | `FreshOnly` violated, trace 6. a held enter ignored before the write performs after it |
 | `BarNoLatchWeak` | `FreshOnly` violated, trace 5. a held opening enter performs |
 | `BarSlowRepeatWeak` | `FreshOnly` violated, trace 6. the keyboard's first repeat comes after the quiet interval |
 | `BarLateRetireWeak` | `AtMostOnce` violated, trace 7. retire on reply, not on dispatch |
 | `BarReturnOnPerformWeak` | `NoSpill` violated, trace 8. a perform hands keys straight back to the stage |
-| `BarReplyFirstWeak` | `NoLeak` violated, trace 4. reply before moving the keys |
-| `BarReplayTailWeak` | `NoLeak` violated, trace 6. resume replays the held tail |
+| `BarReplyFirstWeak` | `NoLeak` violated, trace 5. reply before moving the keys |
+| `BarReplayTailWeak` | `NoLeak` violated, trace 5. resume replays the held tail |
 | `BarDeadOriginWeak` | `KeysLive` violated, trace 5. cancel returns keys to a retired visit |
 | `BarWitness` | `NoStagePerform` violated, trace 7. expected: a stage-chord question can perform |
 | `BarBesideWitness` | `NoBesidePerform` violated, trace 5. expected: a list question can perform beside a live stage |
@@ -536,7 +536,7 @@ good content:
 
 1. verb first. the enter label repeats the verb exactly.
 2. a sentence a person would say. literal, lowercase. it names the exact subject, plus the host when that isn't local.
-3. at 80 columns the common case fits. the focused slot is never elided. paths elide in the middle.
+3. at 80 columns the common case fits. enter requires the whole focused value to fit. paths elide in the middle.
 4. evidence only when it would change the decision, and specific about who, what and where. absent when nothing applies. `unknown` when a host can't be reached. never a constant warning. each confirm defines its degradation levels, for example names, then counts. the grant requires one level to paint whole (§4.5).
 5. a refusal says what would fix it: `mac-mini is offline · pick another machine`.
 6. receipts only for invisible effects, three words at most plus the subject.
@@ -707,7 +707,7 @@ new code counts against its scope: the defaults and worktrees places. the foregr
 
 - narrow layouts with a stage lose one row permanently (O9). in exchange: one geometry, and no resize when a question opens.
 - a burst enter typed before the paint is dropped, not queued. it is safe, but very fast typists will sometimes press enter twice.
-- an enter within 750 ms of an enter that opened or performed a question is ignored, unless another key came between. a deliberate fast double enter has to be pressed again. so does opening the new row right after creating it.
+- a second deliberate enter within 750 ms of an ignored enter is dropped unless another key intervenes. the same delay applies after opening or performing a question with enter.
 - a click on the stage while asking hands the keys to the guest and cancels the question. you cannot click into the guest to look while keeping a question open (D18).
 - opening a browser place retires a native visit, and coming back reattaches it. the guest is not resized, but you see a reopen.
 - esc on create drops a typed name. recall keeps the rest.

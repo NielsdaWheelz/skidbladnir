@@ -58,6 +58,13 @@ func quotaDuration(minutes int) string {
 	}
 }
 
+func quotaGrantExpiry(g api.QuotaGrant, format func(time.Time) string) string {
+	if g.ExpiresAt == nil {
+		return "no expiry"
+	}
+	return "expires " + format(*g.ExpiresAt)
+}
+
 func quotaGrantTitle(g api.QuotaGrant) string {
 	if g.Title == "" {
 		return "banked reset"
@@ -136,20 +143,13 @@ func (m *model) codexQuotaText(lines []string, view api.QuotaProfileView) []stri
 		}
 		lines = append(lines, expiry)
 	}
-	grants, why := m.quotaGrants()
-	if why != "" {
-		grants = nil
-	}
+	grants, _ := m.quotaGrants()
 	for _, grant := range grants {
 		title := quotaGrantTitle(grant)
 		if d.grant != nil && d.grant.Equal(grant) {
 			title = "[" + title + "]"
 		}
-		expiry := "no expiry"
-		if grant.ExpiresAt != nil {
-			expiry = "expires " + quotaLocalTime(*grant.ExpiresAt)
-		}
-		lines = append(lines, title+" · "+expiry)
+		lines = append(lines, title+" · "+quotaGrantExpiry(grant, quotaLocalTime))
 	}
 	if !d.unavailable && !d.checking && view.BankedCount != nil && *view.BankedCount > len(grants) {
 		lines = append(lines, "reset details unavailable")

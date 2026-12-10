@@ -5,19 +5,16 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 func rankChoices[T any](query string, choices []T, label func(T) string) []T {
 	fold := func(text string) string {
-		bytes := []byte(text)
-		for index, value := range bytes {
-			if value >= 'A' && value <= 'Z' {
-				bytes[index] += 'a' - 'A'
+		return strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + ('a' - 'A')
 			}
-		}
-		return string(bytes)
+			return r
+		}, text)
 	}
 	folded := fold(query)
 	var buckets [5][]T
@@ -96,7 +93,6 @@ const (
 
 type barOption struct {
 	key, label, refusal string
-	parent              api.ParentEndpoint
 }
 
 type slot struct {
@@ -115,7 +111,7 @@ func (s *slot) ranked(options []barOption) []barOption {
 }
 
 func (s slot) index(options []barOption) int {
-	return slices.IndexFunc(options, func(o barOption) bool { return o.key == s.selected.key && o.parent == s.selected.parent })
+	return slices.IndexFunc(options, func(o barOption) bool { return o.key == s.selected.key })
 }
 
 func (s *slot) choose(o barOption) {
@@ -136,19 +132,16 @@ func (s *slot) choose(o barOption) {
 }
 
 func (q *question) edit(pressed, insert string, facts barFacts) {
-	if len(q.slots) == 0 {
+	s := q.slot
+	if s == nil {
 		return
 	}
-	s := &q.slots[q.focus]
 	delta := 1
 	switch pressed {
-	case "left", "up", "shift+tab":
+	case "left", "up":
 		delta = -1
 	}
 	switch pressed {
-	case "tab", "shift+tab":
-		q.focus = (q.focus + delta + len(q.slots)) % len(q.slots)
-		return
 	case "left", "right", "up", "down":
 		horizontal := pressed == "left" || pressed == "right"
 		if horizontal && s.kind == textSlot {

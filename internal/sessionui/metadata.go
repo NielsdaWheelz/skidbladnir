@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
@@ -18,33 +19,37 @@ func (m *model) barSubject(row fleetclient.Row) string {
 	return row.Session.Name + " on " + row.Label
 }
 
-func (m *model) metadataSubject(bound fleetclient.Row) (*fleetclient.Row, barFacts) {
-	current := m.rowForReference(bound.Session.Ref.Reference)
-	if current == nil || current.Session.Ref.Reference != bound.Session.Ref.Reference || current.Session.CloseRef != bound.Session.CloseRef {
-		return nil, barFacts{ended: statusReceipt{m.barSubject(bound) + " is gone"}}
+func (m *model) boundSubject(id api.SessionRef, opener string, matches func(*fleetclient.Row) bool) (*fleetclient.Row, barFacts) {
+	if node := m.tree[id]; node != nil {
+		row := &node.row
+		f := barFacts{subject: m.barSubject(*row)}
+		if !row.Available {
+			f.why = row.Label + " is unavailable · wait for it to answer"
+			return row, f
+		}
+		if matches == nil || matches(row) {
+			return row, f
+		}
 	}
-	f := barFacts{subject: m.barSubject(*current)}
-	if !current.Available {
-		f.why = current.Label + " is unavailable · wait for it to answer"
-	}
-	return current, f
+	return nil, barFacts{subject: opener, ended: statusReceipt{opener + " is gone"}}
 }
 
 func (m *model) newRename(row fleetclient.Row) *question {
 	expected := row.Session.Naming()
 	value := expected.Name
-	q := &question{verb: "rename", subject: m.barSubject(row), slots: []slot{{
+	opener := m.barSubject(row)
+	q := &question{verb: "rename", slot: &slot{
 		kind: textSlot, label: "to", placeholder: "automatic title", text: value, caret: utf8.RuneCountInString(value),
-	}}}
+	}}
 	q.check = func(m *model) barFacts {
-		current, f := m.metadataSubject(row)
+		current, f := m.boundSubject(row.Session.Ref.SessionRef(), opener, nil)
 		if current == nil || f.why != "" {
 			return f
 		}
-		name := q.slots[0].text
+		name := q.slot.text
 		switch {
 		case expected != current.Session.Naming():
-			f.ended = statusFailure{q.subject + " was renamed meanwhile · press r to try again"}
+			f.ended = statusFailure{opener + " was renamed meanwhile · press r to try again"}
 		case name == "" && expected.Mode == "automatic":
 			f.why = "already automatic · type a name"
 		case name != "" && name == expected.Name:
@@ -70,26 +75,28 @@ func (m *model) newRename(row fleetclient.Row) *question {
 	}
 	q.perform = func(m *model) tea.Cmd {
 		naming := fleetclient.Naming{Mode: "automatic"}
-		if name := q.slots[0].text; name != "" {
+		if name := q.slot.text; name != "" {
 			naming = fleetclient.Naming{Mode: "manual", Name: name}
 		}
 		request := fleetclient.Request{Operation: "rename", Ref: row.Session.Ref.Reference, ExpectedNaming: &expected, Naming: &naming}
-		return m.execute(request, m.barSubject(*m.rowForReference(request.Ref)), q)
+		subject := m.barFrame.facts.subject
+		return m.execute(request, subject, "renaming "+subject+"…")
 	}
 	return q
 }
 
 func (m *model) newGroup(row fleetclient.Row) *question {
 	value := row.Session.Group.String()
-	q := &question{verb: "move", subject: m.barSubject(row), slots: []slot{{
+	opener := m.barSubject(row)
+	q := &question{verb: "move", slot: &slot{
 		kind: textSlot, label: "to group", placeholder: "none", text: value, caret: utf8.RuneCountInString(value),
-	}}}
+	}}
 	q.check = func(m *model) barFacts {
-		current, f := m.metadataSubject(row)
+		current, f := m.boundSubject(row.Session.Ref.SessionRef(), opener, nil)
 		if current == nil {
 			return f
 		}
-		text := q.slots[0].text
+		text := q.slot.text
 		label, err := group.ParseDraft(text)
 		if text != "" {
 			f.label = "to new group"
@@ -128,9 +135,14 @@ func (m *model) newGroup(row fleetclient.Row) *question {
 		return f
 	}
 	q.perform = func(m *model) tea.Cmd {
-		label, _ := group.ParseDraft(q.slots[0].text)
+		label, _ := group.ParseDraft(q.slot.text)
 		request := fleetclient.Request{Operation: "group", Ref: row.Session.Ref.Reference, Group: label}
-		return m.execute(request, m.barSubject(*m.rowForReference(request.Ref)), q)
+		subject := m.barFrame.facts.subject
+		pending := "moving " + subject + " to " + label.String() + "…"
+		if label.IsUnassigned() {
+			pending = "ungrouping " + subject + "…"
+		}
+		return m.execute(request, subject, pending)
 	}
 	return q
 }
@@ -143,9 +155,11 @@ func (m *model) metadataFailure(msg actionMsg, host int) statusResult {
 		}
 		return statusUnconfirmed{"group change for " + subject + " unconfirmed · check the list"}
 	}
-	q := msg.question
 	problem := fleetview.ErrorMessage(*failure, r)
-	var fix string
+	verb := "move"
+	if r.Operation == "rename" {
+		verb = "rename"
+	}
 	switch failure.Code {
 	case "SessionNotFound":
 		return statusReceipt{subject + " is gone"}
@@ -157,14 +171,6 @@ func (m *model) metadataFailure(msg actionMsg, host int) statusResult {
 			label = m.peers[host].Label
 		}
 		problem = label + " already has " + r.Naming.Name
-		fix = problem + " · pick another name"
-	case "GroupInvalid":
-		fix = "invalid group · type another group"
 	}
-	if fix != "" && m.bar == nil && !m.rail.moving && m.barOwnsKeys() && m.fold.kind == foldNone {
-		q.said = fix
-		m.ask(q)
-		return nil
-	}
-	return statusFailure{"can't " + q.verb + " " + subject + " · " + problem}
+	return statusFailure{"can't " + verb + " " + subject + " · " + problem}
 }

@@ -11,11 +11,14 @@ import (
 
 // Keep the sealed hub request and its key until its disposition is known.
 type parentMove struct {
-	request               api.ReparentRequest
-	key                   api.OperationKey
-	phase, verb           string
-	origin                api.ParentEndpoint
-	opener, subject, dest string
+	request  api.ReparentRequest
+	key      api.OperationKey
+	phase    string
+	stopping bool
+	origin   api.ParentEndpoint
+	opener   string
+	// A delayed reply still names the move as it was presented.
+	subject, stopDestination string
 }
 
 type parentReadMsg struct {
@@ -105,7 +108,7 @@ func (m *model) onParentRead(msg parentReadMsg) tea.Cmd {
 	move, r := msg.move, msg.active
 	if msg.err == nil && !msg.changed && r == nil && !move.key.Valid() {
 		move.request = msg.request
-		if s := &msg.q.slots[0]; !s.set {
+		if s := msg.q.slot; !s.set {
 			s.selected = m.boundParentOption(msg.request.Expected.Parent)
 		}
 		return nil
@@ -121,7 +124,7 @@ func (m *model) onParentRead(msg parentReadMsg) tea.Cmd {
 		delete(m.parkedParents, endpointRef(move.origin))
 		m.fail("parent changes are paused · the hub needs restore reconciliation")
 	case r != nil && (r.Phase == "done" || r.Phase == "aborted"):
-		return m.finishParent(move, m.status.begin(), *r, false)
+		return m.finishParent(move, m.status.begin(), move.result(*r, nil, false))
 	default:
 		if r != nil {
 			move.key, move.request, move.phase = r.Operation, r.Request, r.Phase
@@ -135,17 +138,18 @@ func (m *model) onParentRead(msg parentReadMsg) tea.Cmd {
 
 func (m *model) sendParent(move *parentMove, verb string) tea.Cmd {
 	m.busy = true
-	move.verb = verb
-	move.subject = m.boundParentOption(&move.request.Expected.Child).label
-	move.dest = m.parentDestination(move.request.Next)
+	move.stopping = verb == "stop"
+	subject := m.boundParentOption(&move.request.Expected.Child).label
+	move.subject = subject
 	var text string
 	switch verb {
 	case "stop":
-		text = "stopping " + move.subject + "'s move…"
+		move.stopDestination = m.parentDestination(move.request.Next)
+		text = "stopping " + subject + "'s move…"
 	case "finish":
-		text = "finishing " + move.subject + "'s move…"
+		text = "finishing " + subject + "'s move…"
 	case "move":
-		text = "moving " + move.subject + " " + move.dest + "…"
+		text = "moving " + subject + " " + m.parentDestination(move.request.Next) + "…"
 	}
 	operation := m.status.beginWork(text)
 	client, ctx := m.client, m.ctx
@@ -173,51 +177,55 @@ func (m *model) sendParent(move *parentMove, verb string) tea.Cmd {
 func (m *model) onParentWrite(msg parentWriteMsg) tea.Cmd {
 	m.busy = false
 	move, phase := msg.move, msg.receipt.Phase
+	result := move.result(msg.receipt, msg.err, msg.rejected)
 	if msg.rejected || msg.err == nil && (msg.receipt.Historical || phase == "done" || phase == "aborted") {
-		return m.finishParent(move, msg.operation, msg.receipt, msg.rejected || msg.receipt.Historical)
+		return m.finishParent(move, msg.operation, result)
 	}
 	if m.parkedParents == nil {
 		m.parkedParents = make(map[api.SessionRef]*parentMove)
 	}
 	m.parkedParents[endpointRef(move.origin)] = move
-	var result statusResult
 	if msg.err == nil {
 		move.phase = phase
-		result = statusFailure{"moving " + move.subject + " is " + phase + " · press p to finish"}
-	} else if move.verb == "stop" {
-		result = statusUnconfirmed{"stop unconfirmed · press p to check " + move.subject}
-	} else {
-		result = statusUnconfirmed{"moving " + move.subject + " unconfirmed · press p to finish"}
 	}
 	m.status.finish(msg.operation, result)
 	return nil
 }
 
-func (m *model) finishParent(move *parentMove, operation statusOperation, receipt api.ReparentReceipt, refused bool) tea.Cmd {
+func (move *parentMove) result(r api.ReparentReceipt, err error, rejected bool) statusResult {
 	subject := move.subject
-	var result statusResult
 	switch {
-	case refused:
+	case rejected || err == nil && r.Historical:
 		act := "moving "
-		if move.verb == "stop" {
+		if move.stopping {
 			act = "stopping "
 		}
-		result = statusFailure{"the hub refused " + act + subject + " · press p to check again"}
-	case receipt.Phase == "aborted":
-		if move.verb == "stop" || move.phase == "aborting" {
-			result = statusReceipt{"stopped moving " + subject}
-		} else {
-			result = statusFailure{subject + " didn't move · " + receipt.Reason}
+		return statusFailure{"the hub refused " + act + subject + " · press p to check again"}
+	case err != nil:
+		if move.stopping {
+			return statusUnconfirmed{"stop unconfirmed · press p to check " + subject}
 		}
-	case move.verb == "stop":
-		dest := move.dest
-		if receipt.Request.Next == nil {
-			dest = "top level"
+		return statusUnconfirmed{"moving " + subject + " unconfirmed · press p to finish"}
+	case r.Phase == "aborted":
+		if move.stopping || move.phase == "aborting" {
+			return statusReceipt{"stopped moving " + subject}
 		}
-		result = statusFailure{"too late to stop · " + subject + " is " + dest}
+		return statusFailure{subject + " didn't move · " + r.Reason}
+	case r.Phase != "done":
+		return statusFailure{"moving " + subject + " is " + r.Phase + " · press p to finish"}
+	case move.stopping:
+		dest := "top level"
+		if r.Request.Next != nil {
+			dest = move.stopDestination
+		}
+		return statusFailure{"too late to stop · " + subject + " is " + dest}
 	case move.request.Expected.Child != move.origin:
-		result = statusReceipt{subject + "'s move settled · press p for " + move.opener}
+		return statusReceipt{subject + "'s move settled · press p for " + move.opener}
 	}
+	return nil
+}
+
+func (m *model) finishParent(move *parentMove, operation statusOperation, result statusResult) tea.Cmd {
 	for id, other := range m.parkedParents {
 		if other.key == move.key {
 			delete(m.parkedParents, id)

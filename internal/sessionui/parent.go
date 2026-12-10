@@ -18,17 +18,25 @@ func (m *model) parentMoveExcluded(id, root api.SessionRef) bool {
 	return false
 }
 
-func (m *model) parentOption(row fleetclient.Row) barOption {
-	option := barOption{key: row.Session.Ref.Handle(), label: m.barSubject(row)}
+func parentKey(endpoint api.ParentEndpoint) string {
+	key, _ := api.EncodeJSON(endpoint)
+	return string(key)
+}
+
+func (m *model) parentOption(row fleetclient.Row) (barOption, api.ParentEndpoint) {
+	option := barOption{label: m.barSubject(row)}
 	endpoint, err := m.exactParentRow(&row)
-	option.parent = endpoint
-	switch {
-	case !row.Available:
-		option.refusal = row.Label + " is unavailable"
-	case err != nil:
+	if err == nil {
+		option.key = parentKey(endpoint)
+	}
+	if option.key == "" {
+		option.key = row.Session.Ref.Handle()
 		option.refusal = option.label + " isn't live · pick another parent"
 	}
-	return option
+	if !row.Available {
+		option.refusal = row.Label + " is unavailable"
+	}
+	return option, endpoint
 }
 
 func (m *model) boundParentOption(endpoint *api.ParentEndpoint) barOption {
@@ -42,7 +50,7 @@ func (m *model) boundParentOption(endpoint *api.ParentEndpoint) barOption {
 			name = m.barSubject(node.row)
 		}
 	}
-	return barOption{key: id.Handle(), label: name, parent: *endpoint}
+	return barOption{key: parentKey(*endpoint), label: name}
 }
 
 func (m *model) parentDestination(p *api.ParentEndpoint) string {
@@ -52,17 +60,12 @@ func (m *model) parentDestination(p *api.ParentEndpoint) string {
 	return "under " + m.boundParentOption(p).label
 }
 
-func (m *model) parentSubject(child api.ParentEndpoint, subject string) barFacts {
-	node := m.tree[endpointRef(child)]
-	if node != nil {
-		if !node.row.Available {
-			return barFacts{subject: m.barSubject(node.row), why: node.row.Label + " is unavailable · wait for it to answer"}
-		}
-		if exact, err := m.exactParentRow(&node.row); err == nil && exact == child {
-			return barFacts{subject: m.barSubject(node.row)}
-		}
-	}
-	return barFacts{ended: statusReceipt{subject + " is gone"}}
+func (m *model) parentSubject(child api.ParentEndpoint, opener string) barFacts {
+	_, facts := m.boundSubject(endpointRef(child), opener, func(row *fleetclient.Row) bool {
+		exact, err := m.exactParentRow(row)
+		return err == nil && exact == child
+	})
+	return facts
 }
 
 func (m *model) openParent() tea.Cmd {
@@ -83,24 +86,30 @@ func (m *model) openParent() tea.Cmd {
 			m.fail(subject + "'s parent is unresolved · parent changes are off")
 			return nil
 		}
-		move = &parentMove{origin: child, opener: subject, subject: subject}
+		move = &parentMove{origin: child, opener: subject}
 	}
 	top := m.boundParentOption(nil)
 	selected := top
 	if parent := row.Session.Parent; parent != nil {
 		selected = barOption{key: parent.Handle(), label: parent.Handle()}
 		if node := m.tree[*parent]; node != nil {
-			selected = m.parentOption(node.row)
+			selected, _ = m.parentOption(node.row)
 		}
 	}
-	q := &question{verb: "move", subject: subject, slots: []slot{{kind: pickSlot, label: "under", selected: selected}}}
-	s := &q.slots[0]
+	q := &question{verb: "move", slot: &slot{kind: pickSlot, label: "under", selected: selected}}
+	s := q.slot
 	q.check = func(m *model) barFacts {
 		facts := m.parentSubject(child, subject)
 		facts.options = []barOption{top}
+		expected := move.request.Expected
+		alreadyUnder := false
 		for _, node := range m.nodes {
 			if !m.parentMoveExcluded(node.row.Session.Ref.SessionRef(), id) {
-				facts.options = append(facts.options, m.parentOption(node.row))
+				option, endpoint := m.parentOption(node.row)
+				if expected.Parent != nil && option.key == s.selected.key && expected.Parent.Session() == endpoint.Session() {
+					alreadyUnder = true
+				}
+				facts.options = append(facts.options, option)
 			}
 		}
 		if s.selected.key == top.key {
@@ -109,7 +118,6 @@ func (m *model) openParent() tea.Cmd {
 		if facts.ended != nil || facts.why != "" {
 			return facts
 		}
-		expected := move.request.Expected
 		at := s.index(facts.options)
 		switch {
 		case move.key.Valid() || expected.Revision == "":
@@ -123,15 +131,25 @@ func (m *model) openParent() tea.Cmd {
 			facts.note = facts.why
 		case s.selected.key == top.key && expected.Parent == nil:
 			facts.why = "already top level · pick a parent"
-		case expected.Parent != nil && expected.Parent.Session() == s.selected.parent.Session():
+		case alreadyUnder:
 			facts.why = "already under " + facts.options[at].label + " · pick another parent"
 		}
 		return facts
 	}
 	q.perform = func(m *model) tea.Cmd {
+		move.request.Next = nil
 		if s.selected.key != top.key {
-			parent := s.selected.parent
-			move.request.Next = &parent
+			for _, node := range m.nodes {
+				option, endpoint := m.parentOption(node.row)
+				if option.key == s.selected.key && option.refusal == "" {
+					move.request.Next = &endpoint
+					break
+				}
+			}
+			if move.request.Next == nil {
+				m.fail(s.selected.label + " is gone · pick another parent")
+				return nil
+			}
 		}
 		move.key = api.OperationKey{Incarnation: move.request.Hub.StoreIncarnation, ID: api.NewUUID()}
 		return m.sendParent(move, q.verb)
@@ -143,8 +161,9 @@ func (m *model) openParent() tea.Cmd {
 func (m *model) askParentRecovery(move *parentMove) {
 	r := move.request
 	child := r.Expected.Child
-	move.subject = m.boundParentOption(&child).label
-	hadChild := m.parentSubject(child, move.subject).ended == nil
+	subject := m.boundParentOption(&child).label
+	move.subject = subject
+	hadChild := m.parentSubject(child, subject).ended == nil
 	q := &question{verb: "finish"}
 	phase := cmp.Or(move.phase, "unconfirmed")
 	evidence := "an earlier move is " + phase
@@ -152,17 +171,17 @@ func (m *model) askParentRecovery(move *parentMove) {
 	case phase == "checking" || phase == "preparing":
 		q.verb = "stop"
 		evidence += " · nothing has moved yet"
-	case move.phase == "" && move.verb == "stop":
+	case move.phase == "" && move.stopping:
 		q.verb = "stop"
 	}
 	if child != move.origin {
 		evidence = phase + " · blocks moving " + move.opener
 	}
 	q.check = func(m *model) barFacts {
-		facts := m.parentSubject(child, move.subject)
+		facts := m.parentSubject(child, subject)
 		if !hadChild && facts.ended != nil {
 			// An already absent child still has a sealed hub operation to settle.
-			facts = barFacts{subject: move.subject}
+			facts = barFacts{subject: subject}
 		}
 		if phase == "aborting" {
 			facts.subject = "stopping the move of " + facts.subject

@@ -25,87 +25,42 @@ func barValue(text string) string {
 }
 
 func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
-	subject := barValue(cmp.Or(f.subject, q.subject))
-	fill, verb := g.raise, goldRole
-	switch q.tone {
-	case creating:
-		fill = g.forge
-	case destructive:
-		verb = emberRole
-	}
-	status := line{{text: "▌", role: goldRole}, {text: q.verb, role: verb, bold: true}, {text: " " + subject}}
+	status := line{{text: "▌", role: goldRole}, {text: q.verb, role: goldRole, bold: true}, {text: " " + barValue(f.subject)}}
 	keys := appendHint(nil, key{show: "enter", label: q.verb})
 	middle := keys
-	if len(q.slots) > 1 {
-		middle = appendHint(middle, key{show: "tab", label: "next"})
-	}
 	var caption line
-	anchor, caretSpan := 0, -1
-	for i, s := range q.slots {
-		label := s.label
-		focused := i == q.focus
-		if focused {
-			label = cmp.Or(f.label, label)
-		}
-		if label != "" {
+	if s := q.slot; s != nil {
+		if label := cmp.Or(f.label, s.label); label != "" {
 			status = append(status, span{text: " " + label, role: quietRole})
 		}
 		status = append(status, span{text: " "})
-		if focused {
-			anchor = status.width()
-			status = append(status, span{text: "‹", role: goldRole})
-		}
+		anchor := status.width()
+		status = append(status, span{text: "‹", role: goldRole})
 		switch s.kind {
 		case pickSlot:
-			value := s.selected.label
-			if focused {
-				value = "—"
-				if at := s.index(f.options); at >= 0 {
-					value = f.options[at].label
-				}
-				middle = appendHint(middle, key{show: "←→", label: "choose"})
+			value := "—"
+			if at := s.index(f.options); at >= 0 {
+				value = f.options[at].label
 			}
-			status = append(status, span{text: barValue(value), bold: focused})
+			status = append(status, span{text: barValue(value), bold: true})
+			middle = appendHint(middle, key{show: "←→", label: "choose"})
 		case textSlot:
 			text := []rune(s.text)
-			if focused {
-				if s.text != "" {
-					caretSpan = len(status)
-				}
-				status = append(status, span{text: barValue(string(text[:s.caret])), bold: true}, span{text: "▏", role: quietRole}, span{text: barValue(string(text[s.caret:])), bold: true})
-			} else {
-				status = append(status, span{text: barValue(s.text)})
-			}
+			status = append(status, span{text: barValue(string(text[:s.caret])), bold: true}, span{text: "▏", role: quietRole}, span{text: barValue(string(text[s.caret:])), bold: true})
 			if s.text == "" {
 				status = append(status, span{text: s.placeholder, role: quietRole})
 			}
 		}
-		if focused {
-			status = append(status, span{text: "›", role: goldRole})
-			if f.options != nil {
-				matches := s.ranked(f.options)
-				if s.kind == textSlot && len(matches) > 0 {
-					middle = appendHint(middle, key{show: "↑↓", label: "suggest"})
-				}
-				caption = s.strip(matches, len(f.options), anchor, width)
+		status = append(status, span{text: "›", role: goldRole})
+		if f.options != nil {
+			matches := s.ranked(f.options)
+			if s.kind == textSlot && len(matches) > 0 {
+				middle = appendHint(middle, key{show: "↑↓", label: "suggest"})
 			}
+			caption = s.strip(matches, len(f.options), anchor, width)
 		}
-	}
-	if len(q.slots) == 0 {
+	} else {
 		status = append(status, span{text: "?"})
-	}
-	if excess := status.width() - width; excess > 0 && caretSpan >= 0 {
-		// Keep the caret between the visible ends of a scrolling text field.
-		left, right := &status[caretSpan], &status[caretSpan+2]
-		l, r := ansi.StringWidth(left.text), ansi.StringWidth(right.text)
-		room := l + r - excess
-		leftRoom := min(l, max(room-r, (room+1)/2))
-		if (l == 0 || leftRoom > 0) && (r == 0 || room > leftRoom) {
-			if l > leftRoom {
-				left.text = "…" + ansi.TruncateLeft(left.text, l-leftRoom+1, "")
-			}
-			right.text = ansi.Truncate(right.text, room-leftRoom, "…")
-		}
 	}
 	fits := status.width() <= width
 	if f.note != "" {
@@ -139,7 +94,7 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 	} else {
 		keys = appendHint(keys, cancel)
 	}
-	return [3]line{barClip(status, width).filled(fill, width), barClip(caption, width).filled(fill, width), barClip(append(line{{text: " "}}, keys...), width)}, fits
+	return [3]line{barClip(status, width).filled(g.raise, width), barClip(caption, width).filled(g.raise, width), barClip(append(line{{text: " "}}, keys...), width)}, fits
 }
 
 // Keep the selected option in the strip and give the count its right margin.
@@ -163,41 +118,38 @@ func (s slot) strip(options []barOption, total, anchor, width int) line {
 	}
 	first, last := 0, len(options)
 	current := s.index(options)
-	widths := make([]int, last)
+	items := make([]line, last)
 	cells := prefix.width() + 2*max(0, last-1)
 	if len(prefix) > 0 && last > 0 {
 		cells += 2
 	}
 	for i, o := range options {
-		widths[i] = ansi.StringWidth(barValue(o.label))
-		if i == current {
-			widths[i] += 2
-		}
-		cells += widths[i]
-	}
-	for cells > room && last-first > 1 {
-		if current-first > last-1-current {
-			cells -= widths[first] + 2
-			first++
-		} else {
-			last--
-			cells -= widths[last] + 2
-		}
-	}
-	row := prefix
-	for i := first; i < last; i++ {
-		o := options[i]
 		name := barValue(o.label)
 		item := line{{text: name, role: quietRole}}
 		if i == current {
 			item = line{{text: "‹", role: goldRole}, {text: name, bold: true}, {text: "›", role: goldRole}}
 		}
-		item.mark(pointerTarget{kind: pointerBarOption, value: o.key})
 		if o.refusal != "" {
 			for j := range item {
 				item[j].role = faintRole
 			}
 		}
+		items[i] = item
+		cells += item.width()
+	}
+	for cells > room && last-first > 1 {
+		if current-first > last-1-current {
+			cells -= items[first].width() + 2
+			first++
+		} else {
+			last--
+			cells -= items[last].width() + 2
+		}
+	}
+	row := prefix
+	for i := first; i < last; i++ {
+		item := items[i]
+		item.mark(pointerTarget{kind: pointerBarOption, value: options[i].key})
 		if len(row) > 0 {
 			row = append(row, span{text: "  "})
 		}

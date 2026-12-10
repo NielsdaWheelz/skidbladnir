@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -193,7 +192,8 @@ func (m *model) frame() frame {
 // caption is the bar's middle row, across the window. While the list is drawn
 // it describes the selected row. A stage at column 0 covers the list, so the
 // caption describes the shown session with every fact a list would carry.
-func (m *model) caption(f frame) line {
+func (m *model) caption() (line, *frame) {
+	var layout *frame
 	width, margin := m.statusWidth(), line(nil)
 	if width >= 4 {
 		width, margin = width-2, line{{text: " "}}
@@ -225,7 +225,13 @@ func (m *model) caption(f frame) line {
 		}
 		caption = line{{text: ansi.Truncate(label, room, "…")}}
 	case m.cursor >= 0 && m.fold.kind != foldUsageHistory:
-		caption = m.tableCaption(m.selectedEntry(), f, true, room)
+		entry := m.selectedEntry()
+		var f frame
+		if entry != nil && entry.key.kind == browserSession {
+			f = m.frame()
+			layout = &f
+		}
+		caption = m.tableCaption(entry, f, true, room)
 	}
 	if width >= 12 {
 		rule := append(line{{text: "── ", role: quietRole}}, caption...)
@@ -234,7 +240,7 @@ func (m *model) caption(f frame) line {
 		}
 		caption = append(rule, span{text: strings.Repeat("─", max(0, width-rule.width())), role: quietRole})
 	}
-	return append(margin, caption...)
+	return append(margin, caption...), layout
 }
 
 // Section decoration uses spare lines, never the last line for a row.
@@ -444,7 +450,7 @@ func cutName(name, mode string, room int) string {
 	return ansi.Truncate(name, room/2, "") + "…" + tail(name, (room-1)/2)
 }
 
-func (m *model) tableLines(f frame, lips []fleetclient.Reference) []line {
+func (m *model) tableLines(f frame) []line {
 	lines := make([]line, f.body+f.shelf)
 	if m.width == 0 {
 		return lines
@@ -500,9 +506,6 @@ func (m *model) tableLines(f frame, lips []fleetclient.Reference) []line {
 			if m.keysOwner() == keysTenant {
 				lip = span{text: "▏", role: quietRole}
 			}
-		}
-		if slices.Contains(lips, row.Session.Ref.Reference) {
-			lip = span{text: "▌", role: emberRole}
 		}
 		finished := line{lip, sign}
 		indent := min(node.depth*2, max(0, f.columns.name-1))
