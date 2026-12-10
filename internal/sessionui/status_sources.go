@@ -43,14 +43,9 @@ func (m *model) statusForeground() statusForeground {
 		}
 	}
 	if m.busy {
-		if m.pending.Operation == "start" && m.fold.kind == foldDraft {
-			return statusWorking{"starting…"}
-		}
 		switch m.pending.Operation {
 		case "stop":
 			return statusWorking{"sending interrupt…"}
-		case "start":
-			return statusWorking{"starting session…"}
 		case "shell":
 			return statusWorking{"opening terminal…"}
 		default:

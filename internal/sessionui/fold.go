@@ -419,5 +419,8 @@ func (m *model) createLines(capacity, width int) []line {
 	if v := m.form.defaults; v != nil && v.editor != nil {
 		return m.newThreadEditorLines(width)
 	}
+	if f := m.form.submission; f != nil {
+		return []line{{{text: "launch on " + f.receipt.Host}}, {{text: displaytext.SingleLine(f.receipt.Echo.CWD)}}, {{text: cmp.Or(f.pending, "checking launch…")}}}
+	}
 	return paintCreate(m.form.createForm, m.createWorld(), width, m.form.refusal, m.form.retained)
 }

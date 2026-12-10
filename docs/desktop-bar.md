@@ -50,7 +50,7 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 | D4 | the terminal diff stays a tmux popup, sized to the stage rect (approved 12-09). a page tenant could replace it later; out of scope here. |
 | D5 | esc on create discards. recall restores machine, profile, interface and directory. the draft is parked only while the worktrees place is open. |
 | D6 | claude workspace trust becomes a `trust` slot. inspection runs as soon as profile, directory and dirs settle. the slot appears before enter. until inspection answers, enter is refused with `checking trust`. |
-| D7 | the shell and agent launch receipts become one. an unobserved key resolves by re-PUTting the sealed request under the same key. |
+| D7 | the shell and agent launch receipts become one. a key that is still eligible and unobserved, or reserved, is driven by re-putting its sealed request under the same key. |
 | D8 | the stage dims while the bar holds the keys (inactive-pane ink). that is the honest signal of where input goes. |
 | D9 | input history, stash, output actions, conversation reference and pull requests are places. their effects ask in the bar. |
 | D10 | unsolicited offers (the `f4 relaunch · f5 stay` issue) stay notices. a question opens only from a key the user pressed. |
@@ -280,7 +280,7 @@ copy is illustrative. each feature's designer finalises it (§8).
 | bar | question state, slot editing, ranking, painting, grant, keys while asking, which-key | `sessionui/bar.go` (new), `sessionui/choice.go` (new; absorbs `field_selection.go`, `rankChoices`, `containsWords`, `groupSelection`, `parentCandidate`), `status.go`, `status_sources.go`, `keys.go` |
 | askers | one operation's domain rules: subject, options, evidence, refusal, perform | close: `lifecycle_close.go`, `branch.go`. create: `create.go`, `create_form.go`. rename and group: `metadata.go`. parent: `parent.go`. chat: their `passages_*` owners |
 | page frame | title, body, scroll, keys for every place | `sessionui/place.go` (new) |
-| launch receipt | durable custody of one launch key, and recovery | `sessionui/launch_receipt.go` (new; replaces `create_shell.go` and the receipt half of `create_background.go`), `fleetclient/start.go` |
+| launch receipt | durable custody of one launch key, and recovery | `sessionui/launch_receipt.go` (replaces both `create_shell.go` and `create_background.go`), `fleetclient/lifecycle.go` |
 | foreground | the precise foreground program of a terminal pane | `sessions/{manager,types,attachment,control}.go`, `tmux/inventory.go`, `api/api.go`, `gateway/{sessions,lifecycle_visit}.go`, `lifecycle/current.go`, `fleetclient/{response,current}.go`, the phone's `Sessions.kt`, `LifecycleCurrent.kt` and `ProductModel.kt`. the `ActiveProcessFailed` rename also reaches `agentcontrol/{enrich,observation}.go`, `gateway/{checkout_action,checkout_observation,worktree_handoff}.go` and `sessionui/lifecycle_close.go`. delete `fleetclient.Session.WithoutClosedTargets`. each row has one binding, so a close receipt drops the row. |
 
 construction runs one way, with no cycles: launchers (`rail`, `enter`) → `model` → {bar, places} → askers → `fleetclient` → gateway. an asker is a constructor. it captures its client and bound subject when it builds the question, and receives the current `world` as an argument. askers depend on `model` only through `perform`, which is shell code in the same package.
@@ -416,18 +416,17 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
   7. store incarnation
   8. trust
 - `ctrl+t` on the directory slot parks the draft and opens the worktrees place. enter there sets the directory and restores the draft. `x` there asks `remove worktree ‹x›?`.
-- **launch receipt** (`launch_receipt.go`, model `LaunchReceipt.tla`):
-  - fields: `{Key, Host, Enrollment, Request json.RawMessage, Placement, Echo{Name,CWD,Group}}`. no phase: the file's existence is the custody.
-  - the file and its directory entry are synced before the PUT. the bytes are sealed and never re-encoded. any admission id inside them is minted before sealing.
-  - recovery reads capabilities, then GETs. then:
-    - opened: adopt.
-    - ended, refused or canceled: settle.
-    - unobserved or reserved: re-PUT the same bytes under the same key, then GET. the host compares its own encoding of the decoded request, so sealing stops client-side drift.
-    - absent after a store rotation: settle.
-    - `ErrLaunchOwner` (re-enrollment): settle with the outcome unknown; the row may exist under the old device.
-  - any settled outcome deletes the file.
-  - hard cut: receipts move to `launch-receipts/`. the old `draft-launches/` journals are neither read nor converted; the release runbook lists unsettled old entries before upgrading, then deletes them.
-  - this fixes four bugs: shell receipts stranded forever, refused drafts reloaded on every start, agent `pending` rows polled forever, and agent draft directories never deleted.
+- **launch receipt**. one flat `launch-receipts/<key.ID>.json` holds the key, host, enrollment, sealed request bytes, optional child placement and display echo (name, cwd, group, machine label). its existence means the desktop holds custody.
+  - mint the admission id and bind both host incarnations before sealing a parented shell or agent command. sync the receipt directory's entry in its parent. each `privatefile.WriteFile` syncs the file, renames it, then syncs the directory. only then may the first put proceed.
+  - on startup and every refresh tick, scan for receipts and recover every outstanding key. `N` opens a new draft or recalls the user's parked draft. enter checks that draft's submission. background receipts report by session and machine name. read capabilities for the pinned enrollment **before** getting the key. a row under an older incarnation is still readable.
+  - scans use the directory lock to clean abandoned temporary files and to see each published receipt only after its writer has locked it. a receipt is driven only by the process holding its file lock, which a crash releases. a failed save returns the draft for editing and reports any cleanup failure. scans retry unreadable or malformed receipts. they report a path once, again if it turns out to be malformed, and forget the report when the file is claimed or gone.
+  - adopt an opened target, or the existing target of a writer-in-use refusal. settle ended, refused and canceled rows. try to settle an applicable parent reservation against the destination's final disposition. definitive parent rejection leaves that disposition intact. an unconfirmed parent reply keeps custody. only the foreground submission has an attach grant.
+  - if the key is unobserved after observing a store rotation, report `host was restored`. otherwise re-put an unobserved or reserved key. before every placed put, reserve the same admission on the parent. a canceled or retired reservation refuses the launch. a definitive reservation error checks the destination key before settling. if the parent left the roster or changed enrollment, recheck the destination. preserve a final decision and keep custody on an inconclusive error. an unobserved key on the first submission returns the editable draft to the parent field. a successful non-final read or definitive destination error otherwise ends custody with `outcome unknown`. send the sealed bytes exactly.
+  - a put's `LifecycleConflict` or `InvalidRequest` requires one further capabilities read and get. settle a final row, reject an absent key, and keep a reserved row for a later check. a dispatching, unresolved or partial row, or a transport failure, keeps custody.
+  - `ErrLaunchOwner` is the host's `OperationNotOwned` on either a put or a get. abandon with `outcome unknown` if the destination returns it, changes enrollment, or leaves the roster. parent errors confer no evidence about the owner of the destination key.
+  - retire the file on adoption, refusal or abandonment. a failed removal reports once, keeps the file locked, and retries cleanup on the next scan without driving the launch again.
+  - the host fingerprints its normalized re-encoding of the decoded command. client sealing prevents client-side drift. a host encoder change can still strand a reservation. [host fingerprint issue](issues/launch-fingerprint-reencoding.md)
+  - the upgrade requires each desktop owner to settle old journal entries before switching binaries. [upgrade procedure](install.md#update)
 
 ### 6.6 compositor
 
@@ -447,10 +446,44 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 | frame | `DesktopFrame.tla` | amend: drop the close covering and `CloseOwnsWindow`; tenants become terminal, chat and page; asking keeps the stage shown and its size |
 | create form | `NewSessionForm.tla` | amend: the slot set, the directory union, `set` stickiness, the trust slot |
 | submission | `NewSessionSubmission.tla` | shrink to one launch per enter |
-| launch receipt | `LaunchReceipt.tla` (new; replaces `ShellReceipt.tla`) | invariants `KeyBound`, `Once` (at most one birth per key), `SealedRePut`, `RetiredSettled`, and cancellation honoured. weak variant: re-sealing the request on re-PUT. the cancellation guard is called `CanceledNeverBorn` in `SessionLaunch.tla`; it is a model name, not a code identifier |
+| launch receipt | `LaunchReceipt.tla` | `KeyBound`, `SealedRePut`, `Once`, `Custody`, `RetiredSettled`, `CanceledHonoured`, `LostParentPreservesFinal`; progress `Settles` and recovery witness below |
 | notices | `WindowNotice.tla` | amend: a question outranks row notices; close emits no receipt |
-| retired | `VisitShortcut*`, `VisitLaunch`, `ShellReceipt` | delete together with their code |
+| retired | `VisitShortcut*`, `VisitLaunch` | delete together with their code |
 | host close | `SessionClose*` | unchanged |
+
+**`LaunchReceipt.tla`**, checked on 2026-12-10 with TLC 2026.12.06.053005 (`ee917f6`), four workers, and `MaxLoss = MaxCrash = 1`. progress assumes fair recovery attempts and eventual host resolution of an unresolved row. an absent row after a definite put rejection assumes the rejection also excludes delayed copies of those bytes. the witness violation reaches an adopted birth by re-put.
+
+the model abstracts the parent edge. every placed put requires the same admission to be reserved or already linked on the parent. the client treats `BranchChanged` from a canceled, retired or historical reservation as terminal without reading the destination again. successful settlement and definitive parent rejection preserve a final destination decision. a gateway `LifecyclePending` preserves a placed `opened` row with a target because the destination host reconciles opened and ended births, while the client keeps custody for other rows. progress assumes retries eventually receive an answer that permits settlement when parent registration is required.
+
+the model assumes the client can present a valid result. the client keeps the receipt if the returned placement differs from the seal, if the target fails `acceptsTarget` (including the exact native open witness for codex resume), or if adoption needs a host inventory row that has yet to appear.
+
+from the repository root, set `tla_jar` to the absolute path to `tla2tools.jar` and run the strong config with four workers.
+
+```sh
+model_dir=$(mktemp -d)
+cp docs/models/LaunchReceipt.tla docs/models/LaunchReceipt*.cfg "$model_dir/"
+timeout 900 docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$tla_jar:/t.jar:ro" -v "$model_dir:/m" -w /m eclipse-temurin:21-jre \
+  java -XX:+UseParallelGC -cp /t.jar tlc2.TLC -workers 4 -deadlock \
+  -metadir /tmp/tlcmeta -config LaunchReceipt.cfg LaunchReceipt.tla </dev/null
+```
+
+| config | result |
+|---|---|
+| `LaunchReceipt.cfg` | no error, 15,686 distinct states |
+| `LaunchReceiptCapsAfterGet.cfg` | `RetiredSettled` violated |
+| `LaunchReceiptDiscardFinal.cfg` | `LostParentPreservesFinal` violated |
+| `LaunchReceiptForgetTombstone.cfg` | `CanceledHonoured` violated |
+| `LaunchReceiptFreshKey.cfg` | `Once` violated |
+| `LaunchReceiptKeepRefused.cfg` | `Settles` violated |
+| `LaunchReceiptNoRePut.cfg` | `Settles` violated |
+| `LaunchReceiptOnlyUnobserved.cfg` | `Settles` violated |
+| `LaunchReceiptPutBeforeSync.cfg` | `Custody` violated |
+| `LaunchReceiptReseal.cfg` | `KeyBound` violated |
+| `LaunchReceiptResealBytes.cfg` | `SealedRePut` violated |
+| `LaunchReceiptSettleUnobserved.cfg` | `RetiredSettled` violated |
+| `LaunchReceiptTrustPrepared.cfg` | `RetiredSettled` violated |
+| `LaunchReceiptWitness.cfg` | `NoRecoveredBirth` violated |
 
 **`Bar.tla`**, checked on 2026-12-10 with TLC 2026.12.06 (docker `eclipse-temurin:21-jre`, `-deadlock` because the counters are bounded), `MaxQ = 2`, `MaxVer = 5`, `MaxEdits = 2`.
 
@@ -520,7 +553,7 @@ good content:
   - the y grant of `review_input.go`: `explicitPress`, `earlyY`, the question counters, `WorkYHandled`, `EarlyConfirmation`, `ErrEarlyConfirm`. `Park`, `drainTTY` and framing stay.
   - the browser half of the park protocol (§6.6).
   - `visit_launch.go`, except the native setup sample and launch-key helpers that `pane_opening.go` uses.
-  - `create_prompt.go`, `create_defaults.go`, `create_worktrees.go`, `create_layout_commands.go`, `captureInitialWindow`, `create_shell.go`.
+  - `create_prompt.go`, `create_defaults.go`, `create_worktrees.go`, `create_layout_commands.go`, `captureInitialWindow`.
   - `keyHintRows`.
   - `paintModalFooter` and the 15 inline `stage()` blocks.
   - in direct native: the close and draft arms (`terminalclient/navigation.go:149-160`, `agentcli/lifecycle.go:46-173`, `RunNativeLaunch`).
@@ -556,7 +589,7 @@ each cut is one PR to `main`, small, and net negative in lines except cut 0. not
 | 3 | `foreground`: host field | host files of §6.1 | `ActiveCommand` | 0 |
 | 4 | `close` in the bar: list, stage chord, chat and drawer chords, managed direct. direct native keeps `d`; its `x`, `n` and `c` go. the provider-binary pin (O17) | `branch.go`, `lifecycle_close.go`, `close_review.go`, `pane_input.go`, `terminalclient/*`, `agentcli/lifecycle.go`, `sessions/lifecycle_close.go`, compositor | raw review, the y grant, the close arms of the browser park, `closed N` | 2, 3 |
 | 5 | `create-trim`: drop the prompt, attachments, fan-out, base, layout approval, window capture. adds `docs/issues/layout-approval-desktop.md` and `docs/issues/attachments-at-birth.md` | `create_*` | `create_prompt.go`, `create_layout_commands.go` | 0 |
-| 6 | `launch-receipt` + `LaunchReceipt.tla` | `launch_receipt.go`, `create_background.go`, `create_shell.go`, `fleetclient/start.go` | two journals | 5 |
+| 6 | `launch-receipt` + `LaunchReceipt.tla` | `launch_receipt.go`, `fleetclient/lifecycle.go` | `create_background.go`, `create_shell.go` | 5 |
 | 7 | `create` in the bar: `N n c`, `ctrl+] n/c`, saved resume, trust slot. until then the full-window launch draft keeps its two-row footer (`visitLaunchView`) | `create*.go`, `workspace_trust.go`, `browser_saved_open.go`, `pane_input.go`, compositor | `visit_launch.go`, `create_paint.go`, the draft fold, the rest of the browser park | 2, 4, 6 |
 | 8 | worktrees place | `place.go`, `create.go`, `close_status.go` | `create_worktrees.go`, the worktree-removal `statusQuestion` (`close_status.go:125`) | 7 |
 | 9 | defaults place (`D`) | `place.go`, new `defaults.go` | `create_defaults.go` | 7 |
@@ -682,7 +715,7 @@ new code counts against its scope: the defaults and worktrees places. the foregr
 - desktop new worktree no longer approves layout commands. projects that declare one refuse, and the refusal names `skid worktree-layout approve`.
 - per-launch model and effort overrides are gone. set the default, or change the model after birth.
 - create's decision arms likely land near 1/4, not 1/5. validation rules are intrinsic. a dependency table could reach 1/5 but would cost clarity.
-- re-PUT recovery assumes the host keeps cancellation tombstones (the `CanceledNeverBorn` invariant in `SessionLaunch.tla`). `LaunchReceipt.tla` must show this before cut 6 lands.
+- re-put recovery relies on retention of launch rows and cancellation tombstones for the sealed admission id. `LaunchReceiptForgetTombstone` violates `CanceledHonoured`, the receipt counterpart of `CanceledNeverBorn` in `SessionLaunch.tla`. [host retention contract](session-lifecycle.md)
 - `statusQuestion` lives on until cut 12, carrying only the chat's questions. main has two grammars in between. that is acceptable, because nothing releases before cut 16 (O8).
 - the stage dims while the bar holds the keys (D8).
 

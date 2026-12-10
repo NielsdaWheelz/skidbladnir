@@ -77,7 +77,11 @@ func (m *model) rememberSession(launch *recallLaunch) {
 		r.Directories[launch.machine.Handle] = launch.directory
 	}
 	m.createRecall = r
-	if err := writeLaunchJSON(path, r); err != nil {
+	data, err := api.EncodeJSON(r)
+	if err == nil {
+		err = privatefile.WriteFile(path, data)
+	}
+	if err != nil {
 		m.fail("could not remember the launch · " + err.Error())
 	}
 }

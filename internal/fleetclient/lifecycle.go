@@ -23,8 +23,14 @@ func (c *Client) lifecyclePeer(host, enrollment string) (peer, bool) {
 
 func lifecycleCall[T any](ctx context.Context, c *Client, host, enrollment, method, path string, body []byte) (T, error) {
 	var result T
-	p, ok := c.lifecyclePeer(host, enrollment)
+	p, ok := c.lifecyclePeer(host, "")
 	if !ok {
+		return result, Failed("machine_unknown", "not_sent").Error
+	}
+	if enrollment != "" && p.enrollment == "" {
+		return result, Failed("machine_enrollment_unconfirmed", "not_sent").Error
+	}
+	if enrollment != "" && enrollment != p.enrollment {
 		return result, Failed("machine_enrollment_changed", "not_sent").Error
 	}
 	mutation := method == http.MethodPut
@@ -57,15 +63,29 @@ func (c *Client) LifecycleCapabilities(ctx context.Context, host string) (api.Ho
 }
 
 func (c *Client) launchHostCapabilities(ctx context.Context, host string) (api.LaunchHostCapabilities, error) {
-	caps, err := lifecycleCall[api.LaunchHostCapabilities](ctx, c, host, "", http.MethodGet, "/v2/capabilities", nil)
+	return c.readLaunchCapabilities(ctx, host, "")
+}
+
+func (c *Client) readLaunchCapabilities(ctx context.Context, host, enrollment string) (api.LaunchHostCapabilities, error) {
+	caps, err := lifecycleCall[api.LaunchHostCapabilities](ctx, c, host, enrollment, http.MethodGet, "/v2/capabilities", nil)
 	if err != nil {
 		return caps, err
 	}
-	_, exact := c.lifecyclePeer(host, caps.Enrollment)
-	if caps.Host != host || caps.Protocol != api.LifecycleProtocol || caps.CurrentProtocol != api.CurrentProtocol || !api.ValidEnrollment(caps.Enrollment) || !exact || !api.ValidUUID(string(caps.StoreIncarnation)) {
+	if caps.Host != host || caps.Protocol != api.LifecycleProtocol || caps.CurrentProtocol != api.CurrentProtocol || !api.ValidEnrollment(caps.Enrollment) || !api.ValidUUID(string(caps.StoreIncarnation)) {
 		return caps, errors.New("host capabilities changed · select the machine again")
 	}
+	if enrollment != "" && caps.Enrollment != enrollment {
+		return caps, Failed("machine_enrollment_changed", "not_sent").Error
+	}
+	if _, exact := c.lifecyclePeer(host, caps.Enrollment); !exact {
+		return caps, errors.New("host enrollment unconfirmed · select the machine again")
+	}
 	return caps, nil
+}
+
+func (c *Client) LaunchIncarnation(ctx context.Context, host, enrollment string) (api.StoreIncarnation, error) {
+	caps, err := c.readLaunchCapabilities(ctx, host, enrollment)
+	return caps.StoreIncarnation, err
 }
 
 func (c *Client) RequireLiveTarget(ctx context.Context, target api.LiveTarget) error {
@@ -85,6 +105,10 @@ func (c *Client) PutLifecycleLaunch(ctx context.Context, caps api.HostCapabiliti
 	if err != nil {
 		return api.LifecycleLaunchReceipt{}, err
 	}
+	return c.PutLaunchBytes(ctx, caps, key, body)
+}
+
+func (c *Client) PutLaunchBytes(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, body []byte) (api.LifecycleLaunchReceipt, error) {
 	reply, err := lifecycleCall[api.LifecycleLaunchReceipt](ctx, c, caps.Host, caps.Enrollment, http.MethodPut, "/v2/launches/"+key.String(), body)
 	if err == nil && !matchingLifecycleLaunch(reply, caps, key) {
 		err = Failed("protocol_error", "unknown").Error
@@ -197,18 +221,6 @@ func (c *Client) ReserveChild(ctx context.Context, a api.ChildAdmission) (api.Ch
 		}{a, "reserve"})
 }
 
-func (c *Client) lifecycleReserveChild(ctx context.Context, parent api.LiveTarget, destination api.HostCapabilities, key api.OperationKey) (api.ChildAdmission, error) {
-	admission, err := c.ChildAdmission(ctx, parent, destination, key, api.NewUUID())
-	if err != nil {
-		return admission, err
-	}
-	r, err := c.ReserveChild(ctx, admission)
-	if err == nil && (r.Historical || r.Admission != admission || r.Phase != "reserved") {
-		err = errors.New("the parent did not confirm the child reservation")
-	}
-	return admission, err
-}
-
 func (c *Client) ChildAdmission(ctx context.Context, parent api.LiveTarget, destination api.HostCapabilities, key api.OperationKey, id string) (api.ChildAdmission, error) {
 	caps, err := c.LifecycleCapabilities(ctx, parent.Address.Host)
 	if err != nil {
@@ -275,43 +287,13 @@ func (c *Client) launchAt(ctx context.Context, caps api.HostCapabilities, reques
 		}
 	}
 	in.Parent = nil
-	return c.LaunchSelected(ctx, caps, key, in, placement)
-}
-
-// LaunchSelected can retry the same sealed selection. Placement always names
-// the original parent and destination incarnations.
-func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, request api.AgentLaunchRequest, placement *api.ChildAdmission) Result {
-	in := request
-	if !key.Valid() || in.Parent != nil || in.Admission != "" {
-		return Failed("invalid_launch_id", "not_sent")
-	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	var cmd api.CreateCommand = api.AgentCreate{Options: in, Placement: placement}
-	if in.Conversation != nil {
-		chosen := api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: *in.Conversation}
-		in.Conversation = nil
-		if in.ResumeFrom != "" {
-			prior, ok := api.ParseOperationKey(in.ResumeFrom)
-			if !ok || prior == key || placement != nil {
-				return Failed("select_original_operation", "not_sent")
-			}
-			cmd = api.ExactResumeCreate{Prior: prior, Expected: chosen, RunAs: in.RunAs}
-		} else {
-			if in.RunAs.UsesSelectedLogin() {
-				if in.ExpectedAccount != "" && in.ExpectedAccount != chosen.Conversation.Account {
-					return Failed("account_changed", "not_sent")
-				}
-				in.ExpectedAccount = ""
-			}
-			cmd = api.ResumeCreate{Saved: chosen, Options: in, Placement: placement}
-		}
+	cmd, err := SelectedCommand(caps, key, in, placement)
+	if err != nil {
+		return reviewFailure(err)
 	}
 	if placement != nil {
-		if placement.Launch != key || placement.DestinationHost != caps.Host ||
-			placement.DestinationEnrollment != caps.Enrollment || caps.StoreIncarnation != key.Incarnation {
-			return Failed("SessionIdentityMismatch", "not_sent")
-		}
 		current, err := c.LifecycleCapabilities(ctx, caps.Host)
 		if err != nil {
 			return reviewFailure(err)
@@ -319,29 +301,60 @@ func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, 
 		if current != caps {
 			return Failed("select_original_operation", "not_sent")
 		}
-		admission, err := c.ReserveChild(ctx, *placement)
-		if err != nil {
+		if err := c.ReserveLaunchChild(ctx, *placement); err != nil {
 			return reviewFailure(err)
-		}
-		if admission.Historical || admission.Admission != *placement || admission.Phase == "canceled" || admission.Phase == "retired" {
-			return Failed("BranchChanged", "not_sent")
 		}
 	}
 	reply, err := c.PutLifecycleLaunch(ctx, caps, key, cmd)
-	return c.presentLifecycleLaunch(ctx, caps, key, request, reply, err)
+	return c.presentLifecycleLaunch(ctx, caps, key, in, reply, err)
 }
 
-// ObserveSelectedLaunch never dispatches the launch. A parent's existing
-// reservation is settled only once the destination proves a known outcome.
-func (c *Client) ObserveSelectedLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, placement *api.ChildAdmission) Result {
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
-	defer cancel()
-	reply, err := c.GetLifecycleLaunch(ctx, caps, key)
-	if err == nil && ((reply.Placement == nil) != (placement == nil) ||
-		placement != nil && *reply.Placement != *placement) {
-		return Failed("SessionIdentityMismatch", "not_sent")
+func (c *Client) ReserveLaunchChild(ctx context.Context, placement api.ChildAdmission) error {
+	d, err := c.ReserveChild(ctx, placement)
+	if err != nil {
+		return err
 	}
-	return c.presentLifecycleLaunch(ctx, caps, key, in, reply, err)
+	if d.Admission != placement {
+		return Failed("protocol_error", "unknown").Error
+	}
+	if d.Historical || d.Phase == "canceled" || d.Phase == "retired" {
+		return Failed("BranchChanged", "not_sent").Error
+	}
+	if d.Phase != "reserved" && d.Phase != "linked" {
+		return Failed("launch_parent_unconfirmed", "unknown").Error
+	}
+	return nil
+}
+
+func SelectedCommand(caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, placement *api.ChildAdmission) (api.CreateCommand, error) {
+	if !key.Valid() || in.Parent != nil || in.Admission != "" {
+		return nil, Failed("invalid_launch_id", "not_sent").Error
+	}
+	if placement != nil && (placement.Launch != key || placement.DestinationHost != caps.Host ||
+		placement.DestinationEnrollment != caps.Enrollment || caps.StoreIncarnation != key.Incarnation) {
+		return nil, Failed("SessionIdentityMismatch", "not_sent").Error
+	}
+	var cmd api.CreateCommand = api.AgentCreate{Options: in, Placement: placement}
+	if in.Conversation != nil {
+		chosen := api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: *in.Conversation}
+		in.Conversation = nil
+		if in.ResumeFrom != "" {
+			prior, ok := api.ParseOperationKey(in.ResumeFrom)
+			if !ok || prior == key || placement != nil {
+				return nil, Failed("select_original_operation", "not_sent").Error
+			}
+			cmd = api.ExactResumeCreate{Prior: prior, Expected: chosen, RunAs: in.RunAs}
+		} else {
+			if in.RunAs.UsesSelectedLogin() {
+				if in.ExpectedAccount != "" && in.ExpectedAccount != chosen.Conversation.Account {
+					return nil, Failed("account_changed", "not_sent").Error
+				}
+				in.ExpectedAccount = ""
+			}
+			cmd = api.ResumeCreate{Saved: chosen, Options: in, Placement: placement}
+		}
+	}
+	return cmd, nil
 }
 
 func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, request api.AgentLaunchRequest, reply api.LifecycleLaunchReceipt, err error) Result {
@@ -362,13 +375,8 @@ func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabi
 	if out.Interface == "" {
 		out.Interface = request.Interface
 	}
-	if request.Conversation != nil && strings.EqualFold(request.Conversation.Provider, "Codex") && reply.Target != nil && out.Interface == api.LaunchNative {
-		owned, ok := reply.Target.Binding.(api.OwnedBinding)
-		if !ok || out.Target == nil || out.Open == nil || out.Open.Kind != "terminal" ||
-			out.Open.PaneID != owned.Pane || out.Open.Generation != owned.Generation ||
-			api.NewOwnedBinding(*out.Target, owned.Generation) != owned {
-			return Failed("protocol_error", "unknown")
-		}
+	if request.Conversation != nil && strings.EqualFold(request.Conversation.Provider, "Codex") && reply.Target != nil && out.Interface == api.LaunchNative && !reply.ConfirmsNativeOpen() {
+		return Failed("protocol_error", "unknown")
 	}
 	switch reply.Phase {
 	case api.LaunchOpened:

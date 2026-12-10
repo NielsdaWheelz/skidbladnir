@@ -22,33 +22,11 @@ type createDraft struct {
 	defaults     *draftDefaults
 	options      *reviewedLaunchOptions
 	retained     *retainedSelection
-	submission   formSubmission
-	parentTarget *api.LiveTarget
+	submission   *launchFlight
+	parentTarget *api.ParentEndpoint
 	trust        *createTrust
 	trustOffset  int
-	inspection   fleetclient.Ref
 	refusal      string
-}
-
-type formSubmission interface{ operationKey() api.OperationKey }
-
-type agentFlight struct {
-	draft string
-	key   api.OperationKey
-}
-
-func (a agentFlight) operationKey() api.OperationKey { return a.key }
-
-func (m *model) formLaunchKey() api.OperationKey {
-	if m.form.submission != nil && m.fold.kind == foldDraft {
-		return m.form.submission.operationKey()
-	}
-	return api.OperationKey{}
-}
-
-func (f createDraft) isAgentFlight(id string) bool {
-	a, ok := f.submission.(agentFlight)
-	return ok && a.draft == id
 }
 
 type directoryDraftList struct {
@@ -135,25 +113,12 @@ func (m *model) reviewedLaunchHost() *api.HostCapabilities {
 	return caps
 }
 
-func (m *model) openNewDraft() tea.Cmd {
+func (m *model) openNewDraft() {
 	draft := m.parkedLaunch
 	m.parkedLaunch = nil
-	if draft == nil {
-		if saved := m.recoverableShell(); saved != nil {
-			draft = &createDraft{createForm: openCreateForm(m.createWorld(), saved.receipt.form(m)), submission: saved}
-		}
-	}
 	if draft != nil {
 		m.openDraft(*draft, false)
-		if flight, shell := draft.submission.(*shellFlight); shell {
-			flight.result = nil
-			return m.checkShell(flight)
-		}
-		return nil
-	}
-	if m.shellReceipts == nil {
-		m.receipt("checking saved launches…")
-		return nil
+		return
 	}
 	m.createRecall = readCreateRecall(m.createRecallPath())
 	seed := createForm{machine: m.client.DefaultMachine()}
@@ -161,7 +126,7 @@ func (m *model) openNewDraft() tea.Cmd {
 		seed.machine = fleetclient.Machine{Handle: r.Machine.Handle, Label: r.Machine.Label}
 		seed.target = agentTarget{profile: r.Profile, mode: r.Interface}
 	}
-	return m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, false)
+	m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, false)
 }
 
 func (m *model) launchSeed(target api.LiveTarget, drawer bool, origin navBinding) (createForm, string) {
@@ -281,10 +246,10 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 	}
 	if request.Parent != nil {
 		row := m.parentRow(*request.Parent)
-		if row == nil || m.form.parentTarget == nil || !slices.Contains(row.Session.LiveTargets, *m.form.parentTarget) {
+		if row == nil || m.form.parentTarget == nil || !slices.Contains(row.Session.LiveTargets, m.form.parentTarget.Target) {
 			return fleetclient.Request{}, "selected parent changed · choose it again or clear the field", formParent
 		}
-		request.LiveParent, request.Parent = m.form.parentTarget, nil
+		request.LiveParent, request.Parent = &m.form.parentTarget.Target, nil
 	}
 	if request.Interface == api.LaunchNative && m.form.retained != nil && m.form.retained.row.Archived {
 		return fleetclient.Request{}, "choose managed to restore an archived conversation", formInterface
@@ -368,7 +333,7 @@ func (m *model) applyForm(next createForm) {
 		if next.parent != (api.SessionRef{}) {
 			endpoint, err := m.exactParentRow(m.parentRow(next.parent))
 			if err == nil {
-				m.form.parentTarget = &endpoint.Target
+				m.form.parentTarget = &endpoint
 			}
 		}
 	}
@@ -399,9 +364,6 @@ func (m *model) submitForm() tea.Cmd {
 		return m.refuseForm(field, refusal)
 	}
 	m.form.defaults = nil
-	if request.Kind != fleetclient.LaunchAgent {
-		return m.submitShell(request)
-	}
 	if request.Interface == api.LaunchManaged && m.draftProfile().Provider == "Claude" {
 		if !api.ValidSHA256(request.ExpectedAccount) {
 			return m.refuseForm(formProfile, "the selected Claude account could not be verified")
@@ -409,7 +371,7 @@ func (m *model) submitForm() tea.Cmd {
 		request.ID = newUUID()
 		return m.inspectCreateWorkspace(request)
 	}
-	return m.submitDraftLaunch(request, m.captureRecall(request))
+	return m.submitLaunch(request)
 }
 
 func (m *model) refuseForm(field formField, refusal string) tea.Cmd {
@@ -486,22 +448,10 @@ func (m *model) draftKeys() []key {
 			return nil
 		}}}
 	}
-	if flight := m.form.submission; flight != nil {
+	if m.form.submission != nil {
 		return []key{
 			{keys: []string{"enter"}, show: "enter", label: "check launch", rank: 1,
-				act: func(m *model) tea.Cmd {
-					switch submitted := flight.(type) {
-					case agentFlight:
-						for _, run := range m.launches {
-							if run.draft.ID == submitted.draft {
-								return m.settleForegroundLaunch(run)
-							}
-						}
-					case *shellFlight:
-						return m.checkShell(submitted)
-					}
-					return nil
-				}},
+				act: func(m *model) tea.Cmd { return m.checkLaunch(m.form.submission, nil) }},
 			{keys: []string{"esc"}, show: "esc", label: "park launch", keep: true,
 				act: func(m *model) tea.Cmd { return m.parkCreateDraft("launch parked · N checks the same launch") }},
 		}
@@ -576,10 +526,6 @@ func (m *model) draftKeys() []key {
 					return nil
 				}})
 		}
-	}
-	if !m.form.inspection.IsZero() {
-		keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "inspect terminal", rank: 4,
-			act: func(m *model) tea.Cmd { return m.enter(m.form.inspection.Reference) }})
 	}
 	if m.form.focus == formDirectory {
 		world := m.createWorld()
