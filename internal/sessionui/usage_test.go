@@ -1252,11 +1252,12 @@ func walkText(lines []line) string {
 func (w *usageWalk) checkTotals(blocks []usageBlock) {
 	v := w.m.spend
 	scope := walkText(blocks[0].lines)
+	marksByProvider := map[string]string{"Codex": "⬡", "Claude": "✻"}
 	var filter string
 	switch {
 	case v.account.ID != "":
 		w.hits["account filter"]++
-		filter = "only " + v.account.Label + " on " + v.account.machine.Label
+		filter = "only " + marksByProvider[v.account.Provider] + " " + v.account.Label + " on " + v.account.machine.Label
 	case v.machine != "":
 		for _, host := range w.local.Machines {
 			if host.Machine == v.machine {
@@ -1274,7 +1275,7 @@ func (w *usageWalk) checkTotals(blocks []usageBlock) {
 	}
 	if v.provider != "" {
 		w.hits["provider filter"]++
-		if v.account.ID == "" && !strings.Contains(scope, "only "+strings.ToLower(v.provider)) {
+		if v.account.ID == "" && !strings.Contains(scope, "only "+marksByProvider[v.provider]+" "+strings.ToLower(v.provider)) {
 			w.fail("totals: range %q omits provider %q", scope, v.provider)
 		}
 	}
