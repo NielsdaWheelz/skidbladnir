@@ -3,10 +3,12 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 func TestImportedObservationUpdatesWithoutAdmission(t *testing.T) {
@@ -43,17 +45,42 @@ func TestImportedObservationUpdatesWithoutAdmission(t *testing.T) {
 	admitted := sample(1)[0]
 	row.UpdateOnly = true
 	target, _ := admitted.Target.BindingTarget()
-	row.Display = &api.Session{ForegroundUnknown: true, Open: api.SessionOpen{Kind: "direct", Target: &target}}
+	row.Display = &api.Session{Open: api.SessionOpen{Kind: "direct", Target: &target}}
 	binding.Birth = "42.69"
 	row.Target.Binding = binding
 	if wrong := sample(1)[0]; wrong.Display != nil {
 		t.Fatal("an observation from another birth updated the admitted row")
 	}
 	row.Target.Binding = admitted.Target.Binding
-	if updated := sample(1)[0]; updated.Target != admitted.Target || updated.Display == nil || !updated.Display.ForegroundUnknown ||
-		updated.Display.Open.Kind != "direct" || updated.Display.Open.Target == nil || *updated.Display.Open.Target != target {
+	if updated := sample(1)[0]; updated.Target != admitted.Target || !reflect.DeepEqual(updated.Display, row.Display) {
 		t.Fatalf("updated row = %+v", updated)
 	}
+	slot := api.RecoverySessionID(api.NewUUID())
+	if err := closeTx(ctx, store.db, func(tx *sql.Tx) error {
+		if err := insertRecoverySession(ctx, tx, slot, admitted.Target.Address.Instance, 1, strings.Repeat("1", 64), recoveryIntent{Kind: "shell", CWD: "/work", Server: server, Pane: binding.Pane}); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE recovery_session SET live_executor=? WHERE id=?", store.executor, slot)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current := sessions.NewCurrentService(store)
+	check := func(observed map[api.SessionBinding]bool, want api.Session) {
+		t.Helper()
+		current.PublishNative(nil, observed)
+		page, err := current.Snapshot(ctx, enrollment, "")
+		if err != nil || len(page.Rows) != 1 || !reflect.DeepEqual(page.Rows[0].Display, &want) {
+			t.Fatalf("observed = %v: rows = %+v, err = %v, want display %+v", observed, page.Rows, err, want)
+		}
+	}
+	unknown := *row.Display
+	unknown.ForegroundUnknown = true
+	check(nil, unknown)
+	row.Display.Foreground = "vim"
+	sample(1)
+	check(map[api.SessionBinding]bool{admitted.Target.Binding: true}, *row.Display)
+	check(nil, unknown)
 }
 
 type delayedCloseExit struct {

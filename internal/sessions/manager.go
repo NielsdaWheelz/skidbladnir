@@ -85,12 +85,12 @@ func shellNames(configured string) map[string]struct{} {
 		for line := range strings.Lines(string(entries)) {
 			path, _, _ := strings.Cut(line, "#")
 			if path = strings.TrimSpace(path); filepath.IsAbs(path) {
-				names[strings.TrimSuffix(filepath.Base(path), " (deleted)")] = struct{}{}
+				names[filepath.Base(path)] = struct{}{}
 			}
 		}
 	}
 	if path, err := filepath.EvalSymlinks(configured); err == nil {
-		names[strings.TrimSuffix(filepath.Base(path), " (deleted)")] = struct{}{}
+		names[filepath.Base(path)] = struct{}{}
 	}
 	return names
 }

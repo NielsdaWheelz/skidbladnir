@@ -266,6 +266,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	var previousError string
 	var recovery sessions.RecoverySelectionBatch
 	var settlements sync.Map
+	var detached map[api.SessionBinding]bool
 	recoveryDue := true
 	for maintain := true; ctx.Err() == nil; {
 		read, cancel := context.WithTimeout(ctx, time.Second)
@@ -280,14 +281,13 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 			recoveryDue = errors.Is(observeErr, lifecycle.ErrCurrentChanged)
 			if observeErr == nil || recoveryDue {
 				recovery = batch
-				detached := make(map[api.SessionBinding]bool)
+				detached = make(map[api.SessionBinding]bool)
 				for _, row := range sample.existing {
 					binding, owned := row.Target.Binding.(api.OwnedBinding)
 					if owned && !sample.observed[binding] && batch.OwnsRaw(binding) {
 						detached[binding] = true
 					}
 				}
-				g.current.PublishDetached(detached)
 				for _, job := range jobs {
 					key := job.Ref()
 					if _, active := settlements.LoadOrStore(key, struct{}{}); active {
@@ -304,13 +304,15 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 				g.logger.Debug("Recovery.ObservationFailed", "error", observeErr)
 			}
 		}
-		if err != nil && ctx.Err() == nil {
+		if err == nil {
+			g.current.PublishNative(detached, sample.observed)
+			previousError = ""
+		} else if ctx.Err() == nil {
+			g.current.PublishNative(detached, nil)
 			if message := err.Error(); message != previousError {
 				g.logger.Warn("Current.ReconciliationFailed", "error", message)
 				previousError = message
 			}
-		} else {
-			previousError = ""
 		}
 		if maintain {
 			select {
@@ -354,7 +356,6 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 		return nativeCurrentSample{}, err
 	}
 	inventory, sampleErr := g.sessions.ObserveCurrentNative(ctx)
-	authority := g.lifecycle.Capabilities()
 	var rows []lifecycle.LiveRow
 	sample := nativeCurrentSample{native: inventory, existing: existing, observed: make(map[api.SessionBinding]bool),
 		agy: make(map[api.SessionBinding]sessions.Session), agents: make(map[api.SessionBinding]api.Agent)}
@@ -391,7 +392,6 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 		}
 		display := apiSession(session, open)
 		row := lifecycle.LiveRow{
-			Target:     api.LiveTarget{Address: api.LiveAddress{Enrollment: authority.Enrollment, Host: authority.Host}},
 			UpdateOnly: updateOnly,
 			CurrentRow: api.CurrentRow{
 				Name: display.TmuxName, Group: display.Group, Workspace: display.CWD, Status: &display.TerminalStatus,
