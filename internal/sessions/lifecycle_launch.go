@@ -412,6 +412,7 @@ type RecoveredNativeSelection struct {
 }
 
 type LifecycleAgentResult struct {
+	CWD                string // effective workspace recorded by the launcher; empty if unavailable
 	RecoveredNative    *RecoveredNativeSelection
 	Receipt            api.AgentLaunchReceipt
 	Binding            api.SessionBinding
@@ -501,6 +502,20 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 		}
 		return result, nil
 	}
+	birth, birthErr := m.readBirth(permit.Generation)
+	workspaceBirth, workspaceErr := birth, birthErr
+	if birthErr == nil && receipt.State == "reattached" {
+		// A visit uses the existing session's directory, even if the new
+		// request selected a different one.
+		generation := birth.ReattachedGeneration
+		if receipt.Interface == api.LaunchNative && receipt.Open != nil {
+			generation = receipt.Open.Generation
+		}
+		workspaceBirth, workspaceErr = m.readBirth(generation)
+	}
+	if workspaceErr == nil && workspaceBirth.Receipt.State == "created" && workspaceBirth.Settings != nil && !workspaceBirth.Settings.PendingCheckout {
+		result.CWD = workspaceBirth.Settings.CWD
+	}
 	if permit.AssignmentCaller != "" {
 		if receipt.NativeInput == nil || api.AssignmentLaunchID(receipt.NativeInput.InputID) != permit.Generation ||
 			receipt.LaunchID != permit.Generation || receipt.Interface != api.LaunchNative || receipt.State != "created" || receipt.Target == nil {
@@ -532,9 +547,8 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 		if receipt.State == "created" && stockCodex {
 			// The terminal was created even if the gateway died before committing
 			// the operation or the process has since changed chats or exited.
-			birth, err := m.readBirth(permit.Generation)
 			binding, proved := birth.codexBirthBinding()
-			if err != nil || !proved || !birth.matchesConversation(*permit.Conversation) || birth.ResumeThread != permit.NativeThread ||
+			if birthErr != nil || !proved || !birth.matchesConversation(*permit.Conversation) || birth.ResumeThread != permit.NativeThread ||
 				binding != api.NewOwnedBinding(*receipt.Target, permit.Generation) || binding.Session != permit.Server.SessionToken(receipt.Target.TmuxID) {
 				return result, errWriterUnavailable
 			}
@@ -569,8 +583,7 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 	if permit.Server != (tmux.ServerIdentity{}) || receipt.Open.Kind != "managed" {
 		return result, errWriterUnavailable
 	}
-	birth, err := m.readBirth(permit.Generation)
-	if err != nil || birth.Settings == nil || birth.Conversation == nil || birth.Conversation.Thread != receipt.Target.ConversationID {
+	if birthErr != nil || birth.Settings == nil || birth.Conversation == nil || birth.Conversation.Thread != receipt.Target.ConversationID {
 		return result, errWriterUnavailable
 	}
 	expected := permit.Generation
