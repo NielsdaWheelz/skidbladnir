@@ -9,17 +9,20 @@ the original launch key is
 `29cf0d54-4727-4aa5-94cf-bda687d51ab0.06a5cf33-02e2-4264-9f65-b8db1842fe57`.
 the provider launch and exact worktree are
 `b296af3f-0e0c-4924-8de8-edd25b4b509b`. the receipt remains dispatching.
-archive returned `LifecycleWriterLive` and a read of the exact worker
-reported `native_drain_unverified`. the worker and worktree are retained.
-do not start a replacement under the same intent or remove the checkout
-while the worker can still hold it.
+the worker had an empty input journal. its explicit selected-close returned
+`closed` for the exact epoch and its socket went away. archive still returns
+`LifecycleWriterLive`, and the worktree list omits the registration needed
+for removal. the guarded removal refused `selection_changed`. the clean
+worktree and original launch journal remain.
 
 evidence is on macbook under
 `~/.local/state/dev-server/evidence/skid-bar-cut4-managed-red-browser-0f5ae669-ordinary`.
-the candidate checkout and temporary desktop state were removed.
+the candidate checkout and temporary desktop state were removed. the worker
+exit evidence is `writer-retirement-result.json`, sha256
+`a7c9e0102c35eb18db2ac2bfcd503455a455df0e45e21ee5cdeb25e0012f2bb9`.
 
-resolve by settling the original key and proving writer exit, archiving
-that exact thread and removing only its clean registered worktree. then
+resolve by settling the original key, archiving that exact thread and
+removing only its clean registered worktree. then
 qualify the three close origins and create/restore against disposable
 admitted managed writers on the compatible macbook host. retain exact
 receipts, no-spill observations and ten latency samples per input kind.
