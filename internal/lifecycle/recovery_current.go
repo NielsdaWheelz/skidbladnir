@@ -80,7 +80,7 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 			case slot.ManagedOwnerHome || intent.Settings == "" && intent.SettingsData == "":
 				readiness = api.RecoveryCannotOpen
 			}
-			row.State = api.RecoveryCurrentState{Kind: "open", Target: &active.Target, Surface: slot.LiveSurface, Readiness: readiness}
+			row.State = api.RecoveryCurrentState{Kind: "open", Target: &active.Target, Surface: slot.LiveSurface, Readiness: readiness, Reason: intent.Reason}
 			family, err := s.familyMembership(ctx, tx, active.Target)
 			switch {
 			case errors.Is(err, ErrFamilyPending), errors.Is(err, ErrFamilyChanged):
@@ -102,6 +102,9 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 		scope := api.RecoveryScope{Profile: intent.Profile, Provider: intent.Provider, Account: intent.Account}
 		if scope.Valid() {
 			row.Scope = &scope
+			if intent.Kind == "native" && intent.AppThread != "" {
+				row.Candidate = &api.RecoveryCandidate{Thread: intent.AppThread, NativeThread: intent.NativeThread, Evidence: intent.Evidence}
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -134,11 +137,21 @@ func pendingRecoveryState(ctx context.Context, tx *sql.Tx, slot recoverySession)
 	if err == nil && !key.Valid() {
 		return api.RecoveryCurrentState{}, ErrBinding
 	}
+	profileChoice := slot.Intent.Kind == "native" && slot.Intent.SettingsData == "" && slot.Destination != "" && slot.Intent.Profile != "" && slot.Intent.Account != ""
 	if err == nil {
 		switch phase {
 		case api.LaunchReserved, api.LaunchDispatching:
 			return api.RecoveryCurrentState{Kind: "opening", Operation: &key}, nil
 		case api.LaunchRefused, api.LaunchCanceled:
+			if profileChoice {
+				allowed, err := recoverySessionAllows(ctx, tx, slot.RecoverySlotRef, chooseRecoveryGuard)
+				if err != nil {
+					return api.RecoveryCurrentState{}, err
+				}
+				if allowed {
+					return api.RecoveryCurrentState{Kind: "choose", Reason: "choose_reopen_settings"}, nil
+				}
+			}
 			if slot.Intent.SettingsData != "" && !slot.ManagedOwnerHome {
 				return api.RecoveryCurrentState{Kind: "choose", Reason: "reopen_not_admitted"}, nil
 			}
@@ -154,6 +167,15 @@ func pendingRecoveryState(ctx context.Context, tx *sql.Tx, slot recoverySession)
 		return api.RecoveryCurrentState{Kind: "choose", Reason: "pane_disappeared_without_removal_proof"}, nil
 	}
 	if slot.Intent.Reason != "" {
+		if profileChoice {
+			allowed, err := recoverySessionAllows(ctx, tx, slot.RecoverySlotRef, chooseRecoveryGuard)
+			if err != nil {
+				return api.RecoveryCurrentState{}, err
+			}
+			if allowed {
+				return api.RecoveryCurrentState{Kind: "choose", Reason: "choose_reopen_settings"}, nil
+			}
+		}
 		if slot.Intent.Kind != "unclassified" && slot.Intent.Settings == "" && slot.Intent.SettingsData == "" {
 			return api.RecoveryCurrentState{Kind: "blocked", Reason: "original_launch_settings_unverified"}, nil
 		}

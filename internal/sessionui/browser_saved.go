@@ -58,9 +58,11 @@ func (m *model) reconcileShelfRoom() {
 }
 
 type recoveryChoice struct {
-	slot      api.RecoverySlotRef
-	scope     retainedScope
-	authority api.HostIdentity
+	query              string
+	useProfileSettings bool
+	slot               api.RecoverySlotRef
+	scope              retainedScope
+	authority          api.HostIdentity
 }
 type savedBrowser struct {
 	recovery                      *recoveryChoice
@@ -412,6 +414,8 @@ func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedS
 				break
 			}
 		}
+	} else if b.recovery != nil {
+		b.query = b.recovery.query
 	} else if m.view.kind == viewSearch {
 		b.query = m.view.words
 	}

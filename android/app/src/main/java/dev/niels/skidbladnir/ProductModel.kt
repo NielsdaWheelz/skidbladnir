@@ -384,7 +384,7 @@ internal fun sessionStatusContent(
             ?: status.detail ?: session.foreground.takeIf { status.evidence == null && session.connection == null },
         evidence = status.evidence,
         secondary = listOfNotNull(
-            when (session.recoveryReadiness) {
+            session.recoveryReason?.let { "Recovery · " + it.replace('_', ' ') } ?: when (session.recoveryReadiness) {
                 RecoveryReadiness.Choose -> "Would need a conversation choice"
                 RecoveryReadiness.Blocked -> "Recovery blocked"
                 else -> null
@@ -430,13 +430,13 @@ internal fun recoveryCardKey(host: MachineHandle, slot: RecoverySlot) = Dashboar
 )
 
 internal val RecoveryState.label: String get() = when (this) {
-    is RecoveryState.Open -> when (value.readiness) {
+    is RecoveryState.Open -> value.reason?.replace('_', ' ') ?: when (value.readiness) {
         RecoveryReadiness.Ready -> "Ready to reopen"
         RecoveryReadiness.Choose -> "Would need a conversation choice"
         RecoveryReadiness.Blocked -> "Recovery blocked"
     }
     is RecoveryState.Opening -> "Reopening…"
-    is RecoveryState.Choose -> "Choose a conversation"
+    is RecoveryState.Choose -> value.reason.replace('_', ' ')
     is RecoveryState.Blocked -> "Blocked · " + value.reason.replace('_', ' ')
     is RecoveryState.Unverified -> if (value.reason == "close_unverified") "Close not yet verified"
         else "Opened terminal · conversation unverified"

@@ -105,7 +105,7 @@ func (m *model) savedBrowserKeys() []key {
 		if row.recovery.State.Kind == "choose" || row.recovery.State.Kind == "blocked" {
 			keys = append(keys, key{keys: []string{"d"}, show: "d", label: "discard slot…", rank: 2, act: func(m *model) tea.Cmd {
 				p := m.openSavedDetail(&row, "discard recovery")
-				p.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, m.peers[i].LifecycleAuthority.HostIdentity}
+				p.recovery = &recoveryChoice{slot: row.recovery.Slot, scope: row.key.scope, authority: m.peers[i].LifecycleAuthority.HostIdentity}
 				return nil
 			}})
 		}
@@ -213,7 +213,13 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 		return nil
 	}
 	if !preview && m.savedBrowser.recovery != nil {
-		return m.submitRecovery(*m.savedBrowser.recovery, &r.row.Conversation)
+		if r.row.Archived {
+			m.fail("select an active conversation")
+			return nil
+		}
+		p := m.openSavedDetail(&row, "reopen recovery")
+		p.recovery = m.savedBrowser.recovery
+		return nil
 	}
 	if !preview && m.savedBrowser.focusing && m.savedBrowser.actionFocus == row.key {
 		return m.openSavedActions(row)
@@ -242,6 +248,36 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 	}
 	var options []savedOption
 	switch p.screen {
+	case "reopen recovery":
+		if p.recovery == nil || p.target == nil {
+			return nil
+		}
+		selected := p.target.row.Conversation
+		i := m.peerIndex(p.recovery.scope.machine)
+		if i < 0 || !m.peers[i].OK {
+			return nil
+		}
+		peer := m.peers[i]
+		for _, session := range peer.Sessions {
+			if session.Candidate == nil || session.Scope == nil || !selected.MatchesAccount(session.Scope.Provider, session.Scope.Account) ||
+				(selected.Thread != session.Candidate.Thread && selected.Thread != session.Candidate.NativeThread) {
+				continue
+			}
+			owner := peer.Row(session)
+			target := sessionBrowserRow(&owner)
+			// Selecting the named terminal uses its pinned pane and generation.
+			options = append(options, option(fmt.Sprint(len(options)+1), "visit "+displaytext.SingleLine(session.Name), func(m *model) tea.Cmd {
+				back := m.leaveSavedBrowser()
+				return tea.Batch(back, m.openBrowserEntry(target))
+			}))
+		}
+		if len(options) == 0 {
+			label := "reopen with original settings"
+			if p.recovery.useProfileSettings {
+				label = "use " + p.scope.profile + " current permissions and defaults"
+			}
+			options = append(options, option("y", label, func(m *model) tea.Cmd { return m.submitRecovery(*p.recovery, &selected) }))
+		}
 	case "discard recovery":
 		if p.recovery != nil {
 			options = append(options, option("y", "discard this recovery slot", func(m *model) tea.Cmd { return m.submitRecovery(*p.recovery, nil) }))
@@ -373,7 +409,7 @@ func (m *model) savedDetailKeys(p *conversationPicker) []key {
 }
 
 func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
-	title := map[string]string{"discard recovery": "discard this recovery slot?", "filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "open chat", "order": "reorder in this profile", "delete": "native history", "bulk": "selected chats"}[p.screen]
+	title := map[string]string{"reopen recovery": "reopen conversation?", "discard recovery": "discard this recovery slot?", "filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "open chat", "order": "reorder in this profile", "delete": "native history", "bulk": "selected chats"}[p.screen]
 	var out []line
 	if p.bulk {
 		if text := m.triage.status(); text != "" {
@@ -396,6 +432,9 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 		title += " · " + cmp.Or(displaytext.SingleLine(p.target.row.Name), "untitled")
 	}
 	out = append(out, line{{text: title, bold: true}})
+	if p.screen == "reopen recovery" && p.target != nil && len(out) < capacity {
+		out = append(out, line{{text: p.target.row.Conversation.Thread}})
+	}
 	if p.sendingChange || p.planning || p.search != nil {
 		return out
 	}

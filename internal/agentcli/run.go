@@ -259,7 +259,7 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
 `},
 	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --interface native|managed [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id OPERATION_KEY] [--stdin]
 skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --resume-from OPERATION_KEY --conversation JSON
-skid start --machine-id HANDLE --id OPERATION_KEY --recover-session UUID --if-revision N --conversation JSON
+skid start --machine-id HANDLE --id OPERATION_KEY --recover-session UUID --if-revision N --conversation JSON [--use-profile-settings]
 skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --observe [--parent-ref REF]
 skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent-ref REF]
   creates one session on the selected computer. --machine takes a literal
@@ -554,6 +554,7 @@ func Help(command string) HelpText {
 }
 
 type command struct {
+	useProfileSettings         bool
 	recovery                   *api.RecoverySlotRef
 	subject                    *api.OrchestrationSubject
 	immediateWait              bool
@@ -621,7 +622,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached && argument != api.ScreenStatusProtocol {
 				return nil, errors.New("unsupported json status protocol")
 			}
-		case "--return", "--wait", "--confirm", "--comment-history", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment", "--use-selected-login":
+		case "--return", "--wait", "--confirm", "--comment-history", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment", "--use-selected-login", "--use-profile-settings":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
@@ -772,7 +773,7 @@ func parse(args []string) (command, error) {
 	if result.request.Operation == "close" && len(operands) > 0 && operands[0] == "group" {
 		result.closeGroup, operands = true, operands[1:]
 	}
-	if values.has("--recover-session") || values.has("--if-revision") {
+	if values.has("--recover-session") || values.has("--if-revision") || values.has("--use-profile-settings") {
 		rev, err := strconv.ParseInt(values["--if-revision"], 10, 64)
 		ref := api.RecoverySlotRef{SessionID: api.RecoverySessionID(values["--recover-session"]), Revision: rev}
 		op := result.request.Operation
@@ -786,7 +787,7 @@ func parse(args []string) (command, error) {
 		for k := range values {
 			switch k {
 			case "--config", "--machine", "--machine-id", "--json", "--id", "--recover-session", "--if-revision":
-			case "--conversation":
+			case "--conversation", "--use-profile-settings":
 				if op == "start" {
 					continue
 				}
@@ -805,6 +806,7 @@ func parse(args []string) (command, error) {
 			}
 			result.request.Conversation = &c
 		}
+		result.useProfileSettings = values.has("--use-profile-settings")
 		result.recovery = &ref
 		return result, nil
 	}
@@ -1882,7 +1884,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			r, err := client.DiscardRecovery(bounded, caps, key, *parsed.recovery)
 			return lifecycleCLIreply(parsed, stdout, stderr, err == nil && r.Phase == "closed", r, key.String(), err)
 		}
-		r, err := client.ResolveRecovery(bounded, caps, key, *parsed.recovery, *parsed.request.Conversation)
+		r, err := client.ResolveRecovery(bounded, caps, key, *parsed.recovery, *parsed.request.Conversation, parsed.useProfileSettings)
 		return lifecycleCLIreply(parsed, stdout, stderr, err == nil && r.Phase == api.LaunchOpened, r, key.String(), err)
 	}
 	if parsed.live != nil {

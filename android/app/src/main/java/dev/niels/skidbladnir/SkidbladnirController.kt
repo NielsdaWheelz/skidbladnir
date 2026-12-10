@@ -726,7 +726,8 @@ internal class SkidbladnirController(
             return "Recovery changed. Select the session again."
         }
         val credential = machines.credential(authority.host) ?: return "Machine unavailable"
-        val result = GatewayClient.changeRecovery(credential, authority, slot, key, conversation)
+        val result = GatewayClient.changeRecovery(credential, authority, slot, key, conversation,
+            conversation != null && (row.state as? RecoveryState.Choose)?.value?.reason == "choose_reopen_settings")
         machines.refresh(authority.host)
         return when (result) {
             is GatewayResult.Success -> result.value

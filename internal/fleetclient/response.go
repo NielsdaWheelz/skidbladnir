@@ -30,12 +30,14 @@ type ExecutionContext struct {
 	Agent   *api.ContextAgent `json:"agent,omitempty"`
 }
 type Session struct {
-	Surface          api.RecoverySurface   `json:"surface,omitempty"`
-	Slot             *api.RecoverySlotRef  `json:"slot,omitempty"`
-	Readiness        api.RecoveryReadiness `json:"readiness,omitempty"`
-	Scope            *api.RecoveryScope    `json:"scope,omitempty"`
-	Family           *api.CurrentFamily    `json:"-"`
-	Detached         bool                  `json:"-"`
+	Surface          api.RecoverySurface    `json:"surface,omitempty"`
+	Slot             *api.RecoverySlotRef   `json:"slot,omitempty"`
+	RecoveryReason   string                 `json:"recoveryReason,omitempty"`
+	Candidate        *api.RecoveryCandidate `json:"candidate,omitempty"`
+	Readiness        api.RecoveryReadiness  `json:"readiness,omitempty"`
+	Scope            *api.RecoveryScope     `json:"scope,omitempty"`
+	Family           *api.CurrentFamily     `json:"-"`
+	Detached         bool                   `json:"-"`
 	unqualifiedAgent bool
 	LiveTargets      []api.LiveTarget   `json:"liveTargets,omitempty"`
 	Open             api.SessionOpen    `json:"open"`

@@ -26,7 +26,14 @@ func (m *model) openRecoveryChoice(row browserRow) tea.Cmd {
 	if row.recovery == nil || row.recovery.State.Kind != "choose" || row.recovery.Scope == nil || i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil {
 		return nil
 	}
-	m.savedBrowser.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, m.peers[i].LifecycleAuthority.HostIdentity}
+	choice := &recoveryChoice{slot: row.recovery.Slot, scope: row.key.scope, authority: m.peers[i].LifecycleAuthority.HostIdentity,
+		useProfileSettings: row.recovery.State.Reason == "choose_reopen_settings"}
+	if c := row.recovery.Candidate; c != nil {
+		choice.query = c.Thread
+	} else if choice.useProfileSettings {
+		choice.query = strings.ReplaceAll(row.recovery.Name, "-", " ")
+	}
+	m.savedBrowser.recovery = choice
 	return m.openScopedHistory("recent", false, row.key.scope)
 }
 
@@ -39,7 +46,7 @@ func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation)
 	i := m.peerIndex(choice.scope.machine)
 	if i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil || m.peers[i].LifecycleAuthority.HostIdentity != choice.authority ||
 		!slices.ContainsFunc(m.peers[i].Pending, func(r api.CurrentRow) bool {
-			return r.Slot == choice.slot && (c == nil || r.State.Kind == "choose" && c.MatchesAccount(choice.scope.provider, choice.scope.account))
+			return r.Slot == choice.slot && (c == nil || r.State.Kind == "choose" && (r.State.Reason == "choose_reopen_settings") == choice.useProfileSettings && c.MatchesAccount(choice.scope.provider, choice.scope.account))
 		}) {
 		m.fail("recovery changed · select the session again")
 		return nil
@@ -61,7 +68,7 @@ func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation)
 			r, err := client.DiscardRecovery(bounded, choice.authority, key, choice.slot)
 			result.message, result.err = r.Reason, err
 		} else {
-			r, err := client.ResolveRecovery(bounded, choice.authority, key, choice.slot, *c)
+			r, err := client.ResolveRecovery(bounded, choice.authority, key, choice.slot, *c, choice.useProfileSettings)
 			result.message, result.err = r.Reason, err
 			if r.Phase == api.LaunchOpened {
 				result.message = "conversation reopened"

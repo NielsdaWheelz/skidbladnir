@@ -219,12 +219,14 @@ private fun ConversationChoice(row: RetainedConversation, detail: String, enable
 
 @Composable
 internal fun RecoverySelection(
-    authority: HostIdentity, current: LifecycleCurrentRow, discard: Boolean,
+    authority: HostIdentity, current: LifecycleCurrentRow, discard: Boolean, liveSessions: List<TmuxSession>,
     controller: SkidbladnirController, dismiss: () -> Unit,
 ) {
     val slot = current.slot
     val scope = rememberCoroutineScope()
-    var query by remember(slot) { mutableStateOf("") }
+    val chooseSettings = (current.state as? RecoveryState.Choose)?.value?.reason == "choose_reopen_settings"
+    var query by remember(slot) { mutableStateOf(current.candidate?.thread ?: if (chooseSettings) current.name.replace('-', ' ') else "") }
+    var selected by remember(slot) { mutableStateOf<RetainedConversation?>(null) }
     var shelf by remember(slot) { mutableStateOf("active") }
     var result by remember(slot, query, shelf) { mutableStateOf<GatewayResult<RetainedConversations>?>(null) }
     var status by remember(slot) { mutableStateOf<String?>(null) }
@@ -255,6 +257,24 @@ internal fun RecoverySelection(
                 when {
                     status != null -> Text(checkNotNull(status))
                     sending -> Text("Checking recovery…")
+                    !discard && selected != null -> {
+                        val choice = requireNotNull(selected)
+                        Text(choice.title)
+                        Text(choice.conversation.thread)
+                        val matches = liveSessions.filter {
+                            val c = it.recoveryCandidate
+                            c != null && it.recoveryScope?.account == choice.conversation.account && it.recoveryScope?.provider == choice.conversation.provider &&
+                                choice.conversation.thread in setOf(c.thread, c.nativeThread)
+                        }
+                        for (session in matches) TextButton(onClick = {
+                            dismiss()
+                            controller.openTerminal(SessionTarget(authority.host, session))
+                        }) { Text("Visit ${session.tmuxName}") }
+                        if (matches.isEmpty()) TextButton(onClick = { submit(choice.conversation) }) {
+                            Text(if (chooseSettings) "Use ${current.scope?.profile} current permissions and defaults" else "Reopen with original settings")
+                        }
+                        TextButton(onClick = { selected = null }) { Text("Choose another conversation") }
+                    }
                     !discard -> {
                         OutlinedTextField(query, { if (it.utf8Size() <= 256 && !it.hasDisplayUnsafeCodePoint()) query = it }, label = { Text("Search conversations") })
                         Row { for (value in listOf("active", "settled", "snoozed", "archived")) TextButton(onClick = { shelf = value }, enabled = shelf != value) { Text(value) } }
@@ -268,7 +288,7 @@ internal fun RecoverySelection(
                                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
                                     items(page.value.conversations, key = { it.conversation.thread }) { row ->
                                         ConversationChoice(row, row.detail + " · " + row.updatedAt + "\n" + row.conversation.thread,
-                                            !sending, Modifier.fillMaxWidth()) { submit(row.conversation) }
+                                            !sending && !row.archived, Modifier.fillMaxWidth()) { selected = row }
                                     }
                                 }
                             }

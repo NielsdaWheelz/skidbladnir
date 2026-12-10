@@ -186,6 +186,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 				return Peer{}, Failed("protocol_error", "not_sent").Error
 			}
 			session.Slot, session.Readiness, session.Surface, session.Scope = &row.Slot, row.State.Readiness, row.State.Surface, row.Scope
+			session.RecoveryReason, session.Candidate = row.State.Reason, row.Candidate
 			session.LiveTargets = []api.LiveTarget{live}
 			peer.Sessions = append(peer.Sessions, session)
 		}
@@ -303,8 +304,8 @@ func (row Session) ManagedLiveTarget() (api.LiveTarget, bool) {
 }
 
 // ResolveRecovery submits exactly the saved selection under the observed host authority.
-func (c *Client) ResolveRecovery(ctx context.Context, caps api.HostIdentity, key api.OperationKey, slot api.RecoverySlotRef, conversation api.ReviewConversation) (api.LifecycleLaunchReceipt, error) {
-	return c.PutLifecycleLaunch(ctx, caps, key, api.ResolveRecoveryCreate{SessionID: slot.SessionID, ExpectedRevision: slot.Revision,
+func (c *Client) ResolveRecovery(ctx context.Context, caps api.HostIdentity, key api.OperationKey, slot api.RecoverySlotRef, conversation api.ReviewConversation, useProfileSettings bool) (api.LifecycleLaunchReceipt, error) {
+	return c.PutLifecycleLaunch(ctx, caps, key, api.ResolveRecoveryCreate{UseProfileSettings: useProfileSettings, SessionID: slot.SessionID, ExpectedRevision: slot.Revision,
 		Saved: api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: conversation}})
 }
 
@@ -313,6 +314,9 @@ func (c *Client) DiscardRecovery(ctx context.Context, caps api.HostIdentity, key
 }
 
 func (s Session) RecoveryNotice() string {
+	if s.RecoveryReason != "" {
+		return "recovery · " + strings.ReplaceAll(s.RecoveryReason, "_", " ")
+	}
 	switch s.Readiness {
 	case api.RecoveryNeedsChoice:
 		return "would need a conversation choice"
@@ -325,7 +329,10 @@ func (s Session) RecoveryNotice() string {
 func RecoveryLabel(state api.RecoveryCurrentState) string {
 	switch state.Kind {
 	case "choose":
-		return "choose a conversation"
+		if state.Reason == "choose_reopen_settings" {
+			return "choose reopen settings"
+		}
+		return "choose a conversation · " + strings.ReplaceAll(state.Reason, "_", " ")
 	case "opening":
 		return "reopening…"
 	case "unverified":
