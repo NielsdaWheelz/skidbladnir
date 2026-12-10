@@ -230,7 +230,7 @@ func (m *model) formCondition() statusCondition {
 		if v := m.form.defaults; v != nil {
 			return problem(v.problem)
 		}
-		if f := m.form.createForm; m.form.refusal != "" && f.text != "" {
+		if f := m.form.createForm; m.form.refusal != "" && f.filter.text() != "" {
 			w := m.createWorld()
 			if _, ok := f.chosen(w, f.candidates(w)); ok {
 				return nil
@@ -426,5 +426,5 @@ func (m *model) createLines(capacity, width int) []line {
 	if f := m.form.submission; f != nil {
 		return []line{{{text: "launch on " + f.receipt.Host}}, {{text: displaytext.SingleLine(f.receipt.Echo.CWD)}}, {{text: cmp.Or(f.pending, "checking launch…")}}}
 	}
-	return paintCreate(m.form.createForm, m.createWorld(), width, m.form.refusal, m.form.retained)
+	return paintCreate(&m.form.createForm, m.createWorld(), width, m.form.refusal, m.form.retained)
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func paintCreate(f createForm, w createWorld, width int, refusal string, retained *retainedSelection) []line {
+func paintCreate(f *createForm, w createWorld, width int, refusal string, retained *retainedSelection) []line {
 	labels := [...]string{"machine", "profile", "interface", "directory", "group", "parent", "name", "extra dirs"}
 	if f.checkout().worktree {
 		labels[formPaths] = "repos"
@@ -27,7 +27,7 @@ func paintCreate(f createForm, w createWorld, width int, refusal string, retaine
 	value := func(field formField) formCandidate {
 		switch field {
 		case formName:
-			return formCandidate{label: cmp.Or(f.name, "—")}
+			return formCandidate{label: cmp.Or(f.name.text(), "—")}
 		case formPaths:
 			return formCandidate{label: cmp.Or(strings.Join(f.activePaths().selected(), " · "), "—")}
 		default:
@@ -66,29 +66,32 @@ func paintCreate(f createForm, w createWorld, width int, refusal string, retaine
 		return ""
 	}
 	row := func(field formField) line {
-		if field != f.focus || !f.fieldPresent(w, field) || field >= formName {
+		if field != f.focus || !f.fieldPresent(w, field) {
 			c := value(field)
-			focused, note := field == f.focus, reason(field, c)
-			if focused {
-				note = cmp.Or(refusal, note)
+			return line{padding(field, column), {text: trimField(displaytext.SingleLine(c.label), width-column, false)}, createReason(reason(field, c))}
+		}
+		out := line{padding(field, column)}
+		if field >= formName {
+			if fields := f.input().paint(width-column, 1, true, nil); len(fields) > 0 {
+				out = append(out, fields[0]...)
 			}
-			return line{padding(field, column), {text: trimField(displaytext.SingleLine(c.label), width-column, focused), bold: focused}, createReason(note)}
+			note := reason(field, value(field))
+			if field == formPaths && len(f.activePaths().kept) != 0 {
+				note = "kept " + strings.Join(f.activePaths().kept, " · ") + createReason(note).text
+			}
+			return append(out, createReason(cmp.Or(refusal, note)))
 		}
 		choices := f.candidates(w)
 		picked, ok := f.chosen(w, choices)
-		markStart := column - ansi.StringWidth(lmark)
-		out := line{padding(field, markStart)}
-		if !ok || f.text != "" {
-			out[0] = padding(field, column)
-			if f.text != "" {
-				text := trimField(displaytext.SingleLine(f.text), max(1, (width-column)/3), true)
-				out = append(out, span{text: text + " ", bold: true})
-			}
+		query := f.filter.text()
+		if fields := f.filter.paint(max(1, (width-column)/3), 1, true, nil); len(fields) > 0 {
+			out = append(out, fields[0]...)
 		}
+		out = append(out, span{text: " "})
 		if !ok {
 			return append(out, span{text: displaytext.SingleLine(f.choiceProblem()), role: quietRole})
 		}
-		if f.text != "" {
+		if query != "" {
 			refusal = ""
 		}
 		note := createReason(cmp.Or(refusal, reason(field, picked)))
@@ -116,10 +119,9 @@ func paintCreate(f createForm, w createWorld, width int, refusal string, retaine
 				}
 			}
 		}
-		if !compact && len(all) > 0 && all[0].role != goldRole && f.text == "" && all.width()+ansi.StringWidth(lmark) <= room {
-			out[0] = padding(field, column)
+		if !compact && len(all) > 0 && all[0].role != goldRole && query == "" && all.width()+ansi.StringWidth(lmark) <= room {
 			following = all
-		} else if !compact && all.width() <= room && (all[0].role == goldRole || f.text != "") {
+		} else if !compact && len(all) > 0 && all.width() <= room && (all[0].role == goldRole || query != "") {
 			following = all
 		}
 		return append(append(out, following...), note)

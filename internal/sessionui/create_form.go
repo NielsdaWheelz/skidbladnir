@@ -95,11 +95,11 @@ type createForm struct {
 	group                    group.Label
 	groupAccepted            bool
 	parent                   api.SessionRef
-	name                     string
+	name                     field
 	extraDirs, worktreeRepos directoryDraftList
 	trustedExtraDirs         retainedScope
 	focus                    formField
-	text                     string
+	filter                   field
 	pick                     fieldSelection[formValue]
 	search                   directorySearch
 }
@@ -399,15 +399,15 @@ func (f createForm) candidates(w createWorld) []formCandidate {
 			out = append(out, interfaceChoice(p, mode))
 		}
 	case formDirectory:
-		path, terms, problem := parseDirectoryDraft(f.text)
+		path, terms, problem := parseDirectoryDraft(f.filter.text())
 		if problem != "" {
 			return nil
 		}
-		if f.text != "" && path != "" {
+		if f.filter.text() != "" && path != "" {
 			return []formCandidate{{key: textValue(path), label: path}}
 		}
 		paths := knownFolders(peer)
-		if f.text == "" {
+		if f.filter.text() == "" {
 			if !f.isScratch() {
 				paths = slices.DeleteFunc(paths, func(path string) bool { return path == f.checkout().path })
 			}
@@ -432,19 +432,19 @@ func (f createForm) candidates(w createWorld) []formCandidate {
 			out = append(out, formCandidate{key: textValue(path), label: path})
 		}
 	case formGroup:
-		for _, c := range groupChoices(f.text, fleetclient.ObservedGroups(w.peers)) {
-			if f.text == "" || !c.label.IsUnassigned() {
+		for _, c := range groupChoices(f.filter.text(), fleetclient.ObservedGroups(w.peers)) {
+			if f.filter.text() == "" || !c.label.IsUnassigned() {
 				out = append(out, formCandidate{key: textValue(c.label.String()), label: groupDraftDisplay(c.label.String())})
 			}
 		}
 	case formParent:
-		out = parentCandidates(w.peers, f.text)
+		out = parentCandidates(w.peers, f.filter.text())
 	default:
 		return nil
 	}
-	if f.text != "" {
+	if f.filter.text() != "" {
 		if f.focus <= formInterface {
-			return rankChoices(f.text, out, func(c formCandidate) string { return c.label })
+			return rankChoices(f.filter.text(), out, func(c formCandidate) string { return c.label })
 		}
 		return out
 	}
@@ -464,7 +464,7 @@ func (f createForm) chosen(w createWorld, choices []formCandidate) (formCandidat
 			return choices[i], true
 		}
 	}
-	if f.text == "" {
+	if f.filter.text() == "" {
 		return f.current(w, f.focus), true
 	}
 	if len(choices) > 0 {
@@ -474,7 +474,7 @@ func (f createForm) chosen(w createWorld, choices []formCandidate) (formCandidat
 }
 
 func (f createForm) refreshPick(w createWorld) createForm {
-	if f.text != "" {
+	if f.filter.text() != "" {
 		if picked, ok := f.chosen(w, f.candidates(w)); ok {
 			f.pick.choice = &picked.key
 		} else {
@@ -497,20 +497,29 @@ func (f createForm) move(w createWorld, step int) createForm {
 	return f
 }
 
-func (f createForm) typed(w createWorld, text string) (createForm, bool) {
+func (f *createForm) input() *field {
 	switch f.focus {
 	case formName:
-		f.name = text
+		return &f.name
 	case formPaths:
-		f.activePaths().pending = text
+		return &f.activePaths().pending
+	default:
+		return &f.filter
+	}
+}
+
+func (f createForm) afterInput(w createWorld) (createForm, bool) {
+	switch f.focus {
+	case formName:
+	case formPaths:
 		if !f.checkout().worktree {
 			f.trustedExtraDirs = retainedScope{}
 		}
 	default:
-		f.text, f.pick.choice, f.search = text, nil, searchIdle{}
+		f.pick.choice, f.search = nil, searchIdle{}
 		f = f.refreshPick(w)
 		if f.focus == formDirectory {
-			_, terms, _ := parseDirectoryDraft(text)
+			_, terms, _ := parseDirectoryDraft(f.filter.text())
 			return f, len(terms) != 0
 		}
 	}
@@ -519,7 +528,7 @@ func (f createForm) typed(w createWorld, text string) (createForm, bool) {
 
 func (f createForm) admitted(machine, text string, revision int, reply directorySearch) (createForm, bool) {
 	loading, ok := f.search.(searchLoading)
-	if !ok || f.machine.Handle != machine || f.text != text || loading.revision != revision {
+	if !ok || f.machine.Handle != machine || f.filter.text() != text || loading.revision != revision {
 		return f, false
 	}
 	f.search = reply
@@ -588,18 +597,18 @@ func (f createForm) leave(w createWorld, to formField) createForm {
 		f.groupAccepted = true
 	}
 	if f.focus < formName && f.fieldPresent(w, f.focus) &&
-		(f.focus != formProfile || f.text != "" || f.pick.choice != nil) {
+		(f.focus != formProfile || f.filter.text() != "" || f.pick.choice != nil) {
 		if c, ok := f.chosen(w, f.candidates(w)); ok {
 			f = f.pickValue(w, f.focus, c.key)
 		}
 	}
-	f.focus, f.text, f.pick.choice, f.search = to, "", nil, searchIdle{}
+	f.focus, f.filter, f.pick.choice, f.search = to, field{}, nil, searchIdle{}
 	return f
 }
 
 func (f createForm) choiceProblem() string {
 	if f.focus == formDirectory {
-		if _, _, problem := parseDirectoryDraft(f.text); problem != "" {
+		if _, _, problem := parseDirectoryDraft(f.filter.text()); problem != "" {
 			return problem
 		}
 		switch s := f.search.(type) {
@@ -622,7 +631,7 @@ func (f createForm) request(w createWorld) (fleetclient.Request, formField, stri
 	if err != nil {
 		return fleetclient.Request{}, formMachine, "invalid destination machine; nothing was sent."
 	}
-	request := fleetclient.Request{Operation: "start", Kind: fleetclient.LaunchTerminal, MachineID: id, CWD: f.checkout().path, Name: f.name, Group: f.group}
+	request := fleetclient.Request{Operation: "start", Kind: fleetclient.LaunchTerminal, MachineID: id, CWD: f.checkout().path, Name: f.name.text(), Group: f.group}
 	if f.parent != (api.SessionRef{}) {
 		request.Parent = &f.parent
 	}
@@ -641,7 +650,7 @@ func (f createForm) request(w createWorld) (fleetclient.Request, formField, stri
 	}
 	if scope := f.pathScope(w); scope.account != "" {
 		paths := f.activePaths()
-		if paths.pending != "" && !paths.canKeep() {
+		if paths.pending.text() != "" && !paths.canKeep() {
 			return fleetclient.Request{}, formPaths, "enter a distinct absolute directory"
 		}
 		selected := paths.selected()

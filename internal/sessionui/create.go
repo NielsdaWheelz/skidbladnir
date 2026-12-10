@@ -30,18 +30,18 @@ type createDraft struct {
 }
 
 type directoryDraftList struct {
-	pending string
+	pending field
 	kept    []string
 }
 
 func (paths directoryDraftList) canKeep() bool {
-	return strings.HasPrefix(paths.pending, "/") && !slices.Contains(paths.kept, paths.pending)
+	return strings.HasPrefix(paths.pending.text(), "/") && !slices.Contains(paths.kept, paths.pending.text())
 }
 
 func (paths directoryDraftList) selected() []string {
 	result := slices.Clone(paths.kept)
-	if paths.pending != "" {
-		result = append(result, paths.pending)
+	if pending := paths.pending.text(); pending != "" {
+		result = append(result, pending)
 	}
 	return result
 }
@@ -269,7 +269,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 	if options := m.form.options; request.Interface == api.LaunchManaged && m.form.retained == nil && options != nil {
 		if options.host != m.form.machine.Handle || options.cwd != m.newThreadCWD() ||
 			options.Account != request.ExpectedAccount || options.Profile != request.Profile {
-			return fleetclient.Request{}, "launch settings changed · ctrl-e to review", formProfile
+			return fleetclient.Request{}, "launch settings changed · ctrl+s to review", formProfile
 		}
 		request.Model, request.Effort, request.DefaultsRevision = &options.Model, &options.Effort, options.revision
 	}
@@ -302,13 +302,15 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 	return request, "", m.form.focus
 }
 
-func (m *model) focusForm(field formField) tea.Cmd {
+func (m *model) focusForm(to formField) tea.Cmd {
 	m.clearDirectorySearch()
-	m.form.focus, m.form.text, m.form.pick.choice = field, "", nil
+	m.selectField(nil)
+	m.form.focus, m.form.filter, m.form.pick.choice = to, field{}, nil
 	return nil
 }
 
 func (m *model) settleForm(step int) tea.Cmd {
+	m.selectField(nil)
 	m.clearDirectorySearchCommand()
 	old := m.form.createForm
 	w := m.createWorld()
@@ -346,13 +348,13 @@ func (m *model) applyForm(next createForm) {
 		m.form.options = nil
 	}
 	m.form.createForm, m.form.defaults, m.form.refusal = next, nil, ""
-	if old.machine.Handle != next.machine.Handle || old.focus == formMachine && (old.text != "" || old.pick.choice != nil) {
+	if old.machine.Handle != next.machine.Handle || old.focus == formMachine && (old.filter.text() != "" || old.pick.choice != nil) {
 		m.pinDraftHost()
 	}
 }
 
 func (m *model) submitForm() tea.Cmd {
-	if f := m.form.createForm; f.text != "" {
+	if f := m.form.createForm; f.filter.text() != "" {
 		w := m.createWorld()
 		if _, ok := f.chosen(w, f.candidates(w)); !ok {
 			return m.refuseForm(f.focus, f.choiceProblem())
@@ -395,33 +397,12 @@ func cycleChoice[T comparable](choices []T, current T, direction int) T {
 	return choices[(index+len(choices)+direction)%len(choices)]
 }
 
-func (m *model) editForm(change func(string) string, erase bool) tea.Cmd {
-	f := m.form.createForm
-	if !f.fieldPresent(m.createWorld(), f.focus) {
-		return nil
-	}
-	value := f.text
-	switch f.focus {
-	case formName:
-		value = f.name
-	case formPaths:
-		value = f.activePaths().pending
-	case formDirectory:
-		if erase && value == "" {
-			value = f.checkout().path
-		}
-	case formGroup:
-		if erase && value == "" {
-			value = f.group.String()
-		}
-	}
-	if next := change(value); next != value {
-		m.clearDirectorySearchCommand()
-		next, search := f.typed(m.createWorld(), next)
-		m.applyForm(next)
-		if search {
-			return m.searchDirectory()
-		}
+func (m *model) createInputChanged() tea.Cmd {
+	m.clearDirectorySearchCommand()
+	next, search := m.form.afterInput(m.createWorld())
+	m.applyForm(next)
+	if search {
+		return m.searchDirectory()
 	}
 	return nil
 }
@@ -459,43 +440,42 @@ func (m *model) draftKeys() []key {
 
 	keys := []key{
 		{keys: []string{"enter"}, show: "enter", label: m.draftCreateLabel(), rank: 1, act: (*model).submitForm},
-		{keys: []string{"tab", "down"}, show: "tab", label: "next", rank: 2, act: func(m *model) tea.Cmd { return m.settleForm(1) }},
-		{keys: []string{"shift+tab", "up"}, act: func(m *model) tea.Cmd { return m.settleForm(-1) }},
+		{keys: []string{"tab"}, show: "tab", label: "next", rank: 2, act: func(m *model) tea.Cmd { return m.settleForm(1) }},
+		{keys: []string{"shift+tab"}, act: func(m *model) tea.Cmd { return m.settleForm(-1) }},
 		{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(m *model) tea.Cmd {
 			m.clearDirectorySearch()
 			m.form, m.fold = createDraft{}, fold{}
 			return nil
 		}},
-		{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
-		{keys: []string{"ctrl+u"}, act: (*model).clearFormField},
 	}
 	if m.form.focus < formName {
 		keys = append(keys,
-			key{keys: []string{"left"}, show: "←→", label: "choose", rank: 3, act: func(m *model) tea.Cmd {
+			key{keys: []string{"up"}, show: "↑↓", label: "choose", rank: 3, act: func(m *model) tea.Cmd {
 				m.form.createForm, m.form.refusal = m.form.move(m.createWorld(), -1), ""
 				return nil
 			}},
-			key{keys: []string{"right"}, act: func(m *model) tea.Cmd {
+			key{keys: []string{"down"}, act: func(m *model) tea.Cmd {
 				m.form.createForm, m.form.refusal = m.form.move(m.createWorld(), 1), ""
 				return nil
 			}})
 	}
 
 	if m.form.agent().mode == api.LaunchManaged && m.form.retained == nil {
-		keys = append(keys, key{keys: []string{"ctrl+e"}, show: "ctrl-e", label: "new-thread settings", keep: true, act: (*model).openNewThreadEditor})
+		keys = append(keys, key{keys: []string{"ctrl+s"}, show: "ctrl+s", label: "new-thread settings", keep: true, act: (*model).openNewThreadEditor})
 	}
 	if m.form.focus == formPaths {
 		paths := m.form.activePaths()
 		keys = append(keys,
-			key{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "keep path and add another", rank: 2,
+			key{keys: []string{"ctrl+l"}, show: "ctrl+l", label: "keep path and add another", rank: 2,
 				can: func(m *model) string {
 					if !paths.canKeep() {
 						return "enter a distinct absolute directory"
 					}
 					return ""
 				}, act: func(m *model) tea.Cmd {
-					paths.kept = append(paths.kept, paths.pending)
-					paths.pending = ""
+					paths.kept = append(paths.kept, paths.pending.text())
+					m.selectField(nil)
+					paths.pending = field{}
 					return nil
 				}},
 			key{keys: []string{"ctrl+x"}, show: "ctrl-x", label: "remove last kept path", rank: 3,
@@ -511,7 +491,7 @@ func (m *model) draftKeys() []key {
 					}
 					return nil
 				}})
-		if scope := m.draftPathsScope(); !m.form.checkout().worktree && scope.provider == "Claude" && (paths.pending != "" || len(paths.kept) != 0) {
+		if scope := m.draftPathsScope(); !m.form.checkout().worktree && scope.provider == "Claude" && (paths.pending.text() != "" || len(paths.kept) != 0) {
 			label := "trust listed dirs for this launch"
 			if m.form.trustedExtraDirs == scope {
 				label = "clear additional dir trust"
@@ -559,7 +539,7 @@ func (m *model) draftKeys() []key {
 			case m.form.retained != nil:
 				label = "fork in a new worktree"
 			}
-			keys = append(keys, key{keys: []string{"ctrl+w"}, show: "ctrl-w", label: label, rank: 2, act: func(m *model) tea.Cmd {
+			keys = append(keys, key{keys: []string{"ctrl+g"}, show: "ctrl+g", label: label, rank: 2, act: func(m *model) tea.Cmd {
 				next := m.form.createForm
 				next.place = folder{path: next.checkout().path, worktree: !next.checkout().worktree}
 				m.applyForm(next)
@@ -575,29 +555,6 @@ func (m *model) draftKeys() []key {
 			}})
 	}
 	return keys
-}
-
-func (m *model) clearFormField() tea.Cmd {
-	f := m.form.createForm
-	m.clearDirectorySearchCommand()
-	f.search, f.pick.choice = searchIdle{}, nil
-	if f.text != "" {
-		f.text = ""
-	} else {
-		switch f.focus {
-		case formDirectory:
-			f.place = folder{path: f.checkout().path}
-			f = f.setFolder(m.createWorld(), "~")
-		case formGroup:
-			f = f.pickValue(m.createWorld(), formGroup, textValue(""))
-		case formParent:
-			f.parent = api.SessionRef{}
-		case formName, formPaths:
-			f, _ = f.typed(m.createWorld(), "")
-		}
-	}
-	m.applyForm(f)
-	return nil
 }
 
 // Exactly one of path, terms or problem is present. This is lexical admission;
@@ -646,7 +603,7 @@ func (m *model) clearDirectorySearch() {
 }
 
 func (m *model) searchDirectory() tea.Cmd {
-	_, terms, _ := parseDirectoryDraft(m.form.text)
+	_, terms, _ := parseDirectoryDraft(m.form.filter.text())
 	if m.blurred || len(terms) == 0 {
 		return nil
 	}
@@ -655,7 +612,7 @@ func (m *model) searchDirectory() tea.Cmd {
 		return nil
 	}
 	m.searchRevision++
-	revision, handle, query := m.searchRevision, m.form.machine.Handle, m.form.text
+	revision, handle, query := m.searchRevision, m.form.machine.Handle, m.form.filter.text()
 	m.form.search = searchLoading{revision}
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.searchCancel = cancel

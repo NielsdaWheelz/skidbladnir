@@ -270,7 +270,8 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 				for _, parked := range []bool{false, true} {
 					f := &launchFlight{receipt: r}
 					m := &model{client: c, launches: []*launchFlight{f}, fold: fold{kind: foldDraft}}
-					m.form.name, m.form.focus, m.form.submission = "keep me", formName, f
+					m.form.name.replace("keep me")
+					m.form.focus, m.form.submission = formName, f
 					if parked {
 						m.parkCreateDraft("parked")
 					}
@@ -278,7 +279,7 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 					if parked {
 						m.openNewDraft()
 					}
-					if m.fold.kind != foldDraft || m.form.name != "keep me" || m.form.submission != nil ||
+					if m.fold.kind != foldDraft || m.form.name.text() != "keep me" || m.form.submission != nil ||
 						m.form.focus != formParent || m.form.refusal != "parent left the fleet · choose it again" {
 						t.Fatalf("settled draft (parked=%t): %+v", parked, m.form)
 					}

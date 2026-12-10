@@ -59,8 +59,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		if m.form.defaults.editor != nil {
 			m.editDefaultsText(change)
 		}
-	case m.fold.kind == foldDraft && m.form.submission == nil && m.form.trust == nil:
-		return m.editForm(change, erase)
 	}
 	return nil
 }
