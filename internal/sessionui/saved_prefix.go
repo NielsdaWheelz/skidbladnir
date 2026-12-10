@@ -103,10 +103,11 @@ func (m *model) savedDetailInput(message tea.Msg) bool {
 		p.stop()
 		m.savedBrowser.detail = nil
 	case tea.KeyPressMsg:
-		if msg.String() == "esc" || msg.String() == "ctrl+c" {
+		switch msg.String() {
+		case "esc", "ctrl+c", "f2":
 			m.closeSavedDetail(p)
 		}
-		return true
+		return msg.String() != "f2"
 	case tea.PasteMsg:
 		return true
 	}

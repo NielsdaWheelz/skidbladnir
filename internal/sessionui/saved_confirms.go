@@ -122,7 +122,7 @@ func (m *model) askBulkHistoryDelete(p *conversationPicker) tea.Cmd {
 			return nil
 		}
 		hosts[s.scope.machine] = host
-		names[i] = s.title() + " #" + shortID(s.row.Conversation.Thread)
+		names[i] = s.title() + " on " + s.scope.machine + " #" + shortID(s.row.Conversation.Thread)
 	}
 	q := &question{verb: "delete", destructive: true}
 	q.check = func(m *model) barFacts {
@@ -138,8 +138,16 @@ func (m *model) askBulkHistoryDelete(p *conversationPicker) tea.Cmd {
 				return barFacts{ended: statusFailure{"selected history changed · choose again"}}
 			}
 		}
-		return barFacts{subject: fmt.Sprintf("%d app histories", len(selected)),
-			evidence: []string{strings.Join(names, " · ")}}
+		noun := "histories"
+		if len(selected) == 1 {
+			noun = "history"
+		}
+		summary := "app history and side chats · native history kept"
+		if len(hosts) > 1 {
+			summary = fmt.Sprintf("%d hosts · %s", len(hosts), summary)
+		}
+		return barFacts{subject: fmt.Sprintf("%d selected app %s", len(selected), noun),
+			evidence: []string{strings.Join(names, " · ") + " · " + summary, summary}}
 	}
 	q.perform = func(m *model) tea.Cmd {
 		return m.runSelectedAt(p, "delete", "", hosts)
@@ -175,7 +183,8 @@ func (m *model) askDiscardRecovery(row browserRow) tea.Cmd {
 		if target.Workspace != "" {
 			evidence += " · " + target.Workspace
 		}
-		return barFacts{subject: target.Name + " on " + peer.Label, evidence: []string{evidence}}
+		return barFacts{subject: target.Name + " on " + peer.Label,
+			evidence: []string{evidence, "recovery slot · " + target.State.Reason}}
 	}
 	q.perform = func(m *model) tea.Cmd { return m.submitRecovery(choice, nil) }
 	m.ask(q)
