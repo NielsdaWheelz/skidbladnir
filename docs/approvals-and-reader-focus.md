@@ -575,3 +575,7 @@ all builds, tests and live runs happen on macbook, through a skid terminal (`ski
   through private storage normalization; that does not accept old wire calls.
 - the desktop opens an elicitation link only after a key on its painted card
   and on the viewing desktop. a remote terminal can copy the exact url.
+- the cli takes a native question's named skip or decline via `--option ID`;
+  `--stdin` carries typed field answers. there is no separate `--skip` switch.
+- the full-detail copy check is still open for some non-command operations
+  and long receipts. [display fidelity](issues/approval-display-fidelity.md)

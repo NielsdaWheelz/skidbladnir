@@ -108,7 +108,7 @@ func (f requestForm) lines(q api.Question) (lines []string, focus int) {
 		if f.entry == "other" && field.Choice.Secret {
 			text = strings.Repeat("•", min(40, utf8.RuneCountInString(text)))
 		}
-		return []string{title, f.entry + " · " + text, "enter keep · esc cancel"}, focus
+		return []string{title, f.entry + " · " + text, "enter keep · esc cancel"}, 1
 	}
 	if field.Text != nil && field.Text.Attachments || field.Choice != nil && field.Choice.Attachments {
 		hints = "ctrl+o attach · ctrl+u remove file · " + hints

@@ -571,9 +571,7 @@ type PlanOperation struct {
 // URLOperation asks the person to open URL for Server. URL is a display line
 // within RequestLimit that starts with http:// or https://, the scheme in
 // any ASCII case, and has a non-empty authority (the text up to the first /,
-// ? or #). Nothing else is checked, so every mirror decides the same. It is
-// the one operation field kotlin reads from its raw operation: the phone
-// opens it.
+// ? or #). Clients apply the viewing device's opener policy separately.
 type URLOperation struct {
 	Server string `json:"server" required:"true"`
 	URL    string `json:"url" required:"true"`
