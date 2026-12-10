@@ -12,16 +12,30 @@ const (
 
 func (p *passageView) cancelComposer() tea.Cmd {
 	p.sendAfterEdit = nil
-	if p.note || p.child != nil || p.activeComposer().segments == &p.local.FollowUp {
-		if p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
+	if child := p.child; child != nil {
+		if p.focus == passageEditor {
+			if _, input := p.editChildText(func(f *field) fieldInput { return fieldInput{changed: f.clear()} }); input.changed {
+				p.browser.selectField(nil)
+				p.receipt("cleared · cmd+z restores")
+				return nil
+			}
+			if child.field == childQuestion && child.editable() && len(child.Segments) != 0 {
+				return p.clearComposer()
+			}
+		}
+		if child.Model == "" && child.CWD == "" && len(child.Segments) == 0 && child.editable() {
+			p.child = nil
+		} else {
+			p.receipt("esc closes")
+		}
+		return nil
+	}
+	if p.note || p.activeComposer().segments == &p.local.FollowUp {
+		if p.focus == passageEditor {
 			segments, _ := p.editorText()
 			if len(*segments) != 0 {
 				return p.clearComposer()
 			}
-		}
-		if p.child != nil {
-			p.receipt("not closed · child draft remains")
-			return nil
 		}
 		if p.note {
 			if len(p.local.NoteAttachments) != 0 {

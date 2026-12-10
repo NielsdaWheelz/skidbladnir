@@ -303,6 +303,9 @@ func (p *passageView) composerPointer(msg tea.MouseMsg, painted composerHit) boo
 		p.browser.selectField(nil)
 		p.clearSelection()
 		p.focus = passageEditor
+		if p.child != nil {
+			p.child.field = childQuestion
+		}
 	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		if !p.composerDrag || mouse.Button != tea.MouseLeft {
 			return false

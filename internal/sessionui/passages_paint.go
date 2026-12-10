@@ -264,9 +264,8 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 	}
 	if p.child != nil && p.focus == passageEditor && p.commandsMenu == nil && !p.modelOpen() {
 		stage(2, bold("new session"))
-		child := p.childLines()
 		if p.child.preview || p.child.Trust != nil {
-			for i, text := range child {
+			for i, text := range p.childLines() {
 				if 4+i >= p.height {
 					break
 				}
@@ -275,8 +274,9 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			p.paintModalFooter(stage, "esc back")
 			return lines, nil
 		}
-		for i, text := range child {
-			stage(4+i, displaytext.SingleLine(text))
+		for i, row := range p.childFormRows() {
+			p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, 4+i)
+			stage(4+i, p.ground.renderLine(row))
 		}
 	}
 	panel := p.bottomPanel()
@@ -314,6 +314,12 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			if p.note {
 				footer = "esc main draft · " + footer
 			}
+		}
+	}
+	if p.child != nil && p.composerY >= 0 {
+		p.panelFieldHits = slices.DeleteFunc(p.panelFieldHits, func(hit fieldHit) bool { return hit.y >= p.composerY })
+		if caret == nil && ownsKeys {
+			caret = p.ground.fieldCaret(p.panelFieldHits)
 		}
 	}
 	if p.canGoLive() && footer != "" {
@@ -917,7 +923,7 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 		rows = []line{{{text: ansi.Truncate(text, width, "…"), role: faintRole, italic: true}}}
 	}
 	y := footY - len(rows)
-	if !p.modelOpen() && (p.child == nil || p.child.field == childQuestion && !p.child.preview && !p.child.busy()) {
+	if !p.modelOpen() && (p.child == nil || p.child.editable()) {
 		p.composerHit = composerHit{image.Rect(p.startX+2, y, p.startX+2+width, footY), top, p.activeComposer().segments}
 	}
 	p.composerY = y - attachments - lip

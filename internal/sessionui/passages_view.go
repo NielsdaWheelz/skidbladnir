@@ -1001,6 +1001,12 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			}
 			return p, nil
 		}
+		if p.work == nil && p.focus == passageEditor && p.child != nil {
+			if _, input := p.editChildText(func(f *field) fieldInput { return fieldInput{handled: true, changed: f.paste(event.Content)} }); input.handled {
+				p.browser.selectField(nil)
+				return p, nil
+			}
+		}
 		if p.work == nil && p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
 			return p, p.pasteComposer(event.Content)
 		}
