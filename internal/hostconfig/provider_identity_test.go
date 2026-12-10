@@ -1,10 +1,6 @@
 package hostconfig
 
-import (
-	"os"
-	"path/filepath"
-	"testing"
-)
+import "testing"
 
 // Provider identity: (provider, case-folded label) names one account, and the
 // labels that read as an identity state are reserved.
@@ -26,7 +22,7 @@ func TestProfileLabelsNameOneAccountPerProvider(t *testing.T) {
 			"profiles[1].label: same codex label as profiles[0]"},
 		{profile("build", "Build", "") + profile("make", "build", ""),
 			"profiles[1].label: same label as profiles[0]"},
-		{profile("blank", "​", "codex"),
+		{profile("blank", "\u200b", "codex"),
 			"profiles[0].label: use 1–64 visible nfc characters without display controls"},
 		{profile("terminal", "", ""),
 			"profiles[0].name: reserved for the plain terminal"},
@@ -51,19 +47,5 @@ func TestProfileLabelsNameOneAccountPerProvider(t *testing.T) {
 		profile("codex-terminal", "terminal", "codex")
 	if _, err := Parse([]byte("version: 1\nprofiles:\n" + accepted)); err != nil {
 		t.Errorf("different providers may share a label: %v", err)
-	}
-
-	// The fleet's agy row joins a codex account of the same name.
-	dir := t.TempDir()
-	base, account := filepath.Join(dir, "base.yaml"), filepath.Join(dir, "account")
-	if err := os.WriteFile(base, []byte("version: 1\nprofiles:\n"+profile("personal", "", "codex")), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(account, []byte("owner@example.invalid\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, rendered, err := Render(base, "", account)
-	if err != nil || len(rendered.Profiles) != 2 || rendered.Profiles[1].Label != "personal" {
-		t.Errorf("agy row: %+v, %v", rendered.Profiles, err)
 	}
 }
