@@ -28,7 +28,14 @@ async def check(executable: Path) -> None:
         endpoint=CodexStdioEndpoint(
             executable,
             {"HOME": str(home), "CODEX_HOME": str(home), "PATH": os.defpath},
-            config_overrides=("features.plugins=false", "features.apps=false", "features.remote_plugin=false"),
+            config_overrides=(
+                "features.plugins=false",
+                "features.apps=false",
+                # thread/start prewarms the model client even without a turn.
+                'model_provider="skid_writer_probe"',
+                'model_providers.skid_writer_probe={name="Skid writer probe",'
+                'base_url="http://127.0.0.1:1/v1",supports_websockets=false,requires_openai_auth=false}',
+            ),
         ),
         client_name="skid",
         experimental_api=True,
