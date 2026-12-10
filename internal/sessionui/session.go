@@ -536,12 +536,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.acceptSideRun(message)
 	case editorMsg:
 		m.onEditor(message)
-	case diffFetched:
-		m.side.popup = popupShown
-		ctx, comp := m.ctx, m.rail.client
-		command = func() tea.Msg { return diffClosed{message.operation, comp.CheckoutDiff(ctx, message.data)} }
 	case diffClosed:
-		m.side.popup = popupNone
+		m.side.popup = false
 		if message.err != nil {
 			m.status.finish(message.operation, statusFailure{reviewError(message.err)})
 		}

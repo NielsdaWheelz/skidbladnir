@@ -278,7 +278,10 @@ func (client *Client) Paint(quiet string) error {
 }
 
 // CheckoutDiff shows a read-only popup over the stage's rectangle without
-// changing the stage's size.
+// changing the stage's size. tmux expands no formats in -w and -h, so the
+// rectangle is read first. A resize between that read and the popup leaves
+// it at the old size until esc closes it; the window-resized hook has already
+// run. That window is a few milliseconds of a user's drag, so it is accepted.
 func (client *Client) CheckoutDiff(ctx context.Context, data []byte) error {
 	state, err := client.State()
 	if err != nil {

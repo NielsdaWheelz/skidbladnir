@@ -174,11 +174,17 @@ func (m *model) statusPainted() bool {
 
 func (m *model) statusAtFooter() statusForeground {
 	foreground := m.statusForeground()
-	if q, ok := foreground.(statusQuestion); ok && m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
-		q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
-		return q
+	q, ok := foreground.(statusQuestion)
+	if !ok {
+		return foreground
 	}
-	return foreground
+	// Below the minimum only enlarge is painted, so no question can be answered.
+	_, height := m.windowSize()
+	q.bodyFits = q.bodyFits && height >= minimumHeight
+	if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
+		q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
+	}
+	return q
 }
 
 func (m *model) statusCanConfirm() bool {

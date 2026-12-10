@@ -21,19 +21,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-type popupPhase int
-
-const (
-	popupNone popupPhase = iota
-	popupFetching
-	popupShown // the popup has the keys
-)
-
-type diffFetched struct {
-	operation statusOperation
-	data      []byte
-}
-
 type diffClosed struct {
 	operation statusOperation
 	err       error
@@ -82,11 +69,11 @@ func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) t
 			scope: &checkoutDiffScope{target: *p.latest.Target, epoch: p.latest.Epoch}}
 		return p.diff.fetch("")
 	}
-	if m.side.popup != popupNone {
+	if m.side.popup {
 		return nil
 	}
-	m.side.popup = popupFetching
-	ctx, client, operation := m.ctx, m.client, m.status.operation
+	m.side.popup = true
+	ctx, client, comp, operation := m.ctx, m.client, m.rail.client, m.status.operation
 	return func() tea.Msg {
 		var page api.ReviewPage
 		if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", req, &page); err != nil {
@@ -96,7 +83,7 @@ func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) t
 		if err != nil {
 			return diffClosed{operation, err}
 		}
-		return diffFetched{operation, data}
+		return diffClosed{operation, comp.CheckoutDiff(ctx, data)}
 	}
 }
 
@@ -483,7 +470,7 @@ func (m *checkoutDiff) statusConditions() []statusCondition {
 
 func (m *checkoutDiff) render(editor bool, shown statusPresentation) tea.View {
 	m.copyButton = false
-	if m.height <= 0 || m.width <= 0 {
+	if m.height < 2 || m.width <= 0 {
 		return tea.NewView("")
 	}
 	if m.width < 5 || m.height < 5 {

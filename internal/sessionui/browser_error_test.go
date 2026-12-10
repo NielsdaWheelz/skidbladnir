@@ -51,6 +51,12 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 	if got := ansi.Strip(m.View().Content); got != "\n\nenlarge" {
 		t.Fatalf("a window below the minimum height painted more than enlarge: %q", got)
 	}
+	m.width, m.fold = 80, fold{kind: foldConfirm, name: "a", machine: "b"}
+	for height, want := range map[int]bool{minimumHeight: true, minimumHeight - 1: false} {
+		if m.height = height; m.statusCanConfirm() != want {
+			t.Fatalf("height %d: a question below the minimum must not confirm", height)
+		}
+	}
 }
 
 func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {

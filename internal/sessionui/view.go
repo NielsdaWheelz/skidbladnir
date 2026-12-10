@@ -305,8 +305,8 @@ func (m *model) paintFooter(painted *paintedBrowser, caption line) {
 	}
 	var hints line
 	switch p := m.chat(); {
-	case m.side.popup == popupShown:
-		// The popup has the keys and paints its own hints.
+	case m.side.popup:
+		// The popup is opening or has the keys, and paints its own hints.
 	case m.status.inspection != nil:
 		hints = shown.inspectionHints
 	case shown.question.consequence != "":
@@ -334,10 +334,7 @@ func (m *model) View() tea.View {
 		m.chatPaint = stagePaint{}
 	}
 	if small {
-		lines := make([]line, height)
-		if height > 0 {
-			lines[height-1] = line{{text: ansi.Truncate("enlarge", width, "…"), role: quietRole}}
-		}
+		lines := append(make([]line, max(0, height-1)), statusLine("enlarge", quietRole, width))
 		view := tea.NewView(m.render(lines))
 		view.AltScreen, view.ReportFocus, view.MouseMode = true, true, tea.MouseModeAllMotion
 		return m.panePaint(view)
@@ -376,7 +373,7 @@ func (m *model) View() tea.View {
 		}
 		if m.status.inspection == nil && m.chatPaint.rows == nil {
 			owns := m.keysOwner() == keysTenant && !m.rail.moving && m.closeInput == nil && m.parkClose == nil &&
-				m.fold.kind == foldNone && m.side.popup == popupNone && m.status.inspection == nil
+				m.fold.kind == foldNone && !m.side.popup && m.status.inspection == nil
 			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
 		}
 		if m.keysOwner() == keysTenant {
@@ -397,7 +394,7 @@ func (m *model) View() tea.View {
 	m.status.record(painted.status)
 	frame := m.paintPaneFrame(painted)
 	m.updatePaneFrame(frame)
-	paneHints := painted.status.question.consequence == "" && m.side.popup != popupShown
+	paneHints := painted.status.question.consequence == "" && !m.side.popup
 	if region, choice, active := m.paneFocus(); active {
 		m.markPaneFrame(painted, region, choice)
 		if paneHints {

@@ -201,13 +201,12 @@ func (m *model) frame() frame {
 // it describes the selected row. A stage at column 0 covers the list, so the
 // caption describes the shown session with every fact a list would carry.
 func (m *model) caption(f frame) line {
-	width := m.statusWidth()
-	ruleWidth := width
+	width, margin := m.statusWidth(), line(nil)
 	if width >= 4 {
-		ruleWidth -= 2
+		width, margin = width-2, line{{text: " "}}
 	}
-	room := ruleWidth
-	if ruleWidth >= 12 {
+	room := width
+	if width >= 12 {
 		room -= 5
 	}
 	var caption line
@@ -234,18 +233,14 @@ func (m *model) caption(f frame) line {
 	case m.cursor >= 0 && m.fold.kind != foldUsageHistory:
 		caption = m.tableCaption(m.selectedEntry(), f, room)
 	}
-	rule := caption
-	if ruleWidth >= 12 {
-		rule = append(line{{text: "── ", role: quietRole}}, caption...)
+	if width >= 12 {
+		rule := append(line{{text: "── ", role: quietRole}}, caption...)
 		if len(caption) > 0 {
 			rule = append(rule, span{text: " "})
 		}
-		rule = append(rule, span{text: strings.Repeat("─", max(0, ruleWidth-rule.width())), role: quietRole})
+		caption = append(rule, span{text: strings.Repeat("─", max(0, width-rule.width())), role: quietRole})
 	}
-	if width >= 4 {
-		rule = append(line{{text: " "}}, rule...)
-	}
-	return rule
+	return append(margin, caption...)
 }
 
 // Section decoration uses spare lines, never the last line for a row.
