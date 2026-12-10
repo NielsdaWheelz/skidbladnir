@@ -189,6 +189,9 @@ func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	switch key.String() {
 	case "ctrl+c":
+		if state.mode == "saving feedback" {
+			return nil
+		}
 		if input != nil && state.mode != "find" && input.clear() {
 			p.browser.selectField(nil)
 			p.receipt("cleared · cmd+z restores")
@@ -603,13 +606,14 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 	}
 	scope, ok := p.transcriptScope()
 	if !ok || scope != state.scope || result.generation != p.windowGeneration {
-		state.mode = ""
 		return nil
 	}
 	if result.err != nil {
-		state.mode = ""
 		if errors.Is(result.err, context.Canceled) {
 			return nil
+		}
+		if result.kind == "feedback" {
+			state.mode = "feedback path"
 		}
 		p.fail(reviewError(result.err))
 		if result.kind == "match" {
@@ -663,6 +667,7 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 		}
 		p.appendResult(" · " + result.path)
 	case "feedback":
+		state.feedbackReport = readerQuery("", 4096)
 		p.receipt("feedback saved · " + result.path)
 		if result.partial {
 			p.appendResult(" · some text unavailable")
@@ -680,7 +685,6 @@ func (p *passageView) saveNativeFeedback() tea.Cmd {
 		return nil
 	}
 	if !p.feedbackAvailable(scope, state.feedbackLogs) {
-		state.mode = ""
 		p.fail("native feedback unavailable for this session")
 		return nil
 	}
@@ -688,7 +692,6 @@ func (p *passageView) saveNativeFeedback() tea.Cmd {
 	state.busy, state.mode, state.cancel = true, "saving feedback", cancel
 	request := fleetclient.Request{Ref: p.ref, Conversation: &scope.conversation, Epoch: scope.epoch, Text: state.feedbackReport.text()}
 	client, path, include := p.client, state.feedbackPath.text(), state.feedbackLogs
-	state.feedbackReport = readerQuery("", 4096)
 	generation := p.windowGeneration
 	operation := p.browser.status.operation
 	return func() tea.Msg {
