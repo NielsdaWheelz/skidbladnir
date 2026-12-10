@@ -24,6 +24,15 @@ import (
 
 type service struct{ name, path, text string }
 
+const terminalOOMDropIn = ".d/10-skid-oom.conf"
+
+func (s service) ownedFiles() []string {
+	if runtime.GOOS == "linux" && s.name == terminalservice.LinuxUnit {
+		return []string{s.path, s.path + terminalOOMDropIn}
+	}
+	return []string{s.path}
+}
+
 func xmlText(value string) string {
 	var out strings.Builder
 	_ = xml.EscapeText(&out, []byte(value))
@@ -106,11 +115,15 @@ func (i *installer) gatewayServices() []service {
 	args = append(args, "--args", "--config", i.dirs.State, "--skid", filepath.Join(current, "skidbladnir"))
 	return []service{i.agent("dev.niels.skidbladnir", []string{filepath.Join(current, "skidbladnir"), "serve"}, false), i.agent("dev.niels.skidbladnir.notifications", args, false)}
 }
-func (i *installer) writeService(s service) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0755); err != nil {
+func writeServiceFile(path, text string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	return writeAtomic(s.path, []byte(s.text), 0644)
+	return writeAtomic(path, []byte(text), 0644)
+}
+
+func writeTerminalOOMPolicy(terminal service) error {
+	return writeServiceFile(terminal.path+terminalOOMDropIn, "[Service]\nOOMPolicy=continue\n")
 }
 
 func (i *installer) reopenCommands() string {
