@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 )
 
 const claudeUsageSettings = "https://claude.ai/settings/usage"
@@ -213,7 +214,7 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 	route, view := d.preparation.Route, d.preparation.View
 	count := route.Count
 	d.confirmation = &quotaConfirmation{operation: m.status.begin(),
-		id: quotaReceiptKey{m.usageFleet, d.key}, profile: m.quotaName(view), machine: route.Machine,
+		id: quotaReceiptKey{m.usageFleet, d.key}, profile: identity.Configured(view.Provider, view.Label).Mark(), machine: route.Machine,
 		account: quotaAccount(view.AccountLabel, view.WorkspaceLabel, view.Plan),
 		input:   api.QuotaRedeem{AccountScope: route.AccountScope, Seat: route.Seat, Count: &count, Order: route.Order, Grant: *d.grant, RequestID: newUUID()},
 	}

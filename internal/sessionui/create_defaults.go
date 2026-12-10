@@ -30,14 +30,14 @@ type draftDefaults struct {
 }
 
 type newThreadEditor struct {
-	modelNotice                                 string
-	modelRead                                   int
-	scope, field                                int
-	profile, account, model, effort, permission string
-	suggestedPrompts                            bool
-	waiting                                     bool
-	models                                      []string
-	window                                      *compactionEditor
+	modelNotice                                           string
+	modelRead                                             int
+	scope, field                                          int
+	profile, provider, account, model, effort, permission string
+	suggestedPrompts                                      bool
+	waiting                                               bool
+	models                                                []string
+	window                                                *compactionEditor
 }
 
 type compactionEditor struct {
@@ -67,17 +67,6 @@ func (m *model) newThreadCWD() string {
 		return ""
 	}
 	return m.form.checkout().path
-}
-
-func (m *model) newThreadProfileLabel(key string) string {
-	if peer := m.draftPeer(); peer != nil {
-		for _, profile := range peer.Profiles {
-			if profile.Key == key && profile.Label != "" && profile.Label != key {
-				return displaytext.SingleLine(profile.Label + " (" + key + ")")
-			}
-		}
-	}
-	return key
 }
 
 func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
@@ -178,13 +167,13 @@ func (m *model) seedDefaultEditor() {
 	case 2:
 		prefs = v.page.Environment
 	}
-	e.profile, e.account, e.model, e.effort, e.models = "", "", "", "", nil
+	e.profile, e.provider, e.account, e.model, e.effort, e.models = "", "", "", "", "", nil
 	if s := prefs.Selection; s != nil {
-		e.profile, e.account, e.model, e.effort = s.Profile, s.Account, s.Model, s.Effort
+		e.profile, e.provider, e.account, e.model, e.effort = s.Profile, s.Provider, s.Account, s.Model, s.Effort
 	}
 	if e.scope == 0 && e.profile == "" {
 		p := m.draftProfile()
-		e.profile, e.account = p.Key, p.AccountScope
+		e.profile, e.provider, e.account = p.Key, p.Provider, p.AccountScope
 	}
 	e.permission = prefs.Permission
 	e.suggestedPrompts = v.page.Environment.PromptSuggestionsEnabled != nil && *v.page.Environment.PromptSuggestionsEnabled
@@ -248,10 +237,10 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 		e.modelRead++
 		e.modelNotice = ""
 		e.profile = cycleChoice(options, e.profile, dir)
-		e.account = ""
+		e.provider, e.account = "", ""
 		for _, p := range peer.Profiles {
 			if p.Key == e.profile {
-				e.account = p.AccountScope
+				e.provider, e.account = p.Provider, p.AccountScope
 			}
 		}
 		e.model, e.effort, e.models = "", "", nil
@@ -603,12 +592,16 @@ func (m *model) newThreadEditorLines(width int) []line {
 	if e.waiting && v.page.DefaultsRevision == "" {
 		return []line{{{text: "reading new-thread settings…", role: quietRole}}}
 	}
+	profile := "inherit"
+	if e.profile != "" {
+		profile = m.profileIdentity(m.form.machine.Handle, e.provider, e.profile).Mark()
+	}
 	if w := e.window; w != nil && w.open {
 		value := cmp.Or(w.text, "use profile default")
 		if w.saved == nil && !w.check {
 			value = "—"
 		}
-		rows := []line{{{text: "summary window · " + m.newThreadProfileLabel(e.profile), bold: true}}, {{text: "new conversations only", role: quietRole}},
+		rows := []line{{{text: "summary window · " + profile, bold: true}}, {{text: "new conversations only", role: quietRole}},
 			sessionFormField("tokens", value, width, true, false, true)}
 		info := "100,000–1,000,000 tokens. blank uses the profile default. claude sets the actual threshold. it may be lower."
 		if w.loading {
@@ -624,7 +617,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 	if e.suggestedPrompts {
 		suggestion = "on"
 	}
-	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), suggestion, "new conversations", ""}
+	values := []string{defaultScopes[e.scope], profile, cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), suggestion, "new conversations", ""}
 	rows := []line{{{text: "new-thread settings", bold: true}}}
 	access := m.editorProfile().Access[api.LaunchManaged]
 	for _, i := range defaultEditorOrder {

@@ -613,7 +613,7 @@ func (p *passageView) paintWork(stage func(int, string)) {
 	panel := p.work
 	panel.hits = make(map[int]func() tea.Cmd)
 	if fork := p.local.Fork; panel.forkTrust && fork != nil && fork.Trust != nil && !fork.Opening {
-		for i, text := range fork.Trust.lines(p.ref.Machine, "enter opens the conversation result", p.textW, p.height-4, &panel.top) {
+		for i, text := range fork.Trust.lines(p.ref.Machine, p.browser.profileIdentity(p.ref.Machine, fork.Trust.Target.Provider, fork.Trust.Target.Profile), "enter opens the conversation result", p.textW, p.height-4, &panel.top) {
 			stage(2+i, text)
 		}
 		p.paintModalFooter(stage, "esc back")

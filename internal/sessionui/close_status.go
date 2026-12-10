@@ -122,7 +122,7 @@ func (m *model) actionStatus() statusForeground {
 			return p.lifecycle.deleteQuestion()
 		case p.confirmRemoval != nil:
 			chrome := m.chrome()
-			q := statusQuestion{text: "permanently remove " + p.confirmRemoval.Root + "?", yes: "enter", bodyFits: len(p.worktreeConfirmationLines(*p.confirmRemoval, max(1, chrome.rowWidth-rowNameStart))) <= m.fold.capacity(chrome.body)}
+			q := statusQuestion{text: "permanently remove " + p.confirmRemoval.Root + "?", yes: "enter", bodyFits: len(m.worktreeConfirmationLines(p, *p.confirmRemoval, max(1, chrome.rowWidth-rowNameStart))) <= m.fold.capacity(chrome.body)}
 			if p.confirmRemoval.ConfirmHoldersOf != "" {
 				q.text = "remove " + p.confirmRemoval.Root + " despite live sessions?"
 			}

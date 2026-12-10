@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 )
 
 func usageDollars(amount float64) string {
@@ -106,7 +107,7 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 	}
 	account := "all accounts"
 	if v.account.ID != "" {
-		account = displaytext.SingleLine(v.account.machine.Label + " · " + v.account.Label)
+		account = displaytext.SingleLine(v.account.machine.Label) + " · " + identity.Configured(v.account.Provider, v.account.Label).Mark()
 	}
 	period := fmt.Sprintf("%dd", v.days)
 	if v.days == 1 {
@@ -117,7 +118,7 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 		names = append(names, displaytext.SingleLine(machine.Label))
 	}
 	title := "usage history · " + cmp.Or(strings.Join(names, ", "), "no machines selected")
-	filters := period + " · " + cmp.Or(v.provider, "all providers") + " · " + account
+	filters := period + " · " + cmp.Or(identity.Provider(v.provider).Mark(), "all providers") + " · " + account
 	text := []string{filters, "m machines · c custom prices"}
 	if v.showKeys {
 		text = append(text, "1–4 range · tab model/time · p provider · a account", "↑↓ scroll · pgup/pgdown page · ctrl-r refresh · esc back")
@@ -158,7 +159,7 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 			var missing []string
 			for _, a := range p.Accounts {
 				if slices.Contains(p.Incomplete, a.ID) {
-					missing = append(missing, displaytext.SingleLine(a.Label))
+					missing = append(missing, identity.Configured(a.Provider, a.Label).Mark())
 				}
 			}
 			text = append(text, label+" · partial history · "+strings.Join(missing, ", "))
@@ -227,10 +228,7 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 						continue
 					}
 				}
-				label := row.Label
-				if row.Provider != "" {
-					label = row.Provider + " · " + label
-				}
+				label := identity.Model(row.Provider, row.Label).Mark()
 				cost := usageCost(row.Totals)
 				if row.Totals.Records == 0 {
 					cost = "—"

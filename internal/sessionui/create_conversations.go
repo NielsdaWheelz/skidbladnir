@@ -193,7 +193,7 @@ func (m *model) conversationLines(capacity, width int) []line {
 		if reason := m.savedScopeProblem(p.scope); reason != "" {
 			return []line{{{text: "saved history", bold: true}}}
 		}
-		return p.history.lines(*p.target, capacity, width)
+		return p.history.lines(*p.target, m.profileIdentity(p.target.scope.machine, p.target.scope.provider, p.target.scope.profile), capacity, width)
 	case p.changes != nil:
 		return m.savedChangeLines(p, capacity)
 	case p.lifecycle != nil:

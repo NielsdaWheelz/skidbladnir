@@ -452,7 +452,7 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 			if ref.IsZero() && row.TerminalHandle != request.Handle || !ref.IsZero() && row.Ref.Reference != ref {
 				continue
 			}
-			matches = append(matches, ObservedSession{Label: peer.Label, Machine: peer.Machine, ObservedAt: peer.ObservedAt.Format(time.RFC3339Nano), Session: row})
+			matches = append(matches, ObservedSession{Label: peer.Label, Machine: peer.Machine, ObservedAt: peer.ObservedAt.Format(time.RFC3339Nano), Session: row, Profiles: peer.Profiles})
 		}
 	}
 	switch {

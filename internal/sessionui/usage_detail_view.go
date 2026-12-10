@@ -8,6 +8,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 )
 
 func quotaAccount(account, workspace, plan string) string {
@@ -90,8 +91,7 @@ func (m *model) quotaText() []string {
 	if view == nil {
 		return []string{m.usageDeclarationState()}
 	}
-	heading := m.quotaName(*view) + " · " + view.Provider
-	lines := []string{heading}
+	lines := []string{identity.Configured(view.Provider, view.Label).Mark()}
 
 	if d.checking {
 		lines = append(lines, "checking usage…")
@@ -167,18 +167,18 @@ func (m *model) codexQuotaText(lines []string, view api.QuotaProfileView) []stri
 }
 
 // The session report only describes the enrolled account's measured allowance.
+// Its reader names the account in its own form above these lines.
 func ConversationUsageLines(view api.QuotaProfileView, now time.Time) []string {
-	lines := []string{view.Label}
 	if view.State != api.QuotaReady {
-		return append(lines, "allowance unavailable for this account")
+		return []string{"allowance unavailable for this account"}
 	}
 	if view.Provider == "Claude" {
 		if view.ClaudeUsage == nil {
-			return append(lines, "allowance unavailable for this account")
+			return []string{"allowance unavailable for this account"}
 		}
-		return claudeQuotaText(lines, view.ClaudeUsage, now)
+		return claudeQuotaText(nil, view.ClaudeUsage, now)
 	}
-	return codexQuotaWindows(lines, view, now)
+	return codexQuotaWindows(nil, view, now)
 }
 
 func codexQuotaWindows(lines []string, view api.QuotaProfileView, now time.Time) []string {
@@ -233,13 +233,8 @@ func claudeQuotaText(lines []string, reading *api.QuotaClaudeView, now time.Time
 	return lines
 }
 
-func (m *model) quotaDetailsHeader(width int) []line {
-	header := []line{usageTabs("now")}
-	return header
-}
-
 func (m *model) quotaWindow(capacity, width int) ([]line, textWindow) {
-	header := m.quotaDetailsHeader(width)
+	header := []line{usageTabs("now")}
 	return header, textWindow{rows: wrappedParagraphs(m.quotaText(), width), room: max(0, capacity-len(header))}
 }
 
