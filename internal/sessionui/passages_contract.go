@@ -18,16 +18,19 @@ type contractInFlight struct {
 }
 type contractEmpty struct {
 	scope          draftScope
+	toggle         toggle
 	slash, history bool
 	suggestion     *api.ReviewPromptSuggestion
 }
 type contractBlocked struct {
 	scope           draftScope
 	reason, recover string
+	toggle          toggle
 }
 type contractReady struct {
 	scope      draftScope
 	enter, tab effect
+	toggle     toggle
 	command    draftCommand
 	fresh      bool
 	arg        string
@@ -89,6 +92,15 @@ const (
 	effectOpenUsage
 	effectOpenFeedback
 	effectCheckDelivery
+)
+
+type toggle int
+
+const (
+	toggleNone toggle = iota
+	toggleKeepFullHistory
+	toggleCompactFirst
+	toggleCancelFresh
 )
 
 type draftCommand int
@@ -210,6 +222,12 @@ func (p *passageView) composerContract() sendContract {
 	draft := p.composerDraft()
 	if len(draft.words)+len(draft.files) == 0 {
 		empty := contractEmpty{scope: scope, slash: !p.note && len(draft.refs) == 0}
+		switch next := p.deliveryContract(scope, composerDraft{}).(type) {
+		case contractReady:
+			empty.toggle = next.toggle
+		case contractBlocked:
+			empty.toggle = next.toggle
+		}
 		if h := p.historyHint; h != nil && p.canCycleHistory() && p.workScope(h.target, h.epoch) && p.latest.Editor.Revision == p.local.Revision {
 			empty.history = true
 		}
@@ -224,8 +242,12 @@ func (p *passageView) composerContract() sendContract {
 func (p *passageView) deliveryContract(scope draftScope, draft composerDraft) sendContract {
 	command, arg := p.draftCommand(draft)
 	fresh := p.freshDelivery(command)
+	recovery := toggleNone
+	if fresh {
+		recovery = toggleCancelFresh
+	}
 	blocked := func(reason, recover string) contractBlocked {
-		return contractBlocked{scope: scope, reason: reason, recover: recover}
+		return contractBlocked{scope: scope, reason: reason, recover: recover, toggle: recovery}
 	}
 	if !p.candidatePage() || p.latest.Target == nil {
 		return blocked("message controls unavailable", "")
@@ -329,9 +351,9 @@ func (p *passageView) deliveryContract(scope draftScope, draft composerDraft) se
 		case command == commandCompact:
 			ready.enter = effectRunCompact
 		case offer != nil:
-			ready.enter, ready.compact = effectSend, offer.Item
+			ready.enter, ready.toggle = effectSend, toggleCompactFirst
 			if !p.keepsHistory(thread, offer.Item) {
-				ready.enter = effectCompactSend
+				ready.enter, ready.toggle, ready.compact = effectCompactSend, toggleKeepFullHistory, offer.Item
 			}
 		case busy && fresh:
 			ready.enter = effectQueueFresh
@@ -346,6 +368,8 @@ func (p *passageView) deliveryContract(scope draftScope, draft composerDraft) se
 	if queue && (busy || !direct) {
 		ready.tab = effectQueue
 	}
-	ready.fresh = fresh
+	if fresh {
+		ready.fresh, ready.toggle = true, toggleCancelFresh
+	}
 	return ready
 }

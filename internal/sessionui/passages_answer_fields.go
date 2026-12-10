@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -36,15 +37,6 @@ func (p *passageView) editAnswerValue(edit func(*field) fieldInput) fieldInput {
 	return input
 }
 
-func (p *passageView) answerHasText() bool {
-	for i := range p.answerEditors {
-		if len(p.answerEditors[i].doc) != 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func (p *passageView) closeAnswer() {
 	p.browser.selectField(nil)
 	p.answer, p.answerEditors, p.answerFeedback = nil, nil, ""
@@ -62,21 +54,11 @@ func (p *passageView) cancelAnswer() {
 		}
 		return
 	}
-	if p.answerHasText() || len(d.allFiles()) != 0 {
+	if len(d.allFiles()) != 0 || slices.ContainsFunc(p.answerEditors, func(f field) bool { return len(f.doc) != 0 }) {
 		p.receipt("esc closes")
 		return
 	}
 	p.closeAnswer()
-}
-
-func (p *passageView) answerFileProblem() string {
-	if p.answerField >= len(p.answer.Fields) || !p.answer.Fields[p.answerField].AllowsAttachments {
-		return "this question takes no files"
-	}
-	if !p.questionAllowsFiles() {
-		return "files unavailable right now"
-	}
-	return ""
 }
 
 func appendAnswerRows(rows []line, f *field, label string, width, height int, focused bool, focus func() bool) []line {

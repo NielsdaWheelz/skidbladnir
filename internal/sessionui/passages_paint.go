@@ -221,9 +221,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 			stage(2+i, p.ground.renderLine(row))
 		}
 		p.paintModalFooter(stage, content[len(content)-1][0].text)
-		if ownsKeys {
-			return lines, p.ground.fieldCaret(p.panelFieldHits)
-		}
 		return lines, nil
 	case switchOverlay:
 		stage(2, bold("switch provider"))
@@ -247,9 +244,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		}
 	case workOverlay:
 		p.paintWork(stage)
-		if ownsKeys {
-			return lines, p.ground.fieldCaret(p.panelFieldHits)
-		}
 		return lines, nil
 	case inputHistoryOverlay:
 		p.paintInputHistory(stage)
@@ -296,9 +290,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		(p.child == nil || p.child.field == childQuestion && !p.child.busy() && !p.child.Confirmed)
 	if panel != nil {
 		bottom, footer = p.paintPanel(panel, bottom, stage)
-		if ownsKeys {
-			caret = p.ground.fieldCaret(p.panelFieldHits)
-		}
 		if overlay == messageQuestionOverlay {
 			draft := p.composerDraft()
 			if len(draft.words)+len(draft.files)+len(draft.refs) != 0 {
@@ -340,9 +331,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 	}
 	if p.child != nil && p.composerY >= 0 {
 		p.panelFieldHits = slices.DeleteFunc(p.panelFieldHits, func(hit fieldHit) bool { return hit.y >= p.composerY })
-		if caret == nil && ownsKeys {
-			caret = p.ground.fieldCaret(p.panelFieldHits)
-		}
 	}
 	if p.canGoLive() && footer != "" {
 		verb := "live"

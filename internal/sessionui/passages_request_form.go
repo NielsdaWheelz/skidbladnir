@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 type requestForm struct {
@@ -154,7 +155,11 @@ func (c passageRequestCard) formKey(raw tea.Msg) (cardEffect, bool) {
 		}
 		edit := func(previous string) string {
 			if name == "backspace" {
-				return previous[:prevByte(previous, len(previous))]
+				last := 0
+				for g := graphemes.FromString(previous); g.Next(); {
+					last = g.End() - len(g.Value())
+				}
+				return previous[:last]
 			}
 			return previous + text
 		}

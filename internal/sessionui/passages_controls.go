@@ -103,7 +103,7 @@ func (p *passageView) settleAnswer(result passageAnswerResult) {
 	failed := true
 	if result.err == nil && receipt.Valid() && receipt.QuestionID == a.QuestionID && receipt.ActionID == id && receipt.Epoch == a.Answer.Epoch {
 		a.Status = receipt.State
-		notice = messageQuestionStatus(string(receipt.State))
+		notice = messageQuestionStatus(receipt.State)
 		failed = receipt.State == api.MessageQuestionRefused || receipt.State == api.MessageQuestionUnknown
 		switch receipt.State {
 		case api.MessageQuestionClaimed, api.MessageQuestionQueued, api.MessageQuestionUnknown:
@@ -129,10 +129,6 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 		p.cancelAnswer()
 		return nil
 	case "esc":
-		if p.messageQuestionWritable() && p.questionDraft().Fields[p.answerField].Choice == -1 && p.answerEditor().collapse() {
-			p.browser.selectField(nil)
-			return nil
-		}
 		p.closeAnswer()
 		return nil
 	case "r":
@@ -140,8 +136,12 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 			return p.requestAnswer(*attempt, false)
 		}
 	case imagePasteChord, attachmentChord:
-		if problem := p.answerFileProblem(); problem != "" {
-			p.fail(problem)
+		if p.answerField >= len(p.answer.Fields) || !p.answer.Fields[p.answerField].AllowsAttachments {
+			p.fail("this question takes no files")
+			return nil
+		}
+		if !p.questionAllowsFiles() {
+			p.fail("files unavailable right now")
 			return nil
 		}
 		if key.String() == imagePasteChord {
@@ -171,13 +171,4 @@ func (p *passageView) cancelPending() tea.Cmd {
 		err := p.client.Review(p.ctx, p.ref.Machine, http.MethodDelete, path, input, nil)
 		return passageControlAnswer{operation, p, err}
 	}
-}
-
-func (p *passageView) retryPending() tea.Cmd {
-	page := p.latest
-	if !p.candidatePage() || page.Target == nil || page.Editor == nil || page.Editor.Pending == "" || page.Editor.PendingClaimed || p.local.Delivery != nil {
-		return nil
-	}
-	p.fail("check delivery " + page.Editor.Pending + " before sending again")
-	return nil
 }
