@@ -141,15 +141,13 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 	}{{name: "idle", review: reviewNone{}}, {name: "busy", busy: true, review: reviewNone{}}, {name: "quota sending", review: reviewSending{}}} {
 		t.Run(state.name, func(t *testing.T) {
 			m.busy, m.quotaDetails.review = state.busy, state.review
-			for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
-				_, cmd := m.Update(key)
-				if _, sending := state.review.(reviewSending); state.busy || sending {
-					if cmd != nil {
-						t.Fatalf("enlarge acted on %s during a write", key)
-					}
-				} else if cmd == nil || cmd() != (tea.QuitMsg{}) {
-					t.Fatalf("%s did not quit from enlarge", key)
+			_, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+			if _, sending := state.review.(reviewSending); state.busy || sending {
+				if cmd != nil {
+					t.Fatal("enlarge acted on q during a write")
 				}
+			} else if cmd == nil || cmd() != (tea.QuitMsg{}) {
+				t.Fatal("q did not quit from enlarge")
 			}
 		})
 	}

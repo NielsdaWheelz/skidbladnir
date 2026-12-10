@@ -236,7 +236,7 @@ func (m *model) hideReader() {
 			m.leaveClose()
 		}
 		p.lastEscape = time.Time{}
-		p.sendAfterEdit, p.drag = nil, false
+		p.sendAfterEdit, p.cancelStash, p.drag = nil, nil, false
 		p.cancelScroll()
 		m.tenant = nil
 		if !m.standalone && !m.rail.state.Live {

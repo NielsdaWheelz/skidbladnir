@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -17,13 +16,14 @@ import (
 // a vanished offer, but it cannot select its replacement for the user.
 type passageCommand struct {
 	id, name, label, owner, reason, help string
+	key                                  string
 	offer                                *api.ReviewAvailableAction
 	takesArgs, showOwner                 bool
 	run                                  func(string) tea.Cmd
 }
 
 type passageCommandMenu struct {
-	query         string
+	query         field
 	choice        string
 	selectedOffer *api.ReviewAvailableAction
 	target        *api.ReviewTarget
@@ -75,7 +75,7 @@ func (p *passageView) commands() []passageCommand {
 		}
 	}
 	chat := p.child == nil
-	add("live", "jump to live · ctrl+end", p.canGoLive(), func() tea.Cmd {
+	add("live", "jump to live", p.canGoLive(), func() tea.Cmd {
 		p.goLive()
 		return p.cancelSeek()
 	})
@@ -135,7 +135,36 @@ func (p *passageView) commands() []passageCommand {
 	}
 	add("restore-edit", "reapply conflicting edit", p.canReapplyEditor(), p.reapplyEditor)
 	add("restore-words", "restore pending words", editable && len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil, p.restoreFollowUp)
+	add("selections", "held selections", len(p.shelf) > 0, func() tea.Cmd { p.focus = passageShelf; return nil })
+	add("withdraw", "withdraw pending draft", main && p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed, p.cancelPending)
 	add("detach", "detach", true, p.detach)
+	for i := range list {
+		c := &list[i]
+		if c.id == "detach" && p.terminalDrawer == nil {
+			c.key = "ctrl+] d"
+		}
+		if p.answer != nil || p.work != nil {
+			continue
+		}
+		switch c.id {
+		case "live":
+			c.key = "ctrl+end"
+		case "find":
+			c.key = "ctrl+f"
+		case "attach":
+			c.key = attachmentChord
+		case "pr":
+			c.key = "option+#"
+		case "selections":
+			c.key = selectionsChord
+		case "withdraw":
+			c.key = withdrawChord
+		case "history":
+			if p.focus == passageEditor {
+				c.key = "ctrl+r"
+			}
+		}
+	}
 	if main {
 		native := p.providerCommands()
 		for i := range native {
@@ -168,31 +197,41 @@ func (p *passageView) commandMatches() ([]passageCommand, string) {
 	if menu == nil {
 		return nil, ""
 	}
-	query := strings.TrimSpace(menu.query)
+	query := strings.TrimSpace(menu.query.text())
 	name, arg := query, ""
 	if cut := strings.IndexFunc(query, unicode.IsSpace); cut >= 0 {
 		name, arg = query[:cut], strings.TrimSpace(query[cut:])
 	}
 	name = commandAlias(name)
-	all := p.commands()
-	var rows []passageCommand
-	for _, c := range all {
-		if strings.EqualFold(name, c.name) && (arg == "" || c.takesArgs) {
-			rows = append(rows, c)
+	var exact, fuzzy, label []passageCommand
+	for _, c := range p.commands() {
+		switch {
+		case strings.EqualFold(name, c.name) && (arg == "" || c.takesArgs):
+			exact = append(exact, c)
+		case (arg == "" || c.takesArgs) && commandSubsequence(c.name, name):
+			fuzzy = append(fuzzy, c)
+		case strings.Contains(strings.ToLower(c.label), strings.ToLower(query)):
+			label = append(label, c)
 		}
 	}
-	for _, c := range all {
-		if strings.EqualFold(name, c.name) && (arg == "" || c.takesArgs) {
-			continue
-		}
-		if strings.Contains(strings.ToLower(c.name+" "+c.label+" "+c.owner), strings.ToLower(query)) {
-			rows = append(rows, c)
-		}
-	}
+	rows := slices.Concat(exact, fuzzy, label)
 	if p.focus == passageEditor && p.answer == nil && p.child == nil {
-		rows = append(rows, passageCommand{id: "literal", name: "literal", label: "insert as text", owner: "draft", run: func(string) tea.Cmd { return p.insertText("/" + menu.query) }})
+		rows = append(rows, passageCommand{id: "literal", name: "literal", label: "insert as text", owner: "draft", run: func(string) tea.Cmd { return p.insertText("/" + menu.query.text()) }})
 	}
 	return rows, arg
+}
+
+func commandSubsequence(name, query string) bool {
+	remaining := []rune(strings.ToLower(query))
+	for _, ch := range strings.ToLower(name) {
+		if len(remaining) == 0 {
+			break
+		}
+		if remaining[0] == ch {
+			remaining = remaining[1:]
+		}
+	}
+	return len(remaining) == 0
 }
 
 func (p *passageView) chooseCommand() {
@@ -206,7 +245,7 @@ func (p *passageView) chooseCommand() {
 func (p *passageView) commandPanel() *passagePanel {
 	menu := p.commandsMenu
 	rows, _ := p.commandMatches()
-	panel := &passagePanel{title: "commands  /" + displaytext.SingleLine(menu.query), hint: "type to filter · ↑↓ choose · enter run · esc back", choices: make(map[int]answerHit), fill: p.ground.raise}
+	panel := &passagePanel{title: "commands /", titleField: &menu.query, hint: "type to filter · ↑↓ choose · enter run · esc back", choices: make(map[int]answerHit), fill: p.ground.raise}
 	for i, c := range rows {
 		lead := "  "
 		if c.id == menu.choice {
@@ -215,6 +254,9 @@ func (p *passageView) commandPanel() *passagePanel {
 			panel.status = cmp.Or(c.reason, c.help)
 		}
 		var detail []string
+		if c.key != "" {
+			detail = append(detail, c.key)
+		}
 		if c.showOwner {
 			detail = append(detail, c.owner)
 		}
@@ -292,6 +334,15 @@ func (p *passageView) keepRejectedCommand(id string, words []api.ReviewSegment) 
 
 func (p *passageView) actionPanelKey(key tea.KeyPressMsg) tea.Cmd {
 	m := p.commandsMenu
+	if key.String() == "esc" && m.query.collapse() {
+		return nil
+	}
+	if input := m.query.key(tea.Key(key)); input.handled {
+		if input.changed {
+			p.chooseCommand()
+		}
+		return p.browser.fieldEffect(&m.query, input)
+	}
 	rows, _ := p.commandMatches()
 	i := slices.IndexFunc(rows, func(c passageCommand) bool { return c.id == m.choice })
 	switch key.String() {
@@ -310,15 +361,6 @@ func (p *passageView) actionPanelKey(key tea.KeyPressMsg) tea.Cmd {
 			}
 			n := max(0, min(len(rows)-1, i+step))
 			m.choice, m.selectedOffer = rows[n].id, rows[n].offer
-		}
-	case "backspace":
-		_, n := utf8.DecodeLastRuneInString(m.query)
-		m.query = m.query[:len(m.query)-n]
-		p.chooseCommand()
-	default:
-		if key.Text != "" && !strings.ContainsRune(key.Text, 0) {
-			m.query += key.Text
-			p.chooseCommand()
 		}
 	}
 	return nil

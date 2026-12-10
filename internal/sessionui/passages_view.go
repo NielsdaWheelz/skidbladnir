@@ -448,7 +448,12 @@ func (p *passageView) copyText() tea.Cmd {
 	return p.browser.status.copy(p.ctx, p.copy, "passage")
 }
 
-func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
+	defer func() {
+		if p.cancelStash != nil {
+			next = tea.Batch(next, p.finishCancelStash())
+		}
+	}()
 	// A late reply still settles its domain state. The original operation alone
 	// can publish the result into the window shared by the reader and checkout.
 	if r, ok := msg.(interface{ receiptOperation() statusOperation }); ok {
@@ -792,7 +797,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case passageStashFiles:
 		return p, p.acceptStashFiles(event)
 	case passageEditResponse:
-		return p, tea.Batch(p.settleEdit(event), p.finishCancelStash())
+		return p, p.settleEdit(event)
 	case passageSendResponse:
 		resolving := event.action == p.local.DeliveryID && p.local.Delivery != nil &&
 			p.local.CommandID == event.action && explicitResolve(p.local.Delivery.Segments)
@@ -925,8 +930,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		if m := p.commandsMenu; m != nil {
-			m.query += displaytext.SingleLine(event.Content)
-			p.chooseCommand()
+			if m.query.paste(event.Content) {
+				p.chooseCommand()
+			}
 			return p, nil
 		}
 		if p.modelOpen() {

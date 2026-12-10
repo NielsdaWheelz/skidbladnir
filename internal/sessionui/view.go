@@ -353,7 +353,11 @@ func (m *model) View() tea.View {
 		m.status.record(statusPresentation{})
 		lines := make([]line, max(0, height))
 		if height > 0 {
-			lines[height-1] = statusLine("enlarge", quietRole, width)
+			text := "enlarge"
+			if slot, armed := m.status.slot.(statusSettled); armed && slot.cancel != nil && m.status.now.Before(slot.expires) {
+				text = "ctrl+c again quits"
+			}
+			lines[height-1] = statusLine(text, quietRole, width)
 		}
 		view := tea.View{Content: m.render(lines), AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
 		if v := m.launchVisit; v != nil && v.paint != 0 {

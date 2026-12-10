@@ -79,6 +79,13 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	m.browserNavigated = true
+	pressed := message.String()
+	if _, sending := m.quotaDetails.review.(reviewSending); sending {
+		return nil
+	}
+	if pressed == "ctrl+c" {
+		return m.cancelBrowserInput()
+	}
 	if m.view.kind == viewResume && m.fold.kind == foldNone {
 		if cmd, handled := m.savedBrowserInput(message); handled {
 			return cmd
@@ -92,15 +99,8 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		}
 		return action
 	}
-	pressed := message.String()
-	if _, sending := m.quotaDetails.review.(reviewSending); sending {
-		return nil
-	}
 	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter") {
 		return nil
-	}
-	if pressed == "ctrl+c" {
-		return m.cancelBrowserInput()
 	}
 	if field, changed := m.activeBrowserField(); field != nil {
 		if input := field.key(tea.Key(message)); input.handled {

@@ -351,6 +351,7 @@ func (p *passageView) pasteClipboardImage() tea.Cmd {
 		p.fail("image attachments unavailable here")
 		return nil
 	}
+	p.sendAfterEdit = nil
 	p.attachmentPicker = &passageAttachmentPicker{question: p.answer, note: p.note, imageReader: reader, clipboardOnly: true}
 	return p.readPickerImage(p.attachmentPicker)
 }
@@ -431,7 +432,8 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 					picker.queue.form.values[fmt.Sprintf("keep%d", selected[index].Source.Index)] = "Remove"
 				} else {
 					if source := files[localIndex].Source; picker.queue == nil && picker.question == nil && !picker.note && source.Edit != "" {
-						return p.saveDraftFiles(nil, &source, nil)
+						cmd, _ := p.saveDraftFiles(nil, &source, nil)
+						return cmd
 					}
 					remaining := slices.Delete(slices.Clone(files), localIndex, localIndex+1)
 					if !p.setPickerFiles(picker, remaining) {
@@ -589,8 +591,8 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 		if offer != nil {
 			change = &offer.change
 		}
-		cmd := p.saveDraftFiles(files[len(files)-len(event.files):], nil, change)
-		if cmd == nil {
+		cmd, saved := p.saveDraftFiles(files[len(files)-len(event.files):], nil, change)
+		if !saved {
 			discard()
 			return nil
 		}
@@ -626,13 +628,13 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.ReviewAttachmentSource, change *passageEditRange) tea.Cmd {
+func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.ReviewAttachmentSource, change *passageEditRange) (tea.Cmd, bool) {
 	local, page := &p.local, p.latest
 	if page.Editor == nil || page.Target == nil || page.Epoch == "" || page.Editor.Pending != "" ||
 		page.Editor.ID != local.ID || page.Editor.Revision != local.Revision ||
 		local.Edit != nil || local.Conflict || local.Delivery != nil || p.sending || p.editing {
 		p.fail("finish the current draft edit or send before changing files")
-		return nil
+		return nil, false
 	}
 	previous := *local
 	if change != nil {
@@ -642,7 +644,7 @@ func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.Revi
 		next := passageJoin(append(slices.Clone(left), right...))
 		if problem := composerProblem(next); problem != "" {
 			p.fail(problem)
-			return nil
+			return nil, false
 		}
 		local.Draft, local.Caret = next, passageDraftSize(left)
 	}
@@ -657,9 +659,9 @@ func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.Revi
 	local.Edit, local.Dirty = edit, true
 	if !p.persist() {
 		*local = previous
-		return nil
+		return nil, false
 	}
-	return p.flushEditor()
+	return p.flushEditor(), true
 }
 
 func (p *passageView) paintAttachments(stage func(int, string)) {
