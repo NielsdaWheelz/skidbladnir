@@ -60,13 +60,6 @@ func (m *model) endSearch() {
 func (m *model) rebuild() { m.rebuildRevealing(fleetclient.Reference{}) }
 
 func (m *model) rebuildRevealing(created fleetclient.Reference) {
-	if d := m.fold.branch; d != nil && d.phase == closeLoading {
-		defer func() {
-			if m.fold.branch == d && !d.here(m) {
-				m.leaveClose()
-			}
-		}()
-	}
 	previous, previousRows, selected := m.cursor, m.rows, m.selectedEntry()
 	var retained *fleetclient.Row
 	lostMachine := ""
@@ -265,9 +258,6 @@ func (m *model) navigateRow(index int) {
 
 // selectRow uses the drawn index before removing the guest.
 func (m *model) selectRow(index int) {
-	if index != m.cursor && m.fold.branch != nil {
-		m.leaveClose()
-	}
 	m.wantedDecision = nil
 	if m.guest {
 		m.rows = slices.Delete(m.rows, m.cursor, m.cursor+1)

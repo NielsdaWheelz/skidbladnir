@@ -4,21 +4,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 )
 
 type paneStageNavigation struct {
 	origin compositor.NavEvent
 	stroke *compositor.NavEvent
-}
-
-// The stage and rail own separate tty readers. Both must have yielded before
-// the rail can grant consent for a question about the stage.
-type paneClosePark struct {
-	event  compositor.NavEvent
-	dialog *branchDialog
-	ack    compositor.NavKey
 }
 
 func (m *model) paneModal() bool {
@@ -73,12 +63,6 @@ func (m *model) waitForPaneInput() tea.Cmd {
 }
 
 func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
-	if m.parkClose != nil {
-		switch message.(type) {
-		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.PasteMsg, tea.MouseMsg:
-			return nil, true
-		}
-	}
 	if o := m.navOpening; o != nil {
 		if d, ok := o.destination.(paneManagedOpening); ok {
 			var refusal string
@@ -135,19 +119,6 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 				return tea.Batch(cmd, m.leaveVisitLaunch("could not park terminal", false)), true
 			}
 			return tea.Batch(cmd, m.settleNativeLaunch(v)), true
-		}
-		if park := m.parkClose; park != nil {
-			cmd := m.finishMovement(input)
-			if input.err != nil {
-				m.parkClose = nil
-				var restore tea.Cmd
-				if m.fold.branch == park.dialog {
-					restore = m.cancelBranch()
-				}
-				m.fail("could not park terminal · " + input.err.Error())
-				return tea.Batch(cmd, restore), true
-			}
-			return tea.Batch(cmd, m.settlePark()), true
 		}
 	case compositor.NavEvent:
 		return tea.Batch(m.waitForPaneInput(), m.receivePaneInput(input)), true
@@ -238,19 +209,7 @@ func (m *model) readerSuffix(origin navManaged, key string) tea.Cmd {
 		p.closeHostTerminal()
 	case "x":
 		m.nav = nil
-		var d *branchDialog
-		if drawer == nil {
-			d = p.closeViewedSession(nil)
-		} else if drawer.stage != nil || drawer.mode == "live" {
-			target := drawer.choice.target
-			d = p.closeViewedSession(&target)
-			if d != nil {
-				d.drawer = origin
-			}
-		} else {
-			p.fail("no live session to close")
-		}
-		return m.previewClose(d)
+		m.askReaderClose(origin)
 	case "b":
 		if drawer == nil {
 			m.nav = nil
@@ -279,7 +238,7 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 		case compositor.NavIgnored:
 			v.ignored = true
 			return nil
-		case compositor.NavParked, compositor.NavParkUncertain, compositor.NavParkEarlyConfirm:
+		case compositor.NavParked, compositor.NavParkUncertain:
 			v.parkAck = event.Key
 			return m.settleNativeLaunch(v)
 		}
@@ -298,10 +257,6 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 	case compositor.NavRetired:
 		return m.retirePaneSource(event)
 	case compositor.NavLost:
-		if park := m.parkClose; park != nil && park.event.SameWire(event) {
-			park.ack = compositor.NavLost
-			return m.settlePark()
-		}
 
 		if o := m.navOpening; o != nil && o.source.SameWire(event) && o.start != nil {
 			return m.retirePaneSource(o.source)
@@ -322,14 +277,8 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 			m.fail("early input ignored")
 		}
 		return nil
-	case compositor.NavParked, compositor.NavParkUncertain, compositor.NavParkEarlyConfirm:
-		if park := m.parkClose; park != nil && park.event.SameWire(event) && park.event.Anchor == event.Anchor && park.event.Stroke == event.Stroke {
-			park.ack = event.Key
-			return m.settlePark()
-		}
-		return nil
 	case compositor.NavClose:
-		return m.parkNative(event)
+		return m.nativeCloseStroke(event)
 	case compositor.NavBegin:
 		v := m.nativeVisit()
 		m.shortcutOrigin = nil
@@ -373,7 +322,7 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 		return nil
 	case compositor.NavCloseKey:
 		if first {
-			return m.parkNative(event)
+			return m.nativeCloseStroke(event)
 		}
 		return nil
 	case compositor.NavDetachKey:
@@ -414,59 +363,6 @@ func (m *model) parkStage(event compositor.NavEvent, verdict compositor.NavVerdi
 		}
 		return movementResult{err: event.Reply(verdict)}
 	})
-}
-
-func (m *model) parkNative(event compositor.NavEvent) tea.Cmd {
-	if v := m.takeNativePrefix(event); v != nil {
-		raw := &fleetclient.RawTerminalTarget{Reference: v.ref, Generation: v.generation, Live: v.live}
-		if d := m.openCloseTarget(v.ref, v.name, v.host, raw, nil); d != nil {
-			m.parkClose = &paneClosePark{event: event, dialog: d}
-			d.native, d.onCancel = v, func() tea.Cmd { return m.resumeCloseVisit(d) }
-			return m.parkStage(event, compositor.NavParkClose)
-		}
-	}
-	if m.navRoute != nil && event.Key == compositor.NavCloseKey {
-		m.endPaneRoute(compositor.NavResume)
-	} else {
-		m.replyPane(event, compositor.NavResume)
-	}
-	return nil
-}
-
-func (m *model) settlePark() tea.Cmd {
-	park := m.parkClose
-	if park == nil || m.rail.moving || park.ack == 0 {
-		return nil
-	}
-	m.parkClose = nil
-	d := park.dialog
-	if m.fold.branch != d {
-		return m.resumeCloseVisit(d)
-	}
-	var refusal string
-	switch {
-	case park.ack == compositor.NavParkEarlyConfirm:
-		refusal = terminalclient.ErrEarlyConfirm.Error()
-	case park.ack == compositor.NavLost:
-		refusal = "terminal input connection ended"
-	case park.ack != compositor.NavParked:
-		refusal = "terminal input still pending"
-	case m.currentPaneBinding() != (navNative{d.native}):
-		refusal = "session changed"
-	case m.rail.state.StageKeys:
-		refusal = "terminal still owns the keys"
-	case !m.rail.state.Zoomed:
-		refusal = "review display is covered"
-	case !m.rail.state.Focused:
-		refusal = "window lost focus"
-	}
-	if refusal != "" {
-		cmd := m.cancelBranch()
-		m.fail(refusal)
-		return cmd
-	}
-	m.blurred = false
-	return m.previewClose(d)
 }
 
 func paneStageKey(key compositor.NavKey) string {

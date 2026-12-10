@@ -104,7 +104,7 @@ while asking:
 ```
 
 ```
-▌close ‹atlas and 2 below it›
+▌close ‹atlas and 2 under it›
  atlas working · beta waiting on you · gamma running cargo on hetzner
  enter close  ←→ choose  esc cancel
 ```
@@ -128,7 +128,7 @@ cut 2 supersedes three paint details in `cut2.md`.
 - the lip in column 0 of the status row is a gold `▌` while the bar holds the keys.
 - status and caption rows use the `forge` fill for `new`, `resume` and `restore`, and `raise` for everything else.
 - the verb is gold bold. destructive verbs (close, delete, remove, discard) are ember bold. `stop moving` and `finish moving` are plain (D16).
-- ember lips on the list rows affected by a destructive close are deferred to cut 4.
+- destructive close marks the affected drawn rows with ember lips. scope changes repaint those lips with the sentence.
 - slot values are ink and prepositions quiet. the focused value is bold inside gold `‹ ›`. typed text is bold.
 - one glyph per job:
   - `▏` is the caret.
@@ -163,7 +163,7 @@ this is `docs/models/Bar.tla`. enter performs only if all five hold:
 2. the latch was disarmed before this press. every enter the browser reads arms the latch (D12). pastes never produce enter.
 3. the last frame written whole to the tty when the enter was read carries the current version. `paneOutput.Write` records `statusFrame` after a whole write. the tty reader stamps each read with that value before decoding or queueing events. a split key keeps the stamp of its first byte. update also checks the latest written version, but cannot borrow a paint that followed the read. the version rules:
    - there is one window-global counter, and it is never reset.
-   - while asking, each Update settles the three lines. View paints those lines. a change to the facts, fit or lines bumps the counter. coverage of affected rows is deferred to cut 4. bumping in View would be wrong: two Updates between Views would let a changed question be granted against a frame of its old text.
+   - while asking, each Update settles the three lines. View paints those lines. a change to the facts, fit or lines bumps the counter. close includes affected drawn rows and the warning in this check. bumping in View would be wrong: two Updates between Views would let a changed question be granted against a frame of its old text.
    - the frame marker (`paneFrameTitle` + `n<version>`) is emitted on every frame while asking.
 4. the verb, subject with its counts, slot labels and values (including all typed text), and a confirmation's evidence at its designed degradation level (§8) must be wholly visible for enter to perform, or enter refuses with `widen to VERB`.
 5. the owner's refusal is empty.
@@ -191,13 +191,13 @@ the bar retires in the same update that dispatches the effect.
   - the status row shows the pending line (`closing atlas…`) after 150 ms.
   - a visible effect needs no receipt. an invisible one gets a receipt for 1.5 s.
   - a failure stays until the next command.
-- cut 2 reports rejected writes in status. reopening a question for a slot-fixable refusal is deferred to cut 4 (§6.3).
+- a rejected write reports in status. a reply does not reopen a question (§6.3).
 - a parent read carries its `*question` and lands only while that question is open. it seeds the current parent only if the filter and selection are empty. if the read retires the question, it arms the enter latch. a write completes its own status operation after the question retires.
 - an unconfirmed move says `moving X unconfirmed · press p to check`, superseding `cut2.md:196`. `p` asks the hub for an active grant and may open a fresh pick if the previous move has settled.
 - after a perform, the browser keeps the keys. the owner moves them when the effect settles:
   - close: the list, at the successor.
   - create: the new session, whose opening drops early input (`pane_opening.go:295-303`).
-- only cancel returns keys to the origin, and only if its visit is still live. otherwise they go to the list. esc ends any enter hold.
+- cancel returns keys only to a still-live origin. close also marks its still-live origin after a refusal, blur or subject loss (§6.3). esc ends any enter hold.
 - a visit can retire mid-question: the window is too small (`compositor.conf:49`), the pane dies, the session closes itself, or a page opens.
 - `m.parked` holds at most one question, and only create uses it, while the worktrees place is open (§6.5). a question asked inside that place uses `m.bar` as usual.
 
@@ -206,13 +206,13 @@ the bar retires in the same update that dispatches the effect.
 this applies to `ctrl+] x`, `ctrl+] n` and `ctrl+] c` from a native stage.
 
 1. the stage reports the suffix and holds its input. this already exists.
-2. the browser binds the subject, calls `Keys(visit, false)` (no zoom), and replies `NavResume`. both happen in one closure under `rail.moving`, as `moveKeys` does today (`pane_input.go:407-416`). then it opens the question.
-3. when the question retires, `returnStageKeys` hands the keys back.
+2. the browser binds the subject, calls `Keys(visit, false)` (no zoom), and replies `NavTakeClose` for an admitted close. both happen in one closure under `rail.moving`, as `moveKeys` does today (`pane_input.go:407-416`). then it opens the question.
+3. close returns keys only on cancel or under §6.3’s return rule. create keeps its current launch handoff until cut 7.
 
 two things must hold:
 
 - **order**: replying before moving the keys leaks typed bytes to the guest (`BarReplyFirstWeak`).
-- **discard**: `NavResume` discards only for a pending close, fresh or clone stroke, through the stage-side drain (`terminalclient/navigation.go:237-244` → `parkStroke(pending, false)` → `stage.park` → `ReviewInput.Park` → `drainTTY`). any other `NavResume` replays the tail to the guest. that stage-side drain survives the cut. only the browser half of the park protocol dies (§6.6). the `BarReplayTailWeak` config shows the leak.
+- **discard**: `NavTakeClose` releases earlier held guest keys and discards the close suffix’s remaining input. a refusal uses `NavResume`, preserving earlier holds while discarding that suffix. stage close and launch drops use the stage-side drain, through the stage-side drain (`terminalclient/navigation.go:237-244` → `parkStroke(pending, false)` → `stage.park` → `ReviewInput.Park` → `drainTTY`). any other `NavResume` replays the tail to the guest. that stage-side drain survives the cut. only the browser half of the park protocol dies (§6.6). the `BarReplayTailWeak` config shows the leak.
 
 the stage stays placed, keeps its size, and gets no SIGWINCH.
 
@@ -247,7 +247,7 @@ copy is illustrative. each feature's designer finalises it (§8).
 | `n` | `new`, profile terminal, directory `~` | `new ‹terminal›  on desktop  in ~` |
 | `c`, `ctrl+] c` | `new`, seeded from the exact row (its setup, not its lineage) | |
 | enter on a saved row | `resume` or `restore` | `resume 'fix sync' · ‹native›  on desktop` |
-| `x`, `ctrl+] x` | `close` | `close ‹atlas and 2 below it›` |
+| `x`, `ctrl+] x` | `close` | `close ‹atlas and 2 under it›` |
 | `s` | interrupt, no question | receipt `interrupt sent` |
 | `r` / `g` / `p` | one slot each | `rename atlas to ‹atlas›` · `move atlas to group ‹skid›` · `move atlas under ‹beta›` |
 | cancelling a parent change | confirm | `stop moving atlas under beta?` |
@@ -302,7 +302,7 @@ construction runs one way, with no cycles: launchers (`rail`, `enter`) → `mode
 
 cut 2 has one optional `*slot` per question. its `check` projects the bound subject, options, evidence and refusal from the current model. its `perform` sends the checked effect. a pick retains the option's identity. a text slot retains the last typed filter while cycling suggestions.
 
-tone and affected rows are deferred to cut 4 for close. cut 2 has no slot list or focus index. multi-slot focus belongs with the first asker that needs it.
+a destructive question specifies its tone, and its facts include affected drawn rows. cut 2 has no slot list or focus index. multi-slot focus belongs with the first asker that needs it.
 
 the remaining migrations are planned as follows.
 
@@ -324,28 +324,15 @@ the remaining migrations are planned as follows.
 
 ### 6.3 close
 
-- **open**: `x`, `ctrl+] x`, the chat and drawer chords, or managed direct `skid enter`:
-  - refuse while another close is pending.
-  - bind the exact `LiveTarget` and incarnation (`bindCloseSelection`) and capture the operation key.
-  - `close ‹atlas›`. a scope pick appears only when the client's lineage shows live children: `‹atlas› | ‹atlas and 2 below it›`.
-- **check**, pure over the world:
-  - the `atlas` option is refused for a managed root with children: the host would answer `needs_confirmation`.
-  - `affected` holds the picked members.
-  - evidence per member, in lineage order, only when real:
-    - an agent that is working shows `working`, from `TerminalStatus.Activity`.
-    - a pending interaction request shows `waiting on you`.
-    - a terminal pane, owned or imported, shows `running PROG` when `Foreground` is non-empty, and `unknown` when `ForegroundUnknown` is set.
-    - a member on another host shows `on HOST`.
-    - a member on an unreachable host shows `unknown`.
-    - there is never a constant warning.
-  - when the names don't fit, evidence degrades to counts: `4 working · 1 waiting on you · 2 on hetzner`. if even the counts don't fit, the grant refuses (§4.5 clause 4).
-- **enter**: one keyed PUT, `single` for a terminal, `leaf` for a managed session, `group` for the family (`fleetclient/lifecycle_close.go`). the question retires.
-- **keys**: the browser keeps them until the close settles (`closingVisit`, `rail.go`). this holds even for a stage-origin close, whose guest lives until then.
-- **result**:
-  - on success, rows vanish and selection moves to the first surviving successor, else the predecessor. no receipt, unless verified family links were left alone (D21).
-  - `needs_confirmation` from a stale lineage is slot-fixable: it reopens with the scope slot focused, if the bar is empty.
-- the painted family is the client's prediction. the host seals the actual members; the difference shows in the outcome. `3e17aeb2` accepted this.
-- **survives unchanged**: operation keys, `WithoutCancel` receipt survival, `onExactClose`, `unresolvedCloses`, `closingVisit`, relaunch persistence, `f3 checks close`, and `skid close`.
+`x` on the list, or `ctrl+] x` in a native stage, chat, live drawer or managed direct visit, binds an exact target and store incarnation. the browser mints one operation key. a request or task row belongs to its session. a pane's own row names that pane, never its siblings. direct native enter keeps only `ctrl+] d`.
+
+- the subject's family prediction is the closure of its inventory links, using both the parent's child list and the child's parent link. matching revisions at both answering ends verify a link. a link or observation that cannot be verified is unknown, not proof of membership or absence. pending slots retain their place. the question ends on an observed member addition or removal, or when the exact subject changes.
+- a terminal family opens on `close ‹atlas only›`. left and right step between it and `‹atlas and 2 under it›`, with `about` when joins are uncertain. a managed family has no only option. a managed row without reported membership and without a known child refuses before asking. a single pane never picks.
+- evidence names members when it fits, otherwise counts `working`, `needs input`, `running`, `unknown` and remote hosts. one-member evidence needs no label for the named subject. the caption is one ink run. a codex member, uncertain evidence or any family close requires `codex may stop unrelated programs` on the keys row. the sentence, evidence, warning and affected drawn rows all participate in the paint grant. if any required part cannot fit, enter refuses `widen to close`.
+- the painted family is a prediction, not a count bound or a consent fence. `single` closes the exact terminal, `leaf` the exact managed leaf, and `group` the members the host can seal at the one keyed put. there is no preview. an already published inventory change stops the question; a change still in transit can produce a different sealed set. the receipt reports added and omitted predicted members when the sealed plan supplies their identities. otherwise verified success is quiet.
+- the browser holds the keys through the first receipt. a visible success leaves the list at the first surviving successor, or predecessor. a refusal never reopens from a reply. `needs_confirmation` and an unverifiable leaf request a fresh inventory read, and block another attempt at the same root until the same lane accepts a read issued after the refusal.
+- escape or ctrl+c returns to a still-live chord origin. on subject loss, blur or refused close, the next non-enter is spent returning the keys to a live origin. enter is dropped. `ctrl+] x` can reopen on that exact origin without routing through list actions. a native prefix holds its own state, including dropping enter. clicking a pane changes custody immediately.
+- operation keys, `WithoutCancel`, `f3`, unresolved close issues, persisted receipts and native visit retirement survive. a relaunch observes the original key and its sealed plan and keeps the original prediction, never resends. the cli close contract is unchanged.
 
 ### 6.4 foreground
 
@@ -422,7 +409,9 @@ the remaining migrations are planned as follows.
 | launch receipt | `LaunchReceipt.tla` | `KeyBound`, `SealedRePut`, `Once`, `Custody`, `RetiredSettled`, `CanceledHonoured`, `LostParentPreservesFinal`; progress `Settles` and recovery witness below |
 | notices | `WindowNotice.tla` | amend: a question outranks row notices; close emits no receipt |
 | retired | `VisitShortcut*`, `VisitLaunch` | delete together with their code |
+| close key return and the native click boundary | `CloseKeys*` | no held enter spills, and blur cannot transfer pending custody |
 | host close | `SessionClose*` | unchanged |
+| predicted and sealed close scope | `CloseScope*` | host membership owns effects, and a changed seal gets a receipt |
 
 **`LaunchReceipt.tla`**, checked on 2026-12-10 with TLC 2026.12.06.053005 (`ee917f6`), four workers, and `MaxLoss = MaxCrash = 1`. progress assumes fair recovery attempts and eventual host resolution of an unresolved row. an absent row after a definite put rejection assumes the rejection also excludes delayed copies of those bytes. the witness violation reaches an adopted birth by re-put.
 
@@ -524,7 +513,7 @@ good content:
   - `fold.go`, all of it: fold kinds, `foldLines`, `composeInline`, `composeFoot`, `capacity`, `foldRoom`, the lost fold.
   - `statusQuestion` with its `[y/n]`, `yes`, `bodyFits` and `consequence`.
   - `leaveStatusQuestion`.
-  - `close_review.go` except `CloseReviewResult` and `CloseReviewProgress`.
+  - `close_review.go`. status retains only a private progress formatter.
   - the y grant of `review_input.go`: `explicitPress`, `earlyY`, the question counters, `WorkYHandled`, `EarlyConfirmation`, `ErrEarlyConfirm`. `Park`, `drainTTY` and framing stay.
   - the browser half of the park protocol (§6.6).
   - `visit_launch.go`, except the native setup sample and launch-key helpers that `pane_opening.go` uses.
@@ -546,7 +535,7 @@ good content:
   - the `y` clause of the disarm guard (`keys.go:111`). the enter and shift+enter clauses stay: they guard vanished rows.
   - `foldRoom`'s confirm arm.
 - **bugs that die with the cut**, each covered by a journey:
-  - list-row `x` beside a live native stage paints the review under `%1`.
+  - list-row `x` beside a live native stage paints the close question below `%1`, without changing the stage rectangle.
   - chat paste lands in the hidden composer under promptEdit, lifecycle or switch.
   - workspace trust `y` is ungated in three places, and parent-cancel enter in one (`lifecycle_parent.go:232`).
 

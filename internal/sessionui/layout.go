@@ -505,6 +505,9 @@ func (m *model) tableLines(f frame) []line {
 				lip = span{text: "▏", role: quietRole}
 			}
 		}
+		if m.closingLip(entry.key) {
+			lip = span{text: "▌", role: emberRole}
+		}
 		finished := line{lip, sign}
 		indent := min(node.depth*2, max(0, f.columns.name-1))
 		if showNames {

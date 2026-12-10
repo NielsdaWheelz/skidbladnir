@@ -46,7 +46,7 @@ func (statusUnconfirmed) resultStatus() {}
 type statusCondition interface{ conditionStatus() }
 type statusIssue struct{ kind, machine, source, subject, text string }
 type statusFirstLoad struct{ text string }
-type statusLateFailure struct {
+type statusLateNotice struct {
 	operation statusOperation
 	text      string
 }
@@ -78,7 +78,7 @@ type windowStatus struct {
 	operation   statusOperation
 	slot        statusSlot
 	outstanding map[statusOperation]struct{}
-	late        []statusLateFailure
+	late        []statusLateNotice
 	now         time.Time
 	scheduled   statusWake
 	inspection  *statusInspection
@@ -126,7 +126,7 @@ func (s *windowStatus) finish(operation statusOperation, outcome statusResult) {
 		return
 	}
 	if failure, ok := outcome.(statusFailure); outstanding && ok && failure.text != "" {
-		s.late = append(s.late, statusLateFailure{operation, failure.text})
+		s.late = append(s.late, statusLateNotice{operation, failure.text})
 	}
 }
 
@@ -429,7 +429,7 @@ func (s *windowStatus) inspectSelection(key string, shown statusPresentation) *s
 		selection.offset = &top
 	case "d":
 		if shown.key == s.painted && shown.key.id.operation != 0 {
-			s.late = slices.DeleteFunc(s.late, func(issue statusLateFailure) bool { return issue.operation == shown.key.id.operation })
+			s.late = slices.DeleteFunc(s.late, func(issue statusLateNotice) bool { return issue.operation == shown.key.id.operation })
 			selection.selected, selection.offset = statusIssueIdentity{}, nil
 		}
 	case "enter":

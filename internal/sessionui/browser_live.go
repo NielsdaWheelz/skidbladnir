@@ -247,7 +247,8 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 	row.depth = depth
 	row.section = fleetview.GroupHeading(node.heading)
 	s := node.row.Session
-	hasShellChildren := len(s.RawPanes) > 1 || len(s.RawPanes) > 0 && (managedSession(s) || s.RawPanes[0].PaneID != s.Ref.PaneID)
+	panes := m.browserPanes(s)
+	hasShellChildren := len(panes) > 1 || len(panes) > 0 && (managedSession(s) || panes[0].PaneID != s.Ref.PaneID)
 	page := m.workCatalog[row.key]
 	decision := s.TerminalStatus.Decision
 	if page != nil && decision.Valid() && page.epoch != decision.Epoch {
@@ -269,14 +270,19 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 		return
 	}
 	if hasShellChildren {
-		for i := range s.RawPanes {
-			pane := &s.RawPanes[i]
-			raw := s.RawTerminal(*pane)
+		for _, pane := range panes {
+			raw := s.RawTerminal(pane)
+			owner := &node.row
+			if raw.Live == nil {
+				if exact := m.rowForClose(raw.Reference, &raw); exact != nil {
+					owner, raw = exact, exact.Session.RawTerminal(pane)
+				}
+			}
 			title := "terminal"
 			if pane.CWD != "" {
 				title += " " + path.Base(pane.CWD)
 			}
-			m.rows = append(m.rows, browserRow{key: browserRowKey{kind: browserRaw, ref: raw.Reference, id: raw.Generation}, owner: &node.row, section: row.section, depth: depth + 1, title: title + " · " + pane.PaneID, detail: pane.Command + " · " + pane.CWD})
+			m.rows = append(m.rows, browserRow{key: browserRowKey{kind: browserRaw, ref: raw.Reference, id: raw.Generation}, owner: owner, section: row.section, depth: depth + 1, title: title + " · " + pane.PaneID, detail: pane.Command + " · " + pane.CWD})
 		}
 	}
 	if !canRead {
@@ -329,6 +335,25 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 	for _, root := range page.tasks {
 		appendTask(root, depth+1)
 	}
+}
+
+// The session heading groups native panes for display. Each pane retains the
+// inventory row and slot that authorize its own operations.
+func (m *model) browserPanes(session fleetclient.Session) []api.RawPane {
+	panes := session.RawPanes
+	if i := m.peerIndex(session.Ref.Machine); i >= 0 && session.Ref.TmuxID != "" {
+		for _, sibling := range m.peers[i].Sessions {
+			if !sibling.Ref.SessionEqual(session.Ref.Reference) || sibling.Ref.Reference == session.Ref.Reference {
+				continue
+			}
+			for _, pane := range sibling.RawPanes {
+				if !slices.ContainsFunc(panes, func(p api.RawPane) bool { return p.PaneID == pane.PaneID && p.Generation == pane.Generation }) {
+					panes = append(slices.Clone(panes), pane)
+				}
+			}
+		}
+	}
+	return panes
 }
 
 func (m *model) openBrowserEntry(row browserRow) tea.Cmd {

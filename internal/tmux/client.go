@@ -22,7 +22,7 @@ var (
 )
 
 const (
-	PinnedVersion          = "3.8-skid4"
+	PinnedVersion          = "3.8-skid5"
 	AutoNameOption         = "@skid_auto_name_b64"
 	ServerEpochOption      = "@skid_server_epoch"
 	identityMismatchMarker = "SKIDBLADNIR_IDENTITY_MISMATCH_V1"

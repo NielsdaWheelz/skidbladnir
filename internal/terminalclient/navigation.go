@@ -32,7 +32,7 @@ type stageNavigation struct {
 	pending  *sentStroke
 	tail     []byte
 	held     map[string][]byte
-	park     func([]byte, bool) (compositor.NavKey, bool, error)
+	park     func([]byte) (compositor.NavKey, bool, error)
 }
 
 func (s *stageNavigation) request(key compositor.NavKey, token inputToken) error {
@@ -147,15 +147,11 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 					case detachSuffix:
 						detach = true
 					case compositor.NavCloseKey:
-						if s.wire == nil {
-							err = ErrCloseRequested
-						} else {
+						if s.wire != nil {
 							command = compositor.NavClose
 						}
 					case compositor.NavFreshKey, compositor.NavCloneKey:
-						if s.wire == nil {
-							err = DraftRequested{Clone: token.key == compositor.NavCloneKey}
-						} else {
+						if s.wire != nil {
 							command = token.key
 						}
 					case escapePrefix:
@@ -196,14 +192,13 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 }
 
 func (s *stageNavigation) parkStroke(stroke *sentStroke, acknowledge bool) error {
-	closeReview := stroke.token.key == compositor.NavCloseKey
-	key, ignored, err := s.park(s.tail, closeReview)
+	key, ignored, err := s.park(s.tail)
 	s.tail = nil
 	if err != nil {
 		return err
 	}
 	ack := compositor.NavStroke{Lifetime: s.lifetime, Stroke: stroke.sequence, Key: key}
-	if ignored && !closeReview {
+	if ignored && stroke.token.key != compositor.NavCloseKey {
 		notice := ack
 		notice.Key = compositor.NavIgnored
 		if err := s.wire.Send(notice); err != nil {
@@ -249,12 +244,12 @@ func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecisio
 				return false, err
 			}
 		}
-	case compositor.NavParkClose, compositor.NavParkDraft:
+	case compositor.NavTakeClose, compositor.NavParkDraft:
 		if pending == nil {
 			return false, nil
 		}
 		key := pending.token.key
-		if decision.Verdict == compositor.NavParkClose && key != compositor.NavCloseKey ||
+		if decision.Verdict == compositor.NavTakeClose && key != compositor.NavCloseKey ||
 			decision.Verdict == compositor.NavParkDraft && key != compositor.NavFreshKey && key != compositor.NavCloneKey {
 			return false, nil
 		}
@@ -262,7 +257,7 @@ func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecisio
 		if err := forward(s.releaseHeld()); err != nil {
 			return false, err
 		}
-		return false, s.parkStroke(pending, true)
+		return false, s.parkStroke(pending, decision.Verdict == compositor.NavParkDraft)
 	case compositor.NavYield, compositor.NavDetach:
 		if err := forward(s.releaseHeld()); err != nil {
 			return true, err

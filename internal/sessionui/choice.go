@@ -103,6 +103,7 @@ type slot struct {
 	query              string // last typed filter, unchanged while cycling suggestions
 	before             string // text to restore after the last suggestion
 	selected           barOption
+	stepped            bool
 }
 
 func (s *slot) ranked(options []barOption) []barOption {
@@ -130,6 +131,9 @@ func (s *slot) choose(o barOption) {
 func (q *question) edit(pressed, insert string, facts barFacts) {
 	s := q.slot
 	if s == nil {
+		return
+	}
+	if s.stepped && pressed != "left" && pressed != "right" {
 		return
 	}
 	delta := 1

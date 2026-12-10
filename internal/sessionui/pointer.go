@@ -57,12 +57,10 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		case tea.MouseWheelUp, tea.MouseWheelDown:
 			switch m.fold.kind {
 			case foldNone:
-				m.leaveClose()
 				m.move(delta)
 			}
 		case tea.MouseWheelLeft, tea.MouseWheelRight:
 			if m.fold.kind == foldNone {
-				m.leaveClose()
 				m.step(delta)
 			}
 		}
@@ -188,7 +186,6 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		return nil
 	}
 	m.status.begin()
-	m.leaveClose()
 	m.activationDisarmed = false
 	switch target.kind {
 	case pointerSelection:

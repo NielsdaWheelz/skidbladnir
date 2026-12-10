@@ -118,13 +118,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	}
 	if pressed == "ctrl+r" {
 		m.status.begin()
-		m.leaveClose()
 		return m.refreshManually()
-	}
-	// Any other key closes a question, so stray typing cannot hold it open for a
-	// later enter or y.
-	if m.fold.kind == foldBranch {
-		return m.cancelBranch()
 	}
 	return m.editText(message.Text, insertRunes)
 }
@@ -134,7 +128,6 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 func (m *model) press(entry key) tea.Cmd {
 	if _, asking := m.actionStatus().(statusQuestion); !asking && !entry.keepsResult {
 		m.status.begin()
-		m.leaveClose()
 	}
 	if refusal := entry.refusal(m); refusal != "" {
 		m.refuse(refusal)
@@ -147,10 +140,6 @@ func (m *model) press(entry key) tea.Cmd {
 // retires what it owns.
 func (m *model) closeFold() {
 	for m.fold.kind != foldNone {
-		if m.fold.branch != nil {
-			m.leaveClose()
-			return
-		}
 		entries := m.keys()
 		escape := slices.IndexFunc(entries, func(entry key) bool { return slices.Contains(entry.keys, "esc") })
 		entries[escape].act(m)
@@ -189,8 +178,6 @@ func (m *model) keys() []key {
 		entries = m.tableKeys()
 	case m.fold.kind == foldUsage:
 		entries = m.usageKeys()
-	case m.fold.kind == foldBranch:
-		return nil
 	case m.fold.kind == foldDraft:
 		entries = m.draftKeys()
 	case m.fold.kind == foldConversations:

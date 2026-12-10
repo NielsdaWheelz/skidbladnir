@@ -25,7 +25,14 @@ func barValue(text string) string {
 }
 
 func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
-	status := line{{text: "▌", role: goldRole}, {text: q.verb, role: goldRole, bold: true}, {text: " " + barValue(f.subject)}}
+	verb := goldRole
+	if q.destructive {
+		verb = emberRole
+	}
+	status := line{{text: "▌", role: goldRole}, {text: q.verb, role: verb, bold: true}}
+	if f.subject != "" {
+		status = append(status, span{text: " " + barValue(f.subject)})
+	}
 	keys := appendHint(nil, key{show: "enter", label: q.verb})
 	var caption line
 	if s := q.slot; s != nil {
@@ -51,7 +58,7 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 			}
 		}
 		status = append(status, span{text: "›", role: goldRole})
-		if f.options != nil {
+		if f.options != nil && !s.stepped {
 			matches := s.ranked(f.options)
 			if s.kind == textSlot && len(matches) > 0 {
 				keys = appendHint(keys, key{show: "↑↓", label: "suggest"})
@@ -82,6 +89,10 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 		caption = line{{text: " " + displaytext.SingleLine(q.said), role: emberRole}}
 	}
 	keys = appendHint(keys, key{show: "esc", label: "cancel"})
+	if f.warning {
+		keys = append(keys, span{text: "  codex may stop unrelated programs"})
+		fits = fits && keys.width()+1 <= width
+	}
 	return [3]line{barClip(status, width).filled(g.raise, width), barClip(caption, width).filled(g.raise, width), barClip(append(line{{text: " "}}, keys...), width)}, fits
 }
 

@@ -13,7 +13,6 @@ type foldKind uint8
 
 const (
 	foldNone foldKind = iota
-	foldBranch
 	foldDraft
 	foldConversations
 	foldLiveActions
@@ -24,7 +23,6 @@ const (
 type fold struct {
 	kind          foldKind
 	seeded        bool
-	branch        *branchDialog
 	usage         usagePage
 	conversations *conversationPicker
 	browser       browserRowKey
@@ -41,12 +39,6 @@ func (f fold) inline() bool {
 
 // A lost opening never acquires the successor row, even if its subject returns.
 func (m *model) reconcileRowLoss(lostMachine string) {
-	if d := m.fold.branch; d != nil && d.source != (browserRowKey{}) {
-		row := m.rowForReference(d.request.Ref)
-		if row == nil || sessionBrowserRow(row).key != d.source {
-			m.leaveClose()
-		}
-	}
 	if lostMachine != "" {
 		switch m.fold.kind {
 		case foldDraft:
@@ -132,7 +124,7 @@ func (f *frame) composeInline(cursor int, lines []line) {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldUsage || f.kind == foldBranch || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
+	return f.kind == foldUsage || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -228,8 +220,6 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 		for len(lines) < capacity {
 			lines = append(lines, nil)
 		}
-	case dialog.kind == foldBranch:
-		return nil
 	case dialog.kind == foldDraft:
 		background = m.ground.forge
 		lines = m.createLines(capacity, width)

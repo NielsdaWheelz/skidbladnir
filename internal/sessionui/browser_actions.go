@@ -19,6 +19,9 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 	if selected {
 		mark = span{text: "▌", role: goldRole}
 	}
+	if m.closingLip(row.key) {
+		mark = span{text: "▌", role: emberRole}
+	}
 	lineOut := line{mark}
 	if width < 2 {
 		return lineOut

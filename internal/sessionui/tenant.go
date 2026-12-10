@@ -66,7 +66,7 @@ func (m *model) keysOwner() keysOwner {
 	if m.tenant == nil {
 		return keysList
 	}
-	if p := m.chat(); p != nil && (p.paneModal() || m.fold.branch != nil && m.fold.branch.reader == p) {
+	if p := m.chat(); p != nil && (p.paneModal()) {
 		return keysTenant
 	}
 	if m.nav != nil {

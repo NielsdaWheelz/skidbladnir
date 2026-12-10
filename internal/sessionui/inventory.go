@@ -21,7 +21,8 @@ type inventoryLane struct {
 	backoff          time.Duration
 	watch            *currentWatch
 	// Exact lifetimes that read ready before the host or hub was fenced.
-	ready map[api.SessionRef]bool
+	ready        map[api.SessionRef]bool
+	closeRefresh map[api.SessionAddress]uint64
 }
 
 type currentWatch struct {
@@ -253,6 +254,11 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			m.checkoutAfterInventory(previous, received)
 			m.reconcileCloses(received)
 			m.peers[index] = received
+			for address, after := range owner.closeRefresh {
+				if message.generation > after {
+					delete(owner.closeRefresh, address)
+				}
+			}
 			owner.ready = nil
 		} else {
 			m.checkInventory(index)

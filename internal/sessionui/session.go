@@ -86,7 +86,7 @@ type model struct {
 	guest                 bool
 	busy                  bool
 	closing               *branchDialog // submitted proposal, independent of the fold on screen
-	closeInput            *branchDialog
+	home                  closeReturn
 	inputTTY              *readerTerminal
 	width, height         int
 	status                windowStatus
@@ -128,7 +128,6 @@ type model struct {
 	managedViews          map[fleetclient.Reference]*passageView
 	shortcutOrigin        navBinding
 	nativePrefix          compositor.NavEvent
-	parkClose             *paneClosePark
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
 	dismissedPrompts      map[api.ReviewThreadRef]string
 	compactionAnswers     map[api.ReviewThreadRef]compactionAnswer
@@ -270,6 +269,14 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if enter, ok := message.(paintedEnter); ok {
 		message, enterFrame = enter.press, enter.frame
 	}
+	if m.rail.client == nil {
+		switch message.(type) {
+		case tea.BlurMsg:
+			m.blurred = true
+		case tea.FocusMsg:
+			m.blurred = false
+		}
+	}
 	defer func() {
 		m.settleBar()
 		if m.height >= minimumHeight {
@@ -280,7 +287,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if k, ok := message.(tea.KeyPressMsg); ok {
 		if !enterKey(k.String()) {
 			m.enterUntil = time.Time{}
-		} else if m.keysOwner() != keysTenant {
+		} else if m.keysOwner() != keysTenant || m.now.Before(m.enterUntil) {
 			held := m.now.Before(m.enterUntil)
 			m.enterUntil = m.now.Add(enterQuiet)
 			if held {
@@ -288,24 +295,17 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			}
 		}
 	}
-	switch review := message.(type) {
-	case closeReviewAccepted:
-		m.acceptCloseReview(review)
-		return m, nil
-	case closeReviewFinished:
-		return m, m.finishCloseReview(review)
+
+	if command, handled := m.closeReturnInput(message); handled {
+		return m, command
 	}
-	if m.closeInput != nil {
+	if m.closing != nil {
 		switch message.(type) {
-		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
+		case tea.KeyPressMsg, tea.MouseMsg, tea.PasteMsg:
 			return m, nil
 		}
 	}
 
-	if k, ok := message.(tea.KeyPressMsg); ok && !k.IsRepeat && k.Code == 'y' && k.Mod&^(tea.ModCapsLock|tea.ModNumLock) == 0 && m.inputTTY != nil &&
-		m.parkClose == nil && m.fold.branch == nil {
-		m.inputTTY.reviewInput.WorkYHandled()
-	}
 	if _, mouse := message.(tea.MouseMsg); mouse && (m.discardMouse || m.height < minimumHeight) {
 		m.discardMouse = false
 		return m, nil
@@ -366,7 +366,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			}
 			next = tea.Batch(next, m.followSide(), m.refreshUsage(demand), m.prepareQuotaDetails())
 		}
-		if m.chat() != nil && previousFold != m.fold.kind && previousFold != foldBranch && m.fold.kind != foldBranch {
+		if m.chat() != nil && previousFold != m.fold.kind {
 			m.listKeys = m.fold.kind != foldNone
 		}
 		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
@@ -397,7 +397,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}
 	if _, blurred := message.(tea.BlurMsg); blurred {
 		if m.rail.client == nil {
-			m.bar = nil
+			m.blurCloseBar()
 		}
 		m.leaveStatusQuestion()
 	}
@@ -490,7 +490,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}
 	if m.standalone && m.launchVisit == nil {
 		switch message.(type) {
-		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg,
+		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg, exactCloseMsg,
 			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
 		default:
 			return m, nil

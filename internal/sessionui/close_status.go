@@ -48,28 +48,7 @@ func (m *model) reconcileCloses(peer fleetclient.Peer) {
 	}
 }
 
-// Losing the answering view retires its question. A submitted leaf still
-// owns its receipt and any resulting uncertainty.
-func (m *model) leaveClose() {
-	d := m.fold.branch
-	if d == nil {
-		return
-	}
-	m.fold = fold{}
-	if d.phase == closeLoading {
-		if d.cancel != nil {
-			d.cancel()
-		}
-		d.phase = closeSettled
-		m.status.finish(d.operation, nil)
-	}
-	if m.closing == d {
-		m.busy = false
-	}
-}
-
 func (m *model) leaveStatusQuestion() {
-	m.leaveClose()
 	if p := m.fold.conversations; p != nil {
 		if p.lifecycle != nil {
 			p.lifecycle.confirmDelete = false
@@ -87,17 +66,6 @@ func (m *model) leaveStatusQuestion() {
 }
 
 func (m *model) actionStatus() statusForeground {
-	if d := m.fold.branch; d != nil && d.here(m) {
-		switch d.phase {
-		case closeLoading:
-			return statusWorking{"checking sessions under " + d.name + "…"}
-		case closeSending:
-			return statusWorking{"closing " + d.name + "…"}
-		}
-	}
-	if d := m.closing; d != nil && d.operation == m.status.operation {
-		return statusWorking{"closing " + d.name + "…"}
-	}
 	if open := m.rail.waitingReader; open != nil && m.navOpening == nil {
 		return statusWorking{"opening " + open.reader.name + "… · esc cancel"}
 	}

@@ -8,11 +8,13 @@ import (
 
 // check projects live inventory onto the focused slot. Only perform sends an effect.
 type question struct {
-	verb, said string
-	place      foldKind
-	slot       *slot
-	check      func(*model) barFacts
-	perform    func(*model) tea.Cmd
+	verb, said  string
+	place       foldKind
+	slot        *slot
+	origin      navBinding
+	destructive bool
+	check       func(*model) barFacts
+	perform     func(*model) tea.Cmd
 }
 
 type barFacts struct {
@@ -20,6 +22,8 @@ type barFacts struct {
 	options                   []barOption
 	evidence                  []string // widest first, the last level is required
 	ended                     statusResult
+	lips                      []browserRowKey
+	warning                   bool
 }
 
 type barFrame struct {
@@ -31,6 +35,7 @@ type barFrame struct {
 func (m *model) ask(q *question) {
 	if m.bar == nil {
 		q.place = m.fold.kind
+		m.home = nil
 		m.touch = touch{}
 		m.bar = q
 	}
@@ -74,7 +79,7 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	}
 	if k == "esc" || k == "ctrl+c" {
 		m.bar = nil
-		return observed, true
+		return tea.Batch(observed, m.closeHome(q.origin)), true
 	}
 	f := &m.barFrame
 	facts := f.facts

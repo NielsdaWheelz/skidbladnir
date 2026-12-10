@@ -37,19 +37,8 @@ type clientEnded struct{ frame terminal.ErrorFrame }
 func (err clientEnded) Error() string { return err.frame.Message }
 func (err clientEnded) Unwrap() error { return ErrClientEnded }
 
-// ErrCloseRequested gives the direct caller the tty for a local confirmation.
-var ErrCloseRequested = errors.New("close requested")
-
 // ErrOpeningRevoked leaves the exact destination unopened after a focus loss.
 var ErrOpeningRevoked = errors.New("terminal opening lost focus")
-
-// DraftRequested gives the direct caller the tty for a fresh or seeded form.
-type DraftRequested struct {
-	Clone   bool
-	ignored bool
-}
-
-func (DraftRequested) Error() string { return "session draft requested" }
 
 // Result keeps optional notification failures separate from terminal ownership.
 type Result struct {
@@ -57,19 +46,12 @@ type Result struct {
 	RestoreErr        error
 	NotificationErr   error
 	EarlyInputIgnored bool
-	ReviewInput       *ReviewInput
 }
 
 // Run owns one exact terminal visit. Notification failures remain secondary.
 // The caller holds input and output as ttys.
 func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File) Result {
-	return RunAfterReview(ctx, client, target, input, output, nil)
-}
-
-// RunAfterReview returns the tty to the same guest, consuming any unfinished
-// paste or key from the review before accepting input for the new connection.
-func RunAfterReview(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, prior *ReviewInput) Result {
-	return run(ctx, client, target, input, output, stageOptions{reservePrefix: true, review: prior})
+	return run(ctx, client, target, input, output, stageOptions{reservePrefix: true})
 }
 
 // RunOpening accepts a direct launch handoff whose terminal still reports focus.
@@ -92,7 +74,7 @@ type stageOptions struct {
 	opening          bool
 	reservePrefix    bool
 	review           *ReviewInput
-	park             func([]byte, bool) (compositor.NavKey, bool, error)
+	park             func([]byte) (compositor.NavKey, bool, error)
 	firstPaint       func(func() error) error
 	onReady          func() error
 	onPresent        func() error
@@ -147,12 +129,6 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	if stage.review == nil {
 		stage.review = &ReviewInput{}
 	}
-	returningTTY := stage.reservePrefix && stage.navigation == nil
-	if returningTTY {
-		stage.review.earlyY = false
-		stage.review.resetWorkCounts()
-		defer func() { result.ReviewInput = stage.review }()
-	}
 	directOpening := stage.opening && stage.navigation == nil
 	var original *term.State
 	if directOpening {
@@ -198,7 +174,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	}(ctx)
 	defer func() {
 		// The visit owns the notification request. Slow hub I/O must not
-		// retain the tty on detach or before a local close review.
+		// retain the tty on detach.
 		cancel()
 		err := <-acknowledged
 		select {
@@ -264,28 +240,21 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	}
 	defer func() {
 		var queued []byte
-		var ignored bool
 		if join != nil {
 			queued = join()
 		}
-		if returningTTY {
+		if stage.reservePrefix && stage.navigation == nil {
 			// Before first paint, fragments belong to the opening gate.
 			// After first paint, the route already holds the live decoder.
 			if gate.keys.incomplete() {
 				stage.review.keys = gate.keys
 			}
-			parked, err := stage.review.Park(context.WithoutCancel(ctx), input, queued)
+			_, err := stage.review.Park(context.WithoutCancel(ctx), input, queued)
 			if err != nil && !errors.Is(err, io.EOF) {
 				result.RestoreErr = errors.Join(result.RestoreErr, err)
 			}
-			if draft, ok := errors.AsType[DraftRequested](result.Err); ok {
-				ignored = parked.Ignored || draft.ignored
-			}
-			if !errors.Is(result.Err, ErrCloseRequested) {
-				stage.review.earlyY = false
-			}
 		}
-		result.EarlyInputIgnored = gate.ignored || ignored
+		result.EarlyInputIgnored = gate.ignored
 	}()
 	if err := startReading(); err != nil {
 		return Result{Err: err}
@@ -313,7 +282,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	}
 	// The browser moves physical focus before requesting a park. Its new
 	// reader must wait for this boundary before it can acquire a lease.
-	stage.park = func(tail []byte, closeReview bool) (compositor.NavKey, bool, error) {
+	stage.park = func(tail []byte) (compositor.NavKey, bool, error) {
 		ignored := stage.review.discard(tail)
 		parked, err := stage.review.Park(ctx, input, join())
 		if err != nil {
@@ -332,10 +301,6 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		if !clear {
 			ack = compositor.NavParkUncertain
 		}
-		if closeReview && stage.review.earlyY {
-			ack = compositor.NavParkEarlyConfirm
-		}
-		stage.review.earlyY = false
 		return ack, ignored || parked.Ignored, startReading()
 	}
 	initial := terminal.Resize{Columns: columns, Rows: rows}
@@ -659,13 +624,6 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 					err = forward(keys.flushFraming())
 				}
 				if leaving || err != nil || inputClosed && route.pending == nil {
-					if stage.navigation == nil {
-						ignored := stage.review.discard(route.tail)
-						if draft, ok := errors.AsType[DraftRequested](err); ok {
-							draft.ignored = ignored
-							err = draft
-						}
-					}
 					return detach(errors.Join(inputErr, err))
 				}
 				continue

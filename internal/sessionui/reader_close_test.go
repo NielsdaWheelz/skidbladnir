@@ -20,7 +20,7 @@ func closeFixture(t *testing.T, label string) (model, fleetclient.Row, api.LiveT
 	}
 	row := fleetclient.Row{Label: label, Available: true, Session: fleetclient.Session{
 		Ref:  fleetclient.Ref{Reference: fleetclient.Reference{Machine: host, ConversationID: conversation}},
-		Name: "visible", TerminalStatus: api.UnknownStatus(api.ReasonNativeUnobserved), Open: api.SessionOpen{Kind: "managed"}, LiveTargets: []api.LiveTarget{target},
+		Name: "visible", Slot: &api.RecoverySlotRef{SessionID: api.RecoverySessionID(api.NewUUID()), Revision: 1}, Family: &api.CurrentFamily{}, TerminalStatus: api.UnknownStatus(api.ReasonNativeUnobserved), Open: api.SessionOpen{Kind: "managed"}, LiveTargets: []api.LiveTarget{target},
 		Agent: &fleetclient.Agent{Provider: "Codex", PID: 1234, StartIdentity: "first"},
 	}}
 	peer := fleetclient.Peer{Machine: host, Label: label, OK: true, Sessions: []fleetclient.Session{row.Session},
@@ -36,26 +36,23 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	p := &passageView{browser: m, ref: ref, name: "visible", live: &target, width: 80, height: 24, ground: &m.ground, triage: &m.triage}
 	m.standalone, p.height = true, m.height-3
 	m.tenant = p
-	// Reserve the tty owner. This test inspects the dialog handed to it.
-	m.closeInput = &branchDialog{}
 	prefix := tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl}
 	x := tea.KeyPressMsg{Code: 'x', Text: "x"}
 
 	m.updatePaneInput(prefix)
 	p.latest.Epoch = "new writer"
-	if _, handled := m.updatePaneInput(x); !handled || m.fold.branch != nil {
+	if _, handled := m.updatePaneInput(x); !handled || m.bar != nil {
 		t.Fatal("a stale suffix reached the new writer")
 	}
 	p.latest.Epoch = target.Binding.(api.ManagedBinding).Epoch
 	m.updatePaneInput(prefix)
 	m.updatePaneInput(x)
-	d := m.fold.branch
-	if d == nil || d.reader != p || d.request.Ref != ref || d.lifecycle.target != target || m.closing != nil {
-		t.Fatal("preview lost the viewed conversation")
+	if m.bar == nil || m.bar.origin.(navManaged).reader != p || m.closing != nil {
+		t.Fatal("close lost the viewed conversation")
 	}
-	m.cancelBranch()
-	if m.fold.branch != nil || m.closing != nil || m.chat() != p {
-		t.Fatal("cancel must leave the original reader open")
+	m.barInput(tea.KeyPressMsg{Code: tea.KeyEscape}, 0)
+	if m.bar != nil || m.closing != nil || m.chat() != p || m.listKeys {
+		t.Fatal("cancel must return keys to the original reader")
 	}
 
 	// A shell drawer can be visiting a different session on the same host.
@@ -72,7 +69,7 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	p.terminalDrawer = &passageTerminal{mode: "live", choice: shellChoice{target: raw}}
 	m.updatePaneInput(prefix)
 	m.updatePaneInput(x)
-	if d := m.fold.branch; d == nil || d.request.Ref != shell || d.terminal == nil || *d.terminal != p.terminalDrawer.choice.target || !d.here(m) || p.terminalDrawer.mode != "live" {
+	if m.bar == nil || m.bar.origin.(navManaged).drawer != p.terminalDrawer || !strings.Contains(m.bar.check(m).subject, "shell") || p.terminalDrawer.mode != "live" {
 		t.Fatal("closing the drawer targeted its containing conversation")
 	}
 }
@@ -115,30 +112,29 @@ func TestReaderShortcutKeepsTheVisitAndHistoryDistinct(t *testing.T) {
 
 func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
 	m, row, root := closeFixture(t, "laptop")
-	d := m.openCloseTarget(row.Session.Ref.Reference, "atlas", "laptop", nil, nil)
-	if d == nil || d.lifecycle.target != root {
-		t.Fatal("list close must bind the exact selected writer")
+	if !m.askClose(&row, nil, nil) || m.bar.check(&m).subject != "visible on laptop" {
+		t.Fatal("list close must bind the selected writer")
 	}
-	cmd, handled := m.updateReader(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	if cmd != nil || handled && m.closing != nil || m.busy {
-		t.Fatal("an ordinary decoded y must not submit a close")
+	m.barInput(tea.KeyPressMsg{Code: 'y', Text: "y"}, 0)
+	if m.closing != nil || m.bar == nil {
+		t.Fatal("y changed the close question")
 	}
 	child := root
 	child.Address.Instance = api.InstanceID(api.NewUUID())
 	plan := &api.ClosePlan{Members: []api.CloseMember{{Target: root, Name: "atlas"}, {Target: child, Name: "atlas"}}}
-	view := describeClose(plan, map[string]string{root.Address.Host: "laptop"})
-	if view.title != "close atlas and its descendant?" ||
-		!strings.Contains(view.members[0], string(root.Address.Instance)) ||
-		!strings.Contains(view.members[1], string(child.Address.Instance)) {
-		t.Fatal("the question must disambiguate identical names")
+	lines := closeProgress(plan, fleetclient.CloseReceipt{}, map[string]string{root.Address.Host: "laptop"})
+	if !strings.Contains(lines[0], string(root.Address.Instance)) || !strings.Contains(lines[1], string(child.Address.Instance)) {
+		t.Fatal("the receipt lost its disambiguation")
 	}
-	if got := closeConsequence(plan); !strings.Contains(got, "unfinished work may be lost") || !strings.Contains(got, "another program may stop") {
-		t.Fatalf("the review lost the managed close consequences: %s", got)
+}
+
+func closeAttemptFixture(t *testing.T, m *model, row fleetclient.Row) *branchDialog {
+	t.Helper()
+	d := &branchDialog{request: fleetclient.Request{Ref: row.Session.Ref.Reference}, name: "atlas", label: row.Label, operation: m.status.beginWork("closing atlas…")}
+	if err := m.bindCloseSelection(d); err != nil {
+		t.Fatal(err)
 	}
-	m.cancelBranch()
-	if m.fold.branch != nil || m.closing != nil {
-		t.Fatal("cancel must discard the inert question")
-	}
+	return d
 }
 
 func closeReceipt(d *branchDialog, target api.LiveTarget, phase api.ClosePhase, proof *api.CloseEffect) exactCloseMsg {
@@ -161,7 +157,7 @@ func checkedCloseMessage(d *branchDialog, result api.LifecycleCloseResult) exact
 
 func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 	m, row, live := closeFixture(t, "laptop")
-	d := m.openCloseTarget(row.Session.Ref.Reference, "atlas", "laptop", nil, nil)
+	d := closeAttemptFixture(t, &m, row)
 	d.phase = closeSending
 	newer := m.status.begin()
 	m.status.finish(newer, statusReceipt{"copied"})
@@ -189,30 +185,134 @@ func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 func TestCloseStatusScopeAndFit(t *testing.T) {
 	m, row, live := closeFixture(t, "macbook")
 	m.width, m.height, m.cursor = 24, 9, -1
-	open := func() *branchDialog {
-		return m.openCloseTarget(row.Session.Ref.Reference, "atlas", "macbook", nil, nil)
+	if !m.askClose(&row, nil, nil) {
+		t.Fatal("close did not ask")
 	}
-	d := open()
-	if m.statusPresentation().questionFits {
-		t.Fatal("browsing chrome is not allowed to confirm a close")
+	m.settleBar()
+	if m.barFrame.fits {
+		t.Fatal("an elided close cannot confirm")
 	}
-	m.leaveClose()
-	if d.phase != closeSettled || m.fold.branch != nil {
-		t.Fatal("leaving must retire an unsubmitted question")
+	m.barInput(tea.KeyPressMsg{Code: tea.KeyEscape}, 0)
+	if m.bar != nil {
+		t.Fatal("escape kept the question")
 	}
-	d = open()
+	d := closeAttemptFixture(t, &m, row)
 	d.phase, m.closing, m.busy = closeSending, d, true
-	m.leaveClose()
 	effect := &api.CloseEffect{Phase: "closed", Terminal: "closed", Writer: "provider_released", ExitProof: "fixture-exit"}
 	m.onExactClose(closeReceipt(d, live, api.CloseClosed, effect))
-	if !slices.Contains(d.lifecycle.confirmed, live) {
+	if !slices.Contains(d.lifecycle.confirmed, live) || m.busy || m.closing != nil {
 		t.Fatal("leaving the view suppressed an already authorized leaf")
+	}
+}
+
+func TestRestoredCloseShowsOutcomeWithoutOriginalStatusSlot(t *testing.T) {
+	m, row, live := closeFixture(t, "laptop")
+	d := closeAttemptFixture(t, &m, row)
+	d.phase, d.operation = closeSending, 0
+	m.onExactClose(checkedCloseMessage(d, api.LifecycleCloseResult{Root: live.Address, Phase: api.CloseRefused, Reason: "target_changed"}))
+	if got := m.status.result(); got != (statusFailure{"atlas changed · move to it and press x"}) && got != (statusFailure{"atlas changed · press x again"}) {
+		t.Fatalf("restored observation did not publish its refusal: %#v", got)
+	}
+}
+
+func TestCloseMovingFrameCannotGrantQueuedEnter(t *testing.T) {
+	m, _, _ := closeFixture(t, "host")
+	m.rebuild()
+	m.ask(&question{verb: "close", check: func(*model) barFacts { return barFacts{subject: "atlas"} },
+		perform: func(*model) tea.Cmd { t.Fatal("a moving frame granted enter"); return nil }})
+	m.rail.moving = true
+	m.settleBar()
+	writeBarFrame(t, &m)
+	early := paintedEnter{tea.KeyPressMsg{Code: tea.KeyEnter}, m.navOutput.statusFrame.Load()}
+	m.rail.moving = false
+	m.settleBar()
+	writeBarFrame(t, &m)
+	m.Update(early)
+	if m.bar == nil || m.bar.said != "enter ignored · not yet shown" {
+		t.Fatal("the frame after handoff did not invalidate queued enter")
+	}
+}
+
+func TestCloseRetiresWhenVisitGoesButRootRemains(t *testing.T) {
+	m, _, live := closeFixture(t, "host")
+	m.rebuild()
+	v := &visit{live: &live, id: "visit", presented: true}
+	m.rail.state.Live, m.rail.state.Visit, m.tenant = true, v.id, v
+	q := &question{verb: "close", origin: navNative{v}, check: func(*model) barFacts { return barFacts{subject: "atlas"} }}
+	m.ask(q)
+	m.settleBar()
+	if m.bar != q {
+		t.Fatal("did not retain question for the live origin")
+	}
+	m.tenant = nil
+	m.rail.state.Live = false
+	m.settleBar()
+	if m.bar != nil || m.home != nil || len(m.peers[0].Sessions) == 0 {
+		t.Fatal("a retired visit retained its close or attempted to return keys")
+	}
+}
+
+func TestCloseReturnWaitsForFocus(t *testing.T) {
+	m := &model{blurred: true, listKeys: true}
+	p := &passageView{browser: m}
+	m.tenant = p
+	origin := m.currentPaneBinding()
+	m.home = homePending{origin}
+	if cmd, handled := m.closeReturnInput(tea.KeyPressMsg{Code: 'f', Text: "f"}); cmd != nil || !handled || m.home == nil || !m.listKeys {
+		t.Fatal("a queued key returned focus while the browser was blurred")
+	}
+	m.blurred = false
+	if cmd, handled := m.closeReturnInput(tea.KeyPressMsg{Code: 'f', Text: "f"}); cmd != nil || !handled || m.home != nil || m.listKeys {
+		t.Fatal("a fresh key did not return the original focus")
+	}
+}
+
+func TestCloseSiblingPaneUsesItsOwnSlot(t *testing.T) {
+	m, _, root := closeFixture(t, "host")
+	ref := fleetclient.Reference{Machine: root.Address.Host, TmuxID: "$2", IdentityToken: "v1-" + strings.Repeat("1", 32) + ".10.20.2"}
+	makePane := func(paneID string) fleetclient.Session {
+		ref.PaneID = paneID
+		generation := api.NewUUID()
+		live := root
+		live.Address.Instance = api.InstanceID(api.NewUUID())
+		live.Binding = api.NewOwnedBinding(ref.Target(), generation)
+		s := fleetclient.ObservedLifecycleLaunch(live, "shared", "", "").Session
+		s.Slot = &api.RecoverySlotRef{SessionID: api.RecoverySessionID(api.NewUUID()), Revision: 1}
+		s.RawPanes = []api.RawPane{{PaneID: paneID, Generation: generation}}
+		return s
+	}
+	a, b := makePane("%3"), makePane("%4")
+	m.peers[0].Sessions = []fleetclient.Session{a, b}
+	panes := m.browserPanes(a)
+	if len(panes) != 2 || len(m.peers[0].Sessions[0].RawPanes) != 1 {
+		t.Fatal("siblings did not share a display without coalescing the inventory")
+	}
+	raw := b.RawTerminal(panes[1])
+	if sibling := m.rowForClose(a.Ref.Reference, &raw); sibling == nil || sibling.Session.Slot != b.Slot || m.onlyClosePane(&raw) {
+		t.Fatal("the second pane lost its authority or was treated as the whole session")
+	}
+}
+
+func TestCloseScopeDeltaRemainsAfterNewerStatus(t *testing.T) {
+	m, row, live := closeFixture(t, "host")
+	d := closeAttemptFixture(t, &m, row)
+	root := api.SessionAddress{Host: live.Address.Host, Enrollment: live.Address.Enrollment, SessionID: row.Session.Slot.SessionID}
+	missing, added := root, root
+	missing.SessionID, added.SessionID = api.RecoverySessionID(api.NewUUID()), api.RecoverySessionID(api.NewUUID())
+	sealed := &api.ClosePlan{Members: []api.CloseMember{{Membership: &api.CloseMembership{Session: root}}, {Membership: &api.CloseMembership{Session: added}}}}
+	if got := closeScopeDelta([]api.SessionAddress{root, missing}, sealed); got != "1 added · 1 left out" {
+		t.Fatalf("changed scope read %q", got)
+	}
+	m.receipt("newer status")
+	m.finishClose(d, statusReceipt{"close scope changed · 1 added · 1 left out"}, nil)
+	if m.status.result() != (statusReceipt{"newer status"}) || len(m.status.late) != 1 || !strings.Contains(m.status.late[0].text, "1 left out") {
+		t.Fatal("superseding status erased the exact close delta")
 	}
 }
 
 func TestPartialCloseRetainsOnlyUnconfirmedWriter(t *testing.T) {
 	m, row, root := closeFixture(t, "laptop")
-	d := m.openCloseTarget(row.Session.Ref.Reference, "atlas", "laptop", nil, nil)
+	d := closeAttemptFixture(t, &m, row)
 	inc := d.lifecycle.key.Incarnation
 	planKey := api.OperationKey{Incarnation: inc, ID: api.NewUUID()}
 	child := root

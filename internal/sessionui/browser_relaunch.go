@@ -36,6 +36,8 @@ type resumeClose struct {
 	Plan       *api.ClosePlan
 	Name, Host string
 	Ref        fleetclient.Reference
+	Session    api.SessionAddress
+	Predicted  []api.SessionAddress
 }
 
 func (r browserRelaunch) available() bool {
@@ -59,14 +61,12 @@ func (m *model) resumeBrowser() browserResume {
 		next.Selected, next.Open = p.live, true
 	} else if v := m.nativeVisit(); v != nil && v.live != nil {
 		next.Selected, next.Open = v.live, true
-	} else if d := m.fold.branch; d != nil {
-		next.Selected = &d.lifecycle.target
 	} else if row := m.selectedRow(); row != nil && len(row.Session.LiveTargets) == 1 {
 		next.Selected = &row.Session.LiveTargets[0]
 	}
 	record := func(d *branchDialog) {
 		w := d.lifecycle
-		next.Closes = append(next.Closes, resumeClose{w.target, w.key, w.plan, d.name, d.label, d.request.Ref})
+		next.Closes = append(next.Closes, resumeClose{w.target, w.key, w.plan, d.name, d.label, d.request.Ref, d.session, d.predicted})
 	}
 	for _, unresolved := range m.unresolvedCloses {
 		record(unresolved.dialog)
@@ -79,7 +79,7 @@ func (m *model) resumeBrowser() browserResume {
 
 func (m *model) relaunchBrowser() tea.Cmd {
 	if m.rail.moving || m.navOpening != nil ||
-		m.fold.kind != foldNone && m.fold.kind != foldBranch || m.chat() != nil && m.chat().paneModal() {
+		m.fold.kind != foldNone || m.chat() != nil && m.chat().paneModal() {
 		m.fail("leave this editor before relaunching")
 		return nil
 	}
@@ -107,7 +107,8 @@ func (m *model) restoreBrowser(data []byte) {
 	for _, check := range next.Closes {
 		if check.Key.Valid() && check.Target.Valid() {
 			d := &branchDialog{phase: closeSettled, name: check.Name, label: check.Host,
-				request:   fleetclient.Request{Ref: check.Ref},
+				request: fleetclient.Request{Ref: check.Ref},
+				session: check.Session, predicted: check.Predicted,
 				lifecycle: &lifecycleCloseDialog{target: check.Target, key: check.Key, plan: check.Plan}}
 			m.unresolvedCloses = append(m.unresolvedCloses, unresolvedClose{dialog: d, summary: "checking close"})
 		}

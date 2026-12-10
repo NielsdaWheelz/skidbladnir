@@ -34,7 +34,6 @@ const (
 	NavCloseKey
 	NavParked
 	NavParkUncertain
-	NavParkEarlyConfirm
 	NavFreshKey
 	NavCloneKey
 )
@@ -48,7 +47,7 @@ const (
 	NavLiteral
 	NavYield
 	NavDetach
-	NavParkClose
+	NavTakeClose
 	NavParkDraft
 )
 

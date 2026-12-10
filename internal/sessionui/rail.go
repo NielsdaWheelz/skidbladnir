@@ -146,6 +146,13 @@ func (m *model) finishMovement(result movementResult) tea.Cmd {
 		o.ready = nil
 		m.readyPaneNative(ready)
 	}
+	if q := m.bar; q != nil && result.err != nil {
+		if origin, native := q.origin.(navNative); native {
+			m.bar, m.home = nil, homePending{origin}
+			m.fail("could not take the keys for close · press ctrl+] x again")
+			return command
+		}
+	}
 	if v := m.nativeVisit(); result.err != nil && m.rail.err == nil && v != nil && returns == m.rail.state.Returns {
 		m.fail("could not return the keys to " + v.subject() + ".")
 	}
@@ -434,8 +441,10 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.touch.pressed = pointerTarget{}
 		}
 	}
-	if state.StageKeys || !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
-		m.bar = nil
+	if state.StageKeys {
+		m.bar, m.home = nil, nil
+	} else if !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
+		m.blurCloseBar()
 	}
 	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
 		m.status.inspection = nil

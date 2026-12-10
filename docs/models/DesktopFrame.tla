@@ -9,7 +9,7 @@ Keys == {<<"chat", "a", 1>>, <<"chat", "a", 2>>, <<"chat", "b", 1>>,
 Chats == {"a", "b"}
 Sizes == {"small", "narrow", "middle", "wide small", "wide floor", "wide room"}
 Regions == {"frame", "stage", "sidebar"}
-Coverings == {"none", "drawer", "modal", "close"}
+Coverings == {"none", "drawer", "modal"}
 Selections == [held : 0..2, row : 0..2]
 NoCapture == [region |-> None, key |-> None]
 NoReply == [key |-> None, fenced |-> FALSE]
@@ -40,7 +40,7 @@ Init ==
     /\ checkout = [reply |-> NoReply, report |-> None]
 
 Open(k) ==
-    /\ opening = None /\ k # shown /\ cover # "close"
+    /\ opening = None /\ k # shown
     /\ opening' = k
     /\ UNCHANGED <<shown, owner, picks, size, cover, pointer, checkout>>
 
@@ -63,8 +63,11 @@ Resize(s) ==
     /\ UNCHANGED <<shown, opening, owner, picks, cover, pointer, checkout>>
 Cover(c) ==
     /\ opening = None /\ IsChat /\ cover' = c
-    /\ owner' = IF c = "close" THEN "tenant" ELSE owner
-    /\ UNCHANGED <<shown, opening, picks, size, pointer, checkout>>
+    /\ UNCHANGED <<shown, opening, owner, picks, size, pointer, checkout>>
+AskClose ==
+    /\ opening = None /\ Fits /\ cover \in {"none", "drawer"}
+    /\ owner' = "list"
+    /\ UNCHANGED <<shown, opening, picks, size, cover, pointer, checkout>>
 Focus(k) ==
     /\ shown # None /\ opening = None /\ cover \in {"none", "drawer"} /\ k # owner
     /\ owner' = k
@@ -125,6 +128,7 @@ InputAndReplies ==
     \/ Ready \/ Refuse \/ LostVisit \/ Leave
     \/ \E s \in Sizes: Resize(s)
     \/ \E c \in Coverings: Cover(c)
+    \/ AskClose
     \/ \E k \in {"list", "tenant", "navigation"}: Focus(k)
     \/ Collect \/ SelectionEnter \/ SelectionStep \/ SelectionRemove \/ SelectionExit
     \/ \E r \in Regions: Press(r) \/ Release(r)
@@ -151,11 +155,11 @@ FocusVisible ==
 HeldVisible ==
     IsChat /\ Fits /\ Wide /\ Picked.held > 0 => Section = "sidebar"
 PanelYields == cover # "none" \/ ~Fits => Section # "stage"
-CloseOwnsWindow == cover = "close" => owner = "tenant" /\ opening = None
 SidebarFollows ==
     /\ checkout.report # None => checkout.report = shown
     /\ checkout.reply # NoReply /\ ~checkout.reply.fenced => checkout.reply.key = shown
 
+AskKeepsStage == [][AskClose => UNCHANGED <<shown, size, cover>>]_vars
 ResizeKeepsFocus == [][size' # size => UNCHANGED <<shown, owner, picks>>]_vars
 \* This constrains frame actions, not settlement of earlier tenant work.
 HiddenKeepsFocus == [][\A c \in Chats: c # Chat => picks'[c] = picks[c]]_vars

@@ -313,7 +313,7 @@ func (m *model) paintBody() paintedBrowser {
 func (m *model) settleBar() {
 	width, height := m.windowSize()
 	p := m.chat()
-	if q := m.bar; q != nil && (q.place != m.fold.kind || m.keysOwner() != keysList || !m.outerFocused() ||
+	if q := m.bar; q != nil && (q.place != m.fold.kind || !m.rail.moving && (m.keysOwner() != keysList || q.origin != nil && !m.closeOriginCurrent(q.origin)) || !m.outerFocused() ||
 		m.rail.err != nil || m.status.inspection != nil || m.launchVisit != nil || m.side.popup != popupNone ||
 		m.navOpening != nil || m.rail.waitingReader != nil || p != nil && p.diff != nil) {
 		m.bar = nil
@@ -324,6 +324,9 @@ func (m *model) settleBar() {
 		if facts.ended != nil {
 			m.bar = nil
 			m.enterUntil = m.now.Add(enterQuiet)
+			if q.origin != nil {
+				m.home = homePending{q.origin}
+			}
 			m.status.publish(facts.ended)
 		} else {
 			next.facts = facts
@@ -340,7 +343,7 @@ func (m *model) settleBar() {
 	case m.launchVisit != nil && m.launchVisit.park == nil:
 		screen.kind = screenLaunch
 		m.updatePaneFrame(navFrame{})
-	case p != nil && p.diff != nil && m.status.inspection == nil && (m.fold.branch == nil || m.fold.branch.reader != p):
+	case p != nil && p.diff != nil && m.status.inspection == nil:
 		screen.kind = screenDiff
 		screen.status = m.statusFrame(width, width, max(0, height-2))
 		next.lines[0] = screen.status.row
@@ -349,6 +352,8 @@ func (m *model) settleBar() {
 		screen.status = m.statusPresentation()
 		if q := m.bar; q != nil {
 			next.lines, next.fits = q.paint(next.facts, width, &m.ground)
+			// A displayed moving frame is not the frame that grants the keys.
+			next.fits = next.fits && !m.rail.moving
 		} else {
 			next.lines[0] = screen.status.row
 			next.lines[1] = m.caption()
@@ -421,7 +426,7 @@ func (m *model) View() tea.View {
 	left, top, stageWidth, stageHeight := m.stage()
 	if p != nil {
 		if m.status.inspection == nil && m.chatPaint.rows == nil {
-			owns := m.keysOwner() == keysTenant && !m.rail.moving && m.closeInput == nil && m.parkClose == nil &&
+			owns := m.keysOwner() == keysTenant && !m.rail.moving &&
 				m.fold.kind == foldNone && m.side.popup == popupNone
 			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
 		}
