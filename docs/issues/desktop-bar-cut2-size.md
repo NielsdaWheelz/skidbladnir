@@ -1,8 +1,8 @@
 # desktop bar cut 2 exceeds its size target
 
-against `4b4213e4`, the cut at `58472c62` takes its changed production go
-files from 13,910 lines and 4,300 decision arms to 13,747 and 4,263.
-that is 163 fewer lines and 37 fewer arms, not a fivefold reduction. these
+against `2fea2734`, the cut at `17d27690` takes its changed production go
+files from 14,104 lines and 4,331 decision arms to 13,945 and 4,300.
+that is 159 fewer lines and 31 fewer arms, not a fivefold reduction. these
 are whole-file deltas, not a fresh measurement of the map's original
 roughly 1,646-line replacement scope and 660-line target.
 
