@@ -275,10 +275,6 @@ func directoryGroup(w createWorld, handle, directory string) group.Label {
 	return w.viewGroup
 }
 
-func containsWords(text string, words []string) bool {
-	return !slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(text, word) })
-}
-
 func parentCandidates(peers []fleetclient.Peer, query string) []formCandidate {
 	var result []formCandidate
 	if query == "" {

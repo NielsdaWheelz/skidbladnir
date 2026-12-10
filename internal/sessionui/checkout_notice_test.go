@@ -54,6 +54,7 @@ func TestBrowserCheckoutPopupHints(t *testing.T) {
 	m.rail.state.Stage = compositor.Stage{Width: 80, Height: 21}
 	m.rebuild()
 	keys := func() string {
+		m.settleBar()
 		rows := strings.Split(m.View().Content, "\n")
 		return strings.TrimSpace(rows[m.footer().hints])
 	}

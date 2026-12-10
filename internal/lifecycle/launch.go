@@ -755,7 +755,7 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 			effect, effectErr = s.Runtime.CreateLifecycleAgent(ctx, permit, selected.options, selected.label)
 		}
 		display.group = selected.label.String()
-		display.workspace = selected.options.CWD
+		display.workspace = effect.CWD
 		display.name = selected.options.Profile
 	}
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -870,9 +870,9 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 		return api.LifecycleLaunchReceipt{}, err
 	}
 	var effect sessions.LifecycleAgentResult
-	display := launchDisplay{name: selected.options.Profile, group: selected.label.String(), workspace: selected.options.CWD}
+	display := launchDisplay{name: selected.options.Profile, group: selected.label.String()}
 	if selected.choice != nil && permit.RecoverySettings != nil {
-		display.name, display.workspace = permit.RecoverySettings.Profile, permit.RecoverySettings.CWD
+		display.name = permit.RecoverySettings.Profile
 	}
 	shell := selected.shell != nil
 	if shell {
@@ -885,6 +885,7 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 		}
 	} else {
 		effect, err = s.Runtime.ObserveLifecycleAgent(ctx, permit)
+		display.workspace = effect.CWD
 	}
 	wait := s.workloadWait(ctx, permit, &effect)
 	if wait != "" {

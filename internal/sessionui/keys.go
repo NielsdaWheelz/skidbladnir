@@ -39,9 +39,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		return previous + text
 	}
 	switch {
-	case m.fold.lost != nil:
-		draft := m.fold.lost
-		draft.text = change(draft.text)
 	case m.fold.usage.spendEntered:
 		// A switch case cannot bind pageSpend's result.
 		// A `mixed` or `unread` field holds no value, so the first character
@@ -61,10 +58,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 			m.activationDisarmed = false
 		}
 		m.editSearch(change(m.view.words))
-	case m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused:
-		m.editMetadataText(change(m.metadata.draft))
-	case m.fold.kind == foldParent && m.parentEditor.choosing():
-		m.editParentQuery(change(m.parentEditor.query))
 	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
 		return nil
 	case m.fold.kind == foldConversations && m.fold.conversations.bulkCustom:
@@ -105,10 +98,10 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		return action
 	}
 	pressed := message.String()
-	if _, sending := m.quotaDetails.review.(reviewSending); sending {
+	if m.quotaDetails.pending != nil {
 		return nil
 	}
-	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter") {
+	if m.activationDisarmed && m.fold.kind == foldNone && enterKey(pressed) {
 		return nil
 	}
 	if !m.busy && pressed == "ctrl+c" {
@@ -120,10 +113,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 			return m.press(entry)
 		}
 	}
-	if m.busy && m.fold.lost == nil {
-		return nil
-	}
-	if m.fold.lost == nil && m.fold.kind == foldParent && m.parentEditor.locked() {
+	if m.busy {
 		return nil
 	}
 	if pressed == "ctrl+r" {
@@ -136,10 +126,6 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.fold.kind == foldBranch {
 		return m.cancelBranch()
 	}
-	if m.fold.kind == foldConfirm {
-		m.closeFold()
-		return nil
-	}
 	return m.editText(message.Text, insertRunes)
 }
 
@@ -151,9 +137,6 @@ func (m *model) press(entry key) tea.Cmd {
 		m.leaveClose()
 	}
 	if refusal := entry.refusal(m); refusal != "" {
-		if entry.onRefusal != nil {
-			entry.onRefusal(m)
-		}
 		m.refuse(refusal)
 		return nil
 	}
@@ -182,7 +165,6 @@ type key struct {
 	keep        bool
 	keepsResult bool
 	can         func(*model) string
-	onRefusal   func(*model)
 	act         func(*model) tea.Cmd
 }
 
@@ -198,63 +180,17 @@ func (m *model) keys() []key {
 		return m.draftKeys()
 	}
 	if m.busy {
-		// The submitted request retains the writer. Its vanished draft can
-		// still be edited, parked, inspected, copied, or discarded locally.
-		switch {
-		case m.fold.lost != nil:
-			return m.lostKeys()
-		case m.parkedWrite != nil && m.fold.kind == foldDetails:
-			return m.detailKeys()
-		case m.parkedWrite != nil && m.fold.kind == foldNone && len(m.history) > 0:
-			return m.parkedDraftKeys()
-		default:
-			return nil
-		}
+		return nil
 	}
 	var entries []key
 	switch {
 	case m.chat() != nil && m.fold.kind == foldNone:
 		// The chat yields the browser's window-level option keys.
 		entries = m.tableKeys()
-	case m.fold.lost != nil:
-		entries = m.lostKeys()
-	case m.fold.kind == foldDetails:
-		entries = m.detailKeys()
 	case m.fold.kind == foldUsage:
 		entries = m.usageKeys()
 	case m.fold.kind == foldBranch:
 		return nil
-	case m.fold.kind == foldConfirm:
-		entries = []key{
-			{keys: []string{"y"}, show: "y", label: "send", rank: 1,
-				can: func(m *model) string {
-					if !m.statusCanConfirm() {
-						return "enlarge to confirm"
-					}
-					f := m.fold
-					current := m.rowForReference(f.request.Ref)
-					if current == nil {
-						return "the selected session changed"
-					}
-					if !current.Available {
-						return f.name + " on " + f.machine + " is " + m.rowUnavailability(*current) + "; nothing was sent."
-					}
-					return ""
-				},
-				act: func(m *model) tea.Cmd {
-					question := m.fold
-					m.fold = fold{}
-					subject := question.name + " on " + question.machine
-					return m.execute(question.request, subject)
-				}},
-			{keys: []string{"esc", "n", "q"}, show: "esc", label: "cancel", keep: true,
-				act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},
-			m.usageKey(0),
-		}
-	case m.fold.kind == foldParent:
-		entries = m.parentKeys()
-	case m.fold.metadata():
-		entries = m.metadataKeys()
 	case m.fold.kind == foldDraft:
 		entries = m.draftKeys()
 	case m.fold.kind == foldConversations:
@@ -367,41 +303,42 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
 			can: func(m *model) string {
-				if m.parkedLaunch != nil && m.parkedLaunch.submission != nil {
-					return "a launch is parked · N checks its receipt"
-				}
-				if refusal := localRowGuard("create")(m); refusal != "" {
+				if refusal := localRowGuard(m); refusal != "" {
 					return refusal
 				}
 				return m.foldRoom(fold{kind: foldDraft, seeded: true})
 			},
 			act: func(m *model) tea.Cmd { return m.requestRowLaunch(*m.selectedRow()) }},
 		{keys: []string{"x"}, show: "x", label: "close session…", group: "session", rank: 5,
-			can: rowGuard("close"), act: (*model).openClose},
-		{keys: []string{"s"}, show: "s", label: "interrupt…", group: "session", rank: 9,
+			can: surfaceGuard, act: (*model).openClose},
+		{keys: []string{"s"}, show: "s", label: "interrupt", group: "session", rank: 9,
 			can: func(m *model) string {
-				if refusal := rowGuard("interrupt")(m); refusal != "" {
+				if refusal := surfaceGuard(m); refusal != "" {
 					return refusal
 				}
-				if managedSession(m.selectedRow().Session) {
-					return "open the conversation to see its available controls."
+				if m.selectedRow().Session.Open.Kind == "managed" {
+					return m.barSubject(*m.selectedRow()) + " is managed · interrupt it from its chat"
 				}
 				return ""
-			}, act: func(m *model) tea.Cmd { m.fold = m.interruption(); return nil }},
+			}, act: func(m *model) tea.Cmd {
+				row := m.selectedRow()
+				subject := m.barSubject(*row)
+				return m.execute(fleetclient.Request{Operation: "stop", Ref: row.Session.Ref.Reference}, subject, "interrupting "+subject+"…")
+			}},
 		{keys: []string{"T"}, show: "T", label: "terminal here", group: "create", rank: 10,
 			can: func(m *model) string {
-				if refusal := localRowGuard("terminal here")(m); refusal != "" {
+				if refusal := localRowGuard(m); refusal != "" {
 					return refusal
 				}
 				return m.attachRefusal()
 			},
 			act: func(m *model) tea.Cmd {
 				row := m.selectedRow()
-				return m.execute(fleetclient.Request{Operation: "shell", Ref: row.Session.Ref.Reference}, row.Session.Name+" on "+row.Label)
+				return m.execute(fleetclient.Request{Operation: "shell", Ref: row.Session.Ref.Reference}, row.Session.Name+" on "+row.Label, "opening terminal…")
 			}},
-		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: editGuard(foldRename, "rename"), act: func(m *model) tea.Cmd { m.openMetadata("rename"); return nil }},
-		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},
-		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: editGuard(foldParent, "parent"), act: func(m *model) tea.Cmd { m.openParent(); return nil }},
+		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: renameGuard, act: func(m *model) tea.Cmd { m.ask(m.newRename(*m.selectedRow())); return nil }},
+		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: metadataGuard, act: func(m *model) tea.Cmd { m.ask(m.newGroup(*m.selectedRow())); return nil }},
+		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: rowGuard, act: (*model).openParent},
 
 		{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "next needing input", group: "session", rank: 4,
 			can: queuedGuard(1), act: queuedMove(1)},
@@ -432,7 +369,7 @@ func (m *model) tableKeys() []key {
 		for _, k := range entries {
 			switch k.keys[0] {
 			case "enter":
-				if row := m.selectedEntry(); row != nil && row.key.kind == browserDraft {
+				if row := m.selectedEntry(); row != nil && (row.key.kind == browserLaunch || row.key.kind == browserCreateDraft) {
 					navigation = append(navigation, k)
 				}
 			case "up", "down", "ctrl+r", "?", "q", "U", "u", "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9":
@@ -523,22 +460,25 @@ func (m *model) usageKey(rank int) key {
 		}}
 }
 
-func rowGuard(action string) func(*model) string {
-	return func(m *model) string {
-		row := m.selectedRow()
-		if row == nil {
-			return "no session selected"
-		}
-		if row.Available && (row.Session.Open.Kind == "unsupported" || action == "interrupt" || action == "close") {
-			if reason := sessionSurfaceRefusal(row); reason != "" {
-				return reason
-			}
-		}
-		if row.Available {
-			return ""
-		}
-		return m.rowRefusal(*row, action)
+func rowGuard(m *model) string {
+	row := m.selectedRow()
+	if row == nil {
+		return "no session selected · move to one"
 	}
+	if !row.Available {
+		return m.rowRefusal(*row)
+	}
+	if row.Session.Open.Kind == "unsupported" {
+		return sessionSurfaceRefusal(row)
+	}
+	return ""
+}
+
+func surfaceGuard(m *model) string {
+	if refusal := rowGuard(m); refusal != "" {
+		return refusal
+	}
+	return sessionSurfaceRefusal(m.selectedRow())
 }
 
 // attachGuard is why row cannot be attached to, or "". The session shown, in a
@@ -557,7 +497,7 @@ func (m *model) attachGuard(row fleetclient.Row) string {
 		}
 		return m.attachRefusal()
 	}
-	return m.rowRefusal(row, "attach")
+	return m.rowRefusal(row)
 }
 
 // attach acts on the selected row once attachGuard admits it.
@@ -569,8 +509,21 @@ func (m *model) attach() tea.Cmd {
 	switch row.key.kind {
 	case browserSession, browserRaw, browserTask, browserDecision:
 		return m.openBrowserEntry(*row)
-	case browserDraft:
-		return m.openBrowserDraft(*row)
+	case browserLaunch:
+		for _, f := range m.launches {
+			if f.receipt.Key.String() == row.key.id && f.receipt.Host == row.key.scope.machine && !f.settled {
+				m.receipt("checking the original launch")
+				return m.checkLaunch(f, nil)
+			}
+		}
+	case browserCreateDraft:
+		for i, saved := range m.parkedCreates {
+			if saved.id == row.key.id {
+				m.parkedCreates = slices.Delete(m.parkedCreates, i, i+1)
+				m.rebuild()
+				return m.openDraft(saved.form, false)
+			}
+		}
 	case browserRecovery:
 		return m.openRecoveryChoice(*row)
 	case browserPending, browserSaved, browserSource:
@@ -599,7 +552,7 @@ func (m *model) newTabKey() key {
 // Both parts of a tab follow the numbered shortcut's modal rules. Closing a
 // background tab needs no connection to its session.
 func (m *model) tabKey(target pointerTarget) (key, bool) {
-	_, sending := m.quotaDetails.review.(reviewSending)
+	sending := m.quotaDetails.pending != nil
 	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.browser || sending {
 		return key{}, false
 	}
@@ -623,26 +576,37 @@ func (m *model) tabKey(target pointerTarget) (key, bool) {
 	return key{}, false
 }
 
-func localRowGuard(action string) func(*model) string {
-	available := rowGuard(action)
-	return func(m *model) string {
-		if refusal := available(m); refusal != "" {
-			return refusal
-		}
-		row := m.selectedRow()
-		if row.Session.Connection != nil {
-			return row.Session.Name + " on " + row.Label + " has a remote connection; nothing was sent. use n to choose a machine."
-		}
-		return ""
+func localRowGuard(m *model) string {
+	if refusal := rowGuard(m); refusal != "" {
+		return refusal
 	}
+	row := m.selectedRow()
+	if row.Session.Connection != nil {
+		return row.Session.Name + " on " + row.Label + " has a remote connection; nothing was sent. use n to choose a machine."
+	}
+	return ""
 }
 
-func (m *model) interruption() fold {
-	row := m.selectedRow()
-	return fold{
-		kind: foldConfirm, request: fleetclient.Request{Operation: "stop", Ref: row.Session.Ref.Reference},
-		name: row.Session.Name, machine: row.Label,
+func metadataGuard(m *model) string {
+	if why := rowGuard(m); why != "" {
+		return why
 	}
+	row := m.selectedRow()
+	// The host's metadata writes address a tmux session lifetime.
+	if row.Session.Ref.TmuxID == "" {
+		return "skid can't change " + row.Session.Name + " · unsupported session"
+	}
+	return ""
+}
+
+func renameGuard(m *model) string {
+	if why := metadataGuard(m); why != "" {
+		return why
+	}
+	if row := m.selectedRow(); row.Session.NameMode == "" {
+		return "checking the title of " + m.barSubject(*row) + " · try again in a moment"
+	}
+	return ""
 }
 
 const attachSize = "enlarge to attach"
@@ -924,14 +888,9 @@ func (m *model) rowVisitAllowed(row fleetclient.Row) bool {
 	return false
 }
 
-func (m *model) rowRefusal(row fleetclient.Row, action string) string {
-	reason := m.rowUnavailability(row)
-	return row.Session.Name + " on " + row.Label + " is " + reason + "; " + action + " is disabled."
-}
-
-func (m *model) rowUnavailability(row fleetclient.Row) string {
+func (m *model) rowRefusal(row fleetclient.Row) string {
 	if m.hostChecking(row) {
-		return "being checked"
+		return "checking " + row.Label + " · try again in a moment"
 	}
-	return "unavailable"
+	return m.barSubject(row) + " is unavailable · wait for its host to answer"
 }

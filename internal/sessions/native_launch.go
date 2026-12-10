@@ -127,6 +127,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	if err != nil {
 		return refuse("workspace_unavailable")
 	}
+	input.CWD = cwd
 	b.Provider = profile.Provider.String()
 	activeOwner := profile.Provider == agentruntime.ProviderAntigravity && (ti.nativeFirstInput || original != nil && original.ActiveAntigravity)
 	if activeOwner && !r.RunAs.UsesSelectedLogin() {

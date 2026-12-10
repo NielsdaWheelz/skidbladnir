@@ -29,6 +29,11 @@ type createDraft struct {
 	refusal      string
 }
 
+type parkedCreate struct {
+	id   string
+	form createDraft
+}
+
 type directoryDraftList struct {
 	pending string
 	kept    []string
@@ -114,12 +119,6 @@ func (m *model) reviewedLaunchHost() *api.HostIdentity {
 }
 
 func (m *model) openNewDraft() {
-	draft := m.parkedLaunch
-	m.parkedLaunch = nil
-	if draft != nil {
-		m.openDraft(*draft, false)
-		return
-	}
 	m.createRecall = readCreateRecall(m.createRecallPath())
 	seed := createForm{machine: m.client.DefaultMachine()}
 	if r := m.createRecall; r.Profile != "" {
@@ -218,17 +217,6 @@ func (m *model) openSeededDraft(seed createForm, cwd string) string {
 	seed.place = folder{path: cwd}
 	m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, true)
 	return ""
-}
-
-func (m *model) parentChoices(query string, excluded *api.SessionRef) []api.SessionRef {
-	var refs []api.SessionRef
-	for _, choice := range parentCandidates(m.peers, query) {
-		id := api.SessionRef(choice.key.(parentValue))
-		if excluded == nil || !m.parentMoveExcluded(id, *excluded) {
-			refs = append(refs, id)
-		}
-	}
-	return refs
 }
 
 // parentRow is the available session a parent choice names, or nil.
@@ -426,12 +414,19 @@ func (m *model) editForm(change func(string) string, erase bool) tea.Cmd {
 	return nil
 }
 
-func (m *model) parkCreateDraft(notice string) tea.Cmd {
+func (m *model) parkCreateDraft() tea.Cmd {
 	draft := m.form
-	m.parkedLaunch = &draft
-	m.fold = fold{}
+	if f := draft.submission; f != nil {
+		m.receipt("check the original launch in pending launches")
+		draft.submission = nil
+		f.parked = &draft
+	} else {
+		m.receipt("check the workspace approval in pending launches")
+		m.parkedCreates = append(m.parkedCreates, parkedCreate{id: newUUID(), form: draft})
+	}
+	m.form, m.fold = createDraft{}, fold{}
 	m.clearDirectorySearch()
-	m.receipt(notice)
+	m.rebuild()
 	return nil
 }
 
@@ -453,7 +448,7 @@ func (m *model) draftKeys() []key {
 			{keys: []string{"enter"}, show: "enter", label: "check launch", rank: 1,
 				act: func(m *model) tea.Cmd { return m.checkLaunch(m.form.submission, nil) }},
 			{keys: []string{"esc"}, show: "esc", label: "park launch", keep: true,
-				act: func(m *model) tea.Cmd { return m.parkCreateDraft("launch parked · N checks the same launch") }},
+				act: (*model).parkCreateDraft},
 		}
 	}
 

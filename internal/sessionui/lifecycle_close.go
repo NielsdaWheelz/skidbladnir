@@ -30,16 +30,12 @@ type exactCloseMsg struct {
 	observation bool
 }
 
-func (m *model) bindCloseSelection(d *branchDialog) error {
+func (m *model) exactTarget(d *branchDialog, row *fleetclient.Row) (api.LiveTarget, api.StoreIncarnation, error) {
 	i := m.peerIndex(d.request.Ref.Machine)
-	if i < 0 {
-		return errors.New("session changed · reopen")
+	if row == nil || i < 0 || m.peers[i].LifecycleAuthority == nil {
+		return api.LiveTarget{}, "", errors.New("session changed · reopen")
 	}
-	peer := m.peers[i]
-	row := m.rowForReference(d.request.Ref)
-	if row == nil || peer.LifecycleAuthority == nil {
-		return errors.New("session changed · reopen")
-	}
+	authority := m.peers[i].LifecycleAuthority
 	var selected *api.LiveTarget
 	for _, target := range row.Session.LiveTargets {
 		if d.terminal != nil && d.terminal.Live != nil && *d.terminal.Live != target {
@@ -65,14 +61,22 @@ func (m *model) bindCloseSelection(d *branchDialog) error {
 			continue
 		}
 		if selected != nil {
-			return errors.New("select one exact session")
+			return api.LiveTarget{}, "", errors.New("select one exact session")
 		}
 		selected = &target
 	}
-	if selected == nil || peer.LifecycleAuthority.Enrollment != selected.Address.Enrollment || peer.LifecycleAuthority.Host != selected.Address.Host {
-		return errors.New("session changed · reopen")
+	if selected == nil || authority.Enrollment != selected.Address.Enrollment || authority.Host != selected.Address.Host {
+		return api.LiveTarget{}, "", errors.New("session changed · reopen")
 	}
-	d.lifecycle = &lifecycleCloseDialog{target: *selected, key: api.OperationKey{Incarnation: peer.LifecycleAuthority.StoreIncarnation, ID: api.NewUUID()}}
+	return *selected, authority.StoreIncarnation, nil
+}
+
+func (m *model) bindCloseSelection(d *branchDialog) error {
+	target, store, err := m.exactTarget(d, m.rowForReference(d.request.Ref))
+	if err != nil {
+		return err
+	}
+	d.lifecycle = &lifecycleCloseDialog{target: target, key: api.OperationKey{Incarnation: store, ID: api.NewUUID()}}
 	return nil
 }
 

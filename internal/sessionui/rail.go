@@ -434,6 +434,9 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.touch.pressed = pointerTarget{}
 		}
 	}
+	if state.StageKeys || !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
+		m.bar = nil
+	}
 	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
 		m.status.inspection = nil
 		m.leaveStatusQuestion()
@@ -478,7 +481,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		}))
 	}
 	// A fold with a write in flight stays open for its result.
-	_, sending := m.quotaDetails.review.(reviewSending)
+	sending := m.quotaDetails.pending != nil
 	if returned && current != nil && !m.busy && !sending {
 		m.closeFold()
 		m.endSearch()

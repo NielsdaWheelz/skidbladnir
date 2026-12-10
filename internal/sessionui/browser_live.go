@@ -190,6 +190,9 @@ func (m *model) browserEntryGuard(row *browserRow) string {
 	if row == nil {
 		return "choose a row to open"
 	}
+	if row.key.kind == browserCreateDraft {
+		return m.foldRoom(fold{kind: foldDraft})
+	}
 	if row.owner != nil {
 		if row.key.kind == browserSession && m.rowVisitAllowed(*row.owner) {
 			if reason := sessionSurfaceRefusal(row.owner); reason != "" {
@@ -265,11 +268,6 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 		}
 	}
 	m.rows = append(m.rows, row)
-	for _, draft := range m.browserDraftRows(row.key.ref.SessionRef()) {
-		draft.depth = depth + 1
-		draft.section = fleetview.GroupHeading(node.heading)
-		m.rows = append(m.rows, draft)
-	}
 	if !disclosed {
 		return
 	}

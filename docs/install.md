@@ -306,6 +306,7 @@ find "$d" -name shell-receipt.json -print -o -name draft.json -exec grep -L '"Co
 
 - check every `shell-receipt.json` by its original key on the old desktop (`N`, then enter).
 - inspect each listed `draft.json`. verify every choice and any pending first input on the old version. delete the directory of a draft whose every choice is proved refused. the old version can leave such a draft marked incomplete.
+- if a native launch at `~` opened a terminal but its original key keeps returning `LifecycleConflict`, keep the old desktop open while updating the destination gateway. check that launch again from the old desktop. the fixed gateway can confirm the existing terminal under its original key.
 - close old desktop processes and recheck. upgrade only with **zero unsettled entries**. an unknown launch, ambiguous first input or unreadable journal needs reconciliation before upgrading. after the upgrade the owner may delete the checked old directory.
 
 Nothing updates itself. For each computer, then the phone:

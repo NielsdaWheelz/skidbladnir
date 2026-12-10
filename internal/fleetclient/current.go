@@ -281,7 +281,7 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 	if row.Status != nil && row.Status.Valid() {
 		status = *row.Status
 	}
-	session := Session{Name: row.Name, NameMode: string(api.NameAutomatic), CWD: row.Workspace, Group: label, TerminalStatus: status}
+	session := Session{Name: row.Name, CWD: row.Workspace, Group: label, TerminalStatus: status}
 	if native, ok := RawTerminalForLive(target); ok {
 		session.Ref, session.ActivePaneID, session.ForegroundUnknown = native.cliRef(), native.PaneID, true
 		if native.Root != "" {

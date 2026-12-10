@@ -31,13 +31,12 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
-// y spends the reset enter asked about or nothing: a change to what was shown
-// between the two refuses with "reset offer changed". Each change passes every
-// check but the one it names.
+// A change to the offered reset ends the question without sending. Each
+// change passes every check but the one it names.
 func TestQuotaResetSpendsWhatWasShown(t *testing.T) {
 	now := time.Date(2026, 12, 9, 15, 10, 0, 0, time.UTC)
 	expires := now.Add(21 * 24 * time.Hour)
-	view := api.QuotaProfileView{QuotaProfile: api.QuotaProfile{Key: "personal", Provider: "Codex"}, State: api.QuotaReady,
+	view := api.QuotaProfileView{QuotaProfile: api.QuotaProfile{Key: "personal", Provider: "Codex", Label: "personal"}, State: api.QuotaReady,
 		AccountLabel: "me@example.com", WorkspaceLabel: "Personal", Plan: "pro",
 		BankedCount: new(2), CountAt: now.Add(-3 * time.Minute), WindowsAt: now.Add(-2 * time.Minute)}
 	twin := view
@@ -48,6 +47,10 @@ func TestQuotaResetSpendsWhatWasShown(t *testing.T) {
 		change  func(m *model, route *api.QuotaResetRoute)
 	}{
 		{"unchanged", false, func(*model, *api.QuotaResetRoute) {}},
+		{"inventory protocol differs", false, func(m *model, _ *api.QuotaResetRoute) {
+			peer := &m.peers[m.peerIndex("desktop")]
+			peer.OK, peer.Error = false, &fleetclient.Failure{Code: "LifecycleProtocolMismatch"}
+		}},
 		{"profile", true, func(m *model, _ *api.QuotaResetRoute) { m.quotaDetails.key = "twin" }},
 		{"account labels", true, func(m *model, _ *api.QuotaResetRoute) { m.usage[0].WorkspaceLabel = "Solid" }},
 		{"count", true, func(m *model, route *api.QuotaResetRoute) { route.Count, m.usage[0].BankedCount = 3, new(3) }},
@@ -85,91 +88,65 @@ func TestQuotaResetSpendsWhatWasShown(t *testing.T) {
 			shown := *route
 			m.fold = fold{kind: foldUsage}
 			m.quotaDetails = m.quotaDetails.at("personal")
-			m.quotaDetails.offer = offerReady{preparation: api.QuotaPreparation{View: view, Route: route}, marked: &route.Grants[1]}
+			m.quotaDetails.offer = offerReady{preparation: api.QuotaPreparation{View: view, Route: route, FleetID: m.usageFleet, ConfigRevision: m.usageRevision}, marked: &route.Grants[1]}
 
-			m.onKey(tea.KeyPressMsg{Code: tea.KeyEnter})
-			asked, ok := m.quotaDetails.review.(reviewAsking)
-			if !ok {
-				t.Fatalf("enter asks about the marked reset: review %#v", m.quotaDetails.review)
+			m.rail.client = nil
+			m.navOutput = &paneOutput{}
+			m.peers[m.peerIndex("desktop")].OK = true
+			key := tea.KeyPressMsg{Code: tea.KeyEnter}
+			m.onKey(key)
+			m.settleBar()
+			if m.bar == nil || !m.barFrame.fits {
+				t.Fatal("enter did not show the marked reset")
 			}
+			m.navOutput.statusFrame.Store(m.status.version)
 			c.change(m, route)
-			command := m.onKey(tea.KeyPressMsg{Code: 'y', Text: "y"})
-
+			command, _ := m.barInput(key, m.navOutput.statusFrame.Load())
 			if c.refused {
-				if settled, _ := m.status.slot.(statusSettled); command != nil || settled.outcome != (statusFailure{"reset offer changed"}) {
-					t.Errorf("y refuses with reset offer changed and sends nothing: status %#v, command %v", m.status.slot, command != nil)
-				}
-				if m.quotaDetails.review != (reviewNone{}) {
-					t.Errorf("a refusal ends the question: review %#v", m.quotaDetails.review)
+				settled, _ := m.status.slot.(statusSettled)
+				if command != nil || m.bar != nil || m.quotaDetails.pending != nil || settled.outcome != (statusFailure{"reset offer for codex · personal changed · review it again"}) {
+					t.Fatalf("stale offer should end without sending: status %#v", m.status.slot)
 				}
 				return
 			}
-			sending, ok := m.quotaDetails.review.(reviewSending)
-			if !ok || command == nil || sending.quotaConfirmation != asked.quotaConfirmation {
-				t.Fatalf("y sends the confirmation enter asked about: review %#v, command %v", m.quotaDetails.review, command != nil)
-			}
-			input := sending.input
-			if sending.machine != shown.Machine || sending.id != (quotaReceiptKey{"fleet", "personal"}) || input.AccountScope != shown.AccountScope ||
-				input.Seat != shown.Seat || *input.Count != shown.Count || input.Order.Compare(shown.Order) != 0 || !input.Grant.Equal(shown.Grants[1]) || input.RequestID == "" {
-				t.Errorf("the confirmation is what was shown, the marked grant on its route: %+v to %s", input, sending.machine)
+			if command == nil || m.quotaDetails.pending == nil {
+				t.Fatal("no reset was sent")
 			}
 			if message, _ := command().(quotaRedeemMsg); message.failure != nil {
 				t.Fatalf("the redeem failed: %+v", message.failure)
 			}
-			want, _ := json.Marshal(asked.input)
 			select {
 			case r := <-requests:
-				if r.method != http.MethodPost || r.path != api.QuotaProfilesPath+"/personal/redeem" || r.machine != asked.machine || !bytes.Equal(r.body, want) {
-					t.Errorf("the request is the confirmation: %s %s to %s\n got %s\nwant %s", r.method, r.path, r.machine, r.body, want)
+				var input api.QuotaRedeem
+				if err := json.Unmarshal(r.body, &input); err != nil {
+					t.Fatal(err)
+				}
+				if r.method != http.MethodPost || r.path != api.QuotaProfilesPath+"/personal/redeem" || r.machine != shown.Machine ||
+					input.AccountScope != shown.AccountScope || input.Seat != shown.Seat || input.Count == nil || *input.Count != shown.Count ||
+					input.Order.Compare(shown.Order) != 0 || !input.Grant.Equal(shown.Grants[1]) || input.RequestID == "" {
+					t.Errorf("request differs from the marked grant on its shown route: %+v to %s", input, r.machine)
 				}
 			default:
-				t.Errorf("y sent no request")
+				t.Error("sent no request")
 			}
 			if len(requests) != 0 {
-				t.Errorf("y sent more than one request")
+				t.Error("sent more than one request")
 			}
 		})
 	}
 }
 
-// enter asks only while the cursor's block is shown whole: a block taller than
-// the body, scrolled to its end, leaves its marked reset unseen and is refused.
-func TestQuotaResetAsksOnlyWithItsBlockWhole(t *testing.T) {
-	now := time.Date(2026, 12, 9, 15, 10, 0, 0, time.UTC)
-	at := func(d time.Duration) *time.Time { instant := now.Add(d); return &instant }
-	view := api.QuotaProfileView{QuotaProfile: api.QuotaProfile{Key: "personal", Provider: "Codex"}, State: api.QuotaReady,
-		AccountLabel: "me@example.com", WorkspaceLabel: "Personal", Plan: "pro", BankedCount: new(2), CountAt: now.Add(-3 * time.Minute),
-		FiveHour: &api.QuotaWindow{UsedPercent: 38, ResetsAt: at(2 * time.Hour)}, SevenDay: &api.QuotaWindow{UsedPercent: 81, ResetsAt: at(124 * time.Hour)},
-		WindowsAt: now.Add(-2 * time.Minute), Meters: []api.QuotaMeter{{Label: "GPT-5.3-Codex-Spark", MeasuredAt: now.Add(-2 * time.Minute),
-			Windows: []api.QuotaMeterWindow{{DurationMinutes: 300, ResetsAt: at(5 * time.Hour)}, {DurationMinutes: 10080, ResetsAt: at(146 * time.Hour)}}}}}
-	client := fleetclient.New(t.TempDir(), fleet.Local{Name: "macbook", Machine: "macbook", FleetID: "fleet", ConfigRevision: 7, Bearer: "fleet-bearer",
-		Machines: []fleet.Machine{{Machine: "macbook", Name: "macbook"}, {Machine: "desktop", Name: "desktop", Origin: "http://127.0.0.1:9"}}})
-	m := &model{ctx: t.Context(), client: client, now: now, cursor: -1, width: 120, height: 12,
-		rail: rail{client: &compositor.Client{}, state: compositor.State{Columns: 120, Rows: 12, Focused: true}}}
-	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
-	m.initRoster()
-	m.usage = []api.QuotaProfileView{view}
-	route := &api.QuotaResetRoute{Machine: "desktop", AccountScope: "codex-personal", Seat: "seat-personal", Count: 2,
-		Order:  api.QuotaOrder{At: now.Add(-3 * time.Minute), Detail: true, Origin: "desktop", Digest: "shown"},
-		Grants: []api.QuotaGrant{{ID: "weekly", Type: "weekly_limit_reset", Title: "weekly limit reset"}, {ID: "five-hour", Type: "five_hour_limit_reset", Title: "5-hour limit reset"}}}
-	m.fold = fold{kind: foldUsage}
-	m.quotaDetails = m.quotaDetails.at("personal")
-	m.quotaDetails.offer = offerReady{preparation: api.QuotaPreparation{View: view, Route: route}, marked: &route.Grants[0]}
-
-	for range 4 {
-		m.onKey(tea.KeyPressMsg{Code: tea.KeyPgDown})
-	}
-	m.onKey(tea.KeyPressMsg{Code: tea.KeyEnter})
-	capacity, width := m.usageSize()
-	content, start, top, end := m.usageView(capacity, width)
-	if _, shown := usageShownRange(start, len(content), capacity-1); start <= top || shown < end {
-		t.Fatalf("the block [%d, %d) is shown from its end: lines [%d, %d) of %d", top, end, start, shown, len(content))
-	}
-	if _, asking := m.quotaDetails.review.(reviewAsking); !asking || m.statusCanConfirm() {
-		t.Errorf("enter asks and the status row refuses: review %#v, can confirm %v", m.quotaDetails.review, m.statusCanConfirm())
-	}
-	if command := m.onKey(tea.KeyPressMsg{Code: 'y', Text: "y"}); command != nil {
-		t.Errorf("y sends nothing while the block is not whole")
+// A reset is refused when even the shortest decisive evidence cannot fit.
+func TestQuotaResetRequiresVisibleEvidence(t *testing.T) {
+	m := &model{width: 45, height: 12, navOutput: &paneOutput{}}
+	m.ask(&question{verb: "use", check: func(*model) barFacts {
+		return barFacts{subject: "a banked reset for personal", evidence: []string{"me@example.com · a long workspace · enterprise plan"}}
+	}, perform: func(*model) tea.Cmd { t.Fatal("elided evidence authorized a reset"); return nil }})
+	m.settleBar()
+	m.navOutput.statusFrame.Store(m.status.version)
+	command, _ := m.barInput(tea.KeyPressMsg{Code: tea.KeyEnter}, m.navOutput.statusFrame.Load())
+	if command != nil || m.bar == nil || m.bar.said != "widen to use" {
+		t.Fatalf("expected widen to use, got %#v", m.bar)
 	}
 }
 
@@ -777,7 +754,8 @@ func (w *usageWalk) world(ctx context.Context) {
 	http.DefaultTransport = previous
 	w.width = 95
 	w.m = &model{ctx: ctx, client: client, now: now, zone: time.UTC, cursor: -1, width: 100, height: 50,
-		ground: ground{noColor: true}, rail: rail{client: &compositor.Client{}, state: compositor.State{Columns: 100, Rows: 50, Focused: true}}}
+		ground: ground{noColor: true}, navOutput: &paneOutput{},
+		rail: rail{client: &compositor.Client{}, state: compositor.State{Columns: 100, Rows: 50, Focused: true}}}
 	w.m.usageFleet, w.m.usageRevision = client.QuotaConfigRevision()
 	w.m.initRoster()
 	for i, p := range w.m.peers {
@@ -917,7 +895,7 @@ func (w *usageWalk) snapshot() []string {
 	}
 	lines = append(lines, fmt.Sprintf("page state: %v %+v", m.fold.kind, m.fold.usage),
 		fmt.Sprintf("quota: %s, generation %d, %T, %T, %#v", m.quotaDetails.key, m.quotaDetails.generation,
-			m.quotaDetails.offer, m.quotaDetails.review, m.quotaDetails))
+			m.quotaDetails.offer, m.quotaDetails.pending, m.quotaDetails))
 	if v := m.spend; v != nil {
 		lines = append(lines, fmt.Sprintf("spend: generation %d, %T, %#v", v.generation, v.price, *v))
 		if writing, ok := v.price.(priceWriting); ok {
@@ -956,8 +934,7 @@ func (w *usageWalk) step(label string, msg tea.Msg) {
 			stale = "offer"
 		}
 	case quotaRedeemMsg:
-		sending, ok := m.quotaDetails.review.(reviewSending)
-		if !ok || sending.input.RequestID != p.confirm.input.RequestID {
+		if p.redemption != m.quotaDetails.pending {
 			stale = "redeem"
 		}
 	}
@@ -1452,7 +1429,18 @@ func (w *usageWalk) press(keys string) {
 				k.Code, k.ShiftedCode, k.Mod = 'u', 'U', tea.ModShift
 			}
 		}
-		w.step(k.String(), k)
+		// A bar-owned key can be driven without the walk's inert compositor.
+		client := w.m.rail.client
+		if w.m.bar != nil && k.Code == tea.KeyEnter {
+			w.m.rail.client = nil
+		}
+		w.m.navOutput.statusFrame.Store(w.m.status.version)
+		var msg tea.Msg = k
+		if enterKey(k.String()) {
+			msg = paintedEnter{k, w.m.status.version}
+		}
+		w.step(k.String(), msg)
+		w.m.rail.client = client
 	}
 }
 
@@ -1519,10 +1507,15 @@ func (w *usageWalk) run() {
 		w.resize(24, 17)
 		w.press("? ?")
 		w.resize(95, 36)
-		w.press("tab enter y")
+		w.press("tab enter")
+		time.Sleep(enterQuiet)
+		w.press("enter")
 		redeem := w.reply("redeem")
 		w.reply("offer ")
-		w.press("enter y")
+		time.Sleep(enterQuiet)
+		w.press("enter")
+		time.Sleep(enterQuiet)
+		w.press("enter")
 		w.step("duplicate redeem", redeem)
 		w.reply("redeem")
 		w.press("down")
@@ -1553,6 +1546,7 @@ func (w *usageWalk) run() {
 		stalePrice := w.reply("price machine-0/")
 		w.reply("price machine-1/")
 		w.reply("price machine-2/")
+		time.Sleep(enterQuiet)
 		w.press("enter")
 		w.reply("price machine-1/")
 		w.step("old price reply after close", stalePrice)

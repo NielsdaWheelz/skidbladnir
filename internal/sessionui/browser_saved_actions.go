@@ -40,7 +40,7 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		b.limit = savedPageSize
 		return m.refreshSavedBrowser(), true
 	}
-	if m.activationDisarmed && (k == "enter" || k == "shift+enter") {
+	if m.activationDisarmed && enterKey(k) {
 		return nil, true
 	}
 	row := m.selectedEntry()
