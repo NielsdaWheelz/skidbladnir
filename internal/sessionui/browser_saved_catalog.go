@@ -168,7 +168,7 @@ func (m *model) savedSourceLabel(scope retainedScope) string {
 	if i := m.peerIndex(host); i >= 0 {
 		host = cmp.Or(m.peers[i].Label, host)
 	}
-	return host + " / " + scope.profile
+	return host + " / " + m.profileIdentity(scope.machine, scope.provider, scope.profile).Mark()
 }
 
 func (m *model) catalogStatus() []statusCondition {

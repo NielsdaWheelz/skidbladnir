@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 )
 
 // inventoryLane owns both row-producing reads for one continuous roster membership.
@@ -46,6 +47,15 @@ func (m *model) observing() bool {
 
 func (m *model) peerIndex(machine string) int {
 	return slices.IndexFunc(m.peers, func(peer fleetclient.Peer) bool { return peer.Machine == machine })
+}
+
+// profileIdentity names a profile key by its machine's current label.
+func (m *model) profileIdentity(machine, provider, key string) identity.Identity {
+	var profiles []api.Profile
+	if i := m.peerIndex(machine); i >= 0 {
+		profiles = m.peers[i].Profiles
+	}
+	return identity.ProfileIdentity(profiles, provider, key)
 }
 
 // retainedAuthority lets an explicit gesture ask the host to admit an exact

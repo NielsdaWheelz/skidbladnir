@@ -59,11 +59,7 @@ func (g *Gateway) readUsageHistory(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		known[id] = true
-		label := string(p.Key)
-		if p.Label != "" && p.Label != label {
-			label = p.Label + " (" + label + ")"
-		}
-		accounts = append(accounts, api.UsageHistoryAccount{ID: id, Provider: p.Provider.String(), Label: displaytext.SingleLine(label)})
+		accounts = append(accounts, api.UsageHistoryAccount{ID: id, Provider: p.Provider.String(), Label: displaytext.SingleLine(p.Label)})
 	}
 	if account != "" && !known[account] {
 		writeError(w, errorInvalidRequest)

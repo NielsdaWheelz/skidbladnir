@@ -9,6 +9,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 )
 
 type savedHistoryView struct {
@@ -45,7 +46,7 @@ func (h *savedHistoryView) accept(r savedHistoryRead) {
 	}
 	h.page = r.page
 }
-func (h *savedHistoryView) lines(source retainedSelection, room, width int) []line {
+func (h *savedHistoryView) lines(source retainedSelection, profile identity.Identity, room, width int) []line {
 	if room <= 0 {
 		return nil
 	}
@@ -74,7 +75,7 @@ func (h *savedHistoryView) lines(source retainedSelection, room, width int) []li
 		if h.after == "" && h.row == 0 {
 			identity := []string{
 				"project " + cmp.Or(source.row.Project, source.project()) + " · " + source.row.CWD,
-				"machine " + source.scope.machine + " · " + source.scope.provider + " / " + source.scope.profile,
+				"machine " + source.scope.machine + " · " + profile.Mark(),
 				"account " + source.scope.account,
 				"thread " + source.row.Conversation.Thread,
 			}

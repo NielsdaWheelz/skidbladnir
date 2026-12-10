@@ -487,7 +487,7 @@ func (g quotaGrid) name(row usageRow, selected bool, age time.Duration, now time
 		room -= 2 + ansi.StringWidth(stamp.text)
 	}
 	var parts []string
-	for _, part := range []string{strings.ToLower(row.profile.Provider), row.profile.Plan, row.profile.AccountLabel, row.profile.WorkspaceLabel} {
+	for _, part := range []string{row.profile.Plan, row.profile.AccountLabel, row.profile.WorkspaceLabel} {
 		if part = displaytext.SingleLine(part); part != "" && !slices.Contains(parts, part) {
 			parts = append(parts, part)
 		}
