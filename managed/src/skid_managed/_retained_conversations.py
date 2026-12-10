@@ -905,7 +905,7 @@ async def _reference_page(
 
 
 async def _read(options: argparse.Namespace) -> dict[str, Any]:
-    deadline = asyncio.get_running_loop().time() + _CATALOG_SECONDS
+    deadline = asyncio.get_running_loop().time() + (10.0 if options.recovery_title is not None else _CATALOG_SECONDS)
     provider = options.provider.title()
     home = options.account_home
     account = scope(provider, home)

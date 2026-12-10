@@ -160,6 +160,13 @@ main() {
   worker="$(realpath "$release/managed/bin/skid-managed-worker")" || return 78
   [[ -f "$native" && -x "$native" && -f "$worker" && -x "$worker" ]] || return 78
 
+  # Looking up a native title uses only the stock account catalog. The reader
+  # checks its protocol and current-account membership on its own connection.
+  if [[ "$operation" == check && "$provider" == codex && "$#" == 1 && "$1" == --recovery-title-reader ]]; then
+    printf '%s\n' "$native" "$worker"
+    return
+  fi
+
   local -a resume=() options=() birth_permit=()
   if [[ "$operation" == launch ]]; then
     [[ "$#" -ge 2 && "$1" == "$native" && "$2" == "$worker" ]] || return 78
