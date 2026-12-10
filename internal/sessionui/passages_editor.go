@@ -50,8 +50,16 @@ func composerProblem(segments []api.ReviewSegment) string {
 	return ""
 }
 
+type editDispatch uint8
+
+const (
+	observeEdit editDispatch = iota // A reopened journal observes its original ID.
+	sendEdit                        // The owner has proved it never sent this edit.
+	replayEdit                      // The same worker found no receipt for the original request.
+)
+
 type passageLocalEdit struct {
-	unsent  bool                        // Only the reader that prepared this edit may make its first dispatch.
+	next    editDispatch
 	Files   []passageAttachment         `json:"files,omitempty"`
 	StashID string                      `json:"stashId,omitempty"`
 	Threads []api.ReviewThreadReference `json:"threads,omitempty"`
@@ -487,7 +495,7 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 		return slices.Contains(page.Editor.ThreadReferences, ref)
 	})
 	change := passageDelta(local.Base, local.Draft, added)
-	edit := &passageLocalEdit{unsent: true, ID: newUUID(), Draft: slices.Clone(local.Draft), Threads: threads, Request: api.ReviewEditorEdit{
+	edit := &passageLocalEdit{next: sendEdit, ID: newUUID(), Draft: slices.Clone(local.Draft), Threads: threads, Request: api.ReviewEditorEdit{
 		Target: *page.Target, Epoch: page.Epoch, Editor: local.ID,
 		RequireIdle: requireIdle, ExpectedRevision: local.Revision, Start: change.start, End: change.end, Caret: local.Caret,
 		Segments: change.segments, ThreadReferences: matchingThreadReferences(change.segments, local.MainThreads),
@@ -496,6 +504,10 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 		edit.Request.Segments = []api.ReviewSegment{}
 	}
 	return edit
+}
+
+func (e *passageLocalEdit) sameBase(epoch string, editor *api.ReviewEditor) bool {
+	return epoch == e.Request.Epoch && editor.ID == e.Request.Editor && editor.Revision == e.Request.ExpectedRevision
 }
 
 func (p *passageView) editorTransferPending() bool {
@@ -514,9 +526,14 @@ func (p *passageView) flushEditor() tea.Cmd {
 		page.Target == nil || page.Epoch == "" {
 		return nil
 	}
-	first := local.Edit == nil || local.Edit.unsent
-	observing := !first
-	if page.Editor.Pending != "" && !observing {
+	dispatch := sendEdit
+	if edit := local.Edit; edit != nil {
+		dispatch = edit.next
+		if dispatch == replayEdit && !edit.sameBase(page.Epoch, page.Editor) {
+			dispatch = observeEdit
+		}
+	}
+	if page.Editor.Pending != "" && dispatch != observeEdit {
 		return nil
 	}
 	if local.Edit == nil {
@@ -556,7 +573,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 	routed := edit.Request
 	routed.Target = target
 	routed.SessionProtocol = api.ManagedSessionProtocol
-	edit.unsent = false
+	edit.next = observeEdit
 	p.editing = true
 	return func() tea.Msg {
 		if edit.StashID != "" {
@@ -570,7 +587,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "taken"}, nil, false}
 			}
 		}
-		if observing {
+		if dispatch == observeEdit {
 			result, err := p.client.ObserveManagedEdit(p.ctx, edit.ID, routed)
 			if edit.StashID != "" && err == nil && result.State == "conflict" {
 				err = errors.New("original stash receipt does not match")
@@ -579,11 +596,11 @@ func (p *passageView) flushEditor() tea.Cmd {
 		}
 		if routed.Attach != nil {
 			if _, err := p.uploadAttachments(target, routed.Epoch, routed.Attach.Upload, edit.Files, false); err != nil {
-				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "unsubmitted"}, err, first}
+				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "unsubmitted"}, err, dispatch == sendEdit}
 			}
 		}
 		result, err := p.client.EditManaged(p.ctx, edit.ID, routed)
-		return passageEditResponse{p, edit, result, err, first}
+		return passageEditResponse{p, edit, result, err, dispatch == sendEdit}
 	}
 }
 
@@ -614,12 +631,12 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	fileEdit := msg.edit.Request.Attach != nil || msg.edit.Request.RemoveAttachment != nil
 	if msg.err != nil {
 		var failure *fleetclient.Failure
-		if msg.edit.Request.ClearAttachments && msg.first && errors.As(msg.err, &failure) && failure.Dispatch == "not_sent" {
+		notSent := errors.As(msg.err, &failure) && failure.Dispatch == "not_sent"
+		if msg.edit.Request.ClearAttachments && msg.first && notSent {
 			p.stopStashEdit(msg.edit, api.ReviewEditor{})
 			return nil
 		}
-		if fileEdit && msg.first && (msg.result.State == "unsubmitted" ||
-			errors.As(msg.err, &failure) && failure.Dispatch == "not_sent") {
+		if fileEdit && msg.first && (msg.result.State == "unsubmitted" || notSent) {
 			if msg.edit.StashID != "" {
 				p.stopStashEdit(msg.edit, api.ReviewEditor{})
 				return nil
@@ -631,7 +648,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			p.persist()
 			return nil
 		}
-		if errors.As(msg.err, &failure) && failure.Code == "RequestTooLarge" && failure.Dispatch == "not_sent" {
+		if notSent && failure.Code == "RequestTooLarge" {
 			if !msg.first {
 				p.fail("earlier edit outcome unconfirmed · checking the original request")
 				return nil
@@ -645,6 +662,11 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			p.persist()
 			return nil
 		}
+		if msg.first && notSent && !fileEdit && !msg.edit.Request.RequireIdle {
+			msg.edit.next = sendEdit
+			p.receipt("draft saved here · waiting for the session")
+			return nil
+		}
 		if msg.edit.StashID != "" {
 			p.fail("stash restore awaiting its original editor receipt · reopen the receiving conversation")
 		} else if !p.closingWriter(msg.edit.Request.Epoch) {
@@ -653,12 +675,17 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return nil
 	}
 	result := msg.result
-	if !msg.first && result.State == "absent" && result.Editor.ID == msg.edit.Request.Editor &&
-		result.Editor.Revision == msg.edit.Request.ExpectedRevision && p.latest.Epoch == msg.edit.Request.Epoch {
-		// The original request can still arrive while its compare-and-swap
-		// precondition holds. Another writer's edit will fence it.
-		p.fail("no editor receipt yet · edit this draft in a second reader to settle it")
-		return nil
+	if !msg.first && result.State == "absent" && msg.edit.sameBase(p.latest.Epoch, &result.Editor) {
+		if fileEdit || msg.edit.Request.RequireIdle {
+			p.fail("no editor receipt yet · edit this draft in a second reader to settle it")
+			return nil
+		}
+		if observation := result.Editor.Observation; observation.Epoch == msg.edit.Request.Epoch && observation.Sequence != 0 {
+			// The worker checks the original request's digest, and commits the
+			// draft and receipt together. Either arrival order applies it once.
+			msg.edit.next = replayEdit
+			return p.flushEditor()
+		}
 	}
 	// The receipt settles this edit. Only the newest exact observation
 	// owns custody, which can change at the same draft revision.
