@@ -129,6 +129,7 @@ type checkoutDiff struct {
 	basePref   string
 
 	quote      *codeQuote
+	quoteHits  []fieldHit
 	quoteOffer string             // composer the host can add lines to: "draft", "note" or none
 	marks      []codeMark         // notes of captured or saved quotes shown beneath their lines
 	saved      *api.ReviewComment // this reader shows a chip's saved copy, not a source
@@ -276,7 +277,9 @@ func (m *checkoutDiff) Update(message tea.Msg) (view tea.Model, next tea.Cmd) {
 			return m, m.quoteKey(msg)
 		case tea.PasteMsg:
 			if q := m.quote; q.noting && q.sent == nil {
-				q.text += strings.ReplaceAll(strings.ReplaceAll(msg.Content, "\r\n", "\n"), "\r", "\n")
+				if q.note.paste(msg.Content) && m.owner != nil {
+					m.owner.browser.selectField(nil)
+				}
 				m.reveal()
 			}
 			return m, nil
@@ -491,6 +494,7 @@ func (m *checkoutDiff) statusConditions() []statusCondition {
 
 func (m *checkoutDiff) render(editor bool, shown statusPresentation) tea.View {
 	m.copyButton = false
+	m.quoteHits = nil
 	if m.height < 2 || m.width <= 0 {
 		return tea.NewView("")
 	}
@@ -567,7 +571,12 @@ func (m *checkoutDiff) render(editor bool, shown statusPresentation) tea.View {
 	m.rows, m.rowsY = nil, nil
 	for y, shown := range m.screen() {
 		if shown.inserted {
-			lines[y+2] = shown.text
+			if shown.editor != nil {
+				m.quoteHits = shown.editor.fieldHits(m.quoteHits, 0, y+2)
+				lines[y+2] = m.ground.renderLine(shown.editor)
+			} else {
+				lines[y+2] = shown.text
+			}
 			continue
 		}
 		row := shown.span
@@ -649,7 +658,11 @@ func (m *checkoutDiff) render(editor bool, shown statusPresentation) tea.View {
 	if strings.TrimSpace(lines[m.height-1]) == "" {
 		lines[m.height-1] = " ↑↓ scroll · esc back"
 	}
-	return m.frame(lines, shown)
+	view := m.frame(lines, shown)
+	if m.windowStatus().inspection == nil {
+		view.Cursor = m.ground.fieldCaret(m.quoteHits)
+	}
+	return view
 }
 
 func (m *checkoutDiff) frame(lines []string, shown statusPresentation) tea.View {

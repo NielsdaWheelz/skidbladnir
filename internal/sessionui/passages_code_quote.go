@@ -115,7 +115,7 @@ func (p *passageView) acceptCodeQuote(r codeQuoteResult) tea.Cmd {
 	draft, caret := p.editorText()
 	if p.codeComposer() != q.composer || !slices.EqualFunc(*draft, q.draft, passageSameSegment) {
 		// Another draft is open now. Only a new, explicit start may choose it.
-		p.keptCodeNote, m.quote = q.text, nil
+		p.keptCodeNote, m.quote = q.note.text(), nil
 		p.fail("the message draft changed · a adds lines to the open " + p.codeComposer().name() + kept)
 		return nil
 	}
