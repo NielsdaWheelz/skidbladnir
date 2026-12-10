@@ -14,7 +14,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
@@ -62,8 +61,10 @@ type model struct {
 	chromePress           bool
 	discardMouse          bool
 	triage                triageNotice
-	launches              []*desktopLaunch
-	shellReceipts         []*shellFlight
+	launches              []*launchFlight
+	readingLaunches       bool
+	launchReadReports     map[string]bool // true once the path was reported invalid
+	launchLocks           context.Context
 	launchVisit           *visitLaunch
 	directNext            api.LiveTarget
 	directNotice          string
@@ -197,8 +198,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()
 	m.navOutput = &paneOutput{File: output}
-	tty.program = m.newReaderProgram()
-	_, err = tty.program.Run()
+	err = m.runReaderProgram()
 	m.recapFocus.close()
 	cancel()
 	<-watchDone
@@ -232,9 +232,9 @@ func (m *model) Init() tea.Cmd {
 				reader = m.paintLaunchKeys(v)
 			}
 		}
-		return tea.Batch(opening, m.ground.probe(), reader, m.recoverDraftLaunches(), m.refresh(false), tick())
+		return tea.Batch(opening, m.ground.probe(), reader, m.loadLaunches(), m.refresh(false), tick())
 	}
-	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(),
+	return tea.Batch(m.ground.probe(), m.loadLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(),
 		m.waitForCompositor(), m.waitForPaneInput(), m.waitForNotificationHint(), m.checkBrowserRelease(), m.checkOutstandingCloses(false))
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
@@ -256,9 +256,6 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 	m.pending = request
 	m.busy = true
 	machine := request.Ref.Machine
-	if request.Operation == "start" {
-		machine = request.MachineID.String()
-	}
 	var owner *inventoryLane
 	if index := m.peerIndex(machine); index >= 0 {
 		m.checkInventory(index)
@@ -324,7 +321,10 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 		if v := m.launchVisit; v != nil {
 			if m.fold.kind == foldDraft {
-				key := m.formLaunchKey()
+				var key api.OperationKey
+				if f := m.form.submission; f != nil {
+					key = f.receipt.Key
+				}
 				if key != v.key || v == previousLaunch && !launchFit && launchFormFits(m.windowSize()) {
 					v.key = key
 					next = tea.Batch(next, m.paintLaunchKeys(v))
@@ -451,10 +451,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		r.apply()
 		return m, nil
 	}
-	if cmd, handled := m.updateDraftLaunch(message); handled {
-		if v := m.launchVisit; v != nil && v.recall && m.shellReceipts != nil {
-			cmd = tea.Batch(cmd, m.openVisitDraft(v))
-		}
+	if cmd, handled := m.updateLaunch(message); handled {
 		return m, cmd
 	}
 	if command, handled := m.updateReader(message); handled {
@@ -512,7 +509,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case tickMsg:
 		proof := m.checkOutstandingCloses(true)
 		if m.rail.client == nil {
-			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick(), proof)
+			return m, tea.Batch(m.refresh(false), m.loadLaunches(), syncTriage(m.ctx, m.client), tick(), proof)
 		}
 		// The terminal never reports the pointer leaving: a hover ends once it
 		// has rested a whole tick.
@@ -520,7 +517,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			m.touch.hovered = pointerTarget{}
 		}
 		m.touch.rested = true
-		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick(), m.checkBrowserRelease(), proof)
+		command = tea.Batch(m.refresh(false), m.loadLaunches(), syncTriage(m.ctx, m.client), tick(), m.checkBrowserRelease(), proof)
 	case browserBuild:
 		m.relaunch.installed = message
 	case revealMsg:
@@ -690,7 +687,7 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 		}()
 	}
 	operation, result := m.pending.Operation, message.result
-	if (operation == "start" || operation == "shell") && m.ctx.Err() != nil {
+	if operation == "shell" && m.ctx.Err() != nil {
 		return nil // the browser is closing: never enter what it created
 	}
 	m.busy = false
@@ -698,29 +695,15 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	if index >= 0 {
 		message.owner.writing = false
 	}
-	var launchReason string
-	if operation == "start" && result.OK {
-		created := result.Value.(fleetclient.StartResult)
-		launchReason = created.LaunchReason
-		if created.Failure != nil {
-			failure := *created.Failure
-			failure.Target = created.Target
-			result = fleetclient.Result{Error: &failure}
-		} else if created.Terminal != nil {
-			result.Value = *created.Terminal
-		} else {
-			result = fleetclient.Failed("launch_unresolved", "unknown")
-		}
-	}
 	if !result.OK && index >= 0 {
 		m.invalidateAccess(message.machine, result.Error)
 	}
 	if !result.OK {
-		m.onActionFailure(message.operation, operation, message.subject, result.Error, launchReason)
+		m.onActionFailure(message.operation, operation, message.subject, result.Error)
 		return m.refreshMutation(index)
 	}
 	switch operation {
-	case "start", "shell":
+	case "shell":
 		m.fold = fold{}
 		m.clearDirectorySearch()
 		value := result.Value.(fleetclient.ObservedSession)
@@ -749,50 +732,12 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	return m.refreshMutation(index)
 }
 
-func (m *model) onActionFailure(owner statusOperation, operation, subject string, failure *fleetclient.Failure, launchReason string) {
+func (m *model) onActionFailure(owner statusOperation, operation, subject string, failure *fleetclient.Failure) {
 	if operation == "group" || operation == "rename" {
 		m.completeMetadata(owner, subject, failure)
 		return
 	}
 	text := subject + ": " + fleetview.ErrorMessage(*failure, m.pending)
-	if operation == "start" && m.pending.Kind == fleetclient.LaunchAgent && failure.Dispatch == "not_sent" {
-		switch failure.Code {
-		case "ManagedSessionProtocolMismatch", "AgentSessionProtocolMismatch":
-			text = "update skid on the execution host before starting an agent."
-		case "unavailable":
-			text = subject + ": reconnect to the host and try again."
-		case "protocol_error", "output_limit":
-			text = subject + ": could not verify launch support. check the connection and try again."
-		default:
-			if failure.Message != "" {
-				text = subject + ": " + displaytext.SingleLine(failure.Message)
-			}
-		}
-	}
-	if operation == "start" && m.pending.ID != "" && failure.Dispatch == "unknown" {
-		text = "launch outcome unknown · check launch " + m.pending.ID
-		if failure.Code == "launch_unresolved" && failure.Message != "" {
-			text = displaytext.SingleLine(failure.Message) + " · " + text
-		}
-	}
-	switch failure.Code {
-	case "launch_open_pending":
-		text = "session created · waiting for it to appear · enter to check"
-	case "launch_parent_unconfirmed":
-		text = "session created · parent registration unconfirmed · enter to check"
-	}
-	if operation == "start" && failure.Code == "launch_refused" {
-		text = "agent launch refused · " + displaytext.SingleLine(failure.Message)
-		if !m.form.inspection.IsZero() {
-			text += " · ctrl-o inspects terminal " + m.form.inspection.Handle()
-		}
-	}
-	if operation == "start" && m.fold.kind == foldDraft && failure.Dispatch != "unknown" {
-		if field := launchRefusalField(failure.Code, launchReason); field < formFieldCount {
-			m.focusForm(field)
-			m.form.refusal = failure.Message
-		}
-	}
 	if operation == "stop" && failure.Dispatch == "unknown" {
 		m.interruptUnconfirmed(owner, "interrupt unconfirmed for "+subject)
 	} else {
@@ -809,6 +754,17 @@ func (m *model) interruptUnconfirmed(operation statusOperation, text string) {
 	m.status.finish(operation, nil)
 }
 
+func (m *model) recordCreated(index int, session fleetclient.Session) {
+	created := session.Ref.Reference
+	isCreated := func(session fleetclient.Session) bool { return session.Ref.SessionEqual(created) }
+	if row := slices.IndexFunc(m.peers[index].Sessions, isCreated); row >= 0 {
+		m.peers[index].Sessions[row] = session
+	} else {
+		m.peers[index].Sessions = append(m.peers[index].Sessions, session)
+		slices.SortStableFunc(m.peers[index].Sessions, fleetclient.CompareSessions)
+	}
+}
+
 // adoptCreated reveals and selects the new session, then attaches it unless the
 // session shown has the keys.
 func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.Cmd {
@@ -818,14 +774,8 @@ func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.C
 	if m.view.kind == viewNeedsInput || m.view.kind == viewGroup && m.view.label != value.Session.Group {
 		m.view = selectedView{kind: viewGroup, label: value.Session.Group}
 	}
+	m.recordCreated(index, value.Session)
 	created := value.Session.Ref.Reference
-	isCreated := func(session fleetclient.Session) bool { return session.Ref.SessionEqual(created) }
-	if row := slices.IndexFunc(m.peers[index].Sessions, isCreated); row >= 0 {
-		m.peers[index].Sessions[row] = value.Session
-	} else {
-		m.peers[index].Sessions = append(m.peers[index].Sessions, value.Session)
-		slices.SortStableFunc(m.peers[index].Sessions, fleetclient.CompareSessions)
-	}
 	m.rebuildRevealing(created)
 	if row := m.rowIndex(created); row >= 0 {
 		m.selectRow(row)

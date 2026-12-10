@@ -37,7 +37,7 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 | O16 | agent history `R` stays a list view. only its folds die: actions and filters become which-key, deletes and discard become confirms, the saved preview becomes a page. (12-10) |
 | O17 | close pins only provider binaries: a foreground is a possible conversation only when its executable is a provider. closing the pane closes anything else. host fix, cut 4. (12-10) |
 | O18 | the bar's browser cuts (0–10) land before `desktop-polish.md`, then `approvals-and-reader-focus.md`; the chat cuts (11–13) land last, on their text core and reader focus. (12-10) |
-| O19 | the foreground rename reaches android and jarvis. jarvis gets a companion change merged before the release. (12-10) |
+| O19 | the foreground rename reaches android and jarvis. merge the jarvis companion during cut 16's release window and deploy both together. (12-10) |
 | O20 | compile and unit tests may run in offline docker on the desktop; journeys and rehearsals run on `macbook`. each cut merges once its journeys, review and CI pass. (12-10) |
 
 **agent defaults.** revisable; challenge them on the merits. decisions claimed by other docs are not constraints.
@@ -50,7 +50,7 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 | D4 | the terminal diff stays a tmux popup, sized to the stage rect (approved 12-09). a page tenant could replace it later; out of scope here. |
 | D5 | esc on create discards. recall restores machine, profile, interface and directory. the draft is parked only while the worktrees place is open. |
 | D6 | claude workspace trust becomes a `trust` slot. inspection runs as soon as profile, directory and dirs settle. the slot appears before enter. until inspection answers, enter is refused with `checking trust`. |
-| D7 | the shell and agent launch receipts become one. an unobserved key resolves by re-PUTting the sealed request under the same key. |
+| D7 | the shell and agent launch receipts become one. a key that is still eligible and unobserved, or reserved, is driven by re-putting its sealed request under the same key. |
 | D8 | the stage dims while the bar holds the keys (inactive-pane ink). that is the honest signal of where input goes. |
 | D9 | input history, stash, output actions, conversation reference and pull requests are places. their effects ask in the bar. |
 | D10 | unsolicited offers (the `f4 relaunch · f5 stay` issue) stay notices. a question opens only from a key the user pressed. |
@@ -280,8 +280,8 @@ copy is illustrative. each feature's designer finalises it (§8).
 | bar | question state, slot editing, ranking, painting, grant, keys while asking, which-key | `sessionui/bar.go` (new), `sessionui/choice.go` (new; absorbs `field_selection.go`, `rankChoices`, `containsWords`, `groupSelection`, `parentCandidate`), `status.go`, `status_sources.go`, `keys.go` |
 | askers | one operation's domain rules: subject, options, evidence, refusal, perform | close: `lifecycle_close.go`, `branch.go`. create: `create.go`, `create_form.go`. rename and group: `metadata.go`. parent: `parent.go`. chat: their `passages_*` owners |
 | page frame | title, body, scroll, keys for every place | `sessionui/place.go` (new) |
-| launch receipt | durable custody of one launch key, and recovery | `sessionui/launch_receipt.go` (new; replaces `create_shell.go` and the receipt half of `create_background.go`), `fleetclient/start.go` |
-| foreground | the precise foreground program of a terminal pane | `sessions/manager.go`, `api/api.go`, `gateway/sessions.go`, `fleetclient/{response,current}.go`; reuses `process` |
+| launch receipt | durable custody of one launch key, and recovery | `sessionui/launch_receipt.go` (replaces both `create_shell.go` and `create_background.go`), `fleetclient/lifecycle.go` |
+| foreground | the precise foreground program of a terminal pane | `sessions/{manager,types,attachment,control}.go`, `tmux/inventory.go`, `api/api.go`, `gateway/{sessions,lifecycle_visit}.go`, `lifecycle/current.go`, `fleetclient/{response,current}.go`, the phone's `Sessions.kt`, `LifecycleCurrent.kt` and `ProductModel.kt`. the `ActiveProcessFailed` rename also reaches `agentcontrol/{enrich,observation}.go`, `gateway/{checkout_action,checkout_observation,worktree_handoff}.go` and `sessionui/lifecycle_close.go`. delete `fleetclient.Session.WithoutClosedTargets`. each row has one binding, so a close receipt drops the row. |
 
 construction runs one way, with no cycles: launchers (`rail`, `enter`) → `model` → {bar, places} → askers → `fleetclient` → gateway. an asker is a constructor. it captures its client and bound subject when it builds the question, and receives the current `world` as an argument. askers depend on `model` only through `perform`, which is shell code in the same package.
 
@@ -361,7 +361,7 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
   - evidence per member, in lineage order, only when real:
     - an agent that is working shows `working`, from `TerminalStatus.Activity`.
     - a pending interaction request shows `waiting on you`.
-    - a terminal-profile session shows `running PROG` when `Foreground` is non-empty.
+    - a terminal pane, owned or imported, shows `running PROG` when `Foreground` is non-empty, and `unknown` when `ForegroundUnknown` is set.
     - a member on another host shows `on HOST`.
     - a member on an unreachable host shows `unknown`.
     - there is never a constant warning.
@@ -376,11 +376,19 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 
 ### 6.4 foreground
 
-- `api.Session.ActiveCommand` becomes `Foreground string`. it holds the program in the foreground of a terminal pane when that program is not the pane's interactive shell, and is empty when the shell is at its prompt. hard cut: no `ActiveCommand` remains. raw-pane `Command` (the raw rows) is a separate concept and stays.
-- terminal-profile panes are nested. the outer `pane_pid` is the `terminal-own` anchor, and the shell is `owner.ShellPID` (`sessions/manager.go:190-199`).
-- the host reuses `process.ObserveForeground(owner.ShellPID)` and `process.InteractiveRootShell` (`process/process.go:50-68`). these read the foreground group from the kernel on darwin and linux, and tell a shell at its prompt apart from `exec vim` or a running script.
-- `Foreground = ""` iff `InteractiveRootShell(owner.ShellPID, fg, loginShell)`. otherwise it is `fg.ExecutableBase()`.
-- no new host-to-host call. freshness is the inventory watch's.
+- `Foreground string` holds the program in the foreground of a terminal pane when that program is not the pane's interactive shell, and is empty when the shell is at its prompt. hard cut: no `ActiveCommand` remains, on the host, the desktop or the phone. raw-pane `Command` (tmux's `pane_current_command`) is a separate concept and stays.
+- it lives on the unit a close member names. a member's target is one pane (`OwnedBinding` or `ImportedBinding`), while every pane of a session shares one display. owned panes carry both fields on `api.RawPane`. imported panes carry them on `api.Session`. `fleetclient.Session` projects both fields from the exact bound pane.
+- terminal-profile panes are nested. the outer `pane_pid` is the `terminal-own` anchor, and the shell is `owner.ShellPID` (`rawForeground`, `sessions/manager.go`).
+- the inventory sample (`ObserveCurrentNative`) reads the foreground group leader `fg` of each owned pane and of the active pane in each tmux session without owned panes. `process.ObserveForeground(root)` reads the kernel on darwin and linux. root is `owner.ShellPID` for an owned pane and the pane root for an imported one. the active pane reuses the sample its row's agent came from.
+- owned and imported panes read `ForegroundUnknown` when no group leader can be sampled. a readable sample reads idle when `fg.PID == root` and its image base name is in the shell set. each settings snapshot reads the base names in `/etc/shells` once and adds the configured shell's resolved base name. a missing or unreadable file leaves only the configured shell, so other shells conservatively read busy. the comparison drops linux's ` (deleted)` suffix from the sampled image. on darwin, unlinking a running shell's image can make its foreground read unknown until relaunch.
+- a direct open requires readable foreground and root samples in the same session and on the same tty, with no remote connection. a recognized native codex or claude foreground qualifies directly. otherwise the pane qualifies only if the root passes `process.InteractiveShellProcess` and no agent (agy or a managed worker) holds the foreground.
+- an observed root on an unowned pane's tty can refresh an already-active imported row for the same `pid.start` birth. when that pane no longer qualifies for direct open, the observation is update-only. it publishes `open.kind = "direct"` with the same birth-root target and clears `agent` and `connection`. the row keeps its surface identity and only the published evidence changes. the gateway checks open eligibility as before.
+- recognized provider binaries read `claude`, `codex` or `agy`. other programs read the executable's base name, which may differ by host (`python3 x.py` reads `python3.12` on linux).
+- the display classifier adds no bracket. a foreground that changes mid-sample can show the previous program in that sample. a forked child before exec, or a subshell leading a pipeline (`{ a; b } | less`), reads as the shell's name. both are busy.
+- known unknown: `sudo vim` on linux, whose setuid leader the host cannot read, and `cat f | less` once `cat` exits. a program exiting mid-sample can also read unknown.
+- known false idle includes a root that execs any program whose name is listed in `/etc/shells` (`exec zsh x.sh`, or `screen` or `tmux` where the distribution lists them), and an interactive shell running builtins (`wait`, `read`, or a builtin loop). under `current/2`, a new client reading an old host sees no foreground field and reads idle until that host upgrades. all hosts upgrade together at the release. a stopped job (`vim` after ctrl-z) or background job (`make &`) leaves the shell holding the foreground group at its prompt.
+- the host publishes foreground as unknown for an active imported binding absent from the sample, including when the sample or its reconcile fails. the rest of its display, including `Open`, stays as published. owned bindings keep their previous display when inventory fails. detached owned bindings receive no further samples. cut 4 reads `Detached` members as unknown.
+- the gateway re-samples every 2 s (`lifecycle_visit.go:208`). tmux's `pane-program-status` fires only when a codex status report changes or retires. ordinary foreground changes wait up to one tick plus sample and watch latency. see [foreground event and linux verification](issues/desktop-bar-foreground-event.md).
 
 ### 6.5 create
 
@@ -408,18 +416,17 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
   7. store incarnation
   8. trust
 - `ctrl+t` on the directory slot parks the draft and opens the worktrees place. enter there sets the directory and restores the draft. `x` there asks `remove worktree ‹x›?`.
-- **launch receipt** (`launch_receipt.go`, model `LaunchReceipt.tla`):
-  - fields: `{Key, Host, Enrollment, Request json.RawMessage, Placement, Echo{Name,CWD,Group}}`. no phase: the file's existence is the custody.
-  - the file and its directory entry are synced before the PUT. the bytes are sealed and never re-encoded. any admission id inside them is minted before sealing.
-  - recovery reads capabilities, then GETs. then:
-    - opened: adopt.
-    - ended, refused or canceled: settle.
-    - unobserved or reserved: re-PUT the same bytes under the same key, then GET. the host compares its own encoding of the decoded request, so sealing stops client-side drift.
-    - absent after a store rotation: settle.
-    - `ErrLaunchOwner` (re-enrollment): settle with the outcome unknown; the row may exist under the old device.
-  - any settled outcome deletes the file.
-  - hard cut: receipts move to `launch-receipts/`. the old `draft-launches/` journals are neither read nor converted; the release runbook lists unsettled old entries before upgrading, then deletes them.
-  - this fixes four bugs: shell receipts stranded forever, refused drafts reloaded on every start, agent `pending` rows polled forever, and agent draft directories never deleted.
+- **launch receipt**. one flat `launch-receipts/<key.ID>.json` holds the key, host, enrollment, sealed request bytes, optional child placement and display echo (name, cwd, group, machine label). its existence means the desktop holds custody.
+  - mint the admission id and bind both host incarnations before sealing a parented shell or agent command. sync the receipt directory's entry in its parent. each `privatefile.WriteFile` syncs the file, renames it, then syncs the directory. only then may the first put proceed.
+  - on startup and every refresh tick, scan for receipts and recover every outstanding key. `N` opens a new draft or recalls the user's parked draft. enter checks that draft's submission. background receipts report by session and machine name. read capabilities for the pinned enrollment **before** getting the key. a row under an older incarnation is still readable.
+  - scans use the directory lock to clean abandoned temporary files and to see each published receipt only after its writer has locked it. a receipt is driven only by the process holding its file lock, which a crash releases. a failed save returns the draft for editing and reports any cleanup failure. scans retry unreadable or malformed receipts. they report a path once, again if it turns out to be malformed, and forget the report when the file is claimed or gone.
+  - adopt an opened target, or the existing target of a writer-in-use refusal. settle ended, refused and canceled rows. try to settle an applicable parent reservation against the destination's final disposition. definitive parent rejection leaves that disposition intact. an unconfirmed parent reply keeps custody. only the foreground submission has an attach grant.
+  - if the key is unobserved after observing a store rotation, report `host was restored`. otherwise re-put an unobserved or reserved key. before every placed put, reserve the same admission on the parent. a canceled or retired reservation refuses the launch. a definitive reservation error checks the destination key before settling. if the parent left the roster or changed enrollment, recheck the destination. preserve a final decision and keep custody on an inconclusive error. an unobserved key on the first submission returns the editable draft to the parent field. a successful non-final read or definitive destination error otherwise ends custody with `outcome unknown`. send the sealed bytes exactly.
+  - a put's `LifecycleConflict` or `InvalidRequest` requires one further capabilities read and get. settle a final row, reject an absent key, and keep a reserved row for a later check. a dispatching, unresolved or partial row, or a transport failure, keeps custody.
+  - `ErrLaunchOwner` is the host's `OperationNotOwned` on either a put or a get. abandon with `outcome unknown` if the destination returns it, changes enrollment, or leaves the roster. parent errors confer no evidence about the owner of the destination key.
+  - retire the file on adoption, refusal or abandonment. a failed removal reports once, keeps the file locked, and retries cleanup on the next scan without driving the launch again.
+  - the host fingerprints its normalized re-encoding of the decoded command. client sealing prevents client-side drift. a host encoder change can still strand a reservation. [host fingerprint issue](issues/launch-fingerprint-reencoding.md)
+  - the upgrade requires each desktop owner to settle old journal entries before switching binaries. [upgrade procedure](install.md#update)
 
 ### 6.6 compositor
 
@@ -439,10 +446,44 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 | frame | `DesktopFrame.tla` | amend: drop the close covering and `CloseOwnsWindow`; tenants become terminal, chat and page; asking keeps the stage shown and its size |
 | create form | `NewSessionForm.tla` | amend: the slot set, the directory union, `set` stickiness, the trust slot |
 | submission | `NewSessionSubmission.tla` | shrink to one launch per enter |
-| launch receipt | `LaunchReceipt.tla` (new; replaces `ShellReceipt.tla`) | invariants `KeyBound`, `Once` (at most one birth per key), `SealedRePut`, `RetiredSettled`, and cancellation honoured. weak variant: re-sealing the request on re-PUT. the cancellation guard is called `CanceledNeverBorn` in `SessionLaunch.tla`; it is a model name, not a code identifier |
+| launch receipt | `LaunchReceipt.tla` | `KeyBound`, `SealedRePut`, `Once`, `Custody`, `RetiredSettled`, `CanceledHonoured`, `LostParentPreservesFinal`; progress `Settles` and recovery witness below |
 | notices | `WindowNotice.tla` | amend: a question outranks row notices; close emits no receipt |
-| retired | `VisitShortcut*`, `VisitLaunch`, `ShellReceipt` | delete together with their code |
+| retired | `VisitShortcut*`, `VisitLaunch` | delete together with their code |
 | host close | `SessionClose*` | unchanged |
+
+**`LaunchReceipt.tla`**, checked on 2026-12-10 with TLC 2026.12.06.053005 (`ee917f6`), four workers, and `MaxLoss = MaxCrash = 1`. progress assumes fair recovery attempts and eventual host resolution of an unresolved row. an absent row after a definite put rejection assumes the rejection also excludes delayed copies of those bytes. the witness violation reaches an adopted birth by re-put.
+
+the model abstracts the parent edge. every placed put requires the same admission to be reserved or already linked on the parent. the client treats `BranchChanged` from a canceled, retired or historical reservation as terminal without reading the destination again. successful settlement and definitive parent rejection preserve a final destination decision. a gateway `LifecyclePending` preserves a placed `opened` row with a target because the destination host reconciles opened and ended births, while the client keeps custody for other rows. progress assumes retries eventually receive an answer that permits settlement when parent registration is required.
+
+the model assumes the client can present a valid result. the client keeps the receipt if the returned placement differs from the seal, if the target fails `acceptsTarget` (including the exact native open witness for codex resume), or if adoption needs a host inventory row that has yet to appear.
+
+from the repository root, set `tla_jar` to the absolute path to `tla2tools.jar` and run the strong config with four workers.
+
+```sh
+model_dir=$(mktemp -d)
+cp docs/models/LaunchReceipt.tla docs/models/LaunchReceipt*.cfg "$model_dir/"
+timeout 900 docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$tla_jar:/t.jar:ro" -v "$model_dir:/m" -w /m eclipse-temurin:21-jre \
+  java -XX:+UseParallelGC -cp /t.jar tlc2.TLC -workers 4 -deadlock \
+  -metadir /tmp/tlcmeta -config LaunchReceipt.cfg LaunchReceipt.tla </dev/null
+```
+
+| config | result |
+|---|---|
+| `LaunchReceipt.cfg` | no error, 15,686 distinct states |
+| `LaunchReceiptCapsAfterGet.cfg` | `RetiredSettled` violated |
+| `LaunchReceiptDiscardFinal.cfg` | `LostParentPreservesFinal` violated |
+| `LaunchReceiptForgetTombstone.cfg` | `CanceledHonoured` violated |
+| `LaunchReceiptFreshKey.cfg` | `Once` violated |
+| `LaunchReceiptKeepRefused.cfg` | `Settles` violated |
+| `LaunchReceiptNoRePut.cfg` | `Settles` violated |
+| `LaunchReceiptOnlyUnobserved.cfg` | `Settles` violated |
+| `LaunchReceiptPutBeforeSync.cfg` | `Custody` violated |
+| `LaunchReceiptReseal.cfg` | `KeyBound` violated |
+| `LaunchReceiptResealBytes.cfg` | `SealedRePut` violated |
+| `LaunchReceiptSettleUnobserved.cfg` | `RetiredSettled` violated |
+| `LaunchReceiptTrustPrepared.cfg` | `RetiredSettled` violated |
+| `LaunchReceiptWitness.cfg` | `NoRecoveredBirth` violated |
 
 **`Bar.tla`**, checked on 2026-12-10 with TLC 2026.12.06 (docker `eclipse-temurin:21-jre`, `-deadlock` because the counters are bounded), `MaxQ = 2`, `MaxVer = 5`, `MaxEdits = 2`.
 
@@ -512,7 +553,7 @@ good content:
   - the y grant of `review_input.go`: `explicitPress`, `earlyY`, the question counters, `WorkYHandled`, `EarlyConfirmation`, `ErrEarlyConfirm`. `Park`, `drainTTY` and framing stay.
   - the browser half of the park protocol (§6.6).
   - `visit_launch.go`, except the native setup sample and launch-key helpers that `pane_opening.go` uses.
-  - `create_prompt.go`, `create_defaults.go`, `create_worktrees.go`, `create_layout_commands.go`, `captureInitialWindow`, `create_shell.go`.
+  - `create_prompt.go`, `create_defaults.go`, `create_worktrees.go`, `create_layout_commands.go`, `captureInitialWindow`.
   - `keyHintRows`.
   - `paintModalFooter` and the 15 inline `stage()` blocks.
   - in direct native: the close and draft arms (`terminalclient/navigation.go:149-160`, `agentcli/lifecycle.go:46-173`, `RunNativeLaunch`).
@@ -548,7 +589,7 @@ each cut is one PR to `main`, small, and net negative in lines except cut 0. not
 | 3 | `foreground`: host field | host files of §6.1 | `ActiveCommand` | 0 |
 | 4 | `close` in the bar: list, stage chord, chat and drawer chords, managed direct. direct native keeps `d`; its `x`, `n` and `c` go. the provider-binary pin (O17) | `branch.go`, `lifecycle_close.go`, `close_review.go`, `pane_input.go`, `terminalclient/*`, `agentcli/lifecycle.go`, `sessions/lifecycle_close.go`, compositor | raw review, the y grant, the close arms of the browser park, `closed N` | 2, 3 |
 | 5 | `create-trim`: drop the prompt, attachments, fan-out, base, layout approval, window capture. adds `docs/issues/layout-approval-desktop.md` and `docs/issues/attachments-at-birth.md` | `create_*` | `create_prompt.go`, `create_layout_commands.go` | 0 |
-| 6 | `launch-receipt` + `LaunchReceipt.tla` | `launch_receipt.go`, `create_background.go`, `create_shell.go`, `fleetclient/start.go` | two journals | 5 |
+| 6 | `launch-receipt` + `LaunchReceipt.tla` | `launch_receipt.go`, `fleetclient/lifecycle.go` | `create_background.go`, `create_shell.go` | 5 |
 | 7 | `create` in the bar: `N n c`, `ctrl+] n/c`, saved resume, trust slot. until then the full-window launch draft keeps its two-row footer (`visitLaunchView`) | `create*.go`, `workspace_trust.go`, `browser_saved_open.go`, `pane_input.go`, compositor | `visit_launch.go`, `create_paint.go`, the draft fold, the rest of the browser park | 2, 4, 6 |
 | 8 | worktrees place | `place.go`, `create.go`, `close_status.go` | `create_worktrees.go`, the worktree-removal `statusQuestion` (`close_status.go:125`) | 7 |
 | 9 | defaults place (`D`) | `place.go`, new `defaults.go` | `create_defaults.go` | 7 |
@@ -591,10 +632,12 @@ the owner's rule: live end-to-end journeys first, deleted at the end. so journey
 4. **review**: an adversarial opus reviewer reads the diff cold.
 5. **evidence**: `~/.local/state/dev-server/evidence/skid-bar-<cut>-{red,green}-<sha>`, reopened and hashed. check outcome and cleanup outcome are reported separately.
 
-**kept after cut 15**: the models, plus three unit tests:
+**kept after cut 15**: the models, plus five unit tests:
 - the bar reducer, as a table.
 - slot dependencies.
 - the grant, through `paneOutput.Write` (`pane_opening.go:322-375`). the reducer test can't see the write marker.
+- the foreground classifier.
+- an update-only imported observation never inserts a binding, and an unobserved imported binding reads unknown without persisting it (`TestImportedObservationUpdatesWithoutAdmission`).
 
 ### 10.3 lines and arms
 
@@ -609,7 +652,7 @@ counted as nonblank, noncomment production lines plus decision arms (`if`, `for`
 
 \*create's arms likely floor near 250 (1/4). see §13.
 
-new code counts against its scope: the foreground field and the defaults and worktrees places.
+new code counts against its scope: the defaults and worktrees places. the foreground field has no scope row; cut 3 pays for it within its own diff.
 
 ## 11. acceptance
 
@@ -652,7 +695,7 @@ new code counts against its scope: the foreground field and the defaults and wor
 
 ## 12. non-goals
 
-- the phone.
+- the phone, beyond the minimal `foreground` rename cut 3's wire hard cut forces.
 - CLI prompts and verbs.
 - provider approvals and questions.
 - redesigning the list, sidebar, tabs, palette or idle footer content.
@@ -668,11 +711,11 @@ new code counts against its scope: the foreground field and the defaults and wor
 - a click on the stage while asking hands the keys to the guest and cancels the question. you cannot click into the guest to look while keeping a question open (D18).
 - opening a browser place retires a native visit, and coming back reattaches it. the guest is not resized, but you see a reopen.
 - esc on create drops a typed name. recall keeps the rest.
-- evidence is as fresh as the inventory watch (the gateway's tick), not the instant of enter (O13, O15).
+- foreground evidence for sampled panes follows the gateway's 2 s cadence, plus sample and watch latency. unobserved imported panes read unknown (§6.4, O13, O15).
 - desktop new worktree no longer approves layout commands. projects that declare one refuse, and the refusal names `skid worktree-layout approve`.
 - per-launch model and effort overrides are gone. set the default, or change the model after birth.
 - create's decision arms likely land near 1/4, not 1/5. validation rules are intrinsic. a dependency table could reach 1/5 but would cost clarity.
-- re-PUT recovery assumes the host keeps cancellation tombstones (the `CanceledNeverBorn` invariant in `SessionLaunch.tla`). `LaunchReceipt.tla` must show this before cut 6 lands.
+- re-put recovery relies on retention of launch rows and cancellation tombstones for the sealed admission id. `LaunchReceiptForgetTombstone` violates `CanceledHonoured`, the receipt counterpart of `CanceledNeverBorn` in `SessionLaunch.tla`. [host retention contract](session-lifecycle.md)
 - `statusQuestion` lives on until cut 12, carrying only the chat's questions. main has two grammars in between. that is acceptable, because nothing releases before cut 16 (O8).
 - the stage dims while the bar holds the keys (D8).
 
@@ -682,4 +725,4 @@ new code counts against its scope: the foreground field and the defaults and wor
 - two claims need a journey: that a same-size `resize-pane` is a tmux no-op, and that no SIGWINCH fires on an unchanged pty size.
 - how a new claude worktree root gets trusted is unclear (`sessions/agent_launch.go:996-1006`). cut 7's red run must show the trust slot covering new roots, or file an issue.
 - the 750 ms latch assumes the delay before the first autorepeat is under 750 ms. x11's default is 660 ms. idk macOS's default, and its slower settings exceed 750 ms. a slower setting re-opens the held-enter hazard (`BarSlowRepeatWeak`).
-- the inventory watch wakes on the tmux fork's `pane-program-status` event (`status_watch.go:49`). nothing in this repo shows that event firing when the foreground program changes. cut 3's red run must show it does, on darwin and linux, or the evidence goes stale until the 5 s tick.
+- the inventory watch's `pane-program-status` hint (`status_watch.go:49`) fires only on codex status reports (dev-server's `lib/tmux-3.8-skid4.patch`, `input_codex_clear` and `input_osc_7501`). a shell's foreground change waits for the gateway's 2 s tick. a tighter bound needs a tmux patch that fires on a tpgid change, and idk how to detect one without polling.

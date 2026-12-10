@@ -219,7 +219,7 @@ private fun ConversationChoice(row: RetainedConversation, detail: String, enable
 
 @Composable
 internal fun RecoverySelection(
-    authority: LifecycleAuthority, current: LifecycleCurrentRow, discard: Boolean,
+    authority: HostIdentity, current: LifecycleCurrentRow, discard: Boolean,
     controller: SkidbladnirController, dismiss: () -> Unit,
 ) {
     val slot = current.slot

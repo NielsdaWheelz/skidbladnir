@@ -35,7 +35,7 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 	roster := snapshots[s.host].Roster
 	frozen := api.ValidSHA256(decision) && roster[s.host] == s.enrollment && len(snapshots) == len(roster)
 	for host, enrollment := range roster {
-		c := snapshots[host].Capabilities
+		c := snapshots[host].Identity
 		frozen = frozen && c.Host == host && c.Enrollment == enrollment
 	}
 	prove := func(parent, child api.SessionRef, revision string) error {
@@ -70,7 +70,7 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 			} else if parent.Machine != s.host {
 				return ErrFamilyChanged
 			}
-			if snapshots[remote].Capabilities.Host != remote {
+			if snapshots[remote].Identity.Host != remote {
 				return ErrFamilyChanged
 			}
 			cutover = decision
@@ -234,7 +234,7 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 				}
 				inc := s.incarnation
 				if l.parent.Address.Host != s.host {
-					inc = snapshots[l.parent.Address.Host].Capabilities.StoreIncarnation
+					inc = snapshots[l.parent.Address.Host].Identity.StoreIncarnation
 				}
 				if _, err := tx.ExecContext(ctx, "INSERT INTO predecessor_parent(child,parent,edge_key,parent_incarnation,child_incarnation) VALUES(?,?,?,?,?)", l.child.Address.Instance, parent, l.key, inc, s.incarnation); err != nil {
 					return err
@@ -253,12 +253,12 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 func (store *Store) stageFrozenFamily(ctx context.Context, ledger sessions.PredecessorFamily, snapshots map[string]api.PredecessorSnapshot, decision string) error {
 	nodes := map[api.SessionRef]api.PredecessorNode{}
 	for host, s := range snapshots {
-		if host != s.Capabilities.Host {
+		if host != s.Identity.Host {
 			return ErrFamilyChanged
 		}
 		seen := make(map[api.RecoverySessionID]bool, len(s.Nodes))
 		for _, n := range s.Nodes {
-			if !n.Live.Valid() || n.Live.Address.Host != host || n.Live.Address.Enrollment != s.Capabilities.Enrollment || !n.SessionID.Valid() || seen[n.SessionID] {
+			if !n.Live.Valid() || n.Live.Address.Host != host || n.Live.Address.Enrollment != s.Identity.Enrollment || !n.SessionID.Valid() || seen[n.SessionID] {
 				return ErrFamilyChanged
 			}
 			seen[n.SessionID] = true

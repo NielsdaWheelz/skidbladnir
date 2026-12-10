@@ -251,7 +251,7 @@ func (p *passageView) submitChild() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(p.ctx, 40*time.Second)
 		defer cancel()
-		caps, err := p.client.LifecycleCapabilities(ctx, request.Destination.Machine)
+		caps, err := p.client.HostIdentity(ctx, request.Destination.Machine)
 		if err != nil {
 			return passageChildResponse{view: p, child: child, err: err}
 		}
@@ -441,13 +441,14 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	destination := child.Manifest.Destination
 	ref := fleetclient.ReferenceFromTarget(destination.Machine, *turn.Child)
+	name := identity.Configured(destination.Provider, child.Profile.Profile.Label).Words()
 	if turn.Result == nil {
 		p.local.LastChild = child.passageChildDraft
 	}
 	p.local.Child, p.child = nil, nil
 	p.persist()
 	return func() tea.Msg {
-		return passageOpened{from: p, profile: destination.Profile, ref: ref, name: destination.Profile, cwd: destination.CWD}
+		return passageOpened{from: p, profile: destination.Profile, ref: ref, name: name, cwd: destination.CWD}
 	}
 }
 

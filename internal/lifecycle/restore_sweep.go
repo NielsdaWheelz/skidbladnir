@@ -120,7 +120,7 @@ func familySurvey(ctx context.Context, tx *sql.Tx) (digest, blocker string, err 
 }
 
 func (s *Store) SurveyRestore(ctx context.Context, enrollment string, r api.RestoreSweep) (p api.RestoreSurvey, err error) {
-	p.Capabilities = s.Capabilities()
+	p.Identity = s.Identity()
 	if !api.ValidEnrollment(enrollment) {
 		return p, ErrIncarnation
 	}
@@ -223,7 +223,7 @@ func (s *Store) resolveRestored(ctx context.Context, a Adoption, peers []api.Res
 		}
 		for _, p := range peers {
 			if p.Blocker != "" {
-				return fmt.Errorf("%s: %s", p.Capabilities.Host, p.Blocker)
+				return fmt.Errorf("%s: %s", p.Identity.Host, p.Blocker)
 			}
 		}
 		_, b, e := familySurvey(ctx, tx)
@@ -338,10 +338,10 @@ func (s *Store) resolveRestored(ctx context.Context, a Adoption, peers []api.Res
 			}
 		}
 		for _, p := range peers {
-			if !api.ValidEnrollment(p.Capabilities.Enrollment) || !api.ValidUUID(string(p.Capabilities.StoreIncarnation)) {
+			if !api.ValidEnrollment(p.Identity.Enrollment) || !api.ValidUUID(string(p.Identity.StoreIncarnation)) {
 				return ErrIncarnation
 			}
-			if _, e = tx.ExecContext(ctx, `INSERT INTO restore_peer VALUES(?,?,1,'released') ON CONFLICT(enrollment) DO UPDATE SET recovery=excluded.recovery,phase='released'`, p.Capabilities.Enrollment, p.Capabilities.StoreIncarnation); e != nil {
+			if _, e = tx.ExecContext(ctx, `INSERT INTO restore_peer VALUES(?,?,1,'released') ON CONFLICT(enrollment) DO UPDATE SET recovery=excluded.recovery,phase='released'`, p.Identity.Enrollment, p.Identity.StoreIncarnation); e != nil {
 				return e
 			}
 		}

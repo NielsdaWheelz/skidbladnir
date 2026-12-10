@@ -210,7 +210,7 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 		return errors.New("backup pair or current roster changed")
 	}
 	for h, enroll := range roster {
-		if h != m.Host && (m.Peers[h].Capabilities.Enrollment != enroll || m.Peers[h].Capabilities.Host != h) {
+		if h != m.Host && (m.Peers[h].Identity.Enrollment != enroll || m.Peers[h].Identity.Host != h) {
 			return fmt.Errorf("missing matching backup witness for %s", h)
 		}
 	}
@@ -249,7 +249,7 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 			if e != nil {
 				return fmt.Errorf("restore peer %s unavailable before publication: %w", h, e)
 			}
-			if p.Capabilities != w.Capabilities || p.Family != w.Family || p.Blocker != "" || !maps.Equal(p.Roster, roster) {
+			if p.Identity != w.Identity || p.Family != w.Family || p.Blocker != "" || !maps.Equal(p.Roster, roster) {
 				return fmt.Errorf("restore peer %s changed since backup (%s); publication held", h, p.Blocker)
 			}
 		}
@@ -311,7 +311,7 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 	}
 	epochs := map[string]int64{}
 	request := func(reqCtx context.Context, h, action string) (api.RestoreSurvey, error) {
-		return fleet.FetchRestoreSurvey(reqCtx, local, h, api.RestoreSweep{Action: action, Epoch: epochs[h], Family: m.Peers[h].Family, Peer: m.Peers[h].Capabilities.StoreIncarnation, Recovery: s.Incarnation()})
+		return fleet.FetchRestoreSurvey(reqCtx, local, h, api.RestoreSweep{Action: action, Epoch: epochs[h], Family: m.Peers[h].Family, Peer: m.Peers[h].Identity.StoreIncarnation, Recovery: s.Incarnation()})
 	}
 	// Record each intended hold before transmission. Release-before-hold
 	// writes a tombstone, so a delayed packet cannot reacquire the guard.
@@ -351,7 +351,7 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 			if e != nil {
 				return e
 			}
-			if p.Capabilities != w.Capabilities || !maps.Equal(p.Roster, roster) || p.Family != w.Family || p.Blocker != "" {
+			if p.Identity != w.Identity || !maps.Equal(p.Roster, roster) || p.Family != w.Family || p.Blocker != "" {
 				return fmt.Errorf("restore peer %s changed or has unsatisfied custody: %s", h, p.Blocker)
 			}
 			// Even a surviving hold from this incarnation belongs to an older
@@ -368,7 +368,7 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 			if e != nil {
 				return fmt.Errorf("restore held at %s: %w", h, e)
 			}
-			if p.Blocker != "" || !maps.Equal(p.Roster, roster) || p.Family != w.Family || p.Capabilities != w.Capabilities {
+			if p.Blocker != "" || !maps.Equal(p.Roster, roster) || p.Family != w.Family || p.Identity != w.Identity {
 				return fmt.Errorf("restore held at %s: changed family history, live edge, or unfinished decision (%s)", h, p.Blocker)
 			}
 			peers = append(peers, p)

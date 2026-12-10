@@ -39,7 +39,7 @@ func (g *Gateway) receiveOrchestrationNote(w http.ResponseWriter, r *http.Reques
 
 func (g *Gateway) queueOrchestrationNote(ctx context.Context, key api.OperationKey, note api.OrchestrationPeerNote) (api.OrchestrationReceipt, error) {
 	source, dest := note.Route()
-	caps := g.lifecycle.Capabilities()
+	caps := g.lifecycle.Identity()
 	if !key.Valid() || caps.Host != dest.Host || caps.Enrollment != dest.Enrollment || key.Incarnation != caps.StoreIncarnation {
 		return api.OrchestrationReceipt{}, review.ErrStale
 	}
@@ -142,7 +142,7 @@ func (g *Gateway) publishOrchestrationReturns(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	caps := g.lifecycle.Capabilities()
+	caps := g.lifecycle.Identity()
 	for _, delivery := range pending {
 		exact, target := delivery.Input.Orchestration, delivery.Input.Target
 		if exact.Key.Incarnation != caps.StoreIncarnation {

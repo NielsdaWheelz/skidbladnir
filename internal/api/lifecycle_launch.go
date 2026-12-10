@@ -206,3 +206,14 @@ type LifecycleLaunchReceipt struct {
 	NativeFork string                `json:"nativeFork,omitempty"`
 	Custody    string                `json:"custody,omitempty"`
 }
+
+// ConfirmsNativeOpen binds the terminal open action to the exact owned pane.
+func (r LifecycleLaunchReceipt) ConfirmsNativeOpen() bool {
+	e := r.Effects
+	if r.Target == nil || e == nil || e.Target == nil || e.Open == nil {
+		return false
+	}
+	owned, ok := r.Target.Binding.(OwnedBinding)
+	return ok && e.Open.Kind == "terminal" && e.Open.PaneID == owned.Pane && e.Open.Generation == owned.Generation &&
+		NewOwnedBinding(*e.Target, owned.Generation) == owned
+}

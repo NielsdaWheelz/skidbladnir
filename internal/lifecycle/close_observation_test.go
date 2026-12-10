@@ -3,11 +3,87 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
+
+func TestImportedObservationUpdatesWithoutAdmission(t *testing.T) {
+	ctx := t.Context()
+	host, enrollment := "mh-"+strings.Repeat("a", 32), "d-"+strings.Repeat("b", 32)
+	store, err := Create(ctx, t.TempDir(), host, enrollment, api.NewUUID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.db.ExecContext(ctx, "UPDATE meta SET gated=0"); err != nil {
+		t.Fatal(err)
+	}
+	server := "v1-" + strings.Repeat("a", 32) + ".42.84"
+	binding := api.ImportedBinding{Server: server, Session: server + ".1", Pane: "%1", Birth: "42.68"}
+	row := LiveRow{UpdateOnly: true, Target: api.LiveTarget{Binding: binding}}
+	sample := func(want int) []LiveRow {
+		t.Helper()
+		revision, _, err := store.ReadLiveRows(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ReconcileCurrentNative(ctx, revision, []LiveRow{row}); err != nil {
+			t.Fatal(err)
+		}
+		_, rows, err := store.ReadLiveRows(ctx)
+		if err != nil || len(rows) != want {
+			t.Fatalf("rows = %+v, err = %v, want %d rows", rows, err, want)
+		}
+		return rows
+	}
+	sample(0)
+	row.UpdateOnly = false
+	admitted := sample(1)[0]
+	row.UpdateOnly = true
+	target, _ := admitted.Target.BindingTarget()
+	row.Display = &api.Session{Open: api.SessionOpen{Kind: "direct", Target: &target}}
+	binding.Birth = "42.69"
+	row.Target.Binding = binding
+	if wrong := sample(1)[0]; wrong.Display != nil {
+		t.Fatal("an observation from another birth updated the admitted row")
+	}
+	row.Target.Binding = admitted.Target.Binding
+	if updated := sample(1)[0]; updated.Target != admitted.Target || !reflect.DeepEqual(updated.Display, row.Display) {
+		t.Fatalf("updated row = %+v", updated)
+	}
+	slot := api.RecoverySessionID(api.NewUUID())
+	if err := closeTx(ctx, store.db, func(tx *sql.Tx) error {
+		if err := insertRecoverySession(ctx, tx, slot, admitted.Target.Address.Instance, 1, strings.Repeat("1", 64), recoveryIntent{Kind: "shell", CWD: "/work", Server: server, Pane: binding.Pane}); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE recovery_session SET live_executor=? WHERE id=?", store.executor, slot)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current := sessions.NewCurrentService(store)
+	check := func(observed map[api.SessionBinding]bool, want api.Session) {
+		t.Helper()
+		current.PublishNative(nil, observed)
+		page, err := current.Snapshot(ctx, enrollment, "")
+		if err != nil || len(page.Rows) != 1 || !reflect.DeepEqual(page.Rows[0].Display, &want) {
+			t.Fatalf("observed = %v: rows = %+v, err = %v, want display %+v", observed, page.Rows, err, want)
+		}
+	}
+	unknown := *row.Display
+	unknown.ForegroundUnknown = true
+	check(nil, unknown)
+	row.Display.Foreground = "vim"
+	sample(1)
+	observed := map[api.SessionBinding]bool{admitted.Target.Binding: true}
+	check(observed, *row.Display)
+	check(nil, unknown)
+	check(observed, *row.Display)
+}
 
 type delayedCloseExit struct {
 	dispatches, observations int

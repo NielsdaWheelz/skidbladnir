@@ -185,7 +185,7 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 			if err != nil {
 				return err
 			}
-			if session.Agent == nil || session.ForegroundFailed() {
+			if session.Agent == nil || session.ActiveProcessFailed() {
 				return errors.New("worktree receiver unavailable")
 			}
 			c, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-controls"})

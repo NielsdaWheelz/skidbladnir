@@ -148,6 +148,8 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     val paneIndex: Int,
     val cwd: String,
     val command: String,
+    val foreground: String? = null,
+    val foregroundUnknown: Boolean = false,
 ) {
     val label: String get() = "$windowIndex:$paneIndex · $command · $cwd"
 
@@ -215,7 +217,9 @@ internal sealed interface TerminalBinding {
     val parentRevision: String? = null,
     val previous: List<SessionLifetime> = emptyList(),
     val cwd: String? = null,
-    val activeCommand: String? = null,
+    /** The host supplies this for a direct pane. [currentDisplay] sets it from the bound pane for an owned row. */
+    val foreground: String? = null,
+    val foregroundUnknown: Boolean = false,
     val agent: AgentRuntime? = null,
     val status: StatusPresentation,
     val terminalStatus: TerminalStatus? = null,
@@ -317,7 +321,7 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
     val profiles: List<ProfileChoice>,
     val sessions: List<TmuxSession>,
     @kotlinx.serialization.Transient val lifecycleRevision: LifecycleCurrentRevision? = null,
-    @kotlinx.serialization.Transient val lifecycleAuthority: LifecycleAuthority? = null,
+    @kotlinx.serialization.Transient val lifecycleAuthority: HostIdentity? = null,
     @kotlinx.serialization.Transient val pendingRecovery: List<LifecycleCurrentRow> = emptyList(),
 ) {
     val sessionsByTmuxId by lazy { sessions.sortedWith(compareBy<TmuxSession> { it.conversationId != null }

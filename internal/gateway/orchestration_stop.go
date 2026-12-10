@@ -23,7 +23,7 @@ func (g *Gateway) stopOrchestration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host, enrollment := scope.Owner()
-	caps := g.lifecycle.Capabilities()
+	caps := g.lifecycle.Identity()
 	if host != caps.Host || enrollment != caps.Enrollment || key.Incarnation != caps.StoreIncarnation {
 		reviewError(w, review.ErrStale)
 		return

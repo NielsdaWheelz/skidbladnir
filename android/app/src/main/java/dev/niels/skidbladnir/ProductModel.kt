@@ -381,7 +381,7 @@ internal fun sessionStatusContent(
             else -> status.label
         },
         detail = session.nativeStatus?.let { native -> machine.inventory.lastSnapshot()?.let { reportedAge(native.observedAt, it.observedAt) } }
-            ?: status.detail ?: session.activeCommand.takeIf { status.evidence == null && session.connection == null },
+            ?: status.detail ?: session.foreground.takeIf { status.evidence == null && session.connection == null },
         evidence = status.evidence,
         secondary = listOfNotNull(
             when (session.recoveryReadiness) {

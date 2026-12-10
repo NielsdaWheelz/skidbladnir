@@ -13,6 +13,7 @@ type passageRecipient struct {
 	Ref          fleetclient.Reference  `json:"ref"`
 	Conversation api.ReviewConversation `json:"conversation"`
 	Profile      string                 `json:"profile"`
+	Label        string                 `json:"label"` // Older desktops require it to reopen the journal.
 	Epoch        string                 `json:"epoch,omitempty"`
 	Foreground   api.PeerForeground     `json:"foreground,omitzero"`
 	Environment  string                 `json:"environment,omitempty"`
@@ -53,7 +54,7 @@ func (p *passageView) recipientFor(page api.ReviewPage) (passageRecipient, bool)
 			(!profile.Supports(api.LaunchManaged) || !c.MatchesAccount(profile.Provider, profile.AccountScope)) {
 			continue
 		}
-		r := passageRecipient{Ref: p.ref, Conversation: *c, Profile: profile.Key, Name: p.name, Epoch: page.Epoch, Foreground: t.Foreground, Environment: page.EnvironmentID, Directory: page.WorkspaceCWD}
+		r := passageRecipient{Ref: p.ref, Conversation: *c, Profile: profile.Key, Label: profile.Label, Name: p.name, Epoch: page.Epoch, Foreground: t.Foreground, Environment: page.EnvironmentID, Directory: page.WorkspaceCWD}
 		return r, r.valid(p.ref)
 	}
 	return passageRecipient{}, false

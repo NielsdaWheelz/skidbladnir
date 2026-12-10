@@ -124,7 +124,6 @@ func (client *Client) CurrentPeer(ctx context.Context, machine string) Result {
 
 func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollment string) (Peer, *Failure) {
 	peer := Peer{Machine: target.Machine, Label: target.Label, OK: true, Sessions: []Session{}}
-	var authority api.HostCapabilities
 	var revision api.CurrentRevision
 	var last api.RecoverySessionID
 	var cursor string
@@ -157,7 +156,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 				!api.ValidUUID(string(page.Authority.StoreIncarnation)) || !api.ValidUUID(page.Epoch) {
 				return Peer{}, Failed("MachineIdentityMismatch", "not_sent").Error
 			}
-			authority, revision, peer.Profiles, peer.ObservedAt = *page.Authority, page.CurrentRevision, page.Profiles, page.ObservedAt
+			peer.LifecycleAuthority, revision, peer.Profiles, peer.ObservedAt = page.Authority, page.CurrentRevision, page.Profiles, page.ObservedAt
 			if peer.Profiles == nil {
 				peer.Profiles = []api.Profile{}
 			}
@@ -178,7 +177,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			}
 			live := *row.State.Target
 			addr := live.Address
-			if addr.Host != authority.Host || addr.Enrollment != authority.Enrollment || instances[addr.Instance] {
+			if addr.Host != peer.LifecycleAuthority.Host || addr.Enrollment != peer.LifecycleAuthority.Enrollment || instances[addr.Instance] {
 				return Peer{}, Failed("protocol_error", "not_sent").Error
 			}
 			instances[addr.Instance] = true
@@ -203,11 +202,11 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 		row := &peer.Sessions[i]
 		if len(row.LiveTargets) == 1 {
 			if ref, err := api.EncodeLifecycleReference(row.LiveTargets[0]); err == nil {
-				row.CloseRef = "s2c." + string(authority.StoreIncarnation) + "." + ref
+				row.CloseRef = "s2c." + string(peer.LifecycleAuthority.StoreIncarnation) + "." + ref
 			}
 		}
 	}
-	peer.Current, peer.LifecycleAuthority, peer.ReceivedAt = &revision, &authority, time.Now()
+	peer.Current, peer.ReceivedAt = &revision, time.Now()
 	return peer, nil
 }
 
@@ -249,11 +248,11 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 			}
 			if native.Root == "" {
 				session.RawPanes = slices.DeleteFunc(session.RawPanes, func(p api.RawPane) bool { return p.PaneID != native.PaneID || p.Generation != native.Generation })
+				session.Foreground, session.ForegroundUnknown = session.RawPanes[0].Foreground, session.RawPanes[0].ForegroundUnknown
 				if session.ActivePaneID != native.PaneID {
 					session.Agent, session.Connection = nil, nil
 				}
 				session.Ref, session.ActivePaneID = native.cliRef(), native.PaneID
-				session.TerminalHandle = session.Ref.Handle()
 				if session.Open.Kind == "choosePane" || session.Open.Kind == "terminal" {
 					session.Open = api.SessionOpen{Kind: "terminal", PaneID: native.PaneID, Generation: native.Generation}
 				}
@@ -273,13 +272,13 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 	}
 	session := Session{Name: row.Name, NameMode: string(api.NameAutomatic), CWD: row.Workspace, Group: label, TerminalStatus: status}
 	if native, ok := RawTerminalForLive(target); ok {
-		session.Ref, session.ActivePaneID = native.cliRef(), native.PaneID
+		session.Ref, session.ActivePaneID, session.ForegroundUnknown = native.cliRef(), native.PaneID, true
 		if native.Root != "" {
 			target := native.Reference.Target()
 			session.Open = api.SessionOpen{Kind: "direct", Target: &target}
 		} else {
 			session.Open = api.SessionOpen{Kind: "terminal", PaneID: native.PaneID, Generation: native.Generation}
-			session.RawPanes = []api.RawPane{{PaneID: native.PaneID, Generation: native.Generation, CWD: row.Workspace}}
+			session.RawPanes = []api.RawPane{{PaneID: native.PaneID, Generation: native.Generation, CWD: row.Workspace, ForegroundUnknown: true}}
 		}
 	} else if managed, ok := target.Binding.(api.ManagedBinding); ok {
 		session.Ref = Ref{Reference{Machine: target.Address.Host, ConversationID: managed.Conversation}}
@@ -290,54 +289,6 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 	}
 	session.TerminalHandle = session.Ref.Handle()
 	return session, true
-}
-
-// WithoutClosedTargets removes only the bindings proved gone by a receipt.
-// The next host observation supplies current display metadata for survivors.
-func (row Session) WithoutClosedTargets(closed []api.LiveTarget) (Session, bool) {
-	if !slices.ContainsFunc(row.LiveTargets, func(t api.LiveTarget) bool { return slices.Contains(closed, t) }) {
-		return row, true
-	}
-	var terminals []RawTerminalTarget
-	row.LiveTargets = slices.DeleteFunc(slices.Clone(row.LiveTargets), func(t api.LiveTarget) bool {
-		if !slices.Contains(closed, t) {
-			return false
-		}
-		if native, ok := RawTerminalForLive(t); ok {
-			terminals = append(terminals, native)
-		}
-		return true
-	})
-	if len(row.LiveTargets) == 0 {
-		return Session{}, false
-	}
-	row.CloseRef = ""
-	active := RawTerminalTarget{Reference: row.Ref.Reference, Generation: row.Ref.Generation}
-	if active.Generation == "" {
-		if row.Open.PaneID == active.PaneID {
-			active.Generation = row.Open.Generation
-		} else if i := slices.IndexFunc(row.RawPanes, func(p api.RawPane) bool { return p.PaneID == active.PaneID }); i >= 0 {
-			active.Generation = row.RawPanes[i].Generation
-		}
-	}
-	row.RawPanes = slices.DeleteFunc(slices.Clone(row.RawPanes), func(p api.RawPane) bool {
-		target := row.RawTerminal(p)
-		return slices.ContainsFunc(terminals, target.RefersTo)
-	})
-	if slices.ContainsFunc(terminals, active.RefersTo) {
-		next, ok := decodeCurrentDisplay(api.CurrentRow{}, row.LiveTargets[0])
-		if ok {
-			row.Ref, row.Open, row.ActivePaneID, row.TerminalHandle = next.Ref, next.Open, next.ActivePaneID, next.TerminalHandle
-			row.Agent, row.unqualifiedAgent, row.Selection, row.TerminalStatus = nil, false, next.Selection, next.TerminalStatus
-			if pane := slices.IndexFunc(row.RawPanes, func(p api.RawPane) bool { return p.PaneID == next.ActivePaneID }); pane >= 0 {
-				row.CWD, row.ActiveCommand = row.RawPanes[pane].CWD, row.RawPanes[pane].Command
-			} else {
-				row.RawPanes = append(row.RawPanes, next.RawPanes...)
-				row.CWD, row.ActiveCommand = "", ""
-			}
-		}
-	}
-	return row, true
 }
 
 // ManagedLiveTarget identifies an application conversation already admitted by
@@ -352,12 +303,12 @@ func (row Session) ManagedLiveTarget() (api.LiveTarget, bool) {
 }
 
 // ResolveRecovery submits exactly the saved selection under the observed host authority.
-func (c *Client) ResolveRecovery(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, slot api.RecoverySlotRef, conversation api.ReviewConversation) (api.LifecycleLaunchReceipt, error) {
+func (c *Client) ResolveRecovery(ctx context.Context, caps api.HostIdentity, key api.OperationKey, slot api.RecoverySlotRef, conversation api.ReviewConversation) (api.LifecycleLaunchReceipt, error) {
 	return c.PutLifecycleLaunch(ctx, caps, key, api.ResolveRecoveryCreate{SessionID: slot.SessionID, ExpectedRevision: slot.Revision,
 		Saved: api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: conversation}})
 }
 
-func (c *Client) DiscardRecovery(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, slot api.RecoverySlotRef) (api.LifecycleCloseResult, error) {
+func (c *Client) DiscardRecovery(ctx context.Context, caps api.HostIdentity, key api.OperationKey, slot api.RecoverySlotRef) (api.LifecycleCloseResult, error) {
 	return lifecycleJSON[api.LifecycleCloseResult](ctx, c, caps.Host, caps.Enrollment, http.MethodPut, "/v2/closes/"+key.String(), api.CloseCommand{Kind: api.DiscardRecovery, Pending: &slot})
 }
 

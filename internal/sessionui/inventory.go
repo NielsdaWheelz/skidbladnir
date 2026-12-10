@@ -60,7 +60,7 @@ func (m *model) profileIdentity(machine, provider, key string) identity.Identity
 
 // retainedAuthority lets an explicit gesture ask the host to admit an exact
 // operation. The retained observation never qualifies a status or a legacy verb.
-func (m *model) retainedAuthority(machine string) *api.HostCapabilities {
+func (m *model) retainedAuthority(machine string) *api.HostIdentity {
 	i := m.peerIndex(machine)
 	if i < 0 || i >= len(m.inventoryLanes) || m.client == nil {
 		return nil
@@ -69,7 +69,7 @@ func (m *model) retainedAuthority(machine string) *api.HostCapabilities {
 	if peer.OK || peer.Error == nil || accessRejected(peer.Error) || peer.Error.Code == "LifecycleProtocolMismatch" || peer.Current == nil || peer.LifecycleAuthority == nil || lane == nil || lane.writing || lane.route != m.client.CurrentRoute(machine) || lane.epoch != peer.Current.Epoch {
 		return nil
 	}
-	return peer.LifecycleAuthority
+	return &peer.LifecycleAuthority.HostIdentity
 }
 
 // Ordinary ticks skip occupied lanes. Manual refresh keeps one successor.

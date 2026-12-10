@@ -13,7 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
-func (c *Client) CreateCheckoutPullRequest(ctx context.Context, host api.HostCapabilities, target api.LiveTarget, request api.CheckoutCreatePRRequest) Result {
+func (c *Client) CreateCheckoutPullRequest(ctx context.Context, host api.HostAdvertisement, target api.LiveTarget, request api.CheckoutCreatePRRequest) Result {
 	if host.Checkout != api.CheckoutProtocol || host.Host != target.Address.Host ||
 		host.Enrollment != target.Address.Enrollment || !target.Valid() || !request.Action.Key.Valid() ||
 		!api.ValidUUID(string(host.StoreIncarnation)) || !api.ValidUUID(request.Action.ID) {
@@ -56,7 +56,7 @@ func (c *Client) CreateCheckoutPullRequest(ctx context.Context, host api.HostCap
 	return Failed("checkout_outcome_unknown", "unknown")
 }
 
-func (c *Client) CheckoutRun(ctx context.Context, host api.HostCapabilities, target api.LiveTarget, req api.CheckoutRunRequest) Result {
+func (c *Client) CheckoutRun(ctx context.Context, host api.HostAdvertisement, target api.LiveTarget, req api.CheckoutRunRequest) Result {
 	if host.Checkout != api.CheckoutProtocol || host.Host != target.Address.Host ||
 		host.Enrollment != target.Address.Enrollment || !target.Valid() || !req.Valid() || !api.ValidUUID(string(host.StoreIncarnation)) {
 		return Failed("CheckoutProtocolMismatch", "not_sent")
