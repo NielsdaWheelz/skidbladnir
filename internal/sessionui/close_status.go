@@ -139,7 +139,7 @@ func (m *model) actionStatus() statusForeground {
 		switch q := m.quotaDetails.review.(type) {
 		case reviewAsking:
 			capacity, width := m.usageSize()
-			content, start, top, end := m.quotaView(capacity, width)
+			content, start, top, end := m.usageView(capacity, width)
 			_, shown := usageShownRange(start, len(content), capacity-1)
 			return statusQuestion{text: "use this reset for " + q.account + "?", yes: "y", bodyFits: start <= top && shown >= end}
 		case reviewSending:

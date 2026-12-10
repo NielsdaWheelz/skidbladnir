@@ -50,11 +50,11 @@ type usagePriceMsg struct {
 func (v *usageHistoryView) priceModels() []string {
 	names := map[string]bool{}
 	for _, m := range v.selected {
-		source, ok := v.sources[m.Handle]
-		if !ok || source.err != nil {
+		ready, ok := v.sources[m.Handle].(sourceReady)
+		if !ok {
 			continue
 		}
-		s := source.page
+		s := ready.page
 		for name := range s.PriceOverrides {
 			names[name] = true
 		}
@@ -80,8 +80,8 @@ func (v *usageHistoryView) editPrice(name string) {
 	d.fields[0] = name
 	var first [4]string
 	for i, machine := range d.targets {
-		s, ok := v.sources[machine.Handle]
-		if !ok || s.err != nil {
+		s, ok := v.sources[machine.Handle].(sourceReady)
+		if !ok {
 			d.note = "some prices unavailable · each machine keeps its untouched rates"
 			continue
 		}
@@ -359,9 +359,9 @@ func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow)
 				continue
 			}
 			for _, m := range v.selected {
-				s, ok := v.sources[m.Handle]
+				s, ok := v.sources[m.Handle].(sourceReady)
 				status := "default"
-				if !ok || s.err != nil {
+				if !ok {
 					status = "unavailable"
 				} else if price, ok := s.page.PriceOverrides[name]; ok {
 					rates := priceFields(price)
@@ -380,7 +380,13 @@ func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow)
 			text = append(text, "no models listed")
 		}
 	}
-	return usageWindowLines(line{{text: title, bold: true}}, text, capacity, width, v)
+	header := []line{{{text: title, bold: true}}}
+	window := textWindow{rows: wrappedParagraphs(text, width), room: max(0, capacity-len(header))}
+	if window.last() > 0 && window.room > 0 {
+		start := min(v.offset, window.last())
+		header[0] = append(header[0], span{text: fmt.Sprintf("  ↑↓ %d–%d/%d", start+1, start+window.room, len(window.rows)), role: quietRole})
+	}
+	return header, window
 }
 
 func (m *model) usagePriceKeys() []key {
@@ -440,7 +446,7 @@ func (m *model) usagePriceKeys() []key {
 	if len(models) == 0 {
 		return keys
 	}
-	if _, _, ok := v.priceModel.current(models); !ok && (v.priceModel.choice == nil || len(v.sources) == len(v.selected)) {
+	if _, _, ok := v.priceModel.current(models); !ok && (v.priceModel.choice == nil || v.settled()) {
 		v.priceModel.choice = &models[0]
 	}
 	for _, nav := range []struct {

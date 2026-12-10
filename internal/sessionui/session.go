@@ -153,6 +153,7 @@ type model struct {
 	usageDemand   []quotaDemand
 	quotaDetails  quotaDetails
 	usageHistory  *usageHistoryView
+	zone          *time.Location // the viewer's, from viewerZone
 	// sessionSearch is whether the search box has the keys, and the view and row
 	// a search returns to.
 	sessionSearch struct {
@@ -178,7 +179,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 		ground: terminalGround(output),
 		ctx:    browserContext, client: client, inputTTY: tty,
 		rail:   rail{client: compositorClient, state: state},
-		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(),
+		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(), zone: viewerZone(),
 	}
 	m.relaunch = browserRelaunch{current: release}
 	m.restoreBrowser(compositorClient.Resume())
@@ -568,9 +569,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case usageMsg:
 		m.acceptUsage(message)
 	case usageHistoryMsg:
-		if m.fold.usageHistory == message.view {
-			message.view.accept(message)
-		}
+		m.acceptUsageHistory(message)
 	case usagePriceMsg:
 		command = m.acceptUsagePrice(message)
 	case quotaPrepareMsg:

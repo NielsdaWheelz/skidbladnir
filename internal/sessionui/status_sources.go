@@ -128,11 +128,9 @@ func (m *model) browserStatus() []statusCondition {
 		}
 	}
 	if v := m.fold.usageHistory; v != nil && m.fold.usage.spend {
-		for _, machine := range v.selected {
-			if v.picking == nil && (v.account.ID == "" || v.account.machine.Handle == machine.Handle) {
-				if failure := v.sources[machine.Handle].err; failure != nil {
-					conditions = append(conditions, statusIssue{"read", machine.Handle, "usage history", machine.Handle, machine.Label + " · usage history unavailable · " + reviewError(failure)})
-				}
+		for _, machine := range v.counting() {
+			if failed, ok := v.sources[machine.Handle].(sourceFailed); ok {
+				conditions = append(conditions, statusIssue{"read", machine.Handle, "usage history", machine.Handle, machine.Label + " · usage history unavailable · " + reviewError(failed.err)})
 			}
 		}
 		if v.priceScreen == "results" {

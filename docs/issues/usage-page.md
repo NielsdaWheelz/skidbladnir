@@ -239,14 +239,19 @@ the failure text is unchanged.
   ` · only dev-server` · ` · only claude`. an account is the host's profile
   label and implies its machine and provider: ` · only work on macbook`, alone.
   24h reads to the minute, `24h  dec 8 15:10 – dec 9 15:10`. `as of` shows
-  from the first frame.
+  from the first frame. the dates are the read's own clock until a machine is
+  counted, then that machine's window, so the line never names a range the
+  numbers were not read for (a gateway that predates `at` answers for its own
+  clock).
 - **total**: cost, bold, to the cent · `35,040,000,000 tokens · 750 sessions`
   quiet (narrow: its own line, compact). ` · reading…` while a machine is unread.
 - **sections**, in order: `by machine` (two or more counted or marked) ·
   `by model` · `by kind` · notes · `by day` (`by hour` for 24h), newest first.
 - no records: the range line, then `no usage in this range`, or `no usage in
   the history that is kept` when retention cuts the range. no total, no
-  sections.
+  sections, except what the empty line cannot say: `by machine` follows when a
+  machine is marked, and the could-not-read and different-range notes follow
+  when true.
 - nothing counted: the total reads `reading…` while a machine reads, else
   `no answer`; only `by machine` follows.
 
@@ -254,7 +259,7 @@ the failure text is unchanged.
 |---|---|---|---|
 | label | 22 | what the value leaves, `w − 1 − value` | `…` when cut. a model's provider is prefixed only when two rows share a label |
 | bar | 2 + 24 | — | cost ÷ the section's largest cost, to the nearest half cell; `━`, half `╸`; at least a half for any cost |
-| tokens | 2 + 7 | — | three significant digits: `5.74B`, `784M`, `92.4M` |
+| tokens | 2 + 7 | — | three significant digits, rounded before the unit is picked: `5.74B`, `784M`, `92.4M`, and 999,996 reads `1.00M` |
 | cost | 2 + 9 | at the right edge | `$18.66` under $100, whole dollars with separators above, `<$0.01` (`usageDollars` keeps its rounding); `≈` when part is estimated (`Reported < Records − Unpriced`); `no price` with records and no cost; `—` with no records |
 | note | 2 + text | own line, indented 2 | below. on the row only when it fits after it |
 
@@ -263,7 +268,7 @@ the failure text is unchanged.
 | machine | `reading…` quiet · `no answer` ember, with the status issue as now · `not counted` ember when its window differs |
 | model | `your price` · `your price on 2 of 3` (from each counted machine's `PriceOverrides`) |
 | kind | `input`, `output`, `  of it reasoning`, `cache read`, `cache write`; counts only |
-| day | `partial` · `not kept` (`usageCoverage.bucket`). a day reads `wed dec 09`; an hour its bucket's start, `14:10`. a run of two or more empty days with equal coverage is one row, oldest first, `dec 03 – dec 04` |
+| day | `partial` · `not kept` (`usageCoverage.bucket`). a day reads `wed dec 09`; an hour its bucket's start, `14:10`. a run of two or more empty days with equal coverage is one row, oldest first, `dec 03 – dec 04`; an hour run names its first and last buckets' starts, so one that crosses midnight reads `15:12 – 13:12` |
 
 - **counted**: a machine is counted when it answered, its window equals that
   of the first answered machine the filter counts (recomputed on every reply,
@@ -386,8 +391,8 @@ type priceEditing struct{ draft usagePriceDraft } // four fields
 type priceWriting struct{ save *usagePriceSave }  // in flight, saved or failed per machine
 
 func quotaLines(rows []usageRow, cursor string, o offer, width int, plain bool, now time.Time) []block
-func spendLines(s spend, width int, now time.Time) []block
-func counted(sources map[string]source, filter filter) (page api.UsageHistory, marks map[string]string)
+func spendLines(v usageHistoryView, width int) []usageBlock // the read's clock and zone ride in v.asOf
+func counted(sources map[string]source, machines []fleetclient.Machine) (page api.UsageHistory, marks map[string]string)
 ```
 
 | machine | states | leaves by |
@@ -422,6 +427,9 @@ two table tests on the model:
 - **gauge.** `gaugeCells` drawn as strings for a handful of cases: whole and
   half cells, the stem's cell, the plain ground, an unknown amount, the dashed
   usable cells.
+
+a third table, **numbers**: `usageSignificant` and `usageDollars` at their
+unit and cent boundaries, which the fit sweep cannot see (`1000M` fits).
 
 the band's byte comparison with the baseline is a temporary test: after merge
 there is no baseline to compare with. it goes with the journeys and its hashes
@@ -809,6 +817,14 @@ through `keyHints` unchanged, so `enter` is not shown in a 28-column window ·
 cells · an account named by its profile label · the reworded notes · typing
 rules in the price fold · the band byte test made temporary and a gauge table
 test made permanent.
+
+build rulings, 2026-12-10, mine, open to veto, each settled in its section:
+an empty range still draws a marked machine and the two notes the empty line
+cannot say · the range line follows the counted window · three significant
+digits round before the unit · an hour run across midnight reads its bucket
+starts · the viewer's zone is read once, when the model is built, so no key
+waits on a file (rule 7) · a held reset offer stays shown and spendable while
+it is read again · the numbers table test is permanent.
 
 ## trade-offs
 

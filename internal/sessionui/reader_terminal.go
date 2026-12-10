@@ -261,7 +261,7 @@ func runDirect(ctx context.Context, client *fleetclient.Client, input, output *o
 		}
 		return api.LiveTarget{}, err
 	}
-	m := &model{ctx: ctx, client: client, standalone: true, inputTTY: tty, cursor: -1, ground: terminalGround(output)}
+	m := &model{ctx: ctx, client: client, standalone: true, inputTTY: tty, cursor: -1, ground: terminalGround(output), zone: viewerZone()}
 	m.width, m.height, _ = term.GetSize(int(output.Fd()))
 	m.initRoster()
 	setup(m)

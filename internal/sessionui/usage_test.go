@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"image/color"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -295,7 +297,7 @@ func TestQuotaResetAsksOnlyWithItsBlockWhole(t *testing.T) {
 	}
 	m.onKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	capacity, width := m.usageSize()
-	content, start, top, end := m.quotaView(capacity, width)
+	content, start, top, end := m.usageView(capacity, width)
 	if _, shown := usageShownRange(start, len(content), capacity-1); start <= top || shown < end {
 		t.Fatalf("the block [%d, %d) is shown from its end: lines [%d, %d) of %d", top, end, start, shown, len(content))
 	}
@@ -445,6 +447,260 @@ func TestGaugeCells(t *testing.T) {
 		}
 		if got.String() != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got.String(), c.want)
+		}
+	}
+}
+
+// counted totals the machines of the filter that answered for the first
+// answer's window and marks every other machine of the filter.
+func TestCountedTotals(t *testing.T) {
+	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	for seed := range uint64(2000) {
+		r := rand.New(rand.NewPCG(seed, 0))
+		window := func() api.UsageHistory {
+			p := api.UsageHistory{Days: 7, From: base, Until: base.AddDate(0, 0, 7), TimeZone: "UTC"}
+			for i := range 3 {
+				p.Periods = append(p.Periods, api.UsageHistoryRow{Label: base.AddDate(0, 0, 6-i).Format(time.DateOnly)})
+			}
+			switch r.IntN(10) {
+			case 0:
+				p.Days = 30
+			case 1:
+				p.From = p.From.Add(time.Hour)
+			case 2:
+				p.Until = p.Until.Add(time.Hour)
+			case 3:
+				p.TimeZone = "Europe/Paris"
+			case 4:
+				p.Periods[r.IntN(3)].Label = "2026-11-01"
+			}
+			return p
+		}
+		totals := func() api.UsageHistoryTotals {
+			n := func() int64 { return r.Int64N(1000) }
+			t := api.UsageHistoryTotals{Input: n(), Output: n(), CacheRead: n(), CacheWrite: n(), Reasoning: n(), Tokens: n(),
+				Sessions: int(n()), Records: int(n()), Reported: int(n()), Unpriced: int(n()), PremiumUSD: float64(n())}
+			if r.IntN(3) > 0 {
+				t.CostUSD = new(float64(n()))
+			}
+			return t
+		}
+		var machines []fleetclient.Machine
+		sources := map[string]source{"outside": sourceReady{page: window()}}
+		for i := range 1 + r.IntN(4) {
+			machine := fleetclient.Machine{Label: fmt.Sprint("m", i), Handle: fmt.Sprint("h", i)}
+			machines = append(machines, machine)
+			switch r.IntN(4) {
+			case 0:
+				sources[machine.Handle] = sourceReading{}
+			case 1:
+				sources[machine.Handle] = sourceFailed{fmt.Errorf("down")}
+			default:
+				p := window()
+				p.Totals = totals()
+				for i := range p.Periods {
+					p.Periods[i].Totals = totals()
+				}
+				for _, model := range [][2]string{{"Codex", "gpt"}, {"Claude", "opus"}, {"Codex", "auto"}, {"Claude", "auto"}} {
+					if r.IntN(2) == 0 {
+						p.Models = append(p.Models, api.UsageHistoryRow{Provider: model[0], Label: model[1], Totals: totals()})
+					}
+				}
+				sources[machine.Handle] = sourceReady{page: p}
+			}
+		}
+
+		v := usageHistoryView{selected: machines, sources: sources}
+		if r.IntN(2) == 0 {
+			v.account = usageAccount{machines[r.IntN(len(machines))], api.UsageHistoryAccount{ID: "work"}}
+		}
+
+		// The sums use addUsage: the property is which machines and rows add.
+		page, marks := counted(v.sources, v.counting())
+		var want api.UsageHistoryTotals
+		var first *api.UsageHistory
+		periods := make([]api.UsageHistoryTotals, 3)
+		models := map[[2]string]api.UsageHistoryTotals{}
+		filter := map[string]bool{}
+		for _, machine := range machines {
+			if v.account.ID != "" && machine != v.account.machine {
+				continue
+			}
+			filter[machine.Handle] = true
+			mark, marked := marks[machine.Handle]
+			ready, ok := sources[machine.Handle].(sourceReady)
+			if !ok {
+				if _, reading := sources[machine.Handle].(sourceReading); reading && mark != "reading…" || !reading && mark != "no answer" {
+					t.Fatalf("seed %d: %s did not answer and is marked %q", seed, machine.Handle, mark)
+				}
+				continue
+			}
+			p := ready.page
+			if first == nil {
+				first = &p
+			}
+			same := p.Days == first.Days && p.From.Equal(first.From) && p.Until.Equal(first.Until) && p.TimeZone == first.TimeZone &&
+				slices.EqualFunc(p.Periods, first.Periods, func(a, b api.UsageHistoryRow) bool { return a.Label == b.Label })
+			if !same {
+				if mark != "not counted" {
+					t.Fatalf("seed %d: %s answered for another window and is marked %q", seed, machine.Handle, mark)
+				}
+				continue
+			}
+			if marked {
+				t.Fatalf("seed %d: %s is counted and marked %q", seed, machine.Handle, mark)
+			}
+			addUsage(&want, p.Totals)
+			for i, row := range p.Periods {
+				addUsage(&periods[i], row.Totals)
+			}
+			for _, row := range p.Models {
+				sum := models[[2]string{row.Provider, row.Label}]
+				addUsage(&sum, row.Totals)
+				models[[2]string{row.Provider, row.Label}] = sum
+			}
+		}
+		for handle, mark := range marks {
+			if !filter[handle] {
+				t.Fatalf("seed %d: %s is outside the filter and marked %q", seed, handle, mark)
+			}
+		}
+		if !reflect.DeepEqual(page.Totals, want) {
+			t.Fatalf("seed %d: totals %+v, want the counted machines' %+v", seed, page.Totals, want)
+		}
+		for i, row := range page.Periods {
+			if !reflect.DeepEqual(row.Totals, periods[i]) {
+				t.Fatalf("seed %d: period %d totals %+v, want %+v", seed, i, row.Totals, periods[i])
+			}
+		}
+		if len(page.Models) != len(models) {
+			t.Fatalf("seed %d: %d models, want %d", seed, len(page.Models), len(models))
+		}
+		for i, row := range page.Models {
+			if sum := models[[2]string{row.Provider, row.Label}]; !reflect.DeepEqual(row.Totals, sum) {
+				t.Fatalf("seed %d: %s %s totals %+v, want %+v", seed, row.Provider, row.Label, row.Totals, sum)
+			}
+			if i == 0 {
+				continue
+			}
+			previous := page.Models[i-1].Totals
+			if previous.CostUSD == nil && row.Totals.CostUSD != nil ||
+				previous.CostUSD != nil && row.Totals.CostUSD != nil && *previous.CostUSD < *row.Totals.CostUSD ||
+				previous.CostUSD == nil && row.Totals.CostUSD == nil && previous.Tokens < row.Totals.Tokens {
+				t.Fatalf("seed %d: models are not ordered by cost, the unpriced last by tokens: %+v", seed, page.Models)
+			}
+		}
+	}
+}
+
+// A count keeps three significant digits where rounding carries into the next
+// unit, and a cost that rounds to $100 drops its cents.
+func TestUsageNumbers(t *testing.T) {
+	for _, c := range []struct{ got, want string }{
+		{usageSignificant(1_500), "1.50K"}, {usageSignificant(9_996), "10.0K"}, {usageSignificant(99_996), "100K"},
+		{usageSignificant(999_500), "1.00M"}, {usageSignificant(92_400_000), "92.4M"}, {usageSignificant(999_999_999), "1.00B"},
+		{usageDollars(18.66, false), "$18.66"}, {usageDollars(99.994, false), "$99.99"}, {usageDollars(99.995, false), "$100"},
+		{usageDollars(18_139.5, false), "$18,140"}, {usageDollars(32_625, true), "$32,625.00"}, {usageDollars(0.004, false), "<$0.01"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%q, want %q", c.got, c.want)
+		}
+	}
+}
+
+// For every width from 23 up no line of the spend view is wider than the
+// width and no word is cut but a label, which ends in "…".
+func TestSpendLinesFit(t *testing.T) {
+	asOf := time.Date(2026, 12, 9, 15, 10, 0, 0, time.UTC)
+	today := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	long := fleetclient.Machine{Label: "a-machine-with-a-label-past-any-cell", Handle: "long"}
+	macbook, devServer := fleetclient.Machine{Label: "macbook", Handle: "macbook"}, fleetclient.Machine{Label: "dev-server", Handle: "dev-server"}
+	labels := []string{long.Label, "a-model-name-past-the-label-cell", "gpt-5.3-codex-spark", "work-account-with-a-long-label"}
+	row := func(provider, label string, tokens int64, cost float64) api.UsageHistoryRow {
+		t := api.UsageHistoryTotals{Input: tokens / 2, Output: tokens / 4, Reasoning: tokens / 8, CacheRead: tokens / 8, CacheWrite: tokens / 8,
+			Tokens: tokens, Sessions: 3, Records: 390_000, Reported: 300_000, PremiumUSD: 74.4}
+		if cost < 0 {
+			t.Unpriced = 7_500
+		} else {
+			t.CostUSD = &cost
+		}
+		return api.UsageHistoryRow{Provider: provider, Label: label, Totals: t}
+	}
+	page := func(days int, rows ...api.UsageHistoryRow) api.UsageHistory {
+		p := api.UsageHistory{Days: days, TimeZone: "UTC", Models: rows, PriceOverrides: map[string]api.UsagePrice{"gpt-5.5-codex": {}},
+			Accounts: []api.UsageHistoryAccount{{ID: "w", Provider: "Codex", Label: labels[3]}}, Incomplete: []string{"w"}}
+		if days == 1 {
+			until := asOf.Truncate(time.Minute)
+			p.From, p.Until = until.Add(-24*time.Hour), until
+			for i := range 24 {
+				p.Periods = append(p.Periods, api.UsageHistoryRow{Label: until.Add(-time.Duration(i+1) * time.Hour).Format("2006-01-02 15:04 -07:00")})
+			}
+		} else {
+			p.From, p.Until = today.AddDate(0, 0, 1-days), today.AddDate(0, 0, 1)
+			for i := range days {
+				p.Periods = append(p.Periods, api.UsageHistoryRow{Label: today.AddDate(0, 0, -i).Format(time.DateOnly)})
+			}
+		}
+		retained := p.From.Add(time.Duration(days) * 9 * time.Hour)
+		p.RetainedFrom = &retained
+		for i, r := range rows {
+			addUsage(&p.Totals, r.Totals)
+			addUsage(&p.Periods[min(i*3, len(p.Periods)-1)].Totals, r.Totals)
+		}
+		return p
+	}
+	rows := []api.UsageHistoryRow{row("Codex", "gpt-5.5-codex", 35_040_000_000, 32_625), row("Codex", "auto", 412_000_000, 96.4),
+		row("Claude", "auto", 88_000_000, 0.004), row("Claude", labels[1], 3_100_000, 4.12), row("Codex", labels[2], 92_400_000, -1)}
+	var views []usageHistoryView
+	for _, days := range []int{1, 30, 90} {
+		fleet := []fleetclient.Machine{macbook, devServer, long}
+		views = append(views,
+			usageHistoryView{days: days, fleet: fleet, selected: fleet, sources: map[string]source{
+				"macbook": sourceReady{page: page(days, rows...)}, "dev-server": sourceReady{page: page(days, rows[3:]...)}, "long": sourceReading{}}},
+			usageHistoryView{days: days, fleet: fleet, selected: fleet, provider: "Claude", sources: map[string]source{
+				"macbook": sourceReady{page: page(days, rows[2:4]...)}, "dev-server": sourceFailed{fmt.Errorf("down")}, "long": sourceReady{page: page(7, rows[2:4]...)}}},
+			usageHistoryView{days: days, fleet: fleet, selected: fleet[2:], machine: "long", provider: "Codex", sources: map[string]source{"long": sourceReady{page: page(days, rows[4])}}},
+			usageHistoryView{days: days, fleet: fleet, selected: fleet, account: usageAccount{long, api.UsageHistoryAccount{ID: "w", Provider: "Codex", Label: labels[3]}},
+				sources: map[string]source{"macbook": sourceReady{page: page(days)}, "dev-server": sourceReady{page: page(days)}, "long": sourceReady{page: page(days, rows[0])}}},
+			usageHistoryView{days: days, fleet: fleet, selected: fleet, sources: map[string]source{
+				"macbook": sourceReady{page: page(days)}, "dev-server": sourceFailed{fmt.Errorf("down")}, "long": sourceReady{page: page(days)}}},
+			usageHistoryView{days: days, fleet: fleet, selected: fleet, sources: map[string]source{
+				"macbook": sourceFailed{fmt.Errorf("down")}, "dev-server": sourceFailed{fmt.Errorf("down")}, "long": sourceReading{}}})
+	}
+	for i, v := range views {
+		v.asOf = asOf
+		text := func(l line) string {
+			var text strings.Builder
+			for _, s := range l {
+				text.WriteString(s.text)
+			}
+			return text.String()
+		}
+		// Every word but a label's fits whole at 67 cells, narrow, and at 200, wide.
+		words := map[string]bool{}
+		for _, width := range []int{67, 200} {
+			for _, b := range spendLines(v, width) {
+				for _, l := range b.lines {
+					for _, word := range strings.Fields(text(l)) {
+						words[word] = true
+					}
+				}
+			}
+		}
+		for width := 23; width <= 200; width++ {
+			for _, b := range spendLines(v, width) {
+				for _, l := range b.lines {
+					if l.width() > width {
+						t.Fatalf("view %d, width %d: %q is %d cells", i, width, text(l), l.width())
+					}
+					for _, word := range strings.Fields(text(l)) {
+						cut, ok := strings.CutSuffix(word, "…")
+						if !words[word] && !(ok && slices.ContainsFunc(labels, func(label string) bool { return strings.HasPrefix(label, cut) })) {
+							t.Fatalf("view %d, width %d: %q cuts the word %q", i, width, text(l), word)
+						}
+					}
+				}
+			}
 		}
 	}
 }
