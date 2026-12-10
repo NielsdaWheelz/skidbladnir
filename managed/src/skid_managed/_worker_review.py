@@ -704,12 +704,19 @@ class ReviewInputs:
         )
 
     def _keep_queue_recovery(self, entry: dict[str, Any]) -> None:
-        if not entry.get("queue_revision") or not entry.get("home") or "queue_text" not in entry:
+        if not entry.get("home") or "queue_text" not in entry:
             return
         staged = entry.get("attachment_input", {})
+        revision = entry.get("queue_revision")
+        if not revision and (
+            "queued_editor" not in entry or not (
+                staged.get("attachments") or entry.get("thread_references") or entry.get("fresh_context")
+            )
+        ):
+            return
         entry["queue_recovery"] = {
             "message": {
-                "text": entry["queue_text"], "digest": entry["queue_revision"],
+                "text": entry["queue_text"], "digest": revision or entry["payload_sha256"],
                 "model": entry.get("queue_model", ""),
                 "attachments": staged.get("attachments", []),
                 "threadReferences": entry.get("thread_references", []),

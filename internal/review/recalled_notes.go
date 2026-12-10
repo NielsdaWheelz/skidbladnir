@@ -161,7 +161,8 @@ func (s *Store) recalledUpload(d *document, socket string, part RetainedAttachme
 	r := claim.Receipt
 	if claim.Socket != part.OriginalSocket || claim.Home != r.Target.Session.Handle() || r.ActionID != src.Action ||
 		r.Target.Thread != m.Target.Thread || r.Target.Session.Machine != m.Target.Session.Machine ||
-		(part.OriginalSocket == socket && (r.Target != m.Target || r.Epoch != m.Epoch)) {
+		r.Target.Account != m.Target.Account || r.Target.Foreground.Provider != m.Target.Foreground.Provider ||
+		(src.Edit == "" && part.OriginalSocket == socket && (r.Target != m.Target || r.Epoch != m.Epoch)) {
 		return InputClaim{}, ErrStale
 	}
 	home, err := d.collection(claim.Home)

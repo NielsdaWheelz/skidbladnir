@@ -222,11 +222,7 @@ func (p *passageView) attachmentRecoveries(note bool) []passageQueuedAttachments
 	}
 	var entries []passageQueuedAttachments
 	for _, entry := range p.local.QueuedAttachments {
-		target := entry.Target
-		if entry.recoverable() && (entry.Scope == "note") == note &&
-			target.Session == current.Session && target.PaneID == current.PaneID &&
-			target.Profile == current.Profile && target.Account == current.Account &&
-			target.Thread == current.Thread && target.Foreground.Provider == current.Foreground.Provider {
+		if entry.recoverable() && (entry.Scope == "note") == note && queueRecoveryScope(entry.Target, *current) {
 			if source := p.recalledMainInput(note); source != nil && source.ActionID == entry.Action {
 				if len(entry.Files) == 0 {
 					continue
@@ -237,6 +233,11 @@ func (p *passageView) attachmentRecoveries(note bool) []passageQueuedAttachments
 		}
 	}
 	return entries
+}
+
+func queueRecoveryScope(a, b api.ReviewTarget) bool {
+	return a.Session == b.Session && a.PaneID == b.PaneID && a.Profile == b.Profile &&
+		a.Account == b.Account && a.Thread == b.Thread && a.Foreground.Provider == b.Foreground.Provider
 }
 
 func (p *passageView) removeQueuedAttachments(entry passageQueuedAttachments, restore bool) {
