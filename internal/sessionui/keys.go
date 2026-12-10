@@ -297,7 +297,12 @@ func (m *model) tableKeys() []key {
 			},
 			act: func(m *model) tea.Cmd { return m.requestRowLaunch(*m.selectedRow()) }},
 		{keys: []string{"x"}, show: "x", label: "close session…", group: "session", rank: 5,
-			can: surfaceGuard, act: (*model).openClose},
+			can: func(m *model) string {
+				if row := m.selectedEntry(); row != nil && row.key.kind == browserRaw && row.owner != nil {
+					return ""
+				}
+				return surfaceGuard(m)
+			}, act: (*model).openClose},
 		{keys: []string{"s"}, show: "s", label: "interrupt", group: "session", rank: 9,
 			can: func(m *model) string {
 				if refusal := surfaceGuard(m); refusal != "" {
