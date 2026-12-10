@@ -66,7 +66,7 @@ internal fun ForgeSheet(
 
     ModalBottomSheet(
         onDismissRequest = when (forge.surface) {
-            ForgeSurface.Quota -> controller::closeForgeQuota
+            is ForgeSurface.Quota -> controller::closeForgeQuota
             ForgeSurface.UsageHistory -> { { if (!savingUsagePrice.value) controller.closeUsageHistory() } }
             is ForgeSurface.Conversations -> controller::closeForgeConversations
             else -> controller::dismissForge
@@ -95,9 +95,12 @@ internal fun ForgeSheet(
                     forge.form.conversationDirectoryFilter() != null, forge.form.conversationScope(machine) == scope, controller,
                     forge.form.conversationScope(machine, allowCached = true) == scope)
             }
-            ForgeSurface.Quota -> {
+            is ForgeSurface.Quota -> {
                 val quota = checkNotNull(forge.quota)
-                ForgeQuotaScreen(quota, machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
+                ForgeQuotaScreen(quota, (quota.view?.identity ?: controller.profileIdentity(
+                    checkNotNull(forge.form.machineHandle), quota.target.encoded, surface.provider.name,
+                )).mark(),
+                    machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
             }
             ForgeSurface.UsageHistory -> UsageHistoryScreen(machines.map { it.machine }.distinctBy { it.handle }, controller, savingUsagePrice)
         }
@@ -280,10 +283,10 @@ private fun ForgeFormContent(
             }
         }
         val quota = forge.quota
+        val quotaProvider = quota?.view?.provider ?: profile?.provider
         if (forge.launchId == null && quota != null && quota.declared != false &&
-            forge.form.launch is LaunchChoice.Agent &&
-            (quota.view != null || profile?.provider != null)) {
-            ForgeQuotaDisclosure(quota, controller::openForgeQuota)
+            forge.form.launch is LaunchChoice.Agent && quotaProvider != null) {
+            ForgeQuotaDisclosure(quota) { controller.openForgeQuota(quotaProvider) }
         }
         if (selected == null) {
             Text(

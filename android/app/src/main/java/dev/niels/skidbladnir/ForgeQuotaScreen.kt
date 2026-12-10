@@ -73,6 +73,7 @@ internal fun ForgeQuotaDisclosure(
 @Composable
 internal fun ForgeQuotaScreen(
     quota: ForgeQuotaState,
+    profileMark: String,
     canSpend: Boolean,
     controller: SkidbladnirController,
 ) {
@@ -110,7 +111,7 @@ internal fun ForgeQuotaScreen(
             ) { Text("Refresh") }
         }
         SheetTitle("Usage and resets")
-        profile?.let { Text(it.identity.mark(), style = MaterialTheme.typography.titleMedium) }
+        Text(profileMark, style = MaterialTheme.typography.titleMedium)
         if (accountName.isNotEmpty()) Text(accountName)
         quota.outcome?.let {
             val receipt = listOf(it.profileMark, it.accountName, it.message).filter(String::isNotEmpty).joinToString("\n")

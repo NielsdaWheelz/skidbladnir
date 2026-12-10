@@ -106,10 +106,7 @@ internal fun profileReadiness(reason: String): String = when (reason) {
     val paneId: String? = null,
     val profile: ProfileKey? = null,
     val label: String? = null,
-) {
-    // A violation fences the machine, as every row error does: an identity cannot be drawn from half a profile.
-    init { require((profile == null) == (label == null)) }
-}
+)
 
 @Serializable internal enum class NameMode {
     @SerialName("automatic") Automatic,
@@ -232,6 +229,16 @@ internal sealed interface TerminalBinding {
     @kotlinx.serialization.Transient val recoveryFamily: LifecycleCurrentFamily? = null,
     @kotlinx.serialization.Transient val lifecycleTargets: List<LifecycleLiveTarget> = emptyList(),
 ) {
+    // Only agents the client can name are subject to the profile/label contract.
+    val identityAgent: AgentRuntime? get() = agent?.takeIf {
+        it.provider != AgentProvider.Unsupported && when (open.kind) {
+            "managed" -> it.sessionProtocol == MANAGED_SESSION_PROTOCOL
+            "direct", "terminal", "choosePane", "external" -> true
+            else -> false
+        }
+    }
+    init { identityAgent?.let { require((it.profile == null) == (it.label == null)) } }
+
     val nativeStatus: NativeStatus? get() = terminalStatus?.native?.takeIf {
         terminalStatus.source == "native" && terminalStatus.reason == "recognized" && agent?.provider == AgentProvider.Antigravity
     }

@@ -184,7 +184,7 @@ internal data class ForgeState(
         } else scoped
         val target = next.quotaTarget()
         val nextQuota = quota?.takeIf { it.target == target } ?: target?.let(::ForgeQuotaState)
-        val leaveSurface = machineChanged || (surface == ForgeSurface.Quota && nextQuota !== quota) ||
+        val leaveSurface = machineChanged || (surface is ForgeSurface.Quota && nextQuota !== quota) ||
             (surface is ForgeSurface.Conversations && conversationContextChanged)
         val sameSelection = !machineChanged && next.launch == form.launch && next.retained == form.retained
         val retainAttention = sameSelection && failure.launchRejection?.launchAttention != null
