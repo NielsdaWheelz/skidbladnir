@@ -51,7 +51,7 @@ import kotlinx.serialization.json.put
     val claudeUsage: ClaudeQuota? = null,
     val antigravityUsage: AntigravityUsage? = null,
 ) {
-    val identity get() = AgentIdentity.configured(provider.name, label)
+    val identity get() = AgentIdentity.configured(provider, label)
     val accountName get() = listOfNotNull(accountLabel, workspaceLabel, plan).joinToString(" · ")
 }
 

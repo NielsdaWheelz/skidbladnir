@@ -54,7 +54,7 @@ private fun PendingSend.frozenNote(): List<ReviewSegment>? {
 private fun List<ReviewSegment>.recoveryWords() = joinToString("") { it.text ?: it.citation?.text ?: it.reviewComment?.prompt() ?: it.pullRequest?.prompt().orEmpty() }
 
 @Composable
-internal fun DraftRecoveryEntry(recovery: DraftRecovery, profileIdentity: (MachineHandle, String, String) -> AgentIdentity, priorVisit: Boolean = false) {
+internal fun DraftRecoveryEntry(recovery: DraftRecovery, priorVisit: Boolean = false) {
     if (recovery.drafts.isEmpty() && !recovery.incomplete) return
     var open by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
@@ -167,8 +167,8 @@ internal fun DraftRecoveryEntry(recovery: DraftRecovery, profileIdentity: (Machi
                         RecoveryWords("answer note", answer.note, copy)
                     }
                     journal.fork?.let { fork ->
-                        val profile = journal.recordedPane()?.let { profileIdentity(it.lifetime.machine, fork.profile, fork.conversation.provider) }
-                        Text((profile ?: AgentIdentity.provider(fork.conversation.provider)).mark(), style = MaterialTheme.typography.bodySmall)
+                        Text(AgentIdentity.provider(fork.conversation.provider).mark(), style = MaterialTheme.typography.bodySmall)
+                        RecoveryWords("fork profile key", fork.profile, copy)
                         RecoveryWords("fork conversation id", fork.conversation.thread, copy)
                         RecoveryWords("fork directory", fork.cwd, copy)
                     }

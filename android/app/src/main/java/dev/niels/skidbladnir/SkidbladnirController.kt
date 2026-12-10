@@ -431,11 +431,10 @@ internal class SkidbladnirController(
     }
     fun machineLabel(machine: MachineHandle) = machines[machine]?.machine?.label?.text ?: machine.encoded
 
-    // Until an inventory names the key under the same provider (none read yet, machine unreachable, profile removed, key
-    // given to another provider) the phone knows nothing of its account, so it claims no account state and names only the provider.
+    // A key no inventory names under its provider (none read yet, machine unreachable, profile removed or given to another
+    // provider) has no account the phone knows of, so it names the provider alone and claims no account state.
     fun profileIdentity(machine: MachineHandle, profile: String, provider: String): AgentIdentity = machines[machine]?.inventory?.lastSnapshot()
-        ?.profiles?.singleOrNull { it.key.encoded == profile && it.provider?.name.equals(provider, ignoreCase = true) }?.identity
-        ?: AgentIdentity.provider(provider)
+        ?.profiles?.singleOrNull { it.key.encoded == profile && it.provider == providerNamed(provider) }?.identity ?: AgentIdentity.provider(provider)
 
     fun targetIdentity(machine: MachineHandle, target: JsonObject) =
         profileIdentity(machine, target.word("profile").orEmpty(), target.objectAt("foreground")?.word("provider").orEmpty())

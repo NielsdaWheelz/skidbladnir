@@ -98,8 +98,7 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
             report.source == "remembered" -> "Last used"
             else -> "Provider default"
         }
-        val profile = profiles.firstOrNull(active::matches)?.identity ?: AgentIdentity.provider(active.provider)
-        Text("$source · ${profile.mark()} · $model · $effort")
+        Text("$source · ${controller.profileIdentity(handle, active.profile, active.provider).mark()} · $model · $effort")
     } else if (report.unavailable.isNotBlank()) Text(report.unavailable, color = Muted)
     else if (explicitProfile == null) Text("Choose a launch profile or set a default.", color = Muted)
     val access = active?.let { selection -> profiles.singleOrNull(selection::matches) }?.access?.get(LaunchMode.Managed.wire)

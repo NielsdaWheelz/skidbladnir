@@ -97,10 +97,7 @@ internal fun ForgeSheet(
             }
             ForgeSurface.Quota -> {
                 val quota = checkNotNull(forge.quota)
-                val chosen = machines.singleOrNull { it.machine.handle == forge.form.machineHandle }?.inventory?.lastSnapshot()?.profiles
-                    ?.singleOrNull { it.key == quota.target }
-                ForgeQuotaScreen(quota, (quota.view?.identity ?: chosen?.identity)?.mark(),
-                    machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
+                ForgeQuotaScreen(quota, machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
             }
             ForgeSurface.UsageHistory -> UsageHistoryScreen(machines.map { it.machine }.distinctBy { it.handle }, controller, savingUsagePrice)
         }
@@ -204,7 +201,7 @@ private fun ForgeFormContent(
     } == true
 
     SheetForm(actions = {
-        WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), controller::profileIdentity, trust) {
+        WorkspaceTrustFormActions(controller, trust) {
             if (staleEnrollment && forge.failure == ForgeFailure.None) {
                 Text(FORGE_ENROLLMENT_CHANGED, color = noticeToneColor(NoticeTone.Failure))
             }

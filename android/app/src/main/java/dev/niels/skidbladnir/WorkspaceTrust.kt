@@ -103,11 +103,11 @@ internal fun workspaceTrustAction(decision: WorkspaceTrustDecision?): String? = 
 }
 
 @Composable
-internal fun WorkspaceTrustDetails(host: String, profileIdentity: (MachineHandle, String, String) -> AgentIdentity, decision: WorkspaceTrustDecision) {
+internal fun WorkspaceTrustDetails(controller: SkidbladnirController, decision: WorkspaceTrustDecision) {
     val target = decision.target
-    val profile = profileIdentity(decision.selection.machine, target.profile, target.provider.name)
-    Text("Claude workspace on $host", color = Gold)
+    Text("Claude workspace on ${controller.machineLabel(decision.selection.machine)}", color = Gold)
     val authority = decision.trustedBy?.let { "Trusted folder $it" } ?: "Trust root ${target.root}"
+    val profile = controller.profileIdentity(decision.selection.machine, target.profile, target.provider.name)
     Text("Profile ${profile.mark()}\nAccount ${target.account}\nDirectory ${target.cwd}\n$authority")
     Text(when (target.scope) {
         WorkspaceTrustScope.Project -> "Project scope"
@@ -123,12 +123,11 @@ internal fun WorkspaceTrustDetails(host: String, profileIdentity: (MachineHandle
 
 /** Keep the inspected target beside the button, even after editing a long form. */
 @Composable
-internal fun WorkspaceTrustFormActions(host: String, profileIdentity: (MachineHandle, String, String) -> AgentIdentity, decision: WorkspaceTrustDecision?,
-    actions: @Composable () -> Unit) {
+internal fun WorkspaceTrustFormActions(controller: SkidbladnirController, decision: WorkspaceTrustDecision?, actions: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (decision != null) {
             Column(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
-                WorkspaceTrustDetails(host, profileIdentity, decision)
+                WorkspaceTrustDetails(controller, decision)
             }
         }
         actions()

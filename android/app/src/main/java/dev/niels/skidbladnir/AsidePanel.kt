@@ -93,7 +93,7 @@ import kotlinx.coroutines.launch
             SheetForm(actions = {
                 val shown = q.selectedWorkspaceTrust
                 val trustAction = if (q.requiresWorkspaceTrust) workspaceTrustAction(shown) else null
-                WorkspaceTrustFormActions(host?.host ?: shown?.selection?.machine?.encoded.orEmpty(), controller::profileIdentity, shown) {
+                WorkspaceTrustFormActions(controller, shown) {
                     if (preview == null || trustAction != null) {
                         key(trustAction) {
                             Button(

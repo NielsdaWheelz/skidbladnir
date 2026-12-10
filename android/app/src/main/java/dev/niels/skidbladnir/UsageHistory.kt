@@ -44,7 +44,7 @@ internal data class UsageHistoryFilter(val days: Int = 30, val provider: String 
 
 @Serializable
 internal data class UsageHistoryAccount(val id: String, val provider: String, val label: String) {
-    val identity get() = AgentIdentity.configured(provider, label)
+    val identity get() = AgentIdentity.configured(providerNamed(provider), label)
 }
 
 @Serializable
@@ -286,7 +286,8 @@ internal fun UsageHistoryScreen(machines: List<PairedMachine>, controller: Skidb
                     Text(title, style = MaterialTheme.typography.titleMedium)
                     for (row in rows) {
                         Column {
-                            Text(AgentIdentity.model(row.provider, row.label).mark())
+                            // A period row carries no provider: its label is a date.
+                            Text(if (row.provider.isEmpty()) row.label else AgentIdentity.model(row.provider, row.label).mark())
                             val count = row.totals.tokens.quantity("token")
                             val cost = row.totals.costLabel()
                             Text(when {

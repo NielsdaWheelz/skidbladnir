@@ -228,7 +228,6 @@ internal fun SkidbladnirApp(
             state = state,
             tailscaleInstalled = tailscaleInstalled(context),
             draftRecovery = controller.draftRecovery,
-            profileIdentity = controller::profileIdentity,
             onConnect = controller::requestFleetScan,
             onTailscale = onTailscale,
         )

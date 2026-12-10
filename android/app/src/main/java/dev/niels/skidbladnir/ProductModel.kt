@@ -395,8 +395,8 @@ internal fun sessionStatusContent(
 }
 
 internal val ExecutionContext.identity: AgentIdentity? get() = when (this) {
-    is ExecutionContext.Local -> agent?.let { AgentIdentity.agent(it.provider.name, it.label) }
-    is ExecutionContext.Remote -> agent?.let { AgentIdentity.agent(it.provider.name, it.label) }
+    is ExecutionContext.Local -> agent?.let { AgentIdentity.agent(it.provider, it.label) }
+    is ExecutionContext.Remote -> agent?.let { AgentIdentity.agent(it.provider, it.label) }
     ExecutionContext.RemoteUnknown -> null
 }
 

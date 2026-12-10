@@ -161,7 +161,7 @@ internal fun DashboardScreen(
                     Text("Saved draft · $host · ${controller.targetIdentity(draft.pane.lifetime.machine, target).mark()} · ${target.word("thread")}")
                 }
             }
-            DraftRecoveryEntry(controller.draftRecovery, controller::profileIdentity)
+            DraftRecoveryEntry(controller.draftRecovery)
 
             state.forgeRecovery?.let { recovery ->
                 NoticePanel(

@@ -178,7 +178,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     if (reader.latest == null && reader.window == null && !drafts.hasSavedDraft) {
         Column(modifier.fillMaxSize().background(Ink).padding(12.dp)) {
             Text(reader.notice?.let { "$it · retrying…" } ?: "Opening conversation…", color = Muted)
-            DraftRecoveryEntry(controller.draftRecovery, controller::profileIdentity)
+            DraftRecoveryEntry(controller.draftRecovery)
         }
         return
     }
@@ -350,7 +350,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         val picked = passage
         val selectedBlock = picked?.let { at -> reading.windows.singleOrNull { at.min >= it.start && at.min < it.end && at.max <= it.end }?.block }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            DraftRecoveryEntry(controller.draftRecovery, controller::profileIdentity)
+            DraftRecoveryEntry(controller.draftRecovery)
             if (page?.workId == null && page?.conversation != null && page.lifecycle != null)
                 ConversationVisibilityButton(controller.reviewGateway, target.machineHandle,
                     page.conversation.thread, page.lifecycle, !busy, onOpenChanged = { reader.visibilityOpen = it })
@@ -654,7 +654,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             } else null
         if (priorVisit != null) {
             Text("A pending action belongs to the previous provider visit. The original draft and files are saved.", color = Gold)
-            DraftRecoveryEntry(DraftRecovery(listOf(priorVisit), false), controller::profileIdentity, priorVisit = true)
+            DraftRecoveryEntry(DraftRecovery(listOf(priorVisit), false), priorVisit = true)
         }
         if (drafts.referenceDrainRequired) Text("Old reference draft preserved · check it with the previous client", color = Gold)
         else ComposerPanel(drafts, composer, name, busy || drafts.readingAttachment || priorVisit != null, reader.workCurrent && priorVisit == null,
@@ -737,8 +737,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             dismissButton = { TextButton(onClick = { editPrompt = null }) { Text("Cancel") } },
         )
     }
-    if (workShown) PassageWorkDialog(controller.reviewGateway, reader, drafts, busy, act, reader.latest?.workspaceCwd ?: target.session.cwd ?: "~",
-        host = controller.machineLabel(target.machineHandle), profileIdentity = controller::profileIdentity,
+    if (workShown) PassageWorkDialog(controller, reader, drafts, busy, act, reader.latest?.workspaceCwd ?: target.session.cwd ?: "~",
         openFork = { controller.openClaimedFork(target, it) },
         rootChanges = rootChanges, activePane = target.pane, openChanges = { changes = it }, opening = workShortcut,
         openOutput = { workId, selected -> act {
