@@ -32,7 +32,7 @@ func Render(base, push, account string) ([]byte, Config, error) {
 		if err != nil {
 			return nil, Config{}, errors.New("agy fleet account could not be read")
 		}
-		item := Profile{Name: "antigravity-personal", Label: "Antigravity · Personal", Command: "agy", Provider: "antigravity", Home: "~/.gemini", AccountEmail: strings.TrimSuffix(string(address), "\n")}
+		item := Profile{Name: "antigravity-personal", Label: "personal", Command: "agy", Provider: "antigravity", Home: "~/.gemini", AccountEmail: strings.TrimSuffix(string(address), "\n")}
 		var row yaml.Node
 		if err := row.Encode(item); err != nil {
 			return nil, Config{}, err

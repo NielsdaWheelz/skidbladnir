@@ -27,7 +27,7 @@ func TestStockCodexSettlesTerminalBirthWithoutReplayingItsTerminal(t *testing.T)
 	permit := LifecycleLaunchPermit{Generation: generation, Server: server, Conversation: &c, NativeThread: native}
 	result, err := manager.ObserveLifecycleAgent(ctx, permit)
 	binding := api.NewOwnedBinding(target, generation)
-	if err != nil || result.Binding != binding || result.Receipt.State != "created" {
+	if err != nil || result.Binding != binding || result.Receipt.State != "created" || result.CWD != birth.Settings.CWD {
 		t.Fatalf("settling proved terminal creation after process loss = %+v, %v", result, err)
 	}
 	if result.Conversation != nil || result.NativeThread != "" || result.RecoveredNative != nil {

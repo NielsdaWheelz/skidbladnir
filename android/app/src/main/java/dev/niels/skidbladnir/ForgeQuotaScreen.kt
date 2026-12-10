@@ -73,13 +73,13 @@ internal fun ForgeQuotaDisclosure(
 @Composable
 internal fun ForgeQuotaScreen(
     quota: ForgeQuotaState,
+    profileMark: String,
     canSpend: Boolean,
     controller: SkidbladnirController,
 ) {
     val selected = quota.selectedGrant
     val profile = quota.view
-    val title = profile?.label ?: quota.target.encoded
-    val identity = profile?.accountName.orEmpty()
+    val accountName = profile?.accountName.orEmpty()
     val back: () -> Unit = if (selected == null) controller::closeForgeQuota else controller::cancelForgeQuotaGrant
     if (quota.confirmation == null) ModalBackHandler(back)
     var now by remember { mutableStateOf(Instant.now()) }
@@ -111,10 +111,10 @@ internal fun ForgeQuotaScreen(
             ) { Text("Refresh") }
         }
         SheetTitle("Usage and resets")
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        if (identity.isNotEmpty()) Text(identity)
+        Text(profileMark, style = MaterialTheme.typography.titleMedium)
+        if (accountName.isNotEmpty()) Text(accountName)
         quota.outcome?.let {
-            val receipt = listOf(it.profileLabel, it.accountName, it.message).filter(String::isNotEmpty).joinToString("\n")
+            val receipt = listOf(it.profileMark, it.accountName, it.message).filter(String::isNotEmpty).joinToString("\n")
             Text(receipt, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         if (quota.spending != null) Text("Using reset…", color = Muted)
@@ -210,7 +210,7 @@ private fun ConfirmForgeQuotaReset(
         title = { Text("Use this banked reset?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(confirmation.targetName)
+                Text(confirmation.profileMark)
                 if (confirmation.accountName.isNotEmpty()) Text(confirmation.accountName)
                 Text("${confirmation.route.count} banked " + if (confirmation.route.count == 1) "reset" else "resets")
                 Text(confirmation.grant.displayTitle)

@@ -13,6 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
@@ -191,7 +192,7 @@ func (manager *Manager) resolveManaged(ctx context.Context, thread string, confi
 	settings := birth.Settings
 	label, naming := settings.Label, api.NameManual
 	if label == "" {
-		label, naming = cmp.Or(live.displayTitle, profile.Label, string(profile.Key)), api.NameAutomatic
+		label, naming = cmp.Or(live.displayTitle, identity.Configured(profile.Provider.String(), profile.Label).Words()), api.NameAutomatic
 	}
 	workspace, err := group.Parse(settings.Group)
 	if err != nil {

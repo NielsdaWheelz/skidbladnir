@@ -9,13 +9,12 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 )
 
-const groundQuery = ansi.RequestForegroundColor + ansi.RequestBackgroundColor + ansi.RequestPrimaryDeviceAttributes
+const groundQuery = ansi.RequestForegroundColor + ansi.RequestBackgroundColor
 
 var plainPigments = [faintRole + 1]color.Color{
 	mutedRole: color.RGBA{R: 0xAA, G: 0xA6, B: 0x9D, A: 0xff},
@@ -75,18 +74,21 @@ func (g *ground) observe(ctx context.Context, message tea.Msg) (settled bool, co
 		g.ink = msg.Color
 	case tea.BackgroundColorMsg:
 		g.base = msg.Color
-	case uv.PrimaryDeviceAttributesEvent, groundExpired:
-		_, answered := msg.(uv.PrimaryDeviceAttributesEvent)
-		g.settle(answered)
+	case groundExpired:
+		g.settle()
+		return true, nil
+	}
+	if g.ink != nil && g.base != nil {
+		g.settle()
 		return true, nil
 	}
 	return false, nil
 }
 
-func (g *ground) settle(answered bool) {
+func (g *ground) settle() {
 	defer func() { g.ink, g.base = nil, nil }()
 	switch {
-	case !answered || g.ink == nil || g.base == nil:
+	case g.ink == nil || g.base == nil:
 		g.note = "colours: plain; the terminal did not report its own."
 		return
 	case g.profile != colorprofile.TrueColor:

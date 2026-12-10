@@ -74,7 +74,7 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 	m := model{width: 80, height: 24, cursor: -1, ctx: t.Context(),
 		client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"}),
 		peers: []fleetclient.Peer{{Label: "desktop", Machine: "desktop", OK: true, Profiles: []api.Profile{{
-			Key: scope.profile, Provider: scope.provider, AccountScope: scope.account, Interfaces: []api.LaunchMode{api.LaunchManaged},
+			Key: scope.profile, Label: "work", Provider: scope.provider, AccountScope: scope.account, Interfaces: []api.LaunchMode{api.LaunchManaged},
 		}}}}}
 	m.savedBrowser.catalog = &savedCatalog{sources: []*savedSource{{
 		savedEnrollment: savedEnrollment{scope: scope}, coverage: savedFailed("could not load saved chats"),
@@ -93,7 +93,7 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
 	got = strings.Join(strings.Split(ansi.Strip(m.View().Content), "\n")[:m.footer().body()], "\n")
-	for _, want := range []string{"error · desktop / work · could not load saved chats", "error · the selected chat changed"} {
+	for _, want := range []string{"error · desktop / ⬡ work · could not load saved chats", "error · the selected chat changed"} {
 		if strings.Count(got, want) != 1 {
 			t.Fatalf("missing or duplicated issue %q: %s", want, got)
 		}

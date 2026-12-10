@@ -36,7 +36,7 @@ import (
 func TestQuotaResetSpendsWhatWasShown(t *testing.T) {
 	now := time.Date(2026, 12, 9, 15, 10, 0, 0, time.UTC)
 	expires := now.Add(21 * 24 * time.Hour)
-	view := api.QuotaProfileView{QuotaProfile: api.QuotaProfile{Key: "personal", Provider: "Codex"}, State: api.QuotaReady,
+	view := api.QuotaProfileView{QuotaProfile: api.QuotaProfile{Key: "personal", Provider: "Codex", Label: "personal"}, State: api.QuotaReady,
 		AccountLabel: "me@example.com", WorkspaceLabel: "Personal", Plan: "pro",
 		BankedCount: new(2), CountAt: now.Add(-3 * time.Minute), WindowsAt: now.Add(-2 * time.Minute)}
 	twin := view
@@ -47,6 +47,10 @@ func TestQuotaResetSpendsWhatWasShown(t *testing.T) {
 		change  func(m *model, route *api.QuotaResetRoute)
 	}{
 		{"unchanged", false, func(*model, *api.QuotaResetRoute) {}},
+		{"inventory protocol differs", false, func(m *model, _ *api.QuotaResetRoute) {
+			peer := &m.peers[m.peerIndex("desktop")]
+			peer.OK, peer.Error = false, &fleetclient.Failure{Code: "LifecycleProtocolMismatch"}
+		}},
 		{"profile", true, func(m *model, _ *api.QuotaResetRoute) { m.quotaDetails.key = "twin" }},
 		{"account labels", true, func(m *model, _ *api.QuotaResetRoute) { m.usage[0].WorkspaceLabel = "Solid" }},
 		{"count", true, func(m *model, route *api.QuotaResetRoute) { route.Count, m.usage[0].BankedCount = 3, new(3) }},
@@ -100,7 +104,7 @@ func TestQuotaResetSpendsWhatWasShown(t *testing.T) {
 			command, _ := m.barInput(key, m.navOutput.statusFrame.Load())
 			if c.refused {
 				settled, _ := m.status.slot.(statusSettled)
-				if command != nil || m.bar != nil || m.quotaDetails.pending != nil || settled.outcome != (statusFailure{"reset offer for personal changed · review it again"}) {
+				if command != nil || m.bar != nil || m.quotaDetails.pending != nil || settled.outcome != (statusFailure{"reset offer for codex · personal changed · review it again"}) {
 					t.Fatalf("stale offer should end without sending: status %#v", m.status.slot)
 				}
 				return
@@ -468,7 +472,7 @@ func TestSpendLinesFit(t *testing.T) {
 	today := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	long := fleetclient.Machine{Label: "a-machine-with-a-label-past-any-cell", Handle: "long"}
 	macbook, devServer := fleetclient.Machine{Label: "macbook", Handle: "macbook"}, fleetclient.Machine{Label: "dev-server", Handle: "dev-server"}
-	labels := []string{long.Label, "a-model-name-past-the-label-cell", "gpt-5.3-codex-spark", "work-account-with-a-long-label"}
+	labels := []string{long.Label, "a-model-name-past-the-label-cell", "gpt-5.3-codex-spark", "work-account-with-a-long-label", "gpt-5.5-codex"}
 	row := func(provider, label string, tokens int64, cost float64) api.UsageHistoryRow {
 		t := api.UsageHistoryTotals{Input: tokens / 2, Output: tokens / 4, Reasoning: tokens / 8, CacheRead: tokens / 8, CacheWrite: tokens / 8,
 			Tokens: tokens, Sessions: 3, Records: 390_000, Reported: 300_000, PremiumUSD: 74.4}
@@ -1225,11 +1229,12 @@ func walkText(lines []line) string {
 func (w *usageWalk) checkTotals(blocks []usageBlock) {
 	v := w.m.spend
 	scope := walkText(blocks[0].lines)
+	marksByProvider := map[string]string{"Codex": "⬡", "Claude": "✻"}
 	var filter string
 	switch {
 	case v.account.ID != "":
 		w.hits["account filter"]++
-		filter = "only " + v.account.Label + " on " + v.account.machine.Label
+		filter = "only " + marksByProvider[v.account.Provider] + " " + v.account.Label + " on " + v.account.machine.Label
 	case v.machine != "":
 		for _, host := range w.local.Machines {
 			if host.Machine == v.machine {
@@ -1247,7 +1252,7 @@ func (w *usageWalk) checkTotals(blocks []usageBlock) {
 	}
 	if v.provider != "" {
 		w.hits["provider filter"]++
-		if v.account.ID == "" && !strings.Contains(scope, "only "+strings.ToLower(v.provider)) {
+		if v.account.ID == "" && !strings.Contains(scope, "only "+marksByProvider[v.provider]+" "+strings.ToLower(v.provider)) {
 			w.fail("totals: range %q omits provider %q", scope, v.provider)
 		}
 	}
@@ -1384,7 +1389,11 @@ func (w *usageWalk) checkTotals(blocks []usageBlock) {
 		}
 		values := want[b.row]
 		l := b.lines[0]
-		if len(values) == 0 || len(l) < 2+len(values) || !slices.EqualFunc(l[2:2+len(values)], values,
+		start := 1
+		if w.width >= 68 {
+			start++ // the wide row has a bar between its name and counts
+		}
+		if len(values) == 0 || len(l) < start+len(values) || !slices.EqualFunc(l[start:start+len(values)], values,
 			func(s span, want string) bool { return strings.TrimSpace(s.text) == want }) {
 			w.fail("totals: row %q draws %q, want cells %q", b.row, usageLineText(l), values)
 		}

@@ -9,6 +9,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/charmbracelet/x/ansi"
 	"image/color"
 	"slices"
@@ -60,7 +61,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			p.work.limits = []string{"allowance unavailable for this account"}
 			return nil
 		}
-		p.work.limits = ConversationUsageLines(*profile, p.browser.now)
+		p.work.limits = append([]string{identity.Configured(profile.Provider, profile.Label).Mark()}, ConversationUsageLines(*profile, p.browser.now)...)
 		if command, _ := p.draftCommand(p.composerDraft()); profile.State == api.QuotaReady && command == commandUsage {
 			words, _ := p.editorText()
 			return p.changeEditor(0, passageDraftSize(*words), nil)
@@ -616,8 +617,6 @@ type transcriptRow struct {
 	strip   bool
 	diff    byte
 }
-
-func (r transcriptRow) pos() transcriptPos { return r.at }
 
 type blockLayout struct {
 	before, after int // omitted lines at the edges of a preview

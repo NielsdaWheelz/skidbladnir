@@ -13,6 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/claudeusage"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -183,7 +184,7 @@ func (m *model) quotaGrants() ([]api.QuotaGrant, string) {
 	if at < 0 {
 		return nil, route.Machine + " is unavailable · wait for it to answer"
 	}
-	if host := m.peers[at]; !host.OK || accessRejected(host.Error) {
+	if host := m.peers[at]; accessRejected(host.Error) || host.Error != nil && host.Error.Code == "unavailable" {
 		return nil, cmp.Or(host.Label, route.Machine) + " is unavailable · wait for it to answer"
 	}
 	var grants []api.QuotaGrant
@@ -209,7 +210,8 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 		return nil
 	}
 	route, view := ready.preparation.Route, ready.preparation.View
-	key, profile, machine := d.key, m.quotaName(view), route.Machine
+	key, machine := d.key, route.Machine
+	profile := identity.Configured(view.Provider, view.Label).Words()
 	count := route.Count
 	input := api.QuotaRedeem{AccountScope: route.AccountScope, Seat: route.Seat, Count: &count, Order: route.Order, Grant: *ready.marked, RequestID: newUUID()}
 	account := quotaAccount(view.AccountLabel, view.WorkspaceLabel, view.Plan)
@@ -487,7 +489,7 @@ func (g quotaGrid) name(row usageRow, selected bool, age time.Duration, now time
 		room -= 2 + ansi.StringWidth(stamp.text)
 	}
 	var parts []string
-	for _, part := range []string{strings.ToLower(row.profile.Provider), row.profile.Plan, row.profile.AccountLabel, row.profile.WorkspaceLabel} {
+	for _, part := range []string{row.profile.Plan, row.profile.AccountLabel, row.profile.WorkspaceLabel} {
 		if part = displaytext.SingleLine(part); part != "" && !slices.Contains(parts, part) {
 			parts = append(parts, part)
 		}

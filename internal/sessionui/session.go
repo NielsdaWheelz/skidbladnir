@@ -104,7 +104,7 @@ type model struct {
 	revealGeneration      int
 	form                  createDraft
 	createRecall          createRecall
-	parkedLaunch          *createDraft
+	parkedCreates         []parkedCreate
 	worktreeRemoval       *worktreeRemoval
 	view                  selectedView
 	top                   int
@@ -296,14 +296,14 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 	}
 
-	if command, handled := m.closeReturnInput(message); handled {
-		return m, command
-	}
-	if m.closing != nil {
+	if m.closing != nil || m.quotaDetails.pending != nil {
 		switch message.(type) {
-		case tea.KeyPressMsg, tea.MouseMsg, tea.PasteMsg:
+		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg:
 			return m, nil
 		}
+	}
+	if command, handled := m.closeReturnInput(message); handled {
+		return m, command
 	}
 
 	if _, mouse := message.(tea.MouseMsg); mouse && (m.discardMouse || m.height < minimumHeight) {

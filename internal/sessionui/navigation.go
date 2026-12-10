@@ -364,7 +364,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		case viewNeedsInput:
 			node.inView = node.queueRank >= 0
 		case viewSearch:
-			fields := []string{s.Name, fleetview.GroupHeading(s.Group), node.row.Label, m.rowCells(node.row)[profileColumn], s.CWD}
+			fields := []string{s.Name, fleetview.GroupHeading(s.Group), node.row.Label, m.rowIdentity(node.row).Words(), s.CWD}
 			for _, pane := range s.RawPanes {
 				fields = append(fields, pane.PaneID, pane.Command, pane.CWD)
 			}

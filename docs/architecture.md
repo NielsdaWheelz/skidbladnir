@@ -439,7 +439,7 @@ the hub only (`internal/hostconfig`):
 version: 1
 profiles:                    # ordered; [] is valid and the installed default
   - name: work               # profile key
-    label: "codex · work"    # defaults to name
+    label: work              # the account; defaults to name
     command: codex-work      # alias accepted by the installed agent router
     provider: codex          # codex or claude for an agent launch
     home: ~/.codex-work      # optional; requires provider
@@ -470,7 +470,11 @@ profiles:                    # ordered; [] is valid and the installed default
    file watcher; clients never upload settings; the hub stores accepted settings
    as JSON, not YAML bytes. profile labels default to the profile key. an explicit
    label must contain 1–64 unicode scalars in plain nfc and some non-whitespace
-   text. control characters, bidi controls and line or paragraph separators are refused.
+   text. control characters, bidi controls and line or paragraph separators
+   are refused. labels are unique per provider after case folding. the hub
+   refuses a provider-less label that folds to `terminal` and any label that
+   folds to `unknown` or `unverified` ([account states](design-language.md#4-voice)).
+   label refusals name `profiles[i].label`.
 4. `default_machine` is checked against the fleet's machine names
    case-insensitively at acceptance. A removed machine still named there makes the
    next apply `ConfigInvalid`; until then a default naming no member resolves to
@@ -490,6 +494,9 @@ profiles:                    # ordered; [] is valid and the installed default
    standalone hub are copied by hand.
 8. A provisioner may own the hub's file through this same contract
    ([consumers](#consumers)); skid has no provisioner mode.
+
+**label guide.** use lowercase account names of at most 9 cells so the mark
+form fits the usage band's 11-cell name. space digits for readability (`work 2`).
 
 ## 6. Host sessions and tmux
 
@@ -659,8 +666,11 @@ partial answer.
 A row is `tmuxId, activePaneId, tmuxName, nameMode, identityToken,
 character{key,displayName}, attachedClients, terminalStatus, status` plus optional
 `launchProfile, agent{paneId,pid,startIdentity,provider,profile?,label?},
-connection{transport,id?}, objective, group, cwd, foreground, foregroundUnknown`. `status` is the host-rendered presentation
-([status presentation](../internal/api/status.go)). A
+connection{transport,id?}, objective, group, cwd, foreground, foregroundUnknown`.
+an agent's `label` is present exactly when its `profile` is. for an agent with a
+supported provider and the current session protocol, clients refuse a row that
+breaks this, which fences its machine as any invalid row does. `status` is the
+host-rendered presentation ([status presentation](../internal/api/status.go)). A
 row describes the current window's active pane. optional `rawPanes` lists every
 verified skid shell in the session, with its pane id, generation, window id and
 indices, cwd, tmux's current command name, and `foreground`. `foreground` names
@@ -800,11 +810,13 @@ pane's cwd sees the anchor's directory after the shell changes directories.
    may have applied.
 5. managed agents have a conversation id and a display name. an explicit launch
    name takes precedence. automatic naming follows the selected conversation's
-   title, with the profile label available until a title arrives. claude writes
-   its own title to the session journal. for a fresh unnamed managed codex
-   conversation, the worker requests one title from the selected thread's
-   model after the first user input is admitted. the saved title is a fallback
-   for an unnamed native thread. a later manual or native rename takes precedence.
+   title. until a title arrives, the automatic name is the [identity owner's
+   words form](design-language.md#4-voice), for example `claude · work`.
+   claude writes its own title to the session journal. for a fresh unnamed
+   managed codex conversation, the worker requests one title from the selected
+   thread's model after the first user input is admitted. the saved title is a
+   fallback for an unnamed native thread. a later manual or native rename takes
+   precedence.
 
 ### Dwarves
 
@@ -920,10 +932,10 @@ across restore.
    TTY on this boot. It records association, never lifetime, status or history.
 3. The source row carries `connection{transport, id?}` and hides cwd and agent.
    `GET /v1/terminal-contexts/{id}` answers `{observedAt, cwd?,
-   agent?{provider,profile?,label?}, connection?}` (at most 64 KiB) or
-   `404 TerminalContextUnavailable`. A further transport reports only its
-   connection; tmux or screen in the foreground is unavailable; every read is
-   bracketed by an equal process sample.
+   agent?{provider,profile?,label?}, connection?}` (at most 64 KiB, with
+   the [inventory's agent identity fields](#inventory)) or `404 TerminalContextUnavailable`.
+   A further transport reports only its connection; tmux or screen in the
+   foreground is unavailable; every read is bracketed by an equal process sample.
 4. Clients resolve a marker across every paired peer in one 2 s pass, following
    onward connections up to 8 hops with a cycle stop; exactly one answering peer
    matches, none or several is `remoteUnknown`. Remote facts describe; the source
@@ -2076,8 +2088,8 @@ backspace deletes one character and `ctrl-u` empties the box. from the first
 character the body is a view of its own, outside the strip's order: every
 retained session on every machine for which each typed word, ignoring case,
 is inside its name, its group heading, its listing machine's label, its
-profile cell or its working directory. status does not match. rows are flat
-in `all`'s order under their own group's headings. the box shows `/`, the words and `m of n`, listed of retained.
+agent's words form (`claude · work 2`) or its working directory. status does
+not match. rows are flat in `all`'s order under their own group's headings. the box shows `/`, the words and `m of n`, listed of retained.
 the count gives way before the words' head. results follow inventory. a
 highlighted row that stops matching stays as a guest, uncounted, with `no
 longer matches` in its caption. an edit keeps the highlight on its row while
@@ -2105,16 +2117,17 @@ root names start in column five. each tree level indents two cells, capped
 to leave three name cells wherever they fit. a row without children in this
 view leaves its disclosure cell blank. two spaces separate
 lanes. after name, the lanes are group in needs input (at most 16 cells),
-profile (at least the width of `unknown`, at most 16), model/effort (20) and
+profile (the widest mark form, at most 16), model/effort (20) and
 place (at least 24, and the rest of the line). while any tab exists, a blank
 and the tab's digit follow the name lane on every row, blank where a row has
 none. when several tabs show a session, its row shows the active number
 if applicable, otherwise its lowest number. those two cells leave the
 names' room before any
 lane is admitted, as the shown row's `▐` cell does beside a visit. names and
-groups measure all listed rows, including retained rows. profile measures
-configured profile keys. `all` and group views share starts. status, footer
-and agent exit leave those starts fixed. the name target is the longest listed
+groups measure all listed rows, including retained rows. the profile lane
+measures the mark forms of profiles with a provider and of listed agents.
+a lane of width zero takes no gap. `all` and group views
+share starts. status, footer and agent exit leave those starts fixed. the name target is the longest listed
 name capped at 40. the lanes are admitted in order while leaving 32 cells for
 names, or the target if smaller. place requires the full target. with no later
 lane, names take the whole line after the spine, less the digits' two cells,
@@ -2139,11 +2152,12 @@ first row when both fit. an inline fold can cover the heading while it
 keeps the cursor in place.
 
 the caption names the session and listing host, then the status label and
-its stale or guest markers as applicable, then the host's detail.
+its stale or guest markers as applicable, then the host's detail, then the
+agent's words form in quiet, ahead of `subscriber unverified`.
 a nested row names its own group when it differs from the visible root heading.
 `children in all` means a known direct child is visible there and hidden here.
-these hints precede optional profile and place. model and effort appear only in
-the table lane, including when a historical native report supplies the caption's
+these hints precede optional place, which yields before the words form.
+model and effort appear only in the table lane, including when a historical native report supplies the caption's
 other details. position comes last.
 as room falls, the caption drops optional facts whole. status and loss have priority. dashes frame the caption from 12 cells of room.
 the creation fold's caption names its selected host. a compact weekly
@@ -2267,7 +2281,9 @@ managed submission resolves the host's defaults revision before assigning
 its launch id. escape cancels a pending revision read and retires its reply.
 claude workspace approval prepares the exact account and folder before
 dispatch. once submitted, checking or parking the launch keeps the original
-request and id. `N` picks up a parked launch or approval. the first confirmed
+request and id. `N` opens a fresh form. the pending launches section has a row for each
+unconfirmed launch or parked workspace approval. enter checks the selected
+launch or resumes the selected approval form. the first confirmed
 creation updates the private recall record, including when the reader open
 remains pending. terminal, retained, forked and process-recovered drafts
 leave recall alone. scratch changes the last
@@ -2349,7 +2365,9 @@ claude settings open on the viewing computer and the page shows the url.
 - the compact weekly summary, the `u` band and the page use the same
   ordered profile projection, `usageRows`. selecting a session selects its
   configured profile. the band clips rows after selection and layout.
-  colliding display labels use the configured keys. the band reads each
+  the band and quota page show each profile's mark form. the hub enforces
+  [case-folded label uniqueness per provider](#5-configuration), and a name
+  cut to the band's 11 cells takes `#n` when cuts collide. the band reads each
   row's 5h, 7d and fable windows; the page reads `usageRow.windows`, every
   window it draws. a window has a meter (empty for the account's own
   allowance), a length (zero when unknown), a balance, a usable percent, a
@@ -2390,22 +2408,18 @@ claude settings open on the viewing computer and the page shows the url.
   is dropped, and a usage read that contradicts a ready offer withdraws it.
   the mark stays on its reset while that reset is selectable, else falls to
   the first selectable one before the page paints. `tab` moves it.
-- the review is none, asking or sending. `enter` asks `use this reset for
-  <account>? [y/n]` in the status row, or refuses with `enlarge to confirm`
-  when the cursor's block is not wholly shown. asking or sending freezes the
-  offer: a prepare reply that lands then is dropped. while asking only `y`,
-  `n`, escape and `ctrl-r` act, and a usage read that contradicts the offer
-  withdraws the question. while sending no key acts.
-- the page spends what was shown. a reset is selectable while the profile
-  and the preparation are ready with the same account labels, the profile's
-  count equals the route's, the route's order is detailed and under an hour
-  old, the fleet and its revision are the viewer's, the route's machine is
-  reachable and the grant has not expired. `y` sends only when fleet,
-  profile, machine, account scope, seat, count and order still equal the
-  question's and the marked grant is still selectable. otherwise it refuses
-  with `reset offer changed` and sends nothing. a dispatched reset has a
-  single receipt associated with its original profile and account until the
-  client exits.
+- `enter` on the marked reset opens `use a banked reset for <profile>?` in
+  the bar. the caption fits the widest of four evidence levels, down to the
+  account alone. if that won't fit, enter says `widen to use`. escape cancels.
+  an offer stays frozen while asking or sending and any prepare reply is
+  dropped. the normal read-time bar grant controls enter. sending accepts no
+  keyboard or pointer input, so the original operation keeps its receipt.
+- a reset is selectable while the profile and preparation are ready with the
+  same account labels, the count matches, the route's order is detailed and
+  under an hour old, the fleet and revision match, and the grant hasn't
+  expired. a missing host or transport or access failure refuses enter.
+  changed offer facts end the question without sending. a dispatched reset
+  uses the sealed account scope, seat, count, order, grant and request id.
 - `spend` reads every machine in the machine filter when first entered
   after `shift-u`, on `ctrl-r` and on a range or filter key. stepping views
   reads nothing, and the range and filters last while the browser runs.
@@ -2676,11 +2690,11 @@ claude settings open on the viewing computer and the page shows the url.
   unavailable machines stay in its cycle; first creation waits for inventory, with
   no optimistic bypass.
 - a longer listed name or group can move or drop lanes for every row, as can a
-  longer configured profile when a host first reports it. the first tab moves
-  every later lane two cells right and the last one's removal moves them back;
-  in the 28-column rail, with no profile key wider than `unknown`, a name of 12
-  or 13 cells then loses the profile lane, and under 10 columns names keep one
-  cell at 8 and two at 9. admitting a lane can cut more names as the window
+  wider mark form when a host first reports its profile or agent. the first tab
+  moves every later lane two cells right and the last one's removal moves them
+  back; in the 28-column rail, with a 9-cell profile lane such as `⬡ unknown`,
+  a name of 10 or 11 cells then loses the profile lane, and under 10 columns
+  names keep one cell at 8 and two at 9. admitting a lane can cut more names as the window
   widens. a name longer than 40 cells is cut wherever a later lane fits. below
   about 18 cells, cuts can make names look alike. directories repeat within a
   group. a home reads as its last path component. `skid info` shows the full
@@ -3252,13 +3266,14 @@ The wrapping footer has one profile/host cluster and the directory:
 | Resolved remote | `[profile · ]running on <execution machine> · terminal on <machine>` | The remote cwd, else `directory unavailable` |
 | Unresolved remote | `remote context unknown · terminal on <machine>` | None |
 
-The profile is the host's configured label, else `<provider> · profile
-unknown`. A plain pane reads `$` and has no profile. The row gets its profile
-from the observed agent. The directory moves whole to a second line and
+The profile is the agent's mark form ([identity](design-language.md#4-voice)).
+A plain pane reads `$` and has no profile. The row gets its profile from the
+observed agent. The directory moves whole to a second line and
 start-ellipsizes only when wider than a line. In needs input a last line names
 the group (`group: <label>` or `unassigned`) and the status words wrap in full.
-The terminal's session sheet shows the sign, label, detail and evidence. Signs
-stay still. Inventory freshness has a clock.
+The terminal's session sheet shows the sign, label, detail and evidence, and
+the [identity words form](design-language.md#4-voice) for every local or remote
+agent session. Signs stay still. Inventory freshness has a clock.
 
 One body tap opens the terminal directly, without an inventory read; the
 gateway checks the lifetime at attach. the card's overflow always offers `Read` and

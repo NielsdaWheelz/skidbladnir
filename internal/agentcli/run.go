@@ -23,6 +23,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
@@ -173,7 +174,7 @@ var commandHelp = [...]struct{ name, text string }{
 `},
 	{"list", `skid list [--machine HOST] [--group LABEL | --unassigned]
   sessions on every machine, or only on HOST: machine, session, terminal
-  handle, provider/profile, state, group and directory. --group and
+  handle, profile, state, group and directory. --group and
   --unassigned filter what was found. an unavailable machine is listed as
   unavailable and the partial list exits 1.
 `},
@@ -185,7 +186,7 @@ var commandHelp = [...]struct{ name, text string }{
 skid info HANDLE --work-id ID --conversation JSON [--epoch UUID]
 skid info HANDLE --turn TURN --item ID --conversation JSON --epoch UUID --json
   the selected prompt reports whether it can be returned to the current draft.
-  terminal metadata and status: session, group, directory, provider, profile
+  terminal metadata and status: session, group, directory, profile, its key
   and state. --explain samples the status once more and prints that sample's
   status evidence. --json includes the managed session's work, actions,
   pending requests, input modes and reasons for unavailable modes when a
@@ -1909,6 +1910,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok {
 			parsed.request.Ref = raw.Reference
+			parsed.request.Ref.Generation = raw.Generation
 		} else if binding, ok := parsed.live.Binding.(api.ManagedBinding); ok {
 			if parsed.request.Epoch != "" && parsed.request.Epoch != binding.Epoch {
 				return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
@@ -2228,7 +2230,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 	case "list":
 		list := result.Value.(fleetclient.Inventory)
 		table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(table, "machine\tsession\tterminal\tprovider/profile\tstate\tgroup\tdirectory")
+		fmt.Fprintln(table, "machine\tsession\tterminal\tprofile\tstate\tgroup\tdirectory")
 		rows := make(map[group.Label][]fleetclient.Row)
 		for _, peer := range list.Peers {
 			for _, session := range peer.Sessions {
@@ -2238,7 +2240,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				for _, r := range peer.Pending {
 					profile := ""
 					if r.Scope != nil {
-						profile = r.Scope.Profile
+						profile = identity.ProfileIdentity(peer.Profiles, r.Scope.Provider, r.Scope.Profile).Words()
 					}
 					fmt.Fprintf(table, "%s\t%s\t\t%s\t%s\t%s\t%s\n", peer.Label, displaytext.SingleLine(r.Name), profile, fleetclient.RecoveryLabel(r.State), displaytext.SingleLine(r.Group), displaytext.SingleLine(r.Workspace))
 				}
@@ -2253,27 +2255,20 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			for _, entry := range rows[label] {
 				row := entry.Session
 				current := entry.Current()
-				machine, provider := entry.Label, "terminal"
+				machine, profile := entry.Label, "terminal"
 				if current.Kind == "remoteUnknown" {
-					provider = "remote context unknown"
+					profile = "remote context unknown"
 				} else {
 					if current.Kind == "remote" {
 						machine += " → " + current.Label
 					}
-					if current.Agent != nil {
-						provider = current.Agent.Provider
-						if current.Agent.Profile != "" {
-							provider += "/" + current.Agent.Profile
-						} else if provider == "Antigravity" {
-							provider = "agy · account unverified"
-						} else {
-							provider += "/profile unknown"
-						}
+					if agent := current.Agent; agent != nil {
+						profile = identity.Agent(agent.Provider, agent.Profile, agent.Label).Words()
 					}
 				}
 				target, _ := row.ManagedLiveTarget()
 				if binding, managed := target.Binding.(api.ManagedBinding); managed && binding.Account.SubscriberUnverified() {
-					provider += " · subscriber unverified"
+					profile += " · subscriber unverified"
 				}
 				// The cli keeps no notification store, so no row is ready.
 				handle := row.TerminalHandle
@@ -2284,7 +2279,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				if notice := row.RecoveryNotice(); notice != "" {
 					state += " · " + notice
 				}
-				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, handle, provider, state, fleetview.GroupHeading(label), current.CWD)
+				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, handle, profile, state, fleetview.GroupHeading(label), current.CWD)
 			}
 		}
 		if list.Partial {
@@ -2307,7 +2302,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			for _, profile := range peer.Profiles {
 				for _, mode := range []api.LaunchMode{api.LaunchNative, api.LaunchManaged} {
 					if reason := profile.Unavailable[mode]; !profile.Supports(mode) && reason != "" {
-						fmt.Fprintf(stdout, "%s · %s · %s · %s\n", peer.Label, displaytext.SingleLine(profile.Label), mode, cmp.Or(api.ProfileUnavailableText(reason), "unavailable"))
+						fmt.Fprintf(stdout, "%s · %s · %s · %s\n", peer.Label, identity.Configured(profile.Provider, profile.Label).Words(), mode, cmp.Or(api.ProfileUnavailableText(reason), "unavailable"))
 					}
 				}
 			}
@@ -2410,8 +2405,10 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		if operation != "info" {
 			fmt.Fprintf(stdout, "created %s\nenter with: skid enter %s --machine %s\n", value.Session.Name, value.Session.TerminalHandle, machineArgument(value.Label))
 		} else if value.Managed != nil && value.Managed.UsageLimits != nil {
+			view := *value.Managed.UsageLimits
 			fmt.Fprintln(stdout, "usage limits")
-			fmt.Fprintln(stdout, strings.Join(sessionui.ConversationUsageLines(*value.Managed.UsageLimits, time.Now()), "\n"))
+			fmt.Fprintln(stdout, identity.Configured(view.Provider, view.Label).Words())
+			fmt.Fprintln(stdout, strings.Join(sessionui.ConversationUsageLines(view, time.Now()), "\n"))
 		} else {
 			row := value.Session
 			current := row.Execution
@@ -2430,17 +2427,15 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 					cwd = "directory unavailable"
 				}
 				fmt.Fprintf(stdout, "directory: %s\n", cwd)
-				if current.Agent == nil {
+				if agent := current.Agent; agent == nil {
 					fmt.Fprintln(stdout, "agent: not detected")
 				} else {
-					profile := current.Agent.Profile
-					if profile == "" {
-						profile = "profile unknown"
-						if current.Agent.Provider == "Antigravity" {
-							profile = "account unverified"
-						}
+					if words := identity.Agent(agent.Provider, agent.Profile, agent.Label).Words(); words != "" {
+						fmt.Fprintf(stdout, "profile: %s\n", words)
 					}
-					fmt.Fprintf(stdout, "provider: %s\nprofile: %s\n", current.Agent.Provider, profile)
+					if agent.Profile != "" {
+						fmt.Fprintf(stdout, "profile key: %s\n", agent.Profile)
+					}
 				}
 			}
 			// info resolves a complete inventory, so its status is fresh; the cli
@@ -2450,8 +2445,10 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			if value.Diagnostics == nil {
 				fmt.Fprintln(stdout, "status reason: "+view.Reason)
 			}
-			if row.LaunchProfile != "" {
-				fmt.Fprintf(stdout, "started with: %s\n", row.LaunchProfile)
+			if started := identity.ProfileIdentity(value.Profiles, "", row.LaunchProfile).Words(); started != "" {
+				fmt.Fprintf(stdout, "started with: %s\n", started)
+			} else if row.LaunchProfile != "" {
+				fmt.Fprintf(stdout, "started with key: %s\n", row.LaunchProfile)
 			}
 			fmt.Fprintf(stdout, "observed: %s\n", value.ObservedAt)
 			if diagnostics := value.Diagnostics; diagnostics != nil {
