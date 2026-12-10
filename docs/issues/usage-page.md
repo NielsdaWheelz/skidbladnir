@@ -325,16 +325,26 @@ the failure text is unchanged.
 - all saved: the fold closes, the page reads again, the status row reads
   `price saved · <model>`.
 - any failed, once every target has answered: the lines stay and the page does
-  not read again. `enter` retries the failed machines (`writeUsagePrices(true)`:
+  not read again. `enter` retries the failed machines (`writeUsagePrices`:
   a request already sent goes again as the same bytes; one never built is
   built then).
-- `esc` at any time stops waiting, closes the fold and reads the page again.
+- `esc` while saving stops waiting, closes the fold and reads the page again.
   the row then says what each machine holds (`your price on 2 of 3`). a late
-  reply is dropped.
+  reply is dropped. `esc` while editing closes and reads nothing: nothing was
+  written.
 - `x` clears the model's price on the targets: the fold opens straight on the
   saving lines under `clear price · saves to …`. no question. all saved reads
-  `price cleared · <model>`.
+  `price cleared · <model>`. `x` is offered exactly where the row reads `your
+  price`.
 - narrow: the fold starts at the body's first cell, under the row's note line.
+- the fold belongs to its row: `enter` and `x` put the cursor on the model row,
+  and a reply that takes that row away closes the fold. a body too short for
+  the fold keeps the focused field, or the last saving line, in view.
+- `ctrl-r` and `?` do nothing while the fold is open. typed or pasted text is
+  taken whole or not at all: `1e3` cannot become `13`.
+- targets stay the machines of the machine filter under an account filter
+  too; the head names them. a host keys a price by the model's trimmed name,
+  so the fold and the row's mark trim it.
 - gone: the price list, the results screen, resume draft, the model-name field.
 
 ## state
@@ -824,7 +834,8 @@ cannot say · the range line follows the counted window · three significant
 digits round before the unit · an hour run across midnight reads its bucket
 starts · the viewer's zone is read once, when the model is built, so no key
 waits on a file (rule 7) · a held reset offer stays shown and spendable while
-it is read again · the numbers table test is permanent.
+it is read again · the numbers table test is permanent · the price fold's
+`esc`, `x`, `ctrl-r`, row and short-body rules above.
 
 ## trade-offs
 

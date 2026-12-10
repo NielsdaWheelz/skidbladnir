@@ -608,8 +608,9 @@ func TestUsageNumbers(t *testing.T) {
 	}
 }
 
-// For every width from 23 up no line of the spend view is wider than the
-// width and no word is cut but a label, which ends in "…".
+// For every width from 23 up no line of the spend view, its price fold in each
+// state included, is wider than the width and no word is cut but a label,
+// which ends in "…".
 func TestSpendLinesFit(t *testing.T) {
 	asOf := time.Date(2026, 12, 9, 15, 10, 0, 0, time.UTC)
 	today := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
@@ -667,37 +668,72 @@ func TestSpendLinesFit(t *testing.T) {
 			usageHistoryView{days: days, fleet: fleet, selected: fleet, sources: map[string]source{
 				"macbook": sourceFailed{fmt.Errorf("down")}, "dev-server": sourceFailed{fmt.Errorf("down")}, "long": sourceReading{}}})
 	}
-	for i, v := range views {
-		v.asOf = asOf
-		text := func(l line) string {
-			var text strings.Builder
-			for _, s := range l {
-				text.WriteString(s.text)
-			}
-			return text.String()
+	// The price fold under the cursor's model row, in each of its states, and
+	// what each must draw in the cursor's block at every width.
+	targets := []fleetclient.Machine{macbook, devServer, long}
+	allRead := map[string]map[string]api.UsagePrice{"macbook": nil, "dev-server": nil, "long": nil}
+	folds := []struct {
+		fold  priceFold
+		shows []string
+	}{
+		{priceClosed{}, nil},
+		// Input shared, output mixed, and the caret alone in an emptied cache read.
+		{priceEditing{usagePriceDraft{model: "gpt-5.5-codex", targets: targets, originals: allRead, fields: [4]string{"1.25"}, mixed: [4]bool{1: true}, touched: [4]bool{2: true}, field: 2}},
+			[]string{"usd per million tokens", "saves to", "input 1.25", "output mixed", "cache read ▏"}},
+		// long's prices were not read: every field reads unread but the typed one.
+		{priceEditing{usagePriceDraft{model: "gpt-5.5-codex", targets: targets, originals: map[string]map[string]api.UsagePrice{"macbook": nil, "dev-server": nil},
+			fields: [4]string{"12.5"}, touched: [4]bool{true}}},
+			[]string{"usd per million tokens", "saves to", "input 12.5▏", "output unread"}},
+		{priceWriting{&usagePriceSave{draft: usagePriceDraft{model: "gpt-5.5-codex", targets: targets}, prepared: map[string]api.UsagePriceChange{"dev-server": {}},
+			results: map[string]error{"macbook": nil, "dev-server": &fleetclient.Failure{Dispatch: "not_sent", HTTPStatus: 503, Message: "machine unavailable"}}}},
+			[]string{"usd per million tokens", "saves to", "macbook saved", "dev-server rejected", "saving…"}},
+		{priceWriting{&usagePriceSave{draft: usagePriceDraft{model: "gpt-5.5-codex", clear: true, targets: targets}, prepared: map[string]api.UsagePriceChange{"long": {}},
+			results: map[string]error{"macbook": fmt.Errorf("could not read current prices: machine unavailable"), "long": fmt.Errorf("price acknowledgement differs from request")}}},
+			[]string{"clear price", "saves to", "macbook not sent", "dev-server saving…", "unconfirmed"}},
+	}
+	text := func(l line) string {
+		var text strings.Builder
+		for _, s := range l {
+			text.WriteString(s.text)
 		}
-		// Every word but a label's fits whole at 67 cells, narrow, and at 200, wide.
-		words := map[string]bool{}
-		for _, width := range []int{67, 200} {
-			for _, b := range spendLines(v, width) {
-				for _, l := range b.lines {
-					for _, word := range strings.Fields(text(l)) {
-						words[word] = true
+		return text.String()
+	}
+	for i, v := range views {
+		v.asOf, v.cursor = asOf, "model Codex gpt-5.5-codex"
+		for j, fold := range folds {
+			v.price = fold.fold
+			// Every word but a label's fits whole at 67 cells, narrow, and at 200, wide.
+			words := map[string]bool{}
+			for _, width := range []int{67, 200} {
+				for _, b := range spendLines(v, width) {
+					for _, l := range b.lines {
+						for _, word := range strings.Fields(text(l)) {
+							words[word] = true
+						}
 					}
 				}
 			}
-		}
-		for width := 23; width <= 200; width++ {
-			for _, b := range spendLines(v, width) {
-				for _, l := range b.lines {
-					if l.width() > width {
-						t.Fatalf("view %d, width %d: %q is %d cells", i, width, text(l), l.width())
-					}
-					for _, word := range strings.Fields(text(l)) {
-						cut, ok := strings.CutSuffix(word, "…")
-						if !words[word] && !(ok && slices.ContainsFunc(labels, func(label string) bool { return strings.HasPrefix(label, cut) })) {
-							t.Fatalf("view %d, width %d: %q cuts the word %q", i, width, text(l), word)
+			for width := 23; width <= 200; width++ {
+				var cursor []string
+				for _, b := range spendLines(v, width) {
+					for _, l := range b.lines {
+						if l.width() > width {
+							t.Fatalf("view %d, fold %d, width %d: %q is %d cells", i, j, width, text(l), l.width())
 						}
+						for _, word := range strings.Fields(text(l)) {
+							cut, ok := strings.CutSuffix(word, "…")
+							if !words[word] && !(ok && slices.ContainsFunc(labels, func(label string) bool { return strings.HasPrefix(label, cut) })) {
+								t.Fatalf("view %d, fold %d, width %d: %q cuts the word %q", i, j, width, text(l), word)
+							}
+						}
+						if b.cursor {
+							cursor = append(cursor, strings.Fields(text(l))...)
+						}
+					}
+				}
+				for _, want := range fold.shows {
+					if !strings.Contains(strings.Join(cursor, " "), want) {
+						t.Fatalf("view %d, fold %d, width %d: the cursor's block %q does not show %q", i, j, width, strings.Join(cursor, " "), want)
 					}
 				}
 			}

@@ -42,12 +42,17 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 	case m.fold.lost != nil:
 		draft := m.fold.lost
 		draft.text = change(draft.text)
-	case m.fold.usageHistory != nil && m.fold.usageHistory.priceScreen == "edit":
-		d := m.fold.usageHistory.draft
-		if next := change(d.fields[d.field]); (d.field != 0 || !d.existing) && next != d.fields[d.field] {
-			d.fields[d.field] = next
-			d.touched[d.field] = true
-			d.error = ""
+	case m.fold.usageHistory != nil:
+		// A `mixed` or `unread` field holds no value, so the first character
+		// replaces it.
+		editing, ok := m.fold.usageHistory.price.(priceEditing)
+		if !ok || strings.Trim(text, "0123456789.,") != "" {
+			return nil
+		}
+		d := &editing.draft
+		if next := change(d.fields[d.field]); next != d.fields[d.field] {
+			d.fields[d.field], d.touched[d.field], d.error = next, true, ""
+			m.fold.usageHistory.price = editing
 		}
 	case m.busy:
 	case m.fold.kind == foldNone && m.sessionSearch.typing:

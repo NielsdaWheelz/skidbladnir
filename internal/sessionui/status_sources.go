@@ -133,10 +133,10 @@ func (m *model) browserStatus() []statusCondition {
 				conditions = append(conditions, statusIssue{"read", machine.Handle, "usage history", machine.Handle, machine.Label + " · usage history unavailable · " + reviewError(failed.err)})
 			}
 		}
-		if v.priceScreen == "results" {
-			for _, machine := range v.save.draft.targets {
-				if failure := v.save.failure(machine); failure != "" {
-					conditions = append(conditions, statusIssue{"write", machine.Handle, "usage prices", machine.Handle, failure})
+		if writing, ok := v.price.(priceWriting); ok {
+			for _, machine := range writing.save.draft.targets {
+				if outcome, reason := writing.save.failure(machine); outcome != "" {
+					conditions = append(conditions, statusIssue{"write", machine.Handle, "usage prices", machine.Handle, machine.Label + " · price change " + outcome + " · " + reason})
 				}
 			}
 		}

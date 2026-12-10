@@ -127,6 +127,8 @@ func (m *model) stepUsageView(spend bool) tea.Cmd {
 			m.usageHistory = &usageHistoryView{days: 30}
 		}
 		m.fold.usageHistory = m.usageHistory
+		// A fold whose page was closed under it does not return with the page.
+		m.usageHistory.price = priceClosed{}
 		return m.loadUsageHistory()
 	}
 	return nil
@@ -364,8 +366,8 @@ func (m *model) acceptQuotaRedemption(message quotaRedeemMsg) {
 func (m *model) usageKeys() []key {
 	table := m.quotaKeyTable
 	if m.fold.usage.spend {
-		if m.fold.usageHistory.priceScreen != "" {
-			return m.usagePriceKeys()
+		if _, closed := m.fold.usageHistory.price.(priceClosed); !closed {
+			return m.priceKeys()
 		}
 		table = m.spendKeyTable
 	} else {
@@ -441,10 +443,6 @@ func (m *model) usageSize() (capacity, width int) {
 
 func (m *model) usageLines(capacity, width int) (lines []line, raised []bool) {
 	v, spend := m.fold.usageHistory, m.fold.usage.spend
-	if spend && v.priceScreen != "" {
-		header, window := v.priceWindow(capacity, width)
-		return window.appendTo(header, v.offset), nil
-	}
 	var content []line
 	var start, top, end int
 	if m.fold.usage.showKeys {
@@ -510,12 +508,13 @@ func (m *model) usageView(capacity, width int) (content []line, start, top, end 
 		}
 		blocks = quotaLines(rows, m.quotaDetails.key, o, width, m.ground.raise == nil, m.now)
 	}
+	var focus int
 	for _, b := range blocks {
 		if len(content) > 0 && b.row == "" {
 			content = append(content, nil)
 		}
 		if b.cursor {
-			top = len(content)
+			top, focus = len(content), len(content)+b.focus
 		}
 		content = append(content, b.lines...)
 		if b.cursor {
@@ -525,7 +524,12 @@ func (m *model) usageView(capacity, width int) (content []line, start, top, end 
 	if m.fold.usage.scrolled == [2]int{capacity, width} {
 		return content, usagePageStart(m.fold.usage.offset, len(content), capacity-1, 0, 0), top, end
 	}
-	return content, usagePageStart(m.fold.usage.offset, len(content), capacity-1, top, end), top, end
+	start = usagePageStart(m.fold.usage.offset, len(content), capacity-1, top, end)
+	// A key into the price fold shows its effect however short the body (rule 7).
+	if focus > top {
+		start = usagePageStart(start, len(content), capacity-1, focus, focus+1)
+	}
+	return content, start, top, end
 }
 
 // usagePageStart is the first content line a page of total lines shows in room
@@ -589,6 +593,7 @@ type usageBlock struct {
 	lines  []line
 	cursor bool
 	row    string // a spend row's id; a row continues its section
+	focus  int    // the cursor block's line a short body keeps in view, 0 none
 }
 
 // quotaLines paints the quota view: the legend, then a block per account,

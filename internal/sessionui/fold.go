@@ -190,14 +190,6 @@ type textWindow struct {
 
 func (w textWindow) last() int { return max(0, len(w.rows)-w.room) }
 
-func (w textWindow) appendTo(header []line, offset int) []line {
-	at := min(offset, w.last())
-	for _, text := range w.rows[at:min(len(w.rows), at+w.room)] {
-		header = append(header, line{{text: text}})
-	}
-	return header
-}
-
 func (m *model) formCondition() statusCondition {
 	problem := func(text string) statusCondition {
 		if text == "" {
@@ -249,8 +241,9 @@ func (m *model) formCondition() statusCondition {
 		}
 		return problem(m.form.refusal)
 	case foldUsage:
-		if v := m.fold.usageHistory; v != nil && v.priceScreen == "edit" && v.draft != nil {
-			return problem(v.draft.error)
+		if v := m.fold.usageHistory; v != nil {
+			editing, _ := v.price.(priceEditing)
+			return problem(editing.draft.error)
 		}
 	}
 	return nil
@@ -277,7 +270,11 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 			}
 		}
 	case dialog.kind == foldDetails:
-		lines = m.historyWindow(capacity, width).appendTo(nil, m.detailOffset)
+		window := m.historyWindow(capacity, width)
+		at := min(m.detailOffset, window.last())
+		for _, text := range window.rows[at:min(len(window.rows), at+window.room)] {
+			lines = append(lines, line{{text: text}})
+		}
 	case dialog.kind == foldUsage:
 		// The page draws on the ground; only the cursor's block is raised.
 		background = nil

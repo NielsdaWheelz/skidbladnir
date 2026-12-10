@@ -231,7 +231,8 @@ func spendLines(v usageHistoryView, width int) []usageBlock {
 				provider = strings.ToLower(displaytext.SingleLine(model.Provider))
 			}
 			for _, p := range pages {
-				if _, ok := p.PriceOverrides[model.Label]; ok {
+				// A host prices a model under its trimmed name.
+				if _, ok := p.PriceOverrides[strings.TrimSpace(model.Label)]; ok {
 					priced++
 				}
 			}
@@ -322,8 +323,13 @@ func spendLines(v usageHistoryView, width int) []usageBlock {
 	if at < 0 {
 		at = slices.IndexFunc(blocks, func(b usageBlock) bool { return b.row != "" })
 	}
+	// The price fold opens under the cursor's model row and takes its raise.
 	if at >= 0 {
-		blocks[at].cursor = true
+		fold, focus := priceLines(v.price, width, wide)
+		if focus > 0 {
+			blocks[at].focus = len(blocks[at].lines) + focus
+		}
+		blocks[at].cursor, blocks[at].lines = true, append(blocks[at].lines, fold...)
 	}
 	return blocks
 }
@@ -399,16 +405,40 @@ func (m *model) spendRows() (rows []string, at int) {
 // and of the ? list.
 func (m *model) spendKeyTable() []key {
 	v := m.fold.usageHistory
+	rows, at := m.spendRows()
 	var keys []key
+	page, marks := counted(v.sources, v.counting())
+	if i := slices.IndexFunc(page.Models, func(r api.UsageHistoryRow) bool { return at >= 0 && rows[at] == "model "+r.Provider+" "+r.Label }); i >= 0 {
+		// The cursor names the fold's row, so a reply that takes it away closes the fold.
+		row, name := rows[at], strings.TrimSpace(page.Models[i].Label)
+		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "set price…", rank: 1, act: func(m *model) tea.Cmd {
+			v.cursor = row
+			v.editPrice(name)
+			m.fold.usage.scrolled = [2]int{}
+			return nil
+		}})
+		// As the row's `your price`: a counted machine holds one.
+		if slices.ContainsFunc(v.counting(), func(machine fleetclient.Machine) bool {
+			_, marked := marks[machine.Handle]
+			ready, _ := v.sources[machine.Handle].(sourceReady)
+			_, priced := ready.page.PriceOverrides[name]
+			return !marked && priced
+		}) {
+			keys = append(keys, key{keys: []string{"x"}, show: "x", label: "clear price", rank: 2, act: func(m *model) tea.Cmd {
+				v.cursor, m.fold.usage.scrolled = row, [2]int{}
+				return m.saveUsagePrice(usagePriceDraft{model: name, clear: true, targets: slices.Clone(v.selected)})
+			}})
+		}
+	}
 	for i, days := range []int{1, 7, 30, 90} {
 		k := key{keys: []string{strconv.Itoa(i + 1)}, act: func(m *model) tea.Cmd { v.days = days; return m.loadUsageHistory() }}
 		if i == 0 {
-			k.show, k.label, k.rank = "1–4", "24h/7d/30d/90d", 1
+			k.show, k.label, k.rank = "1–4", "24h/7d/30d/90d", 3
 		}
 		keys = append(keys, k)
 	}
 	if len(v.fleet) > 1 {
-		keys = append(keys, key{keys: []string{"m"}, show: "m", label: "machine", rank: 2, act: func(m *model) tea.Cmd {
+		keys = append(keys, key{keys: []string{"m"}, show: "m", label: "machine", rank: 4, act: func(m *model) tea.Cmd {
 			at := slices.IndexFunc(v.fleet, func(machine fleetclient.Machine) bool { return machine.Handle == v.machine })
 			v.machine = ""
 			if at+1 < len(v.fleet) {
@@ -417,7 +447,7 @@ func (m *model) spendKeyTable() []key {
 			return m.loadUsageHistory()
 		}})
 	}
-	keys = append(keys, key{keys: []string{"p"}, show: "p", label: "provider", rank: 3, act: func(m *model) tea.Cmd {
+	keys = append(keys, key{keys: []string{"p"}, show: "p", label: "provider", rank: 5, act: func(m *model) tea.Cmd {
 		providers := []string{"", "Codex", "Claude"}
 		v.provider = providers[(slices.Index(providers, v.provider)+1)%len(providers)]
 		v.account = usageAccount{}
@@ -434,29 +464,21 @@ func (m *model) spendKeyTable() []key {
 		}
 	}
 	if len(accounts) > 1 {
-		keys = append(keys, key{keys: []string{"a"}, show: "a", label: "account", rank: 4, act: func(m *model) tea.Cmd {
+		keys = append(keys, key{keys: []string{"a"}, show: "a", label: "account", rank: 6, act: func(m *model) tea.Cmd {
 			v.account = accounts[(slices.Index(accounts, v.account)+1)%len(accounts)]
 			return m.loadUsageHistory()
 		}})
 	}
 	keys = append(keys,
-		key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "step view", rank: 5, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
+		key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "step view", rank: 7, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
 		key{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }})
-	if rows, _ := m.spendRows(); len(rows) > 1 {
+	if len(rows) > 1 {
 		keys = append(keys,
-			key{keys: []string{"up", "k"}, keepsResult: true, show: "↑↓ jk", label: "row", rank: 6, act: func(m *model) tea.Cmd { m.moveUsageCursor(-1); return nil }},
+			key{keys: []string{"up", "k"}, keepsResult: true, show: "↑↓ jk", label: "row", rank: 8, act: func(m *model) tea.Cmd { m.moveUsageCursor(-1); return nil }},
 			key{keys: []string{"down", "j"}, keepsResult: true, act: func(m *model) tea.Cmd { m.moveUsageCursor(1); return nil }})
 	}
 	return append(keys,
 		key{keys: []string{"pgup"}, keepsResult: true, show: "pgup pgdown", label: "scroll", act: func(m *model) tea.Cmd { m.scrollUsage(-1); return nil }},
 		key{keys: []string{"pgdown"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollUsage(1); return nil }},
-		key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 7, act: (*model).loadUsageHistory},
-		// Unranked: the ? list names it, the hints do not.
-		key{keys: []string{"c"}, show: "c", label: "custom prices", act: func(*model) tea.Cmd {
-			v.priceScreen, v.offset = "list", 0
-			if v.save != nil {
-				v.priceScreen = "results"
-			}
-			return nil
-		}})
+		key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 9, act: (*model).loadUsageHistory})
 }

@@ -33,12 +33,7 @@ type usageHistoryView struct {
 	generation        uint64
 	cancel            context.CancelFunc
 	sources           map[string]source // by machine handle, one per machine read
-	// The price screens behind c.
-	priceScreen string
-	priceModel  fieldSelection[string]
-	offset      int
-	draft       *usagePriceDraft
-	save        *usagePriceSave
+	price             priceFold
 }
 
 type source interface{ source() }
@@ -104,7 +99,6 @@ func (m *model) loadUsageHistory() tea.Cmd {
 	for _, machine := range v.selected {
 		v.sources[machine.Handle] = sourceReading{}
 	}
-	v.offset = 0
 	if len(v.selected) == 0 {
 		return nil
 	}
@@ -142,19 +136,24 @@ func (m *model) loadUsageHistory() tea.Cmd {
 	return tea.Batch(commands...)
 }
 
-// acceptUsageHistory takes a reply for the current read. Once every machine
-// has answered, a cursor whose row did not return takes the first row.
+// acceptUsageHistory takes a reply for the current read. A price fold whose row
+// it takes away closes. Once every machine has answered, a cursor whose row did
+// not return takes the first row.
 func (m *model) acceptUsageHistory(message usageHistoryMsg) {
 	v := m.fold.usageHistory
 	if v != message.view || v.generation != message.generation {
 		return
 	}
 	v.sources[message.machine] = message.source
+	rows, at := m.spendRows()
+	if _, closed := v.price.(priceClosed); !closed && (at < 0 || rows[at] != v.cursor) {
+		v.price = priceClosed{}
+	}
 	if !v.settled() {
 		return
 	}
 	v.cancel()
-	if rows, at := m.spendRows(); at >= 0 {
+	if at >= 0 {
 		v.cursor = rows[at]
 	}
 }
