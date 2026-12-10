@@ -57,7 +57,7 @@ use the gateway's existing worker status call. apply the same identity checks an
 
 - **publication.** put identity and status in the same current snapshot, keyed to the exact live target. make it readable before waking subscribers. discard late results from superseded reads. if a refresh fails, keep the session row and clear the unsupported live facts. a newly served page must never make an old observation look fresh. direct inspection may take a newer sample using the same rules. [current snapshots](../internal/sessions/current.go)
 - **desktop and phone.** carry the verified managed agent and raw status even when the row has no saved display. include the label and sign produced by the existing gateway presenter in that same snapshot. the phone renders them directly. go clients also need the verified agent identity for notifications. add claude's new evidence source to validation, presentation and the notifier. [go decoder](../internal/fleetclient/current.go) · [android decoder](../android/app/src/main/java/dev/niels/skidbladnir/LifecycleCurrent.kt) · [status contract](../internal/api/status.go)
-- **wait.** start watching for changes and immediately inspect the pinned target. a slow or disconnected watch must allow that first read and the existing five-second retry. on a change, inspect again. match using the full reading. only then convert the result for the caller. plain json and screen/2 carry the same status facts. [terminal wait](../internal/fleetclient/wait.go)
+- **wait.** start watching for changes and immediately inspect the pinned target. a slow or disconnected watch must allow that first read and the existing five-second retry. on a change, inspect again. match using the full reading. use that same reading for text and json output. [terminal wait](../internal/fleetclient/wait.go)
 - **ready alerts.** for an eligible session, observed work or a human request followed by clean idle in the same foreground earns one ready alert. clean idle requires activity `idle`, interaction explicitly `none`, and no notice. first seeing idle stays quiet. repeated idle keeps the same alert. a missing sample cannot finish a turn. a whole turn between two samples carries no alert guarantee. [notification rule](../internal/notifier/transitions.go)
 
 ## how to prove the repair
@@ -75,6 +75,13 @@ first reproduce the three failures. save red and green evidence for each, then r
 
 the owner check and monotonically ordered publication preserve exact identity by induction. the only transition that can set ready requires both an armed phase (reached from observed work under that owner) and clean idle. unchanged idle keeps the episode. the concrete native and managed publishers each complete one pass before starting the next. direct inspections do not replace background readings. the model also allows overlapping replies to challenge the ordering contract. generation binding, real provider evidence and wall-clock timing require the journeys.
 
+## implementation choices
+
+- run the terminal census, claude roster reads and recovery work separately. a slow provider or recovery scan must leave codex's watch free to publish. native claude uses a 250 ms metadata hint and two-second sweep. claude can update the provider file late, so detection after a missed hint waits for the sweep.
+- keep status in the gateway's live sample. existing saved rows still describe the terminal placement. the gateway clears a missing observation immediately and withholds readings older than five seconds when issuing a new page. this covers two ordinary sweeps and the bounded calls. frozen pagination retains its original sample times.
+- interpret a wait against the pinned pane generation. each inspection checks its current foreground. ready belongs to one foreground and its claude selection or managed writer epoch. a selection or epoch change clears the earlier episode.
+- use local provider endpoints in rehearsals with stock provider executables. this gives repeatable transitions and real terminal/worker evidence. it leaves production authentication, network latency and background push delivery to installed checks.
+
 ## rollout
 
 introduce the claude source in `screen/2` and the updated list in `current/4`. plain `--json` and `--json=screen/2` use the same shape. remove older runtime paths and wire projections at cutover. stage the gateway, hub notifier, cli, running desktop clients and phone together. check that incompatible current-page readers get “update required” before decoding any row.
@@ -82,3 +89,20 @@ introduce the claude source in `screen/2` and the updated list in `current/4`. p
 list the running tmux server identities, versions and occupied panes on each host. report a retained old server as degraded. schedule the existing quiet window to pause new starts and let work drain. retire only an empty server whose identity still matches. if a new pane appears, preserve it and defer retirement. verify the successor server on each socket with an actual codex report. [guarded tmux upgrade](native-terminal-controls.md#release-gates)
 
 record results per host. an offline host or a retained old server stays outstanding. close each incident after its installed journey passes. keep named rehearsal evidence outside scratch, reopen and hash it, and report fixture teardown and checkout cleanup separately.
+
+
+## rehearsal and fleet evidence
+
+the implementation was qualified in detached macbook worktrees. named evidence below is under `~/.local/state/dev-server/evidence` on macbook unless stated otherwise. logs were reopened and hashed. the canonical helper was recovered from dev-server revision `82647221`, sha256 `52d1fcc3684f0757612b06ba2d61e7f8e5ebbd5af2d970f2caa45d37aaba8b70`.
+
+| check | result and evidence |
+|---|---|
+| wait red and green | base `bba0b04e` timed out on a question arriving after the first read. candidate `24085de4` woke on the change, matched an already visible question with a hung watch, retried at five seconds, and timed out on a menu. `skid-session-status-red-bba0b04e-r2/wait.log`, `skid-session-status-host-24085de4/checks.log` |
+| tmux guard | occupied predecessor and racing pane survived. the empty predecessor retired, and both successor sockets reported working and done without a viewer. `skid-session-status-tmux-081a1715/checks.log` |
+| stock native codex | quiet reopen, ten detached turns with the completion line offscreen, ten distinct ready episodes stable on reread. worst connected upper bounds were 236 ms for the working glyph, 344 ms for the idle list and 382 ms for the ready glyph. `skid-session-status-codex-stock-fold-r4/native-timing.json` |
+| stock native claude | the public roster, pane reader and direct inspect agreed on held states. one query served two bindings. the question and permission prompt blocked input, the menu stayed a menu, and the immediate write guard blocked a changed draft and an in-process selection replacement. `skid-session-status-claude-fixture-6/claude-journey.json` |
+| managed codex | real worker, gateway and browser exercised idle, working and a pending approval. current page and both json commands agreed on identity and decision. `skid-session-status-managed-24085de4-r2` |
+| publication and ready | a fresh page could not revive an expired or replaced sample. a question survived older roster evidence. unknown interaction and a replaced claude selection did not finish an episode. `skid-session-status-host-24085de4/checks.log` |
+| model and host build | tlc explored 8,842 distinct states and found six expected guard counterexamples. host engineering checks and the complete go test suite passed. `skid-session-status-model-081a1715/checks.log`, `skid-session-status-go-all-24085de4/go.log` |
+
+the installed fleet still serves the prior release. the december 10 survey found occupied skid1 servers on both desktop sockets (11 panes each) and both dev-server sockets (one pane each). macbook had skid4 running. huawei's gateway answered, but its host shell was unreachable. the coordinated protocol update, guarded quiet window and installed journeys remain open. survey evidence on desktop is `skid-session-status-installed-24085de4/installed.log`, sha256 `41d99f5089d269d9475c3c649562986c5e8b4c955980120db02577160465878b`.

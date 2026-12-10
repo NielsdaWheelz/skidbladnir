@@ -8,3 +8,5 @@ on december 10, 2026 around 18:58 utc, skid v0.41.4 recognized activity on two o
 at 19:00:13 utc a second fleet read followed by each profile's `claude agents --json` matched all six process and session ids. claude reported idle, waiting for input, and busy twice on the four unknown rows. the two busy rows had shell panels. the other two rows agreed on idle. reproduce with `skid info HANDLE --explain --json=screen/1` and the same profile's provider listing. the existing [process-bound reader](../../internal/agentruntime/conversation.go) already resolves the session id.
 
 resolved when idle, busy and waiting agree with the bound provider session across these layouts, the input wait fires on the visible question, and a changed foreground or stale record supplies no activity or input authority. classify the exact dialog and safe typing from the current pane.
+
+the candidate passed the stock native claude pane and guarded-input rehearsals with a local model. installed provider and paired-client journeys remain open. [rehearsal evidence](../session-status.md#rehearsal-and-fleet-evidence)

@@ -99,11 +99,6 @@ func (s *Service) claudeTarget(ctx context.Context, row sessions.Session) claude
 	return claudeTarget{profile, thread}
 }
 
-// ClaudeThread reads the conversation currently selected by this foreground.
-func (s *Service) ClaudeThread(ctx context.Context, row sessions.Session) string {
-	return s.claudeTarget(ctx, row).thread
-}
-
 // A PID with two entries is ambiguous, even if just one names the selected conversation.
 func claudeSession(entries []claudeEntry, pid process.PID, thread string) claudeEntry {
 	if thread == "" {
