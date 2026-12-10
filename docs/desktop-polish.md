@@ -1,6 +1,6 @@
 # desktop polish: text fields, keys, courtesies
 
-a plan for the desktop tui, written against `2b141af9` and revised after an adversarial opus review. no code yet. it has three parts:
+a plan for the desktop tui, written against `2b141af9` and carried forward to `4b4213e4`. the desktop bar cut removed the initial-message form before this cut. it has three parts:
 
 - one text-field core replaces about 28 private editors;
 - every chord has one meaning per focus;
@@ -27,7 +27,8 @@ the defects it answers are recorded in [text editing keys](issues/text-editing-k
 | D13 | every test written for the cut is deleted afterwards. reaffirmed after the review |
 | D14 (2026-12-10) | the designer starts from `ctrl+o` files, `ctrl+t` compaction / fresh toggle, `ctrl+x` withdraw pending |
 | D15 (2026-12-10) | esc closers that drop text stay out of this cut: [closers drop text](issues/closers-drop-text.md), a separate small pr |
-| D16 (2026-12-10) | no second review before code; the next adversarial review is of the joined revision |
+| D16 (2026-12-10) | adversarial review of each implementation step and the joined revision |
+| D17 (2026-12-10) | keep ctrl+d detach on the bare list. the reader's ctrl+c waits for this client's outstanding draft edit before stashing, and skips the generic field clear for the main composer |
 
 D1–D16 are interview answers. everything else in this plan is either a research recommendation the owner approved in bulk or a choice made here, and all of it stays open to revision ("no decision final").
 
@@ -53,7 +54,6 @@ non-goals:
 - fuzzy matching outside the palette;
 - CJK word segmentation;
 - re-probing the theme, or changing ghostty's config;
-- image paste in the new-session prompt;
 - OSC 9;
 - esc closers that drop text, which are tracked in [closers drop text](issues/closers-drop-text.md).
 
@@ -81,7 +81,7 @@ source: [text editing keys](issues/text-editing-keys.md).
 | ctrl+/ | `ctrl+_` or `ctrl+/` (J0 settles it) |
 | ctrl+- | `ctrl+-` |
 | shift+enter, option+enter, ctrl+j | `shift+enter`, `alt+enter`, `ctrl+j` |
-| cmd+shift+← | `alt+shift+left`, so it selects a word, not to the row start |
+| cmd+shift+← | physical capture pending. derived bytes become a literal suffix in the current compositor ([issue](issues/cmd-shift-left-literal.md)) |
 
 ## target behaviour
 
@@ -175,7 +175,7 @@ the field takes these chords from actions. the designer assigns the replacements
 | option+c (compaction / fresh toggle) | composer address row | `ctrl+t` |
 | option+x (withdraw pending edit) | composer pending row | `ctrl+x` |
 | option+enter (retry pending, check side chat) | composer | palette; the row names `ctrl+g` |
-| ctrl+right (focus the input-file shelf) | composer (`passages_view.go:1205`) | designer |
+| ctrl+right (focus held selections) | composer | `ctrl+p` |
 | alt+i (dismiss the answer, with its text). it is cmd+i's twin | answer (`passages_view.go:1134`) | designer. inspect-pending keeps alt+i, since opening it is harmless |
 | alt+d (dismiss question) | message question | designer |
 | alt+s (send with files, skip) | answer form | designer. cmd+s arrives as alt+s |
@@ -188,7 +188,7 @@ the field takes these chords from actions. the designer assigns the replacements
 | ctrl+w (watch pr) | pull picker | designer |
 | ctrl+y (copy sign-in link) | work confirm | designer |
 | ctrl+u "clear" | ten fields | deleted: the field's own ctrl+u does it |
-| ctrl+d detach alias | browser visits (`keys.go:467`) | deleted: `ctrl+] d` |
+| ctrl+d detach | browser visits | stays on the bare list |
 | ctrl+v "next paste stays inline" | composer, answer form, new-session prompt | deleted (C6) |
 
 **free in the reader:**
@@ -208,11 +208,11 @@ today ctrl+c in the reader becomes esc (`passages_view.go:1018`). these ladders 
 **reader**
 
 1. a query surface (palette, pickers, input-history search, diff base) or a menu: close it. query text is disposable.
-2. a focused entry field with text: clear it. cmd+z restores it while the surface stays open.
+2. a focused entry field with text, outside the main composer: clear it. cmd+z restores it while the surface stays open.
 3. a focused entry field that is empty: close the surface, but only if none of its fields holds text and it has no staged files. otherwise show the receipt "esc closes".
 4. a running turn: interrupt it. the draft stays.
 5. a main draft with text: stash it, then clear it, through the ctrl+s path (`keepDraft`, `passages_stash.go:305`).
-   - if the stash cannot save (`stashReady`), the draft stays and the receipt says why.
+   - if this client's draft edit is outstanding, wait for its exact receipt. a different draft, editor, or writer cancels the stash and keeps the draft. if the stash itself refuses, the draft stays and the receipt says why.
    - any other composer scope (follow-up) is cleared as one undo step.
 6. an empty composer: show "ctrl+c again leaves". a second press within 1 s leaves the chat.
 
@@ -368,7 +368,6 @@ type field struct {
 | saved search, session search, worktree search, parent query | line | 256 B where capped today; saved search now also accepts paste |
 | rename, group, lost draft | line | as today |
 | new-session filter, name, paths | line | as today |
-| new-session initial prompt | lines | as today; a paste of 32 KiB or more becomes a file |
 | new-thread model, effort, window | line | as today |
 | usage prices (5) | line | field 0 locked when `existing` |
 | bulk wake | line | ≤16 runes; gains the backspace it lacks today |
@@ -411,6 +410,7 @@ type field struct {
 | I6 | skid has at most one selection, either in a field or in the transcript | starting one clears the other |
 | I7 | ctrl+c never drops text without a way back | a main draft is cleared only after a durable stash; every other clear is an undo step; ctrl+c closes only a surface with no text and no files |
 | I8 | cursor positions stay within `0..len(doc)` | the `textedit` postconditions, plus `observeEditor`'s clamp |
+| I9 | the second cancel applies to the same surface within its one-second lease, and a stash clear has a durable copy | [DesktopCancel](models/DesktopCancel.tla) checked 1,280 distinct states. removing the scope guard fails in 68 states. clearing before save fails in four |
 
 state machines made explicit:
 
@@ -496,7 +496,7 @@ after the journeys:
 - visual-row kills differ from readline in long paragraphs.
 - ctrl+h never means backspace.
 - a run of CJK text counts as one word.
-- cmd+shift+← selects a word, because tmux turns it into option+shift+←. a ghostty keybind would fix that, but ghostty config is out of scope.
+- cmd+shift+← still needs a physical capture. ghostty keybind changes are out of scope.
 
 **undo**
 - undo resets on any foreign edit to the same draft, when a field closes, and on restart.
@@ -516,7 +516,6 @@ after the journeys:
 **moved chords**
 - alt+letter actions, ctrl chords in forms, and ←/→ choice cycling all move, so muscle memory has to be relearned.
 - ctrl+v no longer forces a large paste inline.
-- image paste skips the new-session prompt.
 
 **fields and courtesies**
 - the plan path no longer wraps at `/`.
@@ -529,5 +528,4 @@ after the journeys:
 
 ## open items
 
-1. J0 bytes for cmd+shift+z, ctrl+/ and ctrl+-.
-2. the designer's moved-chord table, for owner approval (D9).
+1. physical J0 bytes for cmd+shift+z, cmd+shift+←, ctrl+/ and ctrl+-.

@@ -13,4 +13,6 @@ the two live paths belong to processes started after the deletion: an sm-worker 
 
 the rig's `stop` no longer removes anything under the shared daemon dir. it removes only exact `/tmp/skid-codex-[A-Za-z0-9_]+` directories named in its own run's app-server argv.
 
-repair is the owner's decision, because it restarts live sessions: restart the codex-work and codex-work2 daemons, and close or restart the affected managed sessions. kill the `skcr` leftovers. resolved when `lsof -U | grep codex-daemon-501` lists only paths that exist, and when a new codex-work or codex-work2 tui attaches to the single running daemon of its profile.
+the mac rebooted at 12:44 pst. read-only at 13:07, all four current socket owners held existing socket paths. the original four profile daemons were gone, and no `skid-codex-*` or `skcr.*` directories remained in `/private/tmp`. the pre-reboot restart instructions no longer apply to those processes.
+
+recovery of the 51 affected managed conversations and attachment of a new tui to the expected profile daemon remain unverified. close this record once those outcomes have been checked against the affected inventory, without replaying pending work.
