@@ -2,7 +2,7 @@
 
 problem: the usage page's spend view asks each machine for history ending at
 the viewer's clock (`at`). when a gateway answers `InvalidRequest`,
-`loadUsageHistory` (`internal/sessionui/usage_history_sources.go`) asks it
+`loadSpend` (`internal/sessionui/usage_spend_sources.go`) asks it
 again without `at`, for a gateway that predates the parameter. the owner
 ruled on 2026-12-09 that the retry stays until every host is current.
 
@@ -13,7 +13,7 @@ v0.37.0 gateway answers any unknown route `InvalidRequest`, so its retry is
 refused too. only a build between those two commits answers it.
 
 evidence: the `failure.Code == "InvalidRequest"` branch in
-`loadUsageHistory` at `3c0449d8`. `git tag --contains` names v0.38.0 first
+`loadSpend` (named `loadUsageHistory` at `3c0449d8`). `git tag --contains` names v0.38.0 first
 for both commits. v0.37.0's `internal/gateway/gateway.go` routes `/` to
 `errorInvalidRequest`. huawei last reported v0.32.1 on 2026-12-01
 ([huawei quota cutover](global-profile-usage.md)).

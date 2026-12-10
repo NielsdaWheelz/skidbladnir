@@ -260,7 +260,7 @@ the failure text is unchanged.
 | label | 22 | what the value leaves, `w − 1 − value` | `…` when cut. a model's provider is prefixed only when two rows share a label |
 | bar | 2 + 24 | — | cost ÷ the section's largest cost, to the nearest half cell; `━`, half `╸`; at least a half for any cost |
 | tokens | 2 + 7 | — | three significant digits, rounded before the unit is picked: `5.74B`, `784M`, `92.4M`, and 999,996 reads `1.00M` |
-| cost | 2 + 9 | at the right edge | `$18.66` under $100, whole dollars with separators above, `<$0.01` (`usageDollars` keeps its rounding); `≈` when part is estimated (`Reported < Records − Unpriced`); `no price` with records and no cost; `—` with no records |
+| cost | 2 + 9 | at the right edge | `$18.66` under $100, whole dollars with separators above, `<$0.01` (`spendDollars` keeps its rounding); `≈` when part is estimated (`Reported < Records − Unpriced`); `no price` with records and no cost; `—` with no records |
 | note | 2 + text | own line, indented 2 | below. on the row only when it fits after it |
 
 | row | marks |
@@ -268,7 +268,7 @@ the failure text is unchanged.
 | machine | `reading…` quiet · `no answer` ember, with the status issue as now · `not counted` ember when its window differs |
 | model | `your price` · `your price on 2 of 3` (from each counted machine's `PriceOverrides`) |
 | kind | `input`, `output`, `  of it reasoning`, `cache read`, `cache write`; counts only |
-| day | `partial` · `not kept` (`usageCoverage.bucket`). a day reads `wed dec 09`; an hour its bucket's start, `14:10`. a run of two or more empty days with equal coverage is one row, oldest first, `dec 03 – dec 04`; an hour run names its first and last buckets' starts, so one that crosses midnight reads `15:12 – 13:12` |
+| day | `partial` · `not kept` (`spendCoverage.bucket`). a day reads `wed dec 09`; an hour its bucket's start, `14:10`. a run of two or more empty days with equal coverage is one row, oldest first, `dec 03 – dec 04`; an hour run names its first and last buckets' starts, so one that crosses midnight reads `15:12 – 13:12` |
 
 - **counted**: a machine is counted when it answered, its window equals that
   of the first answered machine the filter counts (recomputed on every reply,
@@ -311,7 +311,7 @@ the failure text is unchanged.
   they differ; every field reads `unread` when a machine's prices were not
   read. typing adds to a value; the first character replaces `mixed` or
   `unread`. a focused empty field is the caret alone. an untouched field keeps
-  each machine's own value (`usagePriceSave.change`, unchanged).
+  each machine's own value (`priceSave.change`, unchanged).
 - targets are the machines in the filter, as now.
 - while the fold is open its keys are the only keys: `0–9 . ,` type ·
   `backspace` · `tab` `↓` next, `shift-tab` `↑` previous · `ctrl-u` clear field
@@ -325,7 +325,7 @@ the failure text is unchanged.
 - all saved: the fold closes, the page reads again, the status row reads
   `price saved · <model>`.
 - any failed, once every target has answered: the lines stay and the page does
-  not read again. `enter` retries the failed machines (`writeUsagePrices`:
+  not read again. `enter` retries the failed machines (`writePrices`:
   a request already sent goes again as the same bytes; one never built is
   built then).
 - `esc` while saving stops waiting, closes the fold and reads the page again.
@@ -384,24 +384,25 @@ type offerReading struct{}
 type offerReady struct{ preparation api.QuotaPreparation; marked *api.QuotaGrant }
 type offerFailed struct{}
 
-type review interface{ isReview() }         // sealed
+type quotaReview interface{ quotaReview() } // sealed; package review is imported here
 type reviewNone struct{}
 type reviewAsking struct{ quotaConfirmation }
 type reviewSending struct{ quotaConfirmation }
 
-// usage_spend.go
+// usage_spend_sources.go
 type source interface{ isSource() }         // sealed; one per machine read
 type sourceReading struct{}
 type sourceReady struct{ page api.UsageHistory }
 type sourceFailed struct{ err error }
 
+// usage_prices.go
 type priceFold interface{ isPriceFold() }   // sealed
 type priceClosed struct{}
-type priceEditing struct{ draft usagePriceDraft } // four fields
-type priceWriting struct{ save *usagePriceSave }  // in flight, saved or failed per machine
+type priceEditing struct{ draft priceDraft } // four fields
+type priceWriting struct{ save *priceSave }  // in flight, saved or failed per machine
 
-func quotaLines(rows []usageRow, cursor string, o offer, width int, plain bool, now time.Time) []block
-func spendLines(v usageHistoryView, width int) []usageBlock // the read's clock and zone ride in v.asOf
+func quotaLines(rows []usageRow, cursor string, o offer, width int, plain bool, now time.Time) []usageBlock // usage_quota.go
+func spendLines(v spendView, width int) []usageBlock // usage_spend.go; the read's clock and zone ride in v.asOf
 func counted(sources map[string]source, machines []fleetclient.Machine) (page api.UsageHistory, marks map[string]string)
 ```
 
@@ -438,7 +439,7 @@ two table tests on the model:
   half cells, the stem's cell, the plain ground, an unknown amount, the dashed
   usable cells.
 
-a third table, **numbers**: `usageSignificant` and `usageDollars` at their
+a third table, **numbers**: `usageSignificant` and `spendDollars` at their
 unit and cent boundaries, which the fit sweep cannot see (`1000M` fits).
 
 the band's byte comparison with the baseline is a temporary test: after merge
@@ -680,7 +681,7 @@ sections above now say the same):
 10. `esc` reads `close` on the page, `back` while `?` is shown, `cancel` while a price is typed. `enter set price…` carries §17's ellipsis: it opens a form before anything is sent.
 11. `x` heads its lines `clear price · saves to …`; all saved reads `price cleared · <model>`.
 12. the `?` list shows the keys that act now, one per line in the key table's order, which is also the hints' rank, drawn as a hint is (`appendHint`, `keys.go:789-794`), plus `pgup pgdown scroll`, which no hint row carries (`page` is the plan's word for the whole surface). it leaves out `?` and `esc`: the keys row names them while the list is shown (`esc back`), and `esc close` beside it would give one key two labels on one screen. a pair of arrows shows its letters (`↑↓ jk`, as `keys.go:404`); the leaving key shows `esc` alone (`keys.go:259`, `usage_details.go:297`). the title stays above it.
-13. nothing counted: the total reads `reading…` while a machine reads, else `no answer`, and no section but `by machine` follows. under an account filter `by machine` holds one machine, so it is not drawn. that machine sets the window it is compared with, since `accept` passes over every other machine before it takes the first window (`usage_history_sources.go:168-185`): it is never `not counted`, and `no answer` means it did not answer.
+13. nothing counted: the total reads `reading…` while a machine reads, else `no answer`, and no section but `by machine` follows. under an account filter `by machine` holds one machine, so it is not drawn. that machine sets the window it is compared with, since `counted` (`usage_spend_sources.go`; `accept` in `usage_history_sources.go:168-185` at the baseline) passes over every other machine before it takes the first window: it is never `not counted`, and `no answer` means it did not answer.
 14. an account is the host's profile label (`work`; `gateway/usage_history.go:62-66`), not an address. it implies its machine and provider, so with one set the range line shows only `only <account> on <machine>`.
 15. `could not read all history for`: `Incomplete` marks an account read in part (`usagehistory/store.go:132-148`), not a missing one. the mismatch note says `range`, spend's word; `window` is quota's.
 16. an hour row reads its bucket's start (`14:10`); the host cuts the 24h range to the minute (`gateway/usage_history.go:175-177`).
@@ -701,9 +702,10 @@ sections above now say the same):
 | projection | `usage.go` | `usageRows` fills `windows`; the demand rule is one function. pure given `now` |
 | gauge | `usage.go` | one cell rule for band and page |
 | report | `usage_report.go` (new) | `ConversationUsageLines`, `codexQuotaWindows`, `claudeQuotaText`, `quotaLocalTime`, `quotaDeadline`, `quotaAge`, `quotaDuration`, `quotaAccount`: moved, not edited |
-| quota | `usage_quota.go` (new) | `quotaLines`, the offer and review unions, the reset guards moved from `usage_details.go`, the quota key table |
-| spend | `usage_spend.go` (new) | `spendLines`, the row cursor, the spend key table, number formats |
-| sources | `usage_history_sources.go` | load, `source`, `counted`, the cost-first model order. the clock is a parameter, not `time.Now()` (`:109`) |
+| page | `usage_page.go` (new) | open, close, the view step, the cursor's move and the scroll, the keys both views share, the title, the page's lines, and the text helpers both views use (packing, words, dates, significant digits) |
+| quota | `usage_quota.go` (new) | `quotaLines`, the offer and review unions, the reset guards moved from `usage_details.go`, the quota view's own keys |
+| spend | `usage_spend.go` (new) | `spendView`, `spendLines`, the spend view's own keys, `spendDollars` |
+| sources | `usage_spend_sources.go` (was `usage_history_sources.go`) | `loadSpend`, `acceptSpend`, `source`, `counted`, the cost-first model order. the clock is a parameter (`m.now`), not `time.Now()` |
 | prices | `usage_prices.go` | `priceFold`, parse, change, write, accept, failure |
 | shell | `fold.go`, `keys.go`, `layout.go`, `pointer.go`, `status_sources.go`, `close_status.go`, `session.go` | `foldUsage`; one `usageKeys` case; the page's demand; price-write issues while the fold is on its saving lines |
 
@@ -711,7 +713,8 @@ delete, with no successor: `usage_details.go`, `usage_detail_view.go` and
 `usage_history.go` as files · `quotaText`, `codexQuotaText`, `quotaGrantTerms`,
 `quotaWindow` (the func), `quotaDetailsHeader`, `scrollQuotaDetails`,
 `moveQuotaProfile`, `openUsageTab` · `usageCost`,
-`window`, `usageMachineKeys`, `picking`, `allMachines`, `byTime`, `showKeys`,
+`window`, `usageMachineKeys`, `picking`, `allMachines`, `byTime`, `showKeys`
+(the history view's legend; the page's own `showKeys` is its `?` list),
 `windowMismatch` as a stored field · `usageWindowLines`, `priceScreen`, `priceModels`, `priceModel`, `priceWindow`, `existing`, the name
 field, `e`, `r`, `n` on the price screens (pr 4) · `quotaDetails.offset` and
 the history `offset` become the page's one scroll position · the keys `h`, `n`, `c`,
@@ -810,7 +813,7 @@ place · prices stay per machine.
 owner, 2026-12-09 ("lgtm" to this plan and its four questions, each as
 recommended): `esc` during a price save stops waiting, closes and reads again
 · a price whose model has no records in 90 days is not listed · the
-old-gateway retry (`usage_history_sources.go:127`) stays until every host is
+old-gateway retry (in `loadSpend`, `usage_spend_sources.go`) stays until every host is
 current · the band's heads are renamed (rule 10).
 
 mine, open to veto: the forecast is out (rule 3) · the reset question and its

@@ -11,7 +11,7 @@ enlarging the window. quota lists up to six keys and spend up to ten, under
 the title and a blank line, so quota overflows a body under eight lines and
 spend one under twelve; wrapped labels in a narrow body need more.
 
-evidence: in `internal/sessionui/usage_quota.go` at `3c0449d8`, `usageKeys`
+evidence: in `internal/sessionui/usage_page.go` (`usage_quota.go` at `3c0449d8`), `usageKeys`
 gives the shown list no scroll key and `usageLines` draws the list from its
 first line. source reading.
 
