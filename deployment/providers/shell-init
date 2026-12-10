@@ -2,6 +2,25 @@
 # source after normal bash/zsh login and interactive setup, only in skid shells.
 [[ "${SKIDBLADNIR_SHELL:-}" == 1 ]] || return 0
 
+# The login shell that started this generated Claude owns its exit status.
+# Leave the generation-specific return available after a later manual launch.
+_skid_recovery_foreground() {
+  local nonce="$1" router="$2" child_status=0
+  shift 2
+  SKID_NATIVE_WAIT_PARENT="$$" SKID_NATIVE_WAIT_NONCE="$nonce" "$router" recovery-foreground "$@" || child_status=$?
+  local record="$HOME/.local/state/dev-server/native-waits/$$" armed child phase
+  if IFS=' ' read -r armed child phase < "$record" && [[ "$armed" == "$nonce" && "$phase" == running ]]; then
+    (umask 077
+     if [[ "$child_status" == 0 ]]; then
+       printf '%s %s 0\n' "$nonce" "$child" > "$record.$nonce.tmp" &&
+         command mv -f -- "$record.$nonce.tmp" "$record.$nonce.returned" || exit 1
+     fi
+     printf '%s %s %s\n' "$nonce" "$child" "$child_status" > "$record.$nonce.tmp" &&
+       command mv -f -- "$record.$nonce.tmp" "$record") || :
+  fi
+  return "$child_status"
+}
+
 if [[ "${SKIDBLADNIR_STARTUP_PID:-}" == "$$" ]] && ! typeset -f _skid_startup >/dev/null 2>&1; then
   function _skid_startup {
     if [[ -n "${ZSH_VERSION:-}" ]]; then

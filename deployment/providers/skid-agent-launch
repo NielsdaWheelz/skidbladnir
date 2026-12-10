@@ -109,6 +109,18 @@ codex_resume() {
 }
 
 main() {
+  if [[ "${1:-}" == recovery-foreground ]]; then
+    shift
+    [[ "$#" -ge 4 && "$1" =~ ^[[:alnum:]][[:alnum:]_-]*$ && "$2" == --dangerously-skip-permissions &&
+       "${SKID_NATIVE_WAIT_PARENT:-}" == "$PPID" && "${SKID_NATIVE_WAIT_NONCE:-}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || return 64
+    local dir="$HOME/.local/state/dev-server/native-waits" record="$HOME/.local/state/dev-server/native-waits/$PPID"
+    (umask 077
+     mkdir -p -- "$dir" &&
+       printf '%s %s running\n' "$SKID_NATIVE_WAIT_NONCE" "$$" > "$record.$$.tmp" &&
+       mv -f -- "$record.$$.tmp" "$record") || return 78
+    export SKID_NATIVE_RECEIVER_PID="$$"
+    exec "$@"
+  fi
   (($# >= 4)) || return 64
   if [[ "$1" == launch-codex-resume || "$1" == launch-codex-resume-installed ]]; then
     local route_file="${SKIDBLADNIR_CODEX_ROUTE_FILE:-}" native_refusal=native_profile_unverified
