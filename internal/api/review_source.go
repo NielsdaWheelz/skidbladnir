@@ -323,9 +323,14 @@ type ReviewStep struct {
 	Diff      *ReviewByteRange    `json:"diff,omitempty"`
 	Child     string              `json:"child,omitempty"`
 	RequestID string              `json:"requestId,omitempty"`
+	Request   string              `json:"request,omitempty"`
 	Directory string              `json:"directory,omitempty"`
 	Sandbox   string              `json:"sandbox,omitempty"`
 	Raw       *ReviewItemDetail   `json:"raw,omitempty"`
+}
+
+func (s ReviewStep) Valid() bool {
+	return s.Request == "" || ValidUUID(s.Request)
 }
 
 type ReviewByteRange struct {
@@ -553,6 +558,7 @@ type ReviewPage struct {
 	Editor              *ReviewEditor            `json:"editor,omitempty"`
 	Interaction         *ReviewInteraction       `json:"interaction,omitempty"`
 	PendingInteractions []ReviewInteraction      `json:"pendingInteractions,omitempty"`
+	Awaiting            Awaiting                 `json:"awaiting,omitzero"`
 	SeekState           string                   `json:"seekState,omitempty"`
 	Continuation        string                   `json:"continuation,omitempty"`
 	Citation            *ReviewCitation          `json:"citation,omitempty"`

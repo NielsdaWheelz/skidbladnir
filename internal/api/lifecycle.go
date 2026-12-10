@@ -38,6 +38,7 @@ type HostCapabilities struct {
 	Enrollment           string           `json:"enrollment" required:"true"`
 	StoreIncarnation     StoreIncarnation `json:"storeIncarnation" required:"true"`
 	ManagedOrchestration string           `json:"managedOrchestration,omitempty"`
+	Requests             string           `json:"requests,omitempty"` // Consumers support only RequestsCapability.
 }
 
 type LaunchHostCapabilities struct {
