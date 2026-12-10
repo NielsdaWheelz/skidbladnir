@@ -43,6 +43,7 @@ type savedConversationActionMsg struct {
 	receipt    api.AgentConversationActionReceipt
 	visibility *api.AppLifecycleReceipt
 	err        error
+	notSent    bool
 }
 
 func (m *model) changeSavedConversation(row api.AgentConversationRow, operation string, confirm bool) tea.Cmd {
@@ -69,19 +70,17 @@ func (m *model) sendSavedConversation(p *conversationPicker, host savedHost, row
 			return m.openSavedReminder(p, change, true)
 		}
 	}
-	change, err := m.client.RememberConversationChange(m.ctx, p.scope.machine, input, retainedLabel(row))
-	if err != nil {
-		m.fail("could not save local reminder · change not sent")
-		return nil
-	}
-	op := m.status.beginEffect()
-	p.changeOperation = op
-	p.sendingChange = true
-	client, ctx := m.client, m.ctx
-	return tea.Batch(m.readSavedReminders(), func() tea.Msg {
+	op := m.status.beginWork("updating saved conversation…")
+	p.changeOperation, p.sendingChange = op, true
+	client, ctx, machine, label := m.client, m.ctx, p.scope.machine, retainedLabel(row)
+	return func() tea.Msg {
+		change, err := client.RememberConversationChange(ctx, machine, input, label)
+		if err != nil {
+			return savedConversationActionMsg{operation: op, picker: p, notSent: true, err: err}
+		}
 		receipt, err := client.ChangeConversationAt(ctx, host.authority, host.route, change.ID, change.Request)
 		return savedConversationActionMsg{operation: op, picker: p, change: change, receipt: receipt, err: err}
-	})
+	}
 }
 
 func savedChangeOutcome(msg savedConversationActionMsg) (status string, terminal, failed bool) {
@@ -144,6 +143,13 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 		msg.menu.checking = false
 	} else {
 		p.sendingChange = false
+	}
+	if msg.notSent {
+		m.status.finish(msg.operation, statusFailure{"could not save local reminder · change not sent"})
+		if p == m.savedBrowser.detail {
+			m.closeSavedDetail(p)
+		}
+		return m.readSavedReminders()
 	}
 	status, terminal, failed := savedChangeOutcome(msg)
 	if failed {

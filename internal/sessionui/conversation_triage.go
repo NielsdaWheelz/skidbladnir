@@ -280,7 +280,7 @@ func (m *model) runSelectedAt(p *conversationPicker, op, until string, hosts map
 		}
 		actions = append(actions, triageAction{selected.scope.machine, row.Conversation.Thread, newUUID(), q, row.Lifecycle, selected.scope.provider, hosts[selected.scope.machine]})
 	}
-	p.bulk, p.selected = false, nil
+	p.selected = nil
 	m.savedBrowser.selected = nil
 	p.screen = "actions"
 	return m.triage.run(m.ctx, m.client, actions)

@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -104,6 +105,7 @@ func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
 	}
 	add("delete", "delete app conversation")
 	items[len(items)-1].change.Confirm = true
+	undo := slices.Clone(m.triage.lastGroup())
 	if label := m.triage.caption(); label != "" {
 		add("undo", label)
 	}
@@ -121,6 +123,9 @@ func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
 		}
 		facts := barFacts{subject: cmp.Or(r.Title, p.target.title()) + " on " + p.scope.machine, options: choices}
 		q.destructive = q.slot.selected.key == "delete"
+		if q.slot.selected.key == "undo" && !slices.EqualFunc(undo, m.triage.lastGroup(), func(a, b triageAction) bool { return a.id == b.id }) {
+			facts.why = "reversible change expired · choose again"
+		}
 		if q.destructive {
 			now := m.currentSaved(*p.target)
 			if p.anchor.kind == browserSaved && (now == nil || !savedDeleteSame(p.target.row, now.row)) {

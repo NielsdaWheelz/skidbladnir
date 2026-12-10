@@ -38,7 +38,6 @@ type conversationPicker struct {
 	sendingChange, planning bool
 	page                    api.AgentConversationPage
 	selected                []retainedSelection
-	bulk                    bool
 }
 type conversationSearch struct{ cancel context.CancelFunc }
 
