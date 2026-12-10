@@ -81,6 +81,16 @@ internal sealed interface RequestBody {
 @Serializable(with = ReviewRequestCodec::class)
 internal data class ReviewRequest(val handle: String, val requester: Requester, val display: RequestDisplay, val body: RequestBody)
 
+internal fun ReviewRequest.openLink(): String? {
+    val op = (body as? RequestBody.Approval)?.operation ?: return null
+    if (op.word("kind") != "url") return null
+    val url = (op.objectAt("url")?.get("url") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+    val scheme = url.substringBefore("://")
+    val authority = url.substringAfter("://", "").takeWhile { it !in "/?#" }
+    return url.takeIf { (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) &&
+        authority.isNotBlank() && it.displayText(REQUEST_LIMIT) }
+}
+
 /** Native command and input text belongs in the scrollable card, not a compact summary. */
 internal fun ReviewRequest.fullOperationLine(): String? {
     val op = (body as? RequestBody.Approval)?.operation ?: return null

@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -132,6 +133,14 @@ import androidx.compose.ui.unit.dp
             }
             Text(request.display.context, color = Muted)
             if (fullOperation == null) for (line in request.display.preview) Text(line)
+            request.openLink()?.let { url ->
+                val browser = LocalUriHandler.current
+                var unavailable by remember(url) { mutableStateOf(false) }
+                TextButton(onClick = {
+                    try { browser.openUri(url) } catch (_: IllegalArgumentException) { unavailable = true }
+                }) { Text("Open link") }
+                if (unavailable) SelectionContainer { Text(url) }
+            }
             if (request.display.details.isNotEmpty()) {
                 TextButton(onClick = { details = !details }) { Text(if (details) "Hide details" else "Details") }
                 if (details) SelectionContainer { Text(request.display.details) }
