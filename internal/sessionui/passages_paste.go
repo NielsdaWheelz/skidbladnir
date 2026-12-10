@@ -149,6 +149,10 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 	}
 	current, _ := p.editorText()
 	start, end := p.editorRange()
+	if p.child != nil && len(text) >= 32<<10 {
+		p.fail("this child question cannot attach pasted text · draft kept")
+		return nil
+	}
 	if text == "" || p.child != nil {
 		return p.insertText(text)
 	}
@@ -193,11 +197,8 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 	if current == &p.local.FollowUp || p.local.Delivery != nil || p.sending || p.local.Conflict ||
 		len(text) > api.ReviewFileLimit || len(priorFiles) >= api.ReviewAttachmentCount ||
 		!slices.Contains(p.composerAttachmentTypes(), "application/octet-stream") {
-		if overflow {
-			p.fail("pasted text exceeds the message limit · draft kept")
-			return nil
-		}
-		return p.insertText(text)
+		p.fail("pasted text needs an available file attachment · draft kept")
+		return nil
 	}
 	target := "main"
 	if p.note {

@@ -49,7 +49,7 @@ with the model picker open the draft stays in view and the foot grows to three r
 
 | concept | meaning | owner |
 |---|---|---|
-| send contract | what enter, tab and option+c do now. a pure function of the accepted page, local delivery state, the draft and its command | new `passages_contract.go` |
+| send contract | what enter, tab and ctrl+t do now. a pure function of the accepted page, local delivery state, the draft and its command | new `passages_contract.go` |
 | draft command | the one classification of a typed command: none, aside, clear, usage, feedback, goal, compact. each value keeps today's predicate whole: `sideChatQuestion` with an environment id, `clearCommand`, `/usage-limits` with a conversation, `api.ComposerFeedbackReason` on codex, `api.IsGoalCommand`, `api.IsCompactCommand` | `passages_contract.go` |
 | compaction answer | per conversation: the last offer answered, whether the full history is kept, whether a key said so | `return_compaction.go` |
 | composer focus | `typing` when the frame gives the chat the keys, focus is the editor and nothing but the child question is modal. otherwise `parked`. the frame passes key ownership into `paint` | `passages_paint.go` |
@@ -99,20 +99,20 @@ first match wins. typed commands are classified before any mode gate. the fitted
 | 5 | the page is not current | detached |
 | 6 | no text and no files | empty. `next` is rows 7–17 read with command none and no files; blocked reads as none |
 | 7 | not a candidate page | blocked |
-| 8 | an attachment's stash is unusable | blocked, recover `option+f reattach file` |
+| 8 | an attachment's stash is unusable | blocked, recover `ctrl+o reattach file` |
 | 9 | command aside | ready, enter openAside. blocked by any of the side chat's four refusals |
 | 10 | `composerProblem` | blocked |
 | 11 | command clear, usage or feedback | ready with clearNext, openUsage or openFeedback. blocked by that command's own refusals |
-| 12 | command goal or compact without its capability. fresh context armed without its capability, commands goal and compact exempt | blocked, recover `option+c` for fresh |
+| 12 | command goal or compact without its capability. fresh context armed without its capability, commands goal and compact exempt | blocked, recover `ctrl+t` for fresh |
 | 13 | per key: the mode is verified by `supportsDelivery` | a key that fails has no effect. neither: blocked with the host's reason, direct's before queue's. a pending approval alone gives an empty reason. fresh context uses queue admission even at idle |
 | 14 | recalled selection or thread references unusable | blocked |
-| 15 | attachments over the provider's limit. per key: the attachments fit the mode | blocked when over the limit or when neither key survives, recover `option+f attachments` |
+| 15 | attachments over the provider's limit. per key: the attachments fit the mode | blocked when over the limit or when neither key survives, recover `ctrl+o attachments` |
 | 16 | files while the editor has an unsettled delivery | blocked |
 | 17 | otherwise | ready |
 
 **enter, when it survives.** command goal: runGoal. command compact: runCompact. an offer not kept: compactSend, toggle keepFullHistory. an offer kept: send, toggle compactFirst. a running turn: queueFresh when fresh is armed, else steer. idle: sendFresh when armed, else send. an armed fresh context sets toggle cancelFresh. **tab** is queue when it survives and either a turn is running or enter is none.
 
-`submit(mode)` becomes a switch on the contract, then request assembly as today. it keeps no refusal the table lists. `sendAfterEdit` is unchanged. `returnCompaction` and `supportsDelivery` read the draft command instead of classifying again; `supportsDelivery` keeps its signature for its other callers. the side chat's refusals move to one function that the contract and the commands-menu entry both call, and `submitSideChat` loses `mode`. option+c in `passages_shortcuts.go` switches on `toggle`.
+`submit(mode)` becomes a switch on the contract, then request assembly as today. it keeps no refusal the table lists. `sendAfterEdit` is unchanged. `returnCompaction` and `supportsDelivery` read the draft command instead of classifying again; `supportsDelivery` keeps its signature for its other callers. the side chat's refusals move to one function that the contract and the commands-menu entry both call, and `submitSideChat` loses `mode`. ctrl+t in `passages_shortcuts.go` switches on `toggle`.
 
 **words.** the content designer owns the final table. the schema is fixed: `[scope ·] key verb [· key verb]…`, keys bold, words quiet.
 
@@ -122,7 +122,7 @@ first match wins. typed commands are classified before any mode gate. the fitted
 | runGoal, runCompact, openAside, clearNext, openUsage, openFeedback | `enter run goal command`, `enter compact`, `enter ask aside`, `enter clear for next message`, `enter show usage limits`, `enter send feedback` |
 | checkDelivery | `enter check delivery` |
 | queue | `tab queue` |
-| toggles | `option+c keep full history`, `option+c compact first`, `option+c cancel fresh` |
+| toggles | `ctrl+t keep full history`, `ctrl+t compact first`, `ctrl+t cancel fresh` |
 | empty | `tab use suggestion · esc dismiss`. else `next send compacts first` or `next message starts fresh` with its toggle. else `/ commands` when `slash`, `↑ history` when `history` |
 | inFlight | `sending…`, or `next message` for a claimed pending edit |
 | blocked | the reason, then the recover binding |
@@ -135,7 +135,7 @@ claude can hold a steer for its next turn. the designer states that in the steer
 
 - **kept.** a shared keyed answer applies only to its exact item. without one, either the shared answer or the view's own exact-item latch can keep history. when the shared item has advanced beyond the view's offer, keep history.
 - **appearance.** after the accepted page and the editor's draft have both been adopted, note if the new offer differs from this view's previous offer. a reconnect and a return both count. the view latches whether a main or note draft holds text or files, including files in a pending transfer. leave a keyed answer for this item alone. an automatic answer for the same item can only move from compact to keep.
-- **option+c** records `{item, keep: !kept, chosen: true}`. an explicit keep also sets the local latch. an exact keyed compact overrides that latch without clearing it. if the shared authorization is replaced, the view can still keep a draft that needed protection.
+- **ctrl+t** records `{item, keep: !kept, chosen: true}`. an explicit keep also sets the local latch. an exact keyed compact overrides that latch without clearing it. if the shared authorization is replaced, the view can still keep a draft that needed protection.
 
 the appearance test reads the page's `ResumeCompaction`, never `returnCompaction`, whose result varies with the draft.
 
@@ -195,7 +195,7 @@ one small pr per lane, in this order: 2 and 5 at any time; 1, then 3, then 4, th
 red, green, refactor per lane, with dev-server's `scripts/rehearse-worktree` on macbook: real gateway, signed claude and codex, a private pty. a probe reads the outer tmux grid with its styles and the pane's cursor position. write the failing journey first. the journeys are the only tests. none is a unit, table or mock test, and none outlives the cut.
 
 1. **J1 contract.** for send, steer, queue fresh, queue only, a blocked attachment, in flight, detached, note, and each typed command on each provider that has it: read the address row, press the key, match the outcome to the verb. tab on an idle sendable draft makes zero requests. `/btw` opens its side chat while an approval is pending.
-2. **J2 answer.** claude. hold a session idle past its compaction window. an empty draft reads `next send compacts first`; its first character reads `enter compact and send`. with text already in the draft the offer reads `enter send · option+c compact first`, and enter sends uncompacted. option+c holds across a page that drops and restores the same offer.
+2. **J2 answer.** claude. hold a session idle past its compaction window. an empty draft reads `next send compacts first`; its first character reads `enter compact and send`. with text already in the draft the offer reads `enter send · ctrl+t compact first`, and enter sends uncompacted. ctrl+t holds across a page that drops and restores the same offer.
 3. **J3 no rewrap.** type three wrapped rows, start a turn from a second client. every draft glyph keeps its cell. only rail, lip and verb change.
 4. **J4 selection.** change effort on each signed provider. the address row equals provider truth and the session list after the next page. cover model only and neither.
 5. **J5 cursor.** the pane's cursor equals the caret cell after typing, newline, a wrap at the last column, left, history recall, selection, a draft scrolled past its rows and a shown suggestion. it hides while parked. the terminal's style returns after detach. the owner waived the physical ghostty dictation check on 2026-12-08.
@@ -230,7 +230,7 @@ the final `b4166e89` rehearsal passed all seventy ordinary timing samples. the m
 |---|---|---|---|
 | `ComposerContractNoLatch` | an appearing offer records nothing | `Consent` | type, then an offer appears |
 | `ComposerContractSeen` | only the first sight of an offer records | `Consent` | 5: offer on an empty draft, withdrawn, type, same offer returns |
-| `ComposerContractAppear` | every appearance records, ignoring a keyed answer | `Choice` | 5: offer, option+c, withdrawn, same offer returns |
+| `ComposerContractAppear` | every appearance records, ignoring a keyed answer | `Choice` | 5: offer, ctrl+t, withdrawn, same offer returns |
 | `ComposerContractLegacyTab` | tab dispatches as today | `Honest` | 4: type, paint, tab queues though the frame named no tab |
 | `ComposerContractFreshDirect` | idle fresh context checks direct admission | `Shape` | arm fresh on a direct-only page and type |
 
@@ -264,7 +264,7 @@ the owner accepted each on 2026-12-08.
 - the answer is decided when the page is accepted. a key typed in the same frame as an appearing offer can begin a draft under a verb not yet painted. the verb is on screen from that frame on.
 - a begun draft sends the full history under an offer the person never answered: a larger turn, nothing lost. this includes a draft begun under `enter compact and send` when a reconnect drops and restores the offer: the verb becomes `enter send`.
 - two views of one conversation share a keyed answer. a view can keep automatically if another view has moved the shared answer on. this may retain extra history, but cannot compact a begun draft.
-- a detached or unsettled editor does not let option+c change an armed fresh context. the key returns when the composer can name the change again.
+- a detached or unsettled editor does not let ctrl+t change an armed fresh context. the key returns when the composer can name the change again.
 - skid overrides the terminal's cursor shape and colour while the composer has the keys. other text fields keep a painted caret. see [painted carets](issues/painted-carets.md).
 - the open picker takes two more rows from the transcript.
 - a narrow address can drop tab. widen the pane to use it when enter takes the available room. the same fit decides what tab can do.
@@ -274,4 +274,4 @@ the owner accepted each on 2026-12-08.
 
 ## non-goals
 
-delivery protocol and receipts. any binding but enter, tab and option+c in the composer. the child question form. the picker's [state encoding](issues/model-picker-states.md). the transcript, the browser list and native terminals. android. context, token and access readings. the provider handoff flow. shared picker mechanics with the new-session form. cut-corner glyphs. production rollout.
+delivery protocol and receipts. any binding but enter, tab and ctrl+t in the composer. the child question form. the picker's [state encoding](issues/model-picker-states.md). the transcript, the browser list and native terminals. android. context, token and access readings. the provider handoff flow. shared picker mechanics with the new-session form. cut-corner glyphs. production rollout.

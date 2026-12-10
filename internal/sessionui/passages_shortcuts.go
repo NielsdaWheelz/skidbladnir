@@ -102,6 +102,18 @@ func (p *passageView) commands() []passageCommand {
 	add("usage", "usage", main && p.latest.Conversation != nil, p.openUsage)
 	add("pr", "pull requests", editable && p.canPickPull(), func() tea.Cmd { return p.openPullPicker(false, "") })
 	add("attach", "attach file", editable, func() tea.Cmd { p.openAttachmentPicker(); return nil })
+	if editable && p.work == nil {
+		var label string
+		switch p.composerToggle() {
+		case toggleKeepFullHistory:
+			label = "keep full history"
+		case toggleCompactFirst:
+			label = "compact first"
+		case toggleCancelFresh:
+			label = "cancel fresh context"
+		}
+		add("context-mode", label, label != "", func() tea.Cmd { p.changeComposerToggle(); return nil })
+	}
 	add("context", "add context", editable && p.canAddContext(), p.openContext)
 	add("terminal", "host terminal", main, p.openHostTerminal)
 	add("child", "child agent", main, func() tea.Cmd { return p.ask(api.ReviewCitation{}) })
@@ -153,6 +165,8 @@ func (p *passageView) commands() []passageCommand {
 			c.key = "ctrl+f"
 		case "attach":
 			c.key = attachmentChord
+		case "context-mode":
+			c.key = compactChord
 		case "pr":
 			c.key = "option+#"
 		case "selections":
@@ -434,27 +448,32 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			return true, p.freshDraft()
 		}
 	case compactChord:
-		if p.focus != passageEditor {
-			return false, nil
-		}
-		var action toggle
-		switch c := p.composerContract().(type) {
-		case contractEmpty:
-			action = c.toggle
-		case contractReady:
-			action = c.toggle
-		case contractBlocked:
-			action = c.toggle
-		}
-		switch action {
-		case toggleKeepFullHistory, toggleCompactFirst:
-			p.answerCompaction(action == toggleKeepFullHistory)
-			return true, nil
-		case toggleCancelFresh:
-			p.disarmFresh(p.freshArm())
-			p.sendAfterEdit = nil
-			return true, nil
-		}
+		return p.focus == passageEditor && p.changeComposerToggle(), nil
 	}
 	return false, nil
+}
+
+func (p *passageView) composerToggle() toggle {
+	switch c := p.composerContract().(type) {
+	case contractEmpty:
+		return c.toggle
+	case contractReady:
+		return c.toggle
+	case contractBlocked:
+		return c.toggle
+	}
+	return 0
+}
+
+func (p *passageView) changeComposerToggle() bool {
+	switch action := p.composerToggle(); action {
+	case toggleKeepFullHistory, toggleCompactFirst:
+		p.answerCompaction(action == toggleKeepFullHistory)
+	case toggleCancelFresh:
+		p.disarmFresh(p.freshArm())
+		p.sendAfterEdit = nil
+	default:
+		return false
+	}
+	return true
 }
