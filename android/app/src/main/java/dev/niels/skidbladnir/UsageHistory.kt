@@ -44,7 +44,7 @@ internal data class UsageHistoryFilter(val days: Int = 30, val provider: String 
 
 @Serializable
 internal data class UsageHistoryAccount(val id: String, val provider: String, val label: String) {
-    val identity get() = AgentIdentity.configured(AgentProvider.parse(provider), label)
+    val identity get() = AgentIdentity.configured(provider, label)
 }
 
 @Serializable
@@ -280,18 +280,17 @@ internal fun UsageHistoryScreen(machines: List<PairedMachine>, controller: Skidb
                 HorizontalDivider()
                 Text("Token breakdown", style = MaterialTheme.typography.titleMedium)
                 Text("Uncached input  ${totals.input.count}\nCache read  ${totals.cacheRead.count}\nCache write  ${totals.cacheWrite.count}\nOutput  ${totals.output.count}  (includes ${totals.reasoning.count} reasoning)")
-                for ((title, rows) in listOf("By model" to models.map { AgentIdentity.model(it.provider, it.label).mark() to it.totals },
-                        (if (days == 1) "By hour" else "By day") to periods.map { it.label to it.totals })) {
+                for ((title, rows) in listOf("By model" to models, (if (days == 1) "By hour" else "By day") to periods)) {
                     if (rows.isEmpty()) continue
                     HorizontalDivider()
                     Text(title, style = MaterialTheme.typography.titleMedium)
-                    for ((name, rowTotals) in rows) {
+                    for (row in rows) {
                         Column {
-                            Text(name)
-                            val count = rowTotals.tokens.quantity("token")
-                            val cost = rowTotals.costLabel()
+                            Text(if (row.provider.isEmpty()) row.label else AgentIdentity.model(row.provider, row.label).mark())
+                            val count = row.totals.tokens.quantity("token")
+                            val cost = row.totals.costLabel()
                             Text(when {
-                                rowTotals.records == 0L -> "No retained records"
+                                row.totals.records == 0L -> "No retained records"
                                 tokens -> "$count · $cost"
                                 else -> "$cost · $count"
                             }, color = Muted)

@@ -191,8 +191,7 @@ internal fun SkidbladnirApp(
     val terminalRendererReady = remember { mutableStateOf(false) }
     ComposerEntryDialogs(controller)
     controller.savedComposer?.let { (draft, composer) ->
-        SavedComposer(draft, composer, { controller.targetIdentity(draft.pane.lifetime.machine, it) }, onAttachmentPick,
-            close = { controller.savedComposer = null })
+        SavedComposer(draft, composer, controller::targetIdentity, onAttachmentPick, close = { controller.savedComposer = null })
     }
     val onTranscriptPick = rememberTranscriptPicker(controller)
     controller.closeActions.details.find { it.id == controller.inspectingClose }?.let {
@@ -229,6 +228,7 @@ internal fun SkidbladnirApp(
             state = state,
             tailscaleInstalled = tailscaleInstalled(context),
             draftRecovery = controller.draftRecovery,
+            profileIdentity = controller::profileIdentity,
             onConnect = controller::requestFleetScan,
             onTailscale = onTailscale,
         )

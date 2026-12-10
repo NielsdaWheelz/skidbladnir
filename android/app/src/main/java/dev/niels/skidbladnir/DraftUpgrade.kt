@@ -135,7 +135,7 @@ private fun File.readDraft() = try {
 } catch (_: IllegalArgumentException) { null }
 catch (_: java.nio.charset.CharacterCodingException) { null }
 
-private fun DraftJournal.recordedPane(): PaneRef? {
+internal fun DraftJournal.recordedPane(): PaneRef? {
     val actor = queueContext?.target ?: target ?: return null
     val session = actor.objectAt("session") ?: return null
     val lifetime = try { productJson.decodeFromJsonElement<SessionLifetime>(session) }

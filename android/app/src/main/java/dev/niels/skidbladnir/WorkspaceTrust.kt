@@ -103,11 +103,12 @@ internal fun workspaceTrustAction(decision: WorkspaceTrustDecision?): String? = 
 }
 
 @Composable
-internal fun WorkspaceTrustDetails(host: String, profile: AgentIdentity?, decision: WorkspaceTrustDecision) {
+internal fun WorkspaceTrustDetails(host: String, profileIdentity: (MachineHandle, String, String) -> AgentIdentity, decision: WorkspaceTrustDecision) {
     val target = decision.target
+    val profile = profileIdentity(decision.selection.machine, target.profile, target.provider.name)
     Text("Claude workspace on $host", color = Gold)
     val authority = decision.trustedBy?.let { "Trusted folder $it" } ?: "Trust root ${target.root}"
-    Text(listOfNotNull(profile?.let { "Profile ${it.mark()}" }, "Account ${target.account}", "Directory ${target.cwd}", authority).joinToString("\n"))
+    Text("Profile ${profile.mark()}\nAccount ${target.account}\nDirectory ${target.cwd}\n$authority")
     Text(when (target.scope) {
         WorkspaceTrustScope.Project -> "Project scope"
         WorkspaceTrustScope.Session -> "Home directory · one launch\n${target.launchId}"
@@ -122,11 +123,12 @@ internal fun WorkspaceTrustDetails(host: String, profile: AgentIdentity?, decisi
 
 /** Keep the inspected target beside the button, even after editing a long form. */
 @Composable
-internal fun WorkspaceTrustFormActions(host: String, profile: AgentIdentity?, decision: WorkspaceTrustDecision?, actions: @Composable () -> Unit) {
+internal fun WorkspaceTrustFormActions(host: String, profileIdentity: (MachineHandle, String, String) -> AgentIdentity, decision: WorkspaceTrustDecision?,
+    actions: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (decision != null) {
             Column(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
-                WorkspaceTrustDetails(host, profile, decision)
+                WorkspaceTrustDetails(host, profileIdentity, decision)
             }
         }
         actions()

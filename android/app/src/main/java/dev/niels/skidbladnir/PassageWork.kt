@@ -169,7 +169,8 @@ private fun WorkActionButton(offer: ReviewAvailableAction, enabled: Boolean, ope
 
 @Composable
 internal fun PassageWorkDialog(api: ReviewGateway, reader: ConversationReader, drafts: SessionDrafts, busy: Boolean,
-    act: (suspend () -> Unit) -> Unit, cwd: String, host: String, forkProfile: AgentIdentity?, openFork: suspend (PassageFork) -> Unit,
+    act: (suspend () -> Unit) -> Unit, cwd: String, host: String, profileIdentity: (MachineHandle, String, String) -> AgentIdentity,
+    openFork: suspend (PassageFork) -> Unit,
     rootChanges: PassageChanges?, activePane: PaneRef, openChanges: (PassageChanges) -> Unit,
     openOutput: (String, ConversationPage) -> Unit, opening: String? = null, onDismiss: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -290,7 +291,7 @@ internal fun PassageWorkDialog(api: ReviewGateway, reader: ConversationReader, d
                 }
                 drafts.fork?.let { fork ->
                     val trustAction = if (!fork.opening && fork.conversation.provider == "Claude") workspaceTrustAction(fork.workspaceTrust) else null
-                    fork.workspaceTrust?.let { WorkspaceTrustDetails(host, forkProfile, it) }
+                    fork.workspaceTrust?.let { WorkspaceTrustDetails(host, profileIdentity, it) }
                     TextButton(enabled = !busy, onClick = {
                         act {
                             if (drafts.fork != fork) return@act

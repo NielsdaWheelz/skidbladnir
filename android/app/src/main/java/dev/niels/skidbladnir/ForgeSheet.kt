@@ -89,15 +89,18 @@ internal fun ForgeSheet(
                 onReturnToField = { focusDirectoryOnReturn = true },
             )
             is ForgeSurface.Conversations -> {
-                val machine = machines.singleOrNull { it.machine.handle == surface.request.scope.machine }
-                val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == surface.request.scope.profile }
-                ForgeConversationScreen(surface, profile?.identity?.mark().orEmpty(), forge.form.conversationDirectoryFilter() != null,
-                    forge.form.conversationScope(machine) == surface.request.scope, controller,
-                    forge.form.conversationScope(machine, allowCached = true) == surface.request.scope)
+                val scope = surface.request.scope
+                val machine = machines.singleOrNull { it.machine.handle == scope.machine }
+                ForgeConversationScreen(surface, controller.profileIdentity(scope.machine, scope.profile.encoded, scope.provider.name).mark(),
+                    forge.form.conversationDirectoryFilter() != null, forge.form.conversationScope(machine) == scope, controller,
+                    forge.form.conversationScope(machine, allowCached = true) == scope)
             }
             ForgeSurface.Quota -> {
                 val quota = checkNotNull(forge.quota)
-                ForgeQuotaScreen(quota, machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
+                val chosen = machines.singleOrNull { it.machine.handle == forge.form.machineHandle }?.inventory?.lastSnapshot()?.profiles
+                    ?.singleOrNull { it.key == quota.target }
+                ForgeQuotaScreen(quota, (quota.view?.identity ?: chosen?.identity)?.mark(),
+                    machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
             }
             ForgeSurface.UsageHistory -> UsageHistoryScreen(machines.map { it.machine }.distinctBy { it.handle }, controller, savingUsagePrice)
         }
@@ -201,7 +204,7 @@ private fun ForgeFormContent(
     } == true
 
     SheetForm(actions = {
-        WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), profile?.identity, trust) {
+        WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), controller::profileIdentity, trust) {
             if (staleEnrollment && forge.failure == ForgeFailure.None) {
                 Text(FORGE_ENROLLMENT_CHANGED, color = noticeToneColor(NoticeTone.Failure))
             }

@@ -28,6 +28,7 @@ internal fun FleetConnectScreen(
     state: SkidbladnirUiState.FleetConnect,
     tailscaleInstalled: Boolean,
     draftRecovery: DraftRecovery,
+    profileIdentity: (MachineHandle, String, String) -> AgentIdentity,
     onConnect: () -> Unit,
     onTailscale: () -> Unit,
 ) {
@@ -78,7 +79,7 @@ internal fun FleetConnectScreen(
             color = Muted,
             modifier = Modifier.padding(top = 8.dp),
         )
-        DraftRecoveryEntry(draftRecovery)
+        DraftRecoveryEntry(draftRecovery, profileIdentity)
         if (progress != null) {
             CircularProgressIndicator(
                 modifier = Modifier.padding(top = 24.dp),

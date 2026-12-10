@@ -178,7 +178,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     if (reader.latest == null && reader.window == null && !drafts.hasSavedDraft) {
         Column(modifier.fillMaxSize().background(Ink).padding(12.dp)) {
             Text(reader.notice?.let { "$it · retrying…" } ?: "Opening conversation…", color = Muted)
-            DraftRecoveryEntry(controller.draftRecovery)
+            DraftRecoveryEntry(controller.draftRecovery, controller::profileIdentity)
         }
         return
     }
@@ -350,7 +350,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         val picked = passage
         val selectedBlock = picked?.let { at -> reading.windows.singleOrNull { at.min >= it.start && at.min < it.end && at.max <= it.end }?.block }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            DraftRecoveryEntry(controller.draftRecovery)
+            DraftRecoveryEntry(controller.draftRecovery, controller::profileIdentity)
             if (page?.workId == null && page?.conversation != null && page.lifecycle != null)
                 ConversationVisibilityButton(controller.reviewGateway, target.machineHandle,
                     page.conversation.thread, page.lifecycle, !busy, onOpenChanged = { reader.visibilityOpen = it })
@@ -654,11 +654,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             } else null
         if (priorVisit != null) {
             Text("A pending action belongs to the previous provider visit. The original draft and files are saved.", color = Gold)
-            DraftRecoveryEntry(DraftRecovery(listOf(priorVisit), false), priorVisit = true)
+            DraftRecoveryEntry(DraftRecovery(listOf(priorVisit), false), controller::profileIdentity, priorVisit = true)
         }
         if (drafts.referenceDrainRequired) Text("Old reference draft preserved · check it with the previous client", color = Gold)
-        else ComposerPanel(drafts, composer, name, { controller.targetIdentity(target.machineHandle, it) },
-            busy || drafts.readingAttachment || priorVisit != null, reader.workCurrent && priorVisit == null, onComposer = { composer = it },
+        else ComposerPanel(drafts, composer, name, busy || drafts.readingAttachment || priorVisit != null, reader.workCurrent && priorVisit == null,
+            controller::targetIdentity, onComposer = { composer = it },
             act = act, jump = ::jump, onAttachmentPick = onAttachmentPick,
             onWorkspacePick = openWorkspacePicker, onThreadPick = openThreadPicker, onSideChat = openSideChat,
             onFeedback = ::openWork,
@@ -738,8 +738,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         )
     }
     if (workShown) PassageWorkDialog(controller.reviewGateway, reader, drafts, busy, act, reader.latest?.workspaceCwd ?: target.session.cwd ?: "~",
-        host = controller.machineLabel(target.machineHandle),
-        forkProfile = drafts.fork?.let { controller.profileIdentity(target.machineHandle, it.profile, AgentProvider.parse(it.conversation.provider)) },
+        host = controller.machineLabel(target.machineHandle), profileIdentity = controller::profileIdentity,
         openFork = { controller.openClaimedFork(target, it) },
         rootChanges = rootChanges, activePane = target.pane, openChanges = { changes = it }, opening = workShortcut,
         openOutput = { workId, selected -> act {
@@ -1008,19 +1007,18 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         dismissButton = { TextButton(onClick = ::collapse) { Text(if (messageGroup != null) "Collapse" else "Back") } })
 }
 
-@Composable internal fun SavedComposer(
-    drafts: SessionDrafts, initial: Composer, identityOf: (JsonObject) -> AgentIdentity?, pick: (ReviewAttachmentPick) -> Unit, close: () -> Unit,
-) {
+@Composable internal fun SavedComposer(drafts: SessionDrafts, initial: Composer, targetIdentity: (MachineHandle, JsonObject) -> AgentIdentity,
+    pick: (ReviewAttachmentPick) -> Unit, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var composer by rememberSaveable(drafts.pane.toString(), initial) { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     val target = drafts.composerPage?.target
-    val profile = target?.let(identityOf)
+    val profile = target?.let { targetIdentity(drafts.pane.lifetime.machine, it) }
     AlertDialog(onDismissRequest = close, title = { Text("Saved draft") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Text(listOfNotNull(profile?.mark(), target?.word("thread")).joinToString(" · "))
-            ComposerPanel(drafts, composer, profile?.words().orEmpty(), identityOf, busy || drafts.readingAttachment, false,
+            ComposerPanel(drafts, composer, profile?.words().orEmpty(), busy || drafts.readingAttachment, false, targetIdentity,
                 onComposer = { composer = it }, act = { block ->
                     if (!busy) {
                         busy = true
@@ -1034,8 +1032,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable private fun ComposerPanel(drafts: SessionDrafts, composer: Composer, name: String, identityOf: (JsonObject) -> AgentIdentity?, busy: Boolean, live: Boolean,
-    onComposer: (Composer) -> Unit, act: (suspend () -> Unit) -> Unit, jump: (ReviewCitation) -> Unit,
+@Composable private fun ComposerPanel(drafts: SessionDrafts, composer: Composer, name: String, busy: Boolean, live: Boolean,
+    targetIdentity: (MachineHandle, JsonObject) -> AgentIdentity, onComposer: (Composer) -> Unit, act: (suspend () -> Unit) -> Unit, jump: (ReviewCitation) -> Unit,
     onAttachmentPick: (ReviewAttachmentPick) -> Unit, onWorkspacePick: (() -> Unit)?, onThreadPick: (() -> Unit)?,
     onSideChat: (suspend (SideChatCommand?) -> Unit)?, onHistory: (() -> Unit)?, cwd: String?, fieldFocus: Modifier, onFeedback: ((WorkControl) -> Unit)? = null,
     currentLines: (suspend (ReviewComment) -> CurrentLines)?, escape: () -> Unit) {
@@ -1077,7 +1075,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         else -> "Steer"
     }
     val recoveries = drafts.attachmentRecoveries(note)
-    var outcome by rememberSaveable(name, composer) { mutableStateOf<String?>(null) }
+    var outcome by rememberSaveable(drafts.pane.toString(), composer) { mutableStateOf<String?>(null) }
     val queueFeedback = (drafts.phoneQueueFeedback[note] as? PhoneQueueFeedback.Observed)?.takeIf {
         it.receipt.target == page?.target && it.receipt.epoch == page?.epoch
     }
@@ -1208,12 +1206,12 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             }
         }
         if (note) drafts.noteFromAnotherConversation?.let { original ->
-            Text("Recovered from " + listOfNotNull(identityOf(original.target)?.words(), original.target.word("thread")).joinToString(" · "), color = Gold)
+            Text("Recovered from ${targetIdentity(drafts.pane.lifetime.machine, original.target).words()} · ${original.target.word("thread")}", color = Gold)
             val target = page?.target
             val epoch = page?.epoch
             if (target != null && epoch != null && original.items.isEmpty() && files.none { it.source != null }) {
                 TextButton(enabled = !busy, onClick = { act { drafts.useNoteHere(target, epoch) } }) {
-                    Text("Use as a new note in " + listOfNotNull(identityOf(target)?.words(), target.word("thread")).joinToString(" · "))
+                    Text("Use as a new note in ${targetIdentity(drafts.pane.lifetime.machine, target).words()} · ${target.word("thread")}")
                 }
             }
         }

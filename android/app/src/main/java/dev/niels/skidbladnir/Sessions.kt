@@ -15,18 +15,14 @@ import kotlinx.serialization.json.JsonClassDiscriminator
 
 @JvmInline @Serializable internal value class ProfileKey(val encoded: String)
 @Serializable(with = AgentProviderSerializer::class)
-internal enum class AgentProvider {
-    Codex, Claude, Antigravity, Unsupported;
-
-    companion object {
-        /** The wire spells a provider as its name; any other spelling is a provider this build does not support. */
-        fun parse(wire: String) = entries.firstOrNull { it.name == wire } ?: Unsupported
-    }
-}
+internal enum class AgentProvider { Codex, Claude, Antigravity, Unsupported }
 
 internal object AgentProviderSerializer : KSerializer<AgentProvider> {
     override val descriptor = PrimitiveSerialDescriptor("AgentProvider", PrimitiveKind.STRING)
-    override fun deserialize(decoder: Decoder) = AgentProvider.parse(decoder.decodeString())
+    override fun deserialize(decoder: Decoder): AgentProvider {
+        val name = decoder.decodeString()
+        return AgentProvider.entries.firstOrNull { it.name == name } ?: AgentProvider.Unsupported
+    }
     override fun serialize(encoder: Encoder, value: AgentProvider) = encoder.encodeString(value.name)
 }
 
@@ -74,7 +70,7 @@ internal sealed interface LaunchAccess {
     val access: Map<String, LaunchAccess> = emptyMap(),
 ) {
     val retainedAccountScope get() = managedAccountScope ?: accountScope
-    val identity get() = AgentIdentity.configured(provider, label)
+    val identity get() = AgentIdentity.configured(provider?.name.orEmpty(), label)
     fun launch(mode: LaunchMode) = LaunchChoice.Agent(key, mode, accountScope)
     val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else
         LaunchMode.entries.filter { it.wire in interfaces && (it == LaunchMode.Native || provider != null) }.map(::launch)
