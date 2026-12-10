@@ -30,24 +30,22 @@ func (p *passageView) cancelComposer() tea.Cmd {
 		}
 		return nil
 	}
-	if p.note || p.activeComposer().segments == &p.local.FollowUp {
-		if p.focus == passageEditor {
-			segments, _ := p.editorText()
-			if len(*segments) != 0 {
-				return p.clearComposer()
-			}
+	if p.note {
+		if p.focus == passageEditor && len(p.local.Note) != 0 {
+			return p.clearComposer()
 		}
-		if p.note {
-			if len(p.local.NoteAttachments) != 0 {
-				p.receipt("not closed · files remain")
-				return nil
-			}
-			p.note = false
+		if len(p.local.NoteAttachments) != 0 {
+			p.receipt("not closed · files remain")
 			return nil
 		}
+		p.note = false
+		return nil
 	}
 	if p.latest.CurrentRoot != "" {
 		return p.stopTurn()
+	}
+	if p.focus == passageEditor && len(p.local.FollowUp) != 0 && p.activeComposer().segments == &p.local.FollowUp {
+		return p.clearComposer()
 	}
 	if len(p.local.Draft) != 0 || len(p.local.MainThreads) != 0 {
 		return p.requestCancelStash()
