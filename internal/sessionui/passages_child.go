@@ -441,13 +441,14 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	destination := child.Manifest.Destination
 	ref := fleetclient.ReferenceFromTarget(destination.Machine, *turn.Child)
+	name := identity.Configured(destination.Provider, child.Profile.Profile.Label).Words()
 	if turn.Result == nil {
 		p.local.LastChild = child.passageChildDraft
 	}
 	p.local.Child, p.child = nil, nil
 	p.persist()
 	return func() tea.Msg {
-		return passageOpened{from: p, profile: destination.Profile, ref: ref, name: destination.Profile, cwd: destination.CWD}
+		return passageOpened{from: p, profile: destination.Profile, ref: ref, name: name, cwd: destination.CWD}
 	}
 }
 
