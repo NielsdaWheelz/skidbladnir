@@ -499,6 +499,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if command, handled := m.updateReader(message); handled {
 		return m, tea.Batch(command, m.followSide())
 	}
+	painted := m.paintedPointer
+	m.paintedPointer = pointerHit{}
 	if m.standalone && m.bar == nil && m.page() == nil {
 		switch input := message.(type) {
 		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg, exactCloseMsg,
@@ -512,8 +514,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			return m, nil
 		}
 	}
-	painted := m.paintedPointer
-	m.paintedPointer = pointerHit{}
 	if m.rail.err != nil {
 		return m, tea.Quit
 	}
