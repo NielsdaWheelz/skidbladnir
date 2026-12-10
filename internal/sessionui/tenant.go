@@ -15,7 +15,7 @@ type shownKey struct {
 	writer     api.ReviewTarget
 }
 
-// A window can show a chat, a compositor visit, or the unoccupied table.
+// A window can show a chat, a compositor visit, a page, or the list alone.
 type tenant interface{ tenantKey() shownKey }
 
 func (m *model) chat() *passageView {
@@ -86,7 +86,7 @@ func (m *model) keysOwner() keysOwner {
 }
 
 func (m *model) hasStage() bool {
-	return m.tenant != nil && (m.chat() != nil || m.rail.state.Live)
+	return m.tenant != nil && (m.chat() != nil || m.page() != nil || m.rail.state.Live)
 }
 
 func (m *model) inStage(x, y int) bool {

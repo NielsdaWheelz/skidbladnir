@@ -530,7 +530,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		wasBlurred := m.blurred
 		m.blurred = false
 		if p := m.fold.conversations; p != nil && wasBlurred {
-			command = m.searchConversations(p.query)
+			command = m.finishSavedVisibility()
 		}
 	case tickMsg:
 		proof := m.checkOutstandingCloses(true)
@@ -634,25 +634,21 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.onExactClose(message)
 	case searchMsg:
 		command = m.onSearch(message)
+	case worktreesReadMsg:
+		m.settleWorktrees(message)
 	case worktreeRemovalMsg:
 		command = m.settleWorktreeRemoval(message)
 	case triageBatch:
 		message.notice.accept(message)
-		if p := m.fold.conversations; p != nil {
-			command = m.searchConversations(p.query)
-		}
+		command = m.finishSavedVisibility()
 	case triageSynced:
-		if p := m.fold.conversations; p != nil {
-			command = m.searchConversations(p.query)
-		}
+		command = m.finishSavedVisibility()
 	case lifecycleReply:
 		message.menu.accept(message)
 	case savedConversationActionMsg:
 		command = m.settleSavedConversationAction(message)
 	case conversationOrderMsg:
 		command = m.acceptConversationOrder(message)
-	case conversationSearchMsg:
-		m.onConversationSearch(message)
 	case tea.PasteMsg, tea.KeyPressMsg:
 		if paste, ok := message.(tea.PasteMsg); ok && paste.Content == "" {
 			break

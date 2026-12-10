@@ -247,8 +247,9 @@ func (d *createDraft) perform(m *model, q *question) tea.Cmd {
 
 func (m *model) settleCreateTrust(msg createTrustRead) tea.Cmd {
 	q := msg.q
-	if m.bar != q || q.create.trust != msg.trust || !m.outerFocused() ||
-		q.origin != nil && !m.closeOriginCurrent(q.origin) {
+	active := m.bar == q
+	if q.create.trust != msg.trust || !active && m.parked != q ||
+		active && (!m.outerFocused() || q.origin != nil && !m.closeOriginCurrent(q.origin)) {
 		return nil
 	}
 	d, t := q.create, msg.trust
@@ -258,7 +259,7 @@ func (m *model) settleCreateTrust(msg createTrustRead) tea.Cmd {
 		return nil
 	}
 	t.roots, t.problem, t.busy = msg.roots, msg.why, false
-	if msg.launch == nil || msg.why != "" || d.needsApproval() || d.focus != formTrust || t.choice != "yes" || m.rail.moving {
+	if !active || msg.launch == nil || msg.why != "" || d.needsApproval() || d.focus != formTrust || t.choice != "yes" || m.rail.moving {
 		return nil
 	}
 	r, problem, _ := d.request(m, f)

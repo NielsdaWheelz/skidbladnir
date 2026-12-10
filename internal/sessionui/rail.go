@@ -462,7 +462,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.revokePaneOpening()
 	}
 	m.width, m.height = state.Columns, state.Rows
-	if state.Live || m.chat() != nil {
+	if state.Live || m.chat() != nil || m.page() != nil {
 		m.width = compositor.RailColumns
 	}
 	resized := m.sizeReader()
@@ -580,7 +580,7 @@ func (m *model) restoreTenant(previous tenant, stageKeys bool) tea.Cmd {
 	}
 	key := rawTabKey(fleetclient.RawTerminalTarget{Reference: old.ref, Generation: old.generation})
 	row := m.tabRow(key)
-	if row == nil || !row.Available || old.tab == 0 || m.rail.activeTab != old.tab || m.rail.tabs[old.tab-1] != key {
+	if row == nil || !row.Available || m.rail.activeTab != old.tab || old.tab != 0 && m.rail.tabs[old.tab-1] != key {
 		return nil
 	}
 	if old.route != "" {

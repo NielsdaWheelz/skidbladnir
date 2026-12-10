@@ -12,7 +12,7 @@ type paneStageNavigation struct {
 }
 
 func (m *model) paneModal() bool {
-	if m.bar != nil || m.status.inspection != nil || m.side.popup != popupNone || m.fold.kind != foldNone {
+	if m.bar != nil || m.page() != nil || m.status.inspection != nil || m.side.popup != popupNone || m.fold.kind != foldNone {
 		return true
 	}
 	if p := m.chat(); p != nil {
@@ -77,7 +77,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			}
 			if refusal != "" {
 				m.failPaneReader(d.request, refusal)
-				if m.standalone && m.chat() == nil {
+				if m.standalone && m.tenant == nil {
 					return tea.Quit, true
 				}
 				switch message.(type) {
@@ -94,7 +94,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			}
 		}
 	}
-	if m.standalone && m.chat() == nil {
+	if m.standalone && m.tenant == nil {
 		return tea.Quit, true
 	}
 	switch message.(type) {
@@ -453,7 +453,7 @@ func (m *model) resumePane(binding navBinding) tea.Cmd {
 	}
 	m.endPaneRoute(compositor.NavYield)
 	m.fail("the pane that yielded has ended")
-	if m.standalone && m.chat() == nil {
+	if m.standalone && m.tenant == nil {
 		return tea.Quit
 	}
 	return nil

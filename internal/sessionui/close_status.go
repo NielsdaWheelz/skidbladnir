@@ -53,7 +53,6 @@ func (m *model) leaveStatusQuestion() {
 		if p.lifecycle != nil {
 			p.lifecycle.confirmDelete = false
 		}
-		p.confirmRemoval = nil
 		if p.bulkConfirm {
 			p.bulkConfirm = false
 			p.choice = ""
@@ -78,21 +77,11 @@ func (m *model) actionStatus() statusForeground {
 			return statusWorking{"updating saved conversation…"}
 		case p.lifecycle != nil && p.lifecycle.confirmDelete:
 			return p.lifecycle.deleteQuestion()
-		case p.confirmRemoval != nil:
-			chrome := m.chrome()
-			q := statusQuestion{text: "permanently remove " + p.confirmRemoval.Root + "?", yes: "enter", bodyFits: len(m.worktreeConfirmationLines(p, *p.confirmRemoval, max(1, chrome.rowWidth-rowNameStart))) <= m.fold.capacity(chrome.body)}
-			if p.confirmRemoval.ConfirmHoldersOf != "" {
-				q.text = "remove " + p.confirmRemoval.Root + " despite live sessions?"
-			}
-			return q
 		case p.confirmDelete != nil && p.screen == "delete" && p.changes == nil:
 			return statusQuestion{text: "permanently delete native history for " + cmp.Or(p.confirmDelete.Name, p.confirmDelete.Conversation.Thread) + "?", yes: "enter", bodyFits: true}
 		case p.bulkConfirm:
 			return statusQuestion{text: fmt.Sprintf("permanently delete %d selected app histories?", len(p.selected)), yes: "enter", bodyFits: true}
 		}
-	}
-	if a, p := m.worktreeRemoval, m.fold.conversations; a != nil && a.running && p != nil && p.worktrees != nil && p.scope == a.scope {
-		return statusWorking{"removing " + a.input.Root + "…"}
 	}
 	return nil
 }

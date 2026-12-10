@@ -298,7 +298,7 @@ func (m *model) paintBody() paintedBrowser {
 		lines[f.footer.body()-len(f.band)+i] = margin(item)
 	}
 
-	if m.status.inspection != nil && m.chat() == nil {
+	if m.status.inspection != nil && m.chat() == nil && m.page() == nil {
 		clear(lines[:f.footer.body()])
 		copy(lines[:f.footer.body()], m.screen.status.inspector)
 	}
@@ -312,7 +312,7 @@ func (m *model) paintBody() paintedBrowser {
 func (m *model) settleBar() {
 	width, height := m.windowSize()
 	p := m.chat()
-	if q := m.bar; q != nil && (q.place != m.fold.kind || !m.rail.moving && (m.keysOwner() != keysList || q.origin != nil && !m.closeOriginCurrent(q.origin)) || !m.outerFocused() ||
+	if q := m.bar; q != nil && (q.place != m.fold.kind || q.page != m.page() || !m.rail.moving && (m.keysOwner() != keysList || q.origin != nil && !m.closeOriginCurrent(q.origin)) || !m.outerFocused() ||
 		m.rail.err != nil || m.status.inspection != nil || m.side.popup != popupNone ||
 		m.navOpening != nil || m.rail.waitingReader != nil || p != nil && p.diff != nil) {
 		m.bar = nil
@@ -469,7 +469,14 @@ func (m *model) View() tea.View {
 		}
 	}
 	chat := m.chatPaint
-	if p != nil && m.status.inspection != nil {
+	page := m.page()
+	if page != nil && m.status.inspection == nil {
+		chat = stagePaint{}
+		for _, row := range pageFrame(page.content(), page.cursor, page.top, stageWidth, stageHeight) {
+			chat.rows = append(chat.rows, m.renderLine(row))
+		}
+	}
+	if (p != nil || page != nil) && m.status.inspection != nil {
 		chat = stagePaint{rows: make([]string, max(0, stageHeight))}
 		for i, row := range m.screen.status.inspector {
 			if i >= len(chat.rows) {
@@ -479,10 +486,12 @@ func (m *model) View() tea.View {
 		}
 	}
 	var content string
-	if p == nil {
+	if p == nil && page == nil {
 		content = m.render(painted.lines)
 	} else {
-		painted.selection = m.narrowSelections(p)
+		if p != nil {
+			painted.selection = m.narrowSelections(p)
+		}
 		content = m.stageContent(painted, chat)
 	}
 	view := tea.View{Content: content, AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}

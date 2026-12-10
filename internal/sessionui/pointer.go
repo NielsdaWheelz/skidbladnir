@@ -45,6 +45,17 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		return nil
 	}
 	if _, wheel := message.(tea.MouseWheelMsg); wheel {
+		if p := m.page(); p != nil {
+			if m.inStage(mouse.X, mouse.Y) {
+				switch mouse.Button {
+				case tea.MouseWheelUp:
+					p.move(m, -1)
+				case tea.MouseWheelDown:
+					p.move(m, 1)
+				}
+			}
+			return nil
+		}
 		// Only the list scrolls; beside a visit the wheel also reaches the dividers and the sidebar.
 		if m.busy || m.quotaDetails.pending != nil || mouse.X >= m.width {
 			return nil
@@ -162,6 +173,9 @@ func (m *model) foldClick(t pointerTarget) bool {
 
 // A tab click follows its numbered shortcut wherever that shortcut is admitted.
 func (m *model) admitsClick(target pointerTarget) bool {
+	if m.page() != nil {
+		return false
+	}
 	if !target.shown.ref.IsZero() && target.shown != m.shown() {
 		return false
 	}

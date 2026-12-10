@@ -11,6 +11,7 @@ import (
 type question struct {
 	verb, said  string
 	place       foldKind
+	page        *page
 	slot        *slot
 	origin      navBinding
 	destructive bool
@@ -37,7 +38,7 @@ type barFrame struct {
 
 func (m *model) ask(q *question) {
 	if m.bar == nil {
-		q.place = m.fold.kind
+		q.place, q.page = m.fold.kind, m.page()
 		m.home = nil
 		m.touch = touch{}
 		m.bar = q

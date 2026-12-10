@@ -432,7 +432,7 @@ func (p *conversationPicker) optionToken(o savedOption) string {
 
 func (m *model) clickSavedOption(target pointerTarget) tea.Cmd {
 	p := m.fold.conversations
-	if p == nil || p.worktrees != nil || target.browser != p.anchor || p.sendingChange || p.planning || p.search != nil || p.lifecycle != nil || p.changes != nil {
+	if p == nil || target.browser != p.anchor || p.sendingChange || p.planning || p.search != nil || p.lifecycle != nil || p.changes != nil {
 		return nil
 	}
 	for _, o := range m.savedOptions(p) {

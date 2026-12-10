@@ -27,6 +27,9 @@ func (m *model) backspace() tea.Cmd {
 // editText changes the active field. Erasing is a key action, so an empty
 // insertion leaves even an accepted parent and its candidate alone.
 func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
+	if m.page() != nil {
+		return nil
+	}
 	erase := edit == eraseLast
 	if !erase && text == "" {
 		return nil
@@ -66,11 +69,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		if len(value) <= 16 {
 			p.bulkWake = value
 		}
-	case m.fold.kind == foldConversations && !m.fold.conversations.bulk && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil:
-		query := m.fold.conversations.query
-		if value := change(query); value != query {
-			return m.searchConversations(value)
-		}
 	}
 	return nil
 }
@@ -78,7 +76,7 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	m.browserNavigated = true
-	if m.view.kind == viewResume && m.fold.kind == foldNone {
+	if m.page() == nil && m.view.kind == viewResume && m.fold.kind == foldNone {
 		if cmd, handled := m.savedBrowserInput(message); handled {
 			return cmd
 		}
@@ -87,7 +85,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		action, back := p.lifecycle.key(message, m.statusCanConfirm())
 		if back {
 			p.lifecycle = nil
-			return m.searchConversations(p.query)
+			return m.finishSavedVisibility()
 		}
 		return action
 	}
@@ -95,7 +93,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.quotaDetails.pending != nil {
 		return nil
 	}
-	if m.activationDisarmed && m.fold.kind == foldNone && enterKey(pressed) {
+	if m.page() == nil && m.activationDisarmed && m.fold.kind == foldNone && enterKey(pressed) {
 		return nil
 	}
 	if !m.busy && pressed == "ctrl+c" {
@@ -159,6 +157,9 @@ func (k key) refusal(m *model) string {
 }
 
 func (m *model) keys() []key {
+	if p := m.page(); p != nil {
+		return p.bindings(m)
+	}
 	if m.busy {
 		return nil
 	}

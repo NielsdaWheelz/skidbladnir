@@ -61,7 +61,7 @@ func statusHintRoom(width, count int) int {
 func (m *model) inspectionSize() (int, int) {
 	left, _, width, height := m.stage()
 	switch {
-	case m.chat() != nil:
+	case m.chat() != nil || m.page() != nil:
 		return width, height
 	case m.hasStage():
 		return max(0, left-1), m.footer().body()
@@ -199,6 +199,7 @@ func (m *model) caption() line {
 	}
 	var caption line
 	switch left, _, _, _ := m.stage(); {
+	case m.page() != nil:
 	case m.standalone || m.hasStage() && left == 0:
 		if i := m.rowIndex(m.shown().ref); i >= 0 {
 			// With no list columns, the caption includes every fact that fits.

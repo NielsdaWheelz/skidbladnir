@@ -28,7 +28,7 @@ type fold struct {
 }
 
 func (f fold) savedConversationPicker() bool {
-	return f.kind == foldConversations && f.conversations != nil && f.conversations.worktrees == nil
+	return f.kind == foldConversations && f.conversations != nil
 }
 
 func (f fold) capacity(body int) int {
@@ -96,12 +96,6 @@ func (m *model) formCondition() statusCondition {
 	switch m.fold.kind {
 	case foldConversations:
 		p := m.fold.conversations
-		if p.worktrees != nil {
-			if attempt := m.worktreeRemoval; attempt != nil && !attempt.running {
-				return problem("worktree removal unconfirmed · " + attempt.input.Root)
-			}
-			return problem(cmp.Or(m.conversationScopeProblem(), p.problem))
-		}
 		if h := p.history; h != nil {
 			if reason := m.savedScopeProblem(p.scope); reason != "" {
 				return problem("saved history unavailable · " + reason)

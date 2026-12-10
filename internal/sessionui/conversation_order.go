@@ -39,7 +39,7 @@ func (m *model) acceptConversationOrder(msg conversationOrderMsg) tea.Cmd {
 		return nil
 	}
 	p.planning = false
-	if p.query != msg.query || p.cwd != msg.cwd || p.worktrees != nil || p.screen != "order" || m.conversationScopeProblem() != "" {
+	if p.query != msg.query || p.cwd != msg.cwd || p.screen != "order" || m.conversationScopeProblem() != "" {
 		return nil
 	}
 	if !msg.ok || len(msg.page.OrderPlan) == 0 {
