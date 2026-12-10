@@ -3,10 +3,8 @@ package fleetclient
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -14,7 +12,8 @@ import (
 type CloseSelection struct {
 	Target      api.LiveTarget
 	Key         api.OperationKey
-	Plan        *api.ClosePlan // The exact family that was reviewed, if any.
+	Plan        *api.ClosePlan // The exact previously sealed family, for observation.
+	Group       bool           // Explicitly close the verified group without another confirmation.
 	RecoverPlan bool           // An observer with only a key may read the root's plan.
 }
 
@@ -40,7 +39,7 @@ func (r CloseReceipt) Refusal(target api.LiveTarget) (string, bool) {
 func (r CloseReceipt) NotSent() bool { return r.allRefused }
 func (r CloseReceipt) Closed() bool  { return r.result.Phase == api.CloseClosed && len(r.ended) != 0 }
 func (r CloseReceipt) Complete() bool {
-	return r.Closed() && r.result.ParentCleanup == ""
+	return r.Closed() && r.result.ParentCleanup == "" && (r.result.Plan == nil || len(r.result.Plan.Omitted) == 0)
 }
 
 // Closing is an active attempt on the current store. An unresolved receipt
@@ -69,6 +68,14 @@ func validClosePlan(p *api.ClosePlan, root api.LiveTarget, key api.OperationKey)
 	digest, err := p.ScopeDigest()
 	if err != nil || p.Digest != digest {
 		return false
+	}
+	if !p.VerifiedOnly && len(p.Omitted) != 0 {
+		return false
+	}
+	for _, omitted := range p.Omitted {
+		if !omitted.At.Valid() || omitted.Count <= 0 || omitted.Reason != api.HistoricalFamily && (omitted.Reason != api.UnverifiedFamily || omitted.Count != 1) {
+			return false
+		}
 	}
 	mode := p.Members[0].Mode
 	expected := []api.LiveTarget{root}
@@ -138,7 +145,10 @@ func (s CloseSelection) CheckReceipt(r api.LifecycleCloseResult) (CloseReceipt, 
 		return checked, nil
 	}
 	if r.Plan != nil {
-		return CloseReceipt{}, bad
+		if !r.Plan.VerifiedOnly || r.Attempt == nil || r.Attempt.Plan != s.Key || s.Plan != nil && s.Plan.Digest != r.Plan.Digest {
+			return CloseReceipt{}, bad
+		}
+		s.Plan = r.Plan
 	}
 	if r.Attempt == nil {
 		if s.Plan != nil || len(r.Members) != 0 || !validCloseEffect(r.Effect, api.CloseEffectPhase(r.Phase), s.Target) {
@@ -160,7 +170,8 @@ func (s CloseSelection) CheckReceipt(r api.LifecycleCloseResult) (CloseReceipt, 
 	}
 
 	a := *r.Attempt
-	if !s.matches(a) || !validClosePlan(s.Plan, s.Target, a.Plan) || s.Plan.Digest != a.Digest || r.Effect != nil {
+	if !s.matches(a) || !validClosePlan(s.Plan, s.Target, a.Plan) || s.Plan.Digest != a.Digest || r.Effect != nil ||
+		s.Plan.VerifiedOnly != (a.Plan == s.Key && r.Plan != nil) {
 		return CloseReceipt{}, bad
 	}
 	members := make(map[api.CloseParticipant]api.LiveTarget, len(s.Plan.Members))
@@ -210,32 +221,16 @@ func (s CloseSelection) CheckReceipt(r api.LifecycleCloseResult) (CloseReceipt, 
 	return checked, nil
 }
 
-// PreviewClose journals the named scope without authorizing any effect.
-// A lost reply is observed under the same key, as for a confirmed operation.
-func (c *Client) PreviewClose(ctx context.Context, target api.LiveTarget, key api.OperationKey, mode string, runAs api.CloseAuthority) (*api.ClosePlan, error) {
-	s := CloseSelection{Target: target, Key: key}
-	cmd := api.CloseCommand{Kind: "preview", Target: &target, Mode: mode, RunAs: runAs}
-	receipt, err := c.submitClose(ctx, s, cmd)
-	if err != nil {
-		return nil, err
-	}
-	r := receipt.Result()
-	if !r.Historical && r.Phase == api.CloseRefused && r.Reason != "" {
-		return nil, fmt.Errorf("close preview unavailable · %s", strings.ReplaceAll(r.Reason, "_", " "))
-	}
-	if r.Historical || r.Phase != api.CloseNeedsConfirmation || r.Plan == nil {
-		return nil, errors.New("close preview changed · review again")
-	}
-	return r.Plan, nil
-}
-
 func (c *Client) LifecycleClose(ctx context.Context, s CloseSelection, mode string, runAs api.CloseAuthority) (CloseReceipt, error) {
+	if s.Plan != nil {
+		return CloseReceipt{}, Failed("invalid_close_selection", "not_sent").Error
+	}
 	cmd := api.CloseCommand{Kind: "leaf", Target: &s.Target, Mode: mode, RunAs: runAs}
-	if p := s.Plan; p != nil {
-		if p.RunAs != runAs || !validClosePlan(p, s.Target, api.OperationKey{Incarnation: s.Key.Incarnation, ID: p.ID}) {
-			return CloseReceipt{}, Failed("close_plan_changed", "not_sent").Error
-		}
-		cmd = api.CloseCommand{Kind: "confirm", Plan: p.ID, Digest: p.Digest, RunAs: runAs}
+	switch {
+	case s.Group:
+		cmd.Kind = api.CloseGroup
+	case mode == "terminal":
+		cmd.Kind, cmd.RunAs = api.CloseSingle, false
 	}
 	return c.submitClose(ctx, s, cmd)
 }
@@ -279,9 +274,13 @@ func (c *Client) closeReceipt(ctx context.Context, s CloseSelection, cmd *api.Cl
 		len(r.Plan.Members) == 0 || cmd.Kind == "leaf" && len(r.Plan.Members) < 2 || r.Plan.Members[0].Mode != cmd.Mode) {
 		return CloseReceipt{}, Failed("close_plan_changed", "unknown").Error
 	}
+	if cmd != nil && !r.Historical && (cmd.Kind == api.CloseSingle && (r.Plan != nil || r.Attempt != nil) ||
+		cmd.Kind == api.CloseGroup && (r.Plan != nil && !r.Plan.VerifiedOnly || r.Plan == nil && r.Phase != api.CloseRefused)) {
+		return CloseReceipt{}, Failed("close_plan_changed", "unknown").Error
+	}
 	// A fresh CLI observer need not have cached the reviewed family. Recover
 	// it from the root decision without ever resending the original command.
-	if cmd == nil && s.RecoverPlan && !r.Historical && r.Root == a && s.Plan == nil && r.Attempt != nil && s.matches(*r.Attempt) {
+	if cmd == nil && s.RecoverPlan && !r.Historical && r.Root == a && s.Plan == nil && r.Plan == nil && r.Attempt != nil && s.matches(*r.Attempt) {
 		decision, err := c.Decision(ctx, *r.Attempt)
 		if err != nil {
 			return CloseReceipt{}, err

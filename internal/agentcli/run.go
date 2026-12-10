@@ -347,13 +347,13 @@ skid shell REF --observe --id OPERATION_KEY [--json]
   sets or clears the session's group.
 `},
 	{"close", `skid close REF [--terminal-only] [--use-selected-login]
+skid close group REF [--use-selected-login]
 skid close --machine-id HANDLE --id OPERATION_KEY --recover-session UUID --if-revision N
 skid close REF --id OPERATION_KEY --observe
-  stops and closes the selected session. saved history stays. unfinished work
-  may be lost and external jobs may continue. closing on affected codex builds
-  can also stop an unrelated program. --terminal-only closes without an interrupt.
-  native close acts on the selected terminal's current foreground.
-  closing named descendants needs a separate interactive confirmation.
+  closes one exact terminal without sending an interrupt. managed close stops
+  its writer. saved history stays and unfinished work may be lost.
+  group also closes independently verified descendants without another prompt.
+  unknown descendants are left alone and reported.
   --observe reads the original receipt. use the exact reference from skid list.
 `},
 	{"read", `skid read SAVED_REF [--view messages|activity] [--cursor CURSOR] [--json]
@@ -568,6 +568,7 @@ type command struct {
 	historyView, historyCursor string
 	live                       *api.LiveTarget
 	closeIncarnation           api.StoreIncarnation
+	closeGroup                 bool
 	request                    fleetclient.Request
 	config                     string
 	json, stdin, delegate      bool
@@ -768,11 +769,14 @@ func parse(args []string) (command, error) {
 	}
 	result.request.Operation = operands[0]
 	operands = operands[1:]
+	if result.request.Operation == "close" && len(operands) > 0 && operands[0] == "group" {
+		result.closeGroup, operands = true, operands[1:]
+	}
 	if values.has("--recover-session") || values.has("--if-revision") {
 		rev, err := strconv.ParseInt(values["--if-revision"], 10, 64)
 		ref := api.RecoverySlotRef{SessionID: api.RecoverySessionID(values["--recover-session"]), Revision: rev}
 		op := result.request.Operation
-		if err != nil || strconv.FormatInt(rev, 10) != values["--if-revision"] || !ref.Valid() || len(operands) != 0 ||
+		if err != nil || strconv.FormatInt(rev, 10) != values["--if-revision"] || !ref.Valid() || len(operands) != 0 || result.closeGroup ||
 			op != "start" && op != "close" || (result.request.Machine == "") == (result.request.MachineID.String() == "") {
 			return result, errors.New("choose one enrolled machine, recovery session id and positive revision")
 		}
@@ -1348,7 +1352,7 @@ func parse(args []string) (command, error) {
 	if request.MachineID.String() != "" && operation != "start" && operation != "reference-read" && operation != "history" {
 		return result, invalid
 	}
-	if request.UsageLimits && (operation != "info" || request.WorkID != "") || request.TerminalOnly && operation != "close" || request.Explain && operation != "info" || (request.State != "" || request.WaitTimeout != 0) && operation != "wait" {
+	if request.UsageLimits && (operation != "info" || request.WorkID != "") || request.TerminalOnly && (operation != "close" || result.closeGroup) || request.Explain && operation != "info" || (request.State != "" || request.WaitTimeout != 0) && operation != "wait" {
 		return result, errors.New("option not supported by command")
 	}
 	if operation == "wait" {
@@ -1886,7 +1890,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return 1
 		}
 		if parsed.request.Operation == "close" {
-			return lifecycleCLIclose(ctx, client, parsed, stdin, stdout, stderr)
+			return lifecycleCLIclose(ctx, client, parsed, stdout, stderr)
 		}
 		bounded, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
 		err := client.RequireLiveTarget(bounded, *parsed.live)

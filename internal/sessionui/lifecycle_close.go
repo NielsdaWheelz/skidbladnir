@@ -98,6 +98,9 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		m.finishClose(d, statusFailure{"historical close · current session unchanged"}, nil)
 		return m.resumeCloseVisit(d)
 	}
+	if r.Attempt != nil && r.Plan != nil {
+		w.plan = r.Plan
+	}
 	for _, target := range msg.receipt.Ended() {
 		if !slices.Contains(w.confirmed, target) {
 			w.confirmed = append(w.confirmed, target)
@@ -134,10 +137,13 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		m.unresolvedCloses = append(m.unresolvedCloses, issue)
 	}
 	var notice statusResult
-	if !outstanding && msg.err == nil && msg.receipt.Complete() {
+	if !outstanding && msg.err == nil && msg.receipt.Closed() {
 		text := "closed 1 session"
 		if len(w.confirmed) > 1 {
 			text = fmt.Sprintf("closed %d sessions", len(w.confirmed))
+		}
+		if omitted := w.plan.OmittedCount(); omitted != 0 {
+			text += fmt.Sprintf(" · %d unresolved family links left alone", omitted)
 		}
 		notice = statusReceipt{text}
 	}

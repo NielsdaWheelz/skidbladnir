@@ -50,6 +50,10 @@ func (s *Store) FamilyMembership(ctx context.Context, target api.LiveTarget) (ou
 }
 
 func (s *Store) familyMembership(ctx context.Context, tx *sql.Tx, target api.LiveTarget) (m FamilyMembership, err error) {
+	return s.readFamilyMembership(ctx, tx, target, true)
+}
+
+func (s *Store) readFamilyMembership(ctx context.Context, tx *sql.Tx, target api.LiveTarget, includePredecessor bool) (m FamilyMembership, err error) {
 	if !target.Valid() || target.Address.Host != s.host || target.Address.Enrollment != s.enrollment {
 		return m, ErrFamilyChanged
 	}
@@ -70,7 +74,7 @@ func (s *Store) familyMembership(ctx context.Context, tx *sql.Tx, target api.Liv
 	if m.Endpoint.Target != target {
 		return m, ErrFamilyChanged
 	}
-	if err := checkUnfenced(ctx, tx, target.Address.Instance); err != nil {
+	if err := checkFamilyFence(ctx, tx, target.Address.Instance, includePredecessor); err != nil {
 		return m, err
 	}
 	if err = tx.QueryRowContext(ctx, "SELECT coalesce(sum(family_revision),0) FROM instance WHERE recovery_slot=?", slot).Scan(&m.FamilyRevision); err != nil {

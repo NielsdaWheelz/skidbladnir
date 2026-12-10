@@ -126,7 +126,11 @@ func (s *CloseService) decide(ctx context.Context, d api.CloseDecision, choice s
 			return ErrCloseConflict
 		}
 		if choice == "abort" {
-			return updateClose(ctx, tx, api.OperationKey{Incarnation: a.Plan.Incarnation, ID: a.ID}, api.LifecycleCloseResult{Phase: "refused", Reason: "plan_aborted", Attempt: &a})
+			r := api.LifecycleCloseResult{Phase: "refused", Reason: "plan_aborted", Attempt: &a}
+			if d.Plan.VerifiedOnly {
+				r.Plan = &d.Plan
+			}
+			return updateClose(ctx, tx, api.OperationKey{Incarnation: a.Plan.Incarnation, ID: a.ID}, r)
 		}
 		return nil
 	})
@@ -157,7 +161,8 @@ func (s *CloseService) verifiedPlan(ctx context.Context, q api.CloseParticipant)
 	if digest != q.Attempt.Digest {
 		return d, m, ErrCloseConflict
 	}
-	if d.Attempt != q.Attempt || d.Plan.ID != q.Attempt.Plan.ID || d.Plan.Digest != q.Attempt.Digest || len(d.Plan.Members) == 0 || d.Plan.Members[0].Target.Address != q.Attempt.Root {
+	if d.Attempt != q.Attempt || d.Plan.ID != q.Attempt.Plan.ID || d.Plan.Digest != q.Attempt.Digest || len(d.Plan.Members) == 0 ||
+		d.Plan.Members[0].Target.Address != q.Attempt.Root || d.Plan.VerifiedOnly != (q.Attempt.Plan.ID == q.Attempt.ID) {
 		err = ErrFamilyChanged
 		return
 	}
@@ -396,7 +401,7 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 				r = prior
 				return nil
 			}
-			node, err := s.family(ctx, tx, m.Target)
+			node, err := s.closeFamily(ctx, tx, m.Target, !d.Plan.VerifiedOnly)
 			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrFamilyPending) {
 				return ErrFamilyChanged
 			}
@@ -421,12 +426,6 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 			}
 			if !bytes.Equal(got, expected) {
 				return ErrFamilyChanged
-			}
-			if err := checkUnfenced(ctx, tx, q.Instance); err != nil {
-				if errors.Is(err, ErrFamilyPending) {
-					return ErrFamilyChanged
-				}
-				return err
 			}
 			r.Phase = "prepared"
 		case "execute":
