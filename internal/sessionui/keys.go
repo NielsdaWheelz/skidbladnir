@@ -100,14 +100,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if pressed == "ctrl+c" {
-		if m.busy || m.fold.kind != foldNone {
-			return nil
-		}
-		if m.sessionSearch.typing {
-			m.editSearch("")
-			return nil
-		}
-		return m.quitOnCancel()
+		return m.cancelBrowserInput()
 	}
 	if field, changed := m.activeBrowserField(); field != nil {
 		if input := field.key(tea.Key(message)); input.handled {
@@ -150,6 +143,43 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 func (m *model) quitOnCancel() tea.Cmd {
 	if m.status.pressCancel(m.statusSurface(), "ctrl+c again quits") {
 		return tea.Quit
+	}
+	return nil
+}
+
+func (m *model) cancelBrowserInput() tea.Cmd {
+	if field, changed := m.activeBrowserField(); field != nil && field.clear() {
+		m.selectField(nil)
+		m.receipt("cleared · cmd+z restores")
+		if changed != nil {
+			return changed()
+		}
+		return nil
+	}
+	if m.busy {
+		return nil
+	}
+	if m.fold.kind == foldNone {
+		if m.sessionSearch.typing {
+			m.endSearch()
+			return nil
+		}
+		return m.quitOnCancel()
+	}
+	if m.fold.metadata() && m.metadata != nil && m.metadata.draft.text() != "" ||
+		m.fold.kind == foldParent && m.parentEditor != nil && m.parentEditor.query.text() != "" ||
+		m.fold.lost != nil && m.fold.lost.draft.text() != "" {
+		m.receipt("not closed · text remains")
+		return nil
+	}
+	switch m.fold.kind {
+	case foldDraft, foldConversations, foldUsage:
+		return nil
+	}
+	for _, entry := range m.keys() {
+		if slices.Contains(entry.keys, "esc") {
+			return m.press(entry)
+		}
 	}
 	return nil
 }

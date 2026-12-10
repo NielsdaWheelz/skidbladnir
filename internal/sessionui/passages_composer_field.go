@@ -91,7 +91,7 @@ func (p *passageView) editorRange() (int, int) {
 
 func (p *passageView) collapseComposerSelection() bool {
 	_, at := p.activeComposer().state()
-	for _, field := range []*composerField{&p.mainField, &p.noteField, &p.followUpField, &p.childField} {
+	for _, field := range []*composerField{&p.mainField, &p.noteComposer, &p.followUpField, &p.childField} {
 		field.at.Anchor = field.at.Caret
 	}
 	if h := p.historyCycle; h != nil {

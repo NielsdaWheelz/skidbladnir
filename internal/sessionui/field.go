@@ -275,6 +275,7 @@ func (m *model) selectField(f *field) {
 		m.selectedField = f
 		if p := m.chat(); p != nil {
 			p.clearSelection()
+			p.collapseComposerSelection()
 		}
 	}
 }
