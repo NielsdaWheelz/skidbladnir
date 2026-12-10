@@ -438,11 +438,11 @@ the hub only (`internal/hostconfig`):
 ```yaml
 version: 1
 profiles:                    # ordered; [] is valid and the installed default
-  - name: work               # profile key
-    label: work              # the account; defaults to name
-    command: codex-work      # alias accepted by the installed agent router
+  - name: work2              # profile key
+    label: work 2            # the account; defaults to name
+    command: codex-work2     # alias accepted by the installed agent router
     provider: codex          # codex or claude for an agent launch
-    home: ~/.codex-work      # optional; requires provider
+    home: ~/.codex-work2     # optional; requires provider
 # shell: /bin/zsh            # absolute bash or zsh; default: each host's login shell
 # terminal: apple-terminal   # mac notification clicks: apple-terminal | ghostty
 # default_machine: laptop    # desktop creation default, by machine name
@@ -471,9 +471,17 @@ profiles:                    # ordered; [] is valid and the installed default
    as JSON, not YAML bytes. profile labels default to the profile key. an explicit
    label must contain 1–64 unicode scalars in plain nfc and some non-whitespace
    text. control characters, bidi controls and line or paragraph separators are refused.
-   a label names the profile's account; skid shows the provider beside it. two
-   profiles may not share a provider and case-folded label. a provider-less
-   profile may not be labelled `terminal`, nor any profile `unknown` or `unverified`.
+   a label names the profile's account; skid shows the provider beside it as a
+   mark or a word ([identity](design-language.md#4-voice)). labels compare
+   case-folded, as they render, without surrounding space. two profiles may not
+   share a provider and label, so clients never disambiguate. a provider-less
+   label renders bare, so it may not be `terminal`, the plain terminal choice.
+   no label may be `unknown`, `unverified`, `account unknown` or
+   `account unverified`, which would read as an unmatched profile
+   (`⬡ unknown`) or an unverified agy account (`✦ unverified`). an error names `label`, or `name`
+   when the label defaulted. the guide: name the account, never the provider;
+   lowercase; at most 9 cells, so the mark form fits the usage band's 11-cell
+   name; digits spaced (`work 2`).
 4. `default_machine` is checked against the fleet's machine names
    case-insensitively at acceptance. A removed machine still named there makes the
    next apply `ConfigInvalid`; until then a default naming no member resolves to
@@ -662,8 +670,10 @@ partial answer.
 A row is `tmuxId, activePaneId, tmuxName, nameMode, identityToken,
 character{key,displayName}, attachedClients, terminalStatus, status` plus optional
 `launchProfile, agent{paneId,pid,startIdentity,provider,profile?,label?},
-connection{transport,id?}, objective, group, cwd, activeCommand`. `status` is the host-rendered presentation
-([status presentation](../internal/api/status.go)). A
+connection{transport,id?}, objective, group, cwd, activeCommand`. an agent's
+`label` is present exactly when its `profile` is; clients refuse a row that
+breaks this, which fences its machine as any invalid row does. `status` is the
+host-rendered presentation ([status presentation](../internal/api/status.go)). A
 row describes the current window's active pane. optional `rawPanes` lists every
 verified skid shell in the session, with its pane id, generation, window id and
 indices, cwd and foreground command. a connection row has no agent or cwd.
@@ -918,8 +928,8 @@ across restore.
    TTY on this boot. It records association, never lifetime, status or history.
 3. The source row carries `connection{transport, id?}` and hides cwd and agent.
    `GET /v1/terminal-contexts/{id}` answers `{observedAt, cwd?,
-   agent?{provider,profile?,label?}, connection?}` (at most 64 KiB) or
-   `404 TerminalContextUnavailable`. A further transport reports only its
+   agent?{provider,profile?,label?}, connection?}` (at most 64 KiB, `label`
+   exactly when `profile`) or `404 TerminalContextUnavailable`. A further transport reports only its
    connection; tmux or screen in the foreground is unavailable; every read is
    bracketed by an equal process sample.
 4. Clients resolve a marker across every paired peer in one 2 s pass, following
@@ -2103,7 +2113,7 @@ root names start in column five. each tree level indents two cells, capped
 to leave three name cells wherever they fit. a row without children in this
 view leaves its disclosure cell blank. two spaces separate
 lanes. after name, the lanes are group in needs input (at most 16 cells),
-profile (at least the width of `unknown`, at most 16), model/effort (20) and
+profile (the widest mark form, at most 16), model/effort (20) and
 place (at least 24, and the rest of the line). while any tab exists, a blank
 and the tab's digit follow the name lane on every row, blank where a row has
 none. when several tabs show a session, its row shows the active number
@@ -2111,8 +2121,8 @@ if applicable, otherwise its lowest number. those two cells leave the
 names' room before any
 lane is admitted, as the shown row's `▐` cell does beside a visit. names and
 groups measure all listed rows, including retained rows. profile measures
-configured profile keys. `all` and group views share starts. status, footer
-and agent exit leave those starts fixed. the name target is the longest listed
+the mark forms of configured profiles and listed agents. `all` and group views
+share starts. status, footer and agent exit leave those starts fixed. the name target is the longest listed
 name capped at 40. the lanes are admitted in order while leaving 32 cells for
 names, or the target if smaller. place requires the full target. with no later
 lane, names take the whole line after the spine, less the digits' two cells,
@@ -2137,11 +2147,12 @@ first row when both fit. an inline fold can cover the heading while it
 keeps the cursor in place.
 
 the caption names the session and listing host, then the status label and
-its stale or guest markers as applicable, then the host's detail.
+its stale or guest markers as applicable, then the host's detail, then the
+agent's words form in quiet.
 a nested row names its own group when it differs from the visible root heading.
 `children in all` means a known direct child is visible there and hidden here.
-these hints precede optional profile and place. model and effort appear only in
-the table lane, including when a historical native report supplies the caption's
+these hints precede optional place, which yields before the words form.
+model and effort appear only in the table lane, including when a historical native report supplies the caption's
 other details. position comes last.
 as room falls, the caption drops optional facts whole. status and loss have priority. dashes frame the caption from 12 cells of room.
 the creation fold's caption names its selected host. a compact weekly
@@ -2344,7 +2355,8 @@ claude settings open on the viewing computer and the terminal shows the url.
   the same ordered profile projection. selecting a session selects its
   configured profile. details arrows visit every name once, starting at the
   first if no profile matches. the band clips rows after selection and
-  layout. colliding display labels use the configured keys.
+  layout. each name is the profile's mark form, which the hub keeps
+  distinct. a name cut to the band's 11 cells takes `#n` when cuts collide.
 - opening either surface requests its facts. the footer requests detail
   for visible codex rows when it can display expiry. one read per seat
   serves shared demand. a passed deadline clears the date and requests a
@@ -2577,11 +2589,11 @@ claude settings open on the viewing computer and the terminal shows the url.
   unavailable machines stay in its cycle; first creation waits for inventory, with
   no optimistic bypass.
 - a longer listed name or group can move or drop lanes for every row, as can a
-  longer configured profile when a host first reports it. the first tab moves
-  every later lane two cells right and the last one's removal moves them back;
-  in the 28-column rail, with no profile key wider than `unknown`, a name of 12
-  or 13 cells then loses the profile lane, and under 10 columns names keep one
-  cell at 8 and two at 9. admitting a lane can cut more names as the window
+  wider mark form when a host first reports its profile or agent. the first tab
+  moves every later lane two cells right and the last one's removal moves them
+  back; in the 28-column rail, with a 9-cell profile lane such as `⬡ unknown`,
+  a name of 10 or 11 cells then loses the profile lane, and under 10 columns
+  names keep one cell at 8 and two at 9. admitting a lane can cut more names as the window
   widens. a name longer than 40 cells is cut wherever a later lane fits. below
   about 18 cells, cuts can make names look alike. directories repeat within a
   group. a home reads as its last path component. `skid info` shows the full
@@ -3152,13 +3164,14 @@ The wrapping footer has one profile/host cluster and the directory:
 | Resolved remote | `[profile · ]running on <execution machine> · terminal on <machine>` | The remote cwd, else `directory unavailable` |
 | Unresolved remote | `remote context unknown · terminal on <machine>` | None |
 
-The profile is the host's configured label, else `<provider> · profile
-unknown`. A plain pane reads `$` and has no profile. The row gets its profile
-from the observed agent. The directory moves whole to a second line and
+The profile is the agent's mark form: `✻ work 2` for a matched profile,
+`⬡ unknown` for an unmatched codex or claude profile and `✦ unverified` for an
+agy agent without a verified account. A plain pane reads `$` and has no
+profile. The row gets its profile from the observed agent. The directory moves whole to a second line and
 start-ellipsizes only when wider than a line. In needs input a last line names
 the group (`group: <label>` or `unassigned`) and the status words wrap in full.
-The terminal's session sheet shows the sign, label, detail and evidence. Signs
-stay still. Inventory freshness has a clock.
+The terminal's session sheet shows the sign, label, detail and evidence, and
+an agent session's words form, local or remote. Signs stay still. Inventory freshness has a clock.
 
 One body tap opens the terminal directly, without an inventory read; the
 gateway checks the lifetime at attach. the card's overflow always offers `Read` and
