@@ -40,7 +40,6 @@ const (
 	pointerAttach pointerKind = iota + 1
 	pointerRowActions
 	pointerNeedsInput
-	pointerLiveAction
 	pointerDisclose
 	pointerChoose
 	pointerEditor
@@ -291,7 +290,6 @@ func (m *model) paintBody() paintedBrowser {
 	if len(m.rows) == 0 && len(body) > 0 {
 		body[0] = margin(line{{text: ansi.Truncate(m.emptyTable(), f.width, "…")}})
 	}
-	copy(body[f.foldAt:], f.fold)
 	copy(lines[y:], body)
 	for i, item := range f.band {
 		lines[f.footer.body()-len(f.band)+i] = margin(item)
@@ -307,7 +305,7 @@ func (m *model) paintBody() paintedBrowser {
 func (m *model) settleBar() {
 	width, height := m.windowSize()
 	p := m.chat()
-	if q := m.bar; q != nil && (q.place != m.fold.kind || q.page != m.page() || !m.rail.moving && (m.keysOwner() != keysList || q.origin != nil && !m.closeOriginCurrent(q.origin)) || !m.outerFocused() ||
+	if q := m.bar; q != nil && (q.page != m.page() || !m.rail.moving && (m.keysOwner() != keysList || q.origin != nil && !m.closeOriginCurrent(q.origin)) || !m.outerFocused() ||
 		m.rail.err != nil || m.side.popup != popupNone ||
 		m.navOpening != nil || m.rail.waitingReader != nil || p != nil && p.diff != nil) {
 		m.bar = nil
@@ -420,7 +418,7 @@ func (m *model) View() tea.View {
 	if p != nil {
 		if m.chatPaint.rows == nil {
 			owns := m.keysOwner() == keysTenant && !m.rail.moving &&
-				m.fold.kind == foldNone && m.side.popup == popupNone
+				m.side.popup == popupNone
 			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
 		}
 		if m.keysOwner() == keysTenant {

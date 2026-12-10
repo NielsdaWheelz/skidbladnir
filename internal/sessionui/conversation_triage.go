@@ -206,20 +206,9 @@ func (n *triageNotice) accept(msg triageBatch) {
 }
 
 func (m *model) bulkConversationKeys(p *conversationPicker) []key {
-	keys := []key{{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { p.bulk = false; p.bulkCustom = false; return nil }}}
+	var keys []key
 	if m.triage.busy {
-		return keys
-	}
-	if p.bulkCustom {
-		return append(keys, key{keys: []string{"enter"}, show: "enter", label: "snooze at local time", act: func(*model) tea.Cmd {
-			at, err := time.ParseInLocation("2006-01-02 15:04", p.bulkWake, time.Local)
-			if err != nil || !at.After(time.Now()) {
-				m.triage.problem = "enter a future local date and time"
-				return nil
-			}
-			p.bulkCustom = false
-			return m.runSelected(p, "snooze", at.Format(time.RFC3339))
-		}})
+		return nil
 	}
 	add := func(k, label, op, until string) {
 		keys = append(keys, key{keys: []string{k}, show: k, label: label, rank: 1, act: func(*model) tea.Cmd {
@@ -240,7 +229,9 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 		add("s", "settle", "settle", "")
 	}
 	if canSnooze {
-		keys = append(keys, key{keys: []string{"c"}, show: "c", label: "choose wake time", act: func(*model) tea.Cmd { p.bulkCustom, p.choice, p.bulkWake = true, "", ""; return nil }})
+		keys = append(keys, key{keys: []string{"c"}, show: "c", label: "choose wake time", act: func(m *model) tea.Cmd {
+			return m.askSavedWake(p, func(m *model, at string) tea.Cmd { return m.runSelected(p, "snooze", at) })
+		}})
 		add("1", "snooze for an hour", "snooze", "1")
 		add("9", "snooze until tomorrow at 9", "snooze", "9")
 	}
@@ -291,7 +282,7 @@ func (m *model) runSelectedAt(p *conversationPicker, op, until string, hosts map
 	}
 	p.bulk, p.selected = false, nil
 	m.savedBrowser.selected = nil
-	p.screen, p.choice = "actions", ""
+	p.screen = "actions"
 	return m.triage.run(m.ctx, m.client, actions)
 }
 

@@ -213,8 +213,6 @@ func (m *model) chooseView(view selectedView) {
 	}
 	previous := m.selectedRef()
 	m.bar = nil
-	m.leaveStatusQuestion()
-	m.fold = fold{}
 	m.searchCollapsed = nil
 	m.wantedDecision = nil
 	m.view = view
@@ -502,11 +500,11 @@ func (m *model) setExpanded(id api.SessionRef, expand bool) {
 // Keep the selected parent visible while revealing the first child.
 func (m *model) scrollToFirstChild() {
 	f := m.frame()
-	if f.body-len(f.fold) < 2 {
+	if f.body < 2 {
 		return
 	}
 	for top := f.top; top <= m.cursor; top++ {
-		placements := m.tableViewport(top, f.body-len(f.fold))
+		placements := m.tableViewport(top, f.body)
 		if len(placements) > 0 && placements[len(placements)-1].index >= m.cursor+1 {
 			m.top = top
 			return

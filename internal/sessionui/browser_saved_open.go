@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -45,7 +46,6 @@ func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation)
 		return nil
 	}
 	key := api.OperationKey{Incarnation: choice.authority.StoreIncarnation, ID: api.NewUUID()}
-	m.fold = fold{}
 	var back tea.Cmd
 	if m.view.kind == viewResume {
 		back = m.leaveSavedBrowser()
@@ -152,7 +152,7 @@ func boundSavedWriter(s fleetclient.Session, t *api.ReviewTarget) bool {
 
 func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 	p := msg.picker
-	if m.fold.conversations != p || p.search != msg.search || p.target == nil {
+	if !m.savedDetailCurrent(p) || p.search != msg.search || p.target == nil {
 		return nil
 	}
 	p.stop()
@@ -169,7 +169,7 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 		return nil
 	}
 	if row := msg.writer; row != nil {
-		m.fold = fold{}
+		m.closeSavedDetail(p)
 		return m.openManaged(row)
 	}
 	r := *p.target
@@ -184,7 +184,7 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 	form := openCreateForm(m.createWorld(), createForm{machine: fleetclient.Machine{Handle: r.scope.machine, Label: m.peers[i].Label},
 		target: agentTarget{profile: r.scope.profile, mode: mode}, place: folder{path: r.row.CWD}})
 	form.focus = formInterface
-	m.fold = fold{}
+	m.closeSavedDetail(p)
 	m.openDraft(&createDraft{createForm: form, retained: &r}, nil)
 	return nil
 }
@@ -217,6 +217,11 @@ func (m *model) savedVisibility(row *browserRow) tea.Cmd {
 		return nil
 	}
 	p := m.openSavedDetail(row, "live visibility")
+	if why := p.host.refusal(m); why != "" {
+		m.fail(why)
+		return m.closeSavedDetail(p)
+	}
+	p.live = &live
 	ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
 	search := &conversationSearch{cancel}
 	p.search = search
@@ -229,7 +234,7 @@ func (m *model) savedVisibility(row *browserRow) tea.Cmd {
 
 func (m *model) acceptSavedLive(msg savedLiveRead) tea.Cmd {
 	p := msg.picker
-	if p != m.fold.conversations || p.search != msg.search {
+	if !m.savedDetailCurrent(p) || p.search != msg.search {
 		return nil
 	}
 	p.stop()
@@ -257,16 +262,16 @@ func (m *model) openSavedVisibility(p *conversationPicker) tea.Cmd {
 	if p.target == nil {
 		return nil
 	}
-	p.screen, p.choice = "visibility", ""
-	if reason := m.savedScopeProblem(p.scope); reason != "" {
-		p.problem = reason
-		return nil
+	p.screen = "visibility"
+	if reason := cmp.Or(p.host.refusal(m), m.savedScopeProblem(p.scope)); reason != "" {
+		m.fail(reason)
+		return m.closeSavedDetail(p)
 	}
 	r := p.target.row
 	if p.anchor.kind != browserSession && (r.Lifecycle == nil || r.Archived && r.Lifecycle.State != "archived") {
-		return nil
+		return m.askSavedOptions(p, "visibility", m.savedOptions(p))
 	}
-	p.lifecycle = &lifecycleMenu{browser: m, undo: &m.triage, ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: r.Conversation.Thread,
+	p.lifecycle = &lifecycleMenu{browser: m, host: p.host, undo: &m.triage, ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: r.Conversation.Thread,
 		provider: p.scope.provider, current: r.Lifecycle, selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: p.scope.account, CWD: r.CWD}}
 	return p.lifecycle.send(nil, true)
 }
@@ -344,13 +349,8 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog()), true
 		}
 	case lifecycleReply:
-		if p := m.fold.conversations; r.menu.browser == m || p != nil && p.lifecycle == r.menu {
-			changed := r.menu.id != ""
-			r.menu.accept(r)
-			if changed {
-				return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog()), true
-			}
-			return nil, true
+		if r.menu.browser == m {
+			return m.settleBrowserLifecycle(m.savedBrowser.detail, r), true
 		}
 	}
 	return nil, false

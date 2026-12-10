@@ -85,7 +85,8 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 			t.Fatal("catalog failure became a selectable session row")
 		}
 	}
-	m.fold = fold{kind: foldConversations, conversations: &conversationPicker{screen: "actions", problem: "the selected chat changed"}}
+	detail := &conversationPicker{screen: "actions", problem: "the selected chat changed"}
+	m.savedBrowser.detail = detail
 	m.settleBar()
 	got := ansi.Strip(m.View().Content)
 	if !strings.Contains(got, "+1") || !strings.Contains(got, "f2 issues") {
@@ -99,8 +100,8 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 		}
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.page() != nil || m.fold.kind != foldConversations {
-		t.Fatal("issues view did not restore browser fold")
+	if m.page() != nil || m.savedBrowser.detail != detail {
+		t.Fatal("issues view did not leave saved history in place")
 	}
 }
 
@@ -137,7 +138,7 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 	m.height = minimumHeight - 1
 	m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.browserNavigated || m.fold.kind != foldNone {
+	if m.browserNavigated || m.page() != nil {
 		t.Fatal("enlarge dispatched an action on the hidden list")
 	}
 	m.sessionSearch.typing = true

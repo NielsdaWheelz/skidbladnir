@@ -63,26 +63,27 @@ type recoveryChoice struct {
 	authority api.HostIdentity
 }
 type savedBrowser struct {
-	recovery                      *recoveryChoice
-	prefix                        *savedPrefix
-	closedOnly                    bool
-	backIndex                     int
-	backTyping                    bool
-	settledExpanded               bool
-	landAfter                     *browserRowKey
-	catalog, previous             *savedCatalog
-	scope                         retainedScope
-	back                          selectedView
-	backKey, actionFocus          browserRowKey
-	haveBackKey, focusing, typing bool
-	limit, room                   int
-	shelf, query                  string
-	groups                        map[savedIdentity]group.Label
-	selected                      []retainedSelection
-	pending                       []fleetclient.SavedConversationChange
-	pendingRevision               uint64
-	pendingRead                   bool
-	pendingProblem                string
+	recovery            *recoveryChoice
+	prefix              *savedPrefix
+	detail              *conversationPicker
+	closedOnly          bool
+	backIndex           int
+	backTyping          bool
+	settledExpanded     bool
+	landAfter           *browserRowKey
+	catalog, previous   *savedCatalog
+	scope               retainedScope
+	back                selectedView
+	backKey             browserRowKey
+	haveBackKey, typing bool
+	limit, room         int
+	shelf, query        string
+	groups              map[savedIdentity]group.Label
+	selected            []retainedSelection
+	pending             []fleetclient.SavedConversationChange
+	pendingRevision     uint64
+	pendingRead         bool
+	pendingProblem      string
 }
 
 type savedEnrollment struct {
@@ -403,7 +404,7 @@ func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedS
 	} else {
 		b.haveBackKey = false
 	}
-	b.shelf, b.query, b.limit, b.typing, b.focusing = shelf, "", savedPageSize, false, false
+	b.shelf, b.query, b.limit, b.typing = shelf, "", savedPageSize, false
 	b.landAfter = &browserRowKey{}
 	if shelf == "settled" && closedOnly {
 		b.limit = settledPreviewSize + settledMoreSize
@@ -422,7 +423,6 @@ func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedS
 		}
 		b.catalog = nil
 	}
-	m.fold = fold{}
 	m.view = selectedView{kind: viewResume}
 	m.cursor, m.guest = -1, false
 	m.rebuild()
@@ -441,13 +441,17 @@ func (m *model) leaveSavedBrowser() tea.Cmd {
 	if c := b.catalog; c != nil && c != b.previous {
 		c.cancel()
 	}
+	if p := b.detail; p != nil {
+		p.stop()
+		b.detail = nil
+	}
 	b.catalog, b.previous = b.previous, nil
 	b.scope = retainedScope{}
 	b.recovery = nil
 	m.view, m.sessionSearch.typing = b.back, b.backTyping
 	b.landAfter = nil
 	m.cursor, m.guest = -1, false
-	b.typing, b.focusing, b.selected = false, false, nil
+	b.typing, b.selected, b.prefix = false, nil, nil
 	m.rebuild()
 	if b.haveBackKey {
 		if i := m.browserKeyIndex(b.backKey); i >= 0 {
@@ -655,7 +659,7 @@ func savedShelfLabel(shelf string) string {
 // Manual movement cancels this request before a late response can steal focus.
 func (m *model) landSavedRows(received bool) {
 	b := &m.savedBrowser
-	if b.landAfter == nil || b.typing || m.view.kind != viewResume || m.fold.kind != foldNone {
+	if b.landAfter == nil || b.typing || m.view.kind != viewResume {
 		return
 	}
 	after := *b.landAfter

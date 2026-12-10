@@ -84,7 +84,7 @@ type model struct {
 	browserNavigated      bool // preserve deliberate selection as the initial inventories arrive
 	guest                 bool
 	busy                  bool
-	closing               *branchDialog // submitted proposal, independent of the fold on screen
+	closing               *branchDialog // submitted proposal, independent of the question on screen
 	home                  closeReturn
 	inputTTY              *readerTerminal
 	width, height         int
@@ -96,7 +96,6 @@ type model struct {
 	barFrame              barFrame
 	screen                windowScreen
 	enterUntil            time.Time
-	fold                  fold
 	band                  bool
 	reveal                time.Time // start of the active reveal
 	now                   time.Time // shared by every projection of this update
@@ -272,7 +271,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 	}
 	defer func() {
-		if m.rowPrefix != nil && (m.keysOwner() != keysList || m.page() != nil || m.bar != nil || m.fold.kind != foldNone) {
+		if m.rowPrefix != nil && (m.keysOwner() != keysList || m.page() != nil || m.bar != nil) {
 			m.rowPrefix = nil
 		}
 		m.settleBar()
@@ -313,6 +312,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if command, handled := m.savedPrefixInput(message); handled {
 		return m, command
 	}
+	if m.savedDetailInput(message) {
+		return m, nil
+	}
 	if command, handled := m.closeReturnInput(message); handled {
 		return m, command
 	}
@@ -339,7 +341,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if m.status.updateClock(message, m.now) {
 		return m, nil
 	}
-	previousFold := m.fold.kind
 	placeBrowser := false
 	defer func() {
 		if action := m.side.browser; action != nil && (!action.current(m) || m.chat() != nil) {
@@ -356,9 +357,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 				demand = quotaDemands(m.usageRows(), m.now)
 			}
 			next = tea.Batch(next, m.followSide(), m.refreshUsage(demand), m.prepareQuotaDetails())
-		}
-		if m.chat() != nil && previousFold != m.fold.kind {
-			m.listKeys = m.fold.kind != foldNone || m.bar != nil
 		}
 
 	}()
@@ -397,7 +395,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if m.rail.client == nil {
 			m.blurCloseBar()
 		}
-		m.leaveStatusQuestion()
 	}
 	if press, ok := message.(tea.KeyPressMsg); ok && m.ownsStatusKeys() {
 		if press.String() == "f2" {
@@ -506,16 +503,12 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case tea.BlurMsg:
 		m.blurred = true
 		m.touch = touch{}
-		if p := m.fold.conversations; p != nil {
+		if p := m.savedBrowser.detail; p != nil {
 			p.stop()
 		}
 		m.clearDirectorySearchCommand()
 	case tea.FocusMsg:
-		wasBlurred := m.blurred
 		m.blurred = false
-		if p := m.fold.conversations; p != nil && wasBlurred {
-			command = m.finishSavedVisibility()
-		}
 	case tickMsg:
 		proof := m.checkOutstandingCloses(true)
 		if m.rail.client == nil {
@@ -630,9 +623,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.settleWorktreeRemoval(message)
 	case triageBatch:
 		message.notice.accept(message)
-		command = m.finishSavedVisibility()
+		command = m.invalidateSavedCatalog()
 	case triageSynced:
-		command = m.finishSavedVisibility()
+		command = m.invalidateSavedCatalog()
 	case lifecycleReply:
 		message.menu.accept(message)
 	case savedConversationActionMsg:

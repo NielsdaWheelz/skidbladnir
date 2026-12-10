@@ -10,7 +10,6 @@ import (
 // check projects live inventory onto the focused slot. Only perform sends an effect.
 type question struct {
 	verb, said  string
-	place       foldKind
 	page        *page
 	slot        *slot
 	origin      navBinding
@@ -38,7 +37,7 @@ type barFrame struct {
 
 func (m *model) ask(q *question) {
 	if m.bar == nil {
-		q.place, q.page = m.fold.kind, m.page()
+		q.page = m.page()
 		m.home = nil
 		m.touch = touch{}
 		m.bar = q

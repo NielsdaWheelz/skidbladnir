@@ -56,17 +56,11 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 			m.spend.price = editing
 		}
 	case m.busy:
-	case m.fold.kind == foldNone && m.sessionSearch.typing:
+	case m.sessionSearch.typing:
 		if !erase {
 			m.activationDisarmed = false
 		}
 		m.editSearch(change(m.view.words))
-	case m.fold.kind == foldConversations && m.fold.conversations.bulkCustom:
-		p := m.fold.conversations
-		value := change(p.bulkWake)
-		if len(value) <= 16 {
-			p.bulkWake = value
-		}
 	}
 	return nil
 }
@@ -74,24 +68,16 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	m.browserNavigated = true
-	if m.page() == nil && m.view.kind == viewResume && m.fold.kind == foldNone {
+	if m.page() == nil && m.view.kind == viewResume {
 		if cmd, handled := m.savedBrowserInput(message); handled {
 			return cmd
 		}
-	}
-	if p := m.fold.conversations; m.page() == nil && p != nil && p.lifecycle != nil {
-		action, back := p.lifecycle.key(message, m.statusCanConfirm())
-		if back {
-			p.lifecycle = nil
-			return m.finishSavedVisibility()
-		}
-		return action
 	}
 	pressed := message.String()
 	if m.quotaDetails.pending != nil {
 		return nil
 	}
-	if m.page() == nil && m.activationDisarmed && m.fold.kind == foldNone && enterKey(pressed) {
+	if m.page() == nil && m.activationDisarmed && enterKey(pressed) {
 		return nil
 	}
 	if !m.busy && pressed == "ctrl+c" {
@@ -126,16 +112,6 @@ func (m *model) press(entry key) tea.Cmd {
 	return entry.act(m)
 }
 
-// closeFold presses each open fold's escape until none is open, so every fold
-// retires what it owns.
-func (m *model) closeFold() {
-	for m.fold.kind != foldNone {
-		entries := m.keys()
-		escape := slices.IndexFunc(entries, func(entry key) bool { return slices.Contains(entry.keys, "esc") })
-		entries[escape].act(m)
-	}
-}
-
 type key struct {
 	keys        []string
 	show, label string
@@ -163,11 +139,9 @@ func (m *model) keys() []key {
 	}
 	var entries []key
 	switch {
-	case m.chat() != nil && m.fold.kind == foldNone:
+	case m.chat() != nil:
 		// The chat yields the browser's window-level option keys.
 		entries = m.tableKeys()
-	case m.fold.kind == foldConversations:
-		entries = m.conversationKeys()
 	case m.sessionSearch.typing:
 		// Leaving the box keeps a search; an empty box has none to keep.
 		entries = []key{
@@ -356,7 +330,7 @@ func (m *model) visitKeys() []key {
 		return nil
 	}
 	return []key{
-		{keys: []string{"ctrl+]"}, show: "ctrl-]", label: "back", group: "browser", keep: m.fold.kind == foldNone && !m.sessionSearch.typing && m.view.kind != viewSearch,
+		{keys: []string{"ctrl+]"}, show: "ctrl-]", label: "back", group: "browser", keep: !m.sessionSearch.typing && m.view.kind != viewSearch,
 			act: func(m *model) tea.Cmd { return m.returnStageKeys(current.id) }},
 		{keys: []string{"ctrl+d"}, show: "ctrl-d", label: "detach", group: "browser",
 			act: func(m *model) tea.Cmd {
@@ -374,7 +348,7 @@ func (m *model) refreshManually() tea.Cmd {
 	m.usageLane.trailing = true
 	m.quotaDetails.next = time.Time{}
 	inventory := m.refresh(true)
-	if m.fold.kind == foldNone && (m.catalogHasProblem() || m.savedBrowser.pendingProblem != "") {
+	if m.catalogHasProblem() || m.savedBrowser.pendingProblem != "" {
 		return tea.Batch(inventory, m.refreshSavedCatalog(true), m.readSavedReminders())
 	}
 	return inventory
@@ -675,7 +649,7 @@ func (m *model) keyHints(width int) line {
 	if m.keysOwner() == keysTenant {
 		return appendHint(nil, key{show: "ctrl+] then d", label: "return to sessions"})
 	}
-	if target := m.rowPrefix; target != nil && m.fold.kind == foldNone && m.page() == nil && m.bar == nil {
+	if target := m.rowPrefix; target != nil && m.page() == nil && m.bar == nil {
 		choices := []key{{show: "c", label: "all changes"}}
 		if target.row.actor.PID != 0 {
 			choices = append(choices, key{show: "v", label: "visibility"})

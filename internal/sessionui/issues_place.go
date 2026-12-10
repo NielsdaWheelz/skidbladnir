@@ -92,6 +92,5 @@ func (m *model) openIssues() tea.Cmd {
 			return m.leavePage(p, true)
 		}
 	}
-	m.leaveStatusQuestion()
 	return m.openPage(&page{place: issuesPlace{m}})
 }

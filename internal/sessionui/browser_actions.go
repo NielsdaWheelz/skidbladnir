@@ -110,7 +110,7 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 		lineOut = append(lineOut, span{text: strings.Repeat(" ", max(1, ageEnd-lineOut.width()-len(age))) + age, role: quietRole})
 	}
 	if action != "" {
-		tag := line{{text: action, role: goldRole, bold: m.savedBrowser.focusing && m.savedBrowser.actionFocus == row.key}}
+		tag := line{{text: action, role: goldRole}}
 		tag.mark(pointerTarget{kind: pointerRowActions, browser: row.key})
 		lineOut = append(lineOut, span{text: strings.Repeat(" ", max(1, width-lineOut.width()-len(action)))})
 		lineOut = append(lineOut, tag...)
@@ -172,7 +172,7 @@ func (m *model) openLiveActions() tea.Cmd {
 
 func (target *rowAction) current(m *model) bool {
 	if m.rail.moving || !m.outerFocused() || m.keysOwner() != keysList || m.page() != nil || m.bar != nil || m.rowPrefix != nil ||
-		m.fold.kind != foldNone || m.busy || m.closing != nil || m.quotaDetails.pending != nil {
+		m.busy || m.closing != nil || m.quotaDetails.pending != nil {
 		return false
 	}
 	current, why := m.rowActionSelection()

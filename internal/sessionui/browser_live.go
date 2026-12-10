@@ -91,7 +91,7 @@ func (m *model) acceptBrowserWork(r browserWorkRead) tea.Cmd {
 	}
 	m.wantedDecision = nil
 	current := m.selectedEntry()
-	if current == nil || current.key != *wanted || m.chat() != nil || m.fold.kind != foldNone || m.busy || m.blurred || m.activationDisarmed || m.rail.moving || m.rail.state.StageKeys {
+	if current == nil || current.key != *wanted || m.chat() != nil || m.busy || m.blurred || m.activationDisarmed || m.rail.moving || m.rail.state.StageKeys {
 		return nil
 	}
 	if current.target.Thread == "" {

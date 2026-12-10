@@ -381,7 +381,7 @@ func (m *model) prepareOpen(row *fleetclient.Row, number int) {
 		m.selectLinkedRow(row)
 	}
 	m.endSearch()
-	m.fold, m.reveal = fold{}, time.Time{}
+	m.reveal = time.Time{}
 	m.revealGeneration++
 }
 
@@ -441,13 +441,15 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.touch.pressed = pointerTarget{}
 		}
 	}
+	if state.StageKeys || !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
+		m.savedBrowser.prefix = nil
+	}
 	if state.StageKeys {
 		m.bar, m.home = nil, nil
 	} else if !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
 		m.blurCloseBar()
 	}
 	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
-		m.leaveStatusQuestion()
 		if p := m.chat(); p != nil {
 			p.leaveStatusQuestion()
 		}
@@ -488,10 +490,8 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			return movementResult{err: m.rail.client.Table(current.id)}
 		}))
 	}
-	// A fold with a write in flight stays open for its result.
 	sending := m.quotaDetails.pending != nil
 	if returned && current != nil && !m.busy && !sending {
-		m.closeFold()
 		m.endSearch()
 		m.selectVisit(current.ref)
 		if attempt != nil && current.restoreNotice != "" {

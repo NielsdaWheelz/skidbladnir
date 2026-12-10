@@ -17,6 +17,7 @@ type lifecycleMenu struct {
 	window                               *windowStatus
 	operation                            statusOperation
 	browser                              *model
+	host                                 savedHost
 	undo                                 *triageNotice
 	ctx                                  context.Context
 	client                               *fleetclient.Client
@@ -59,7 +60,7 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 			}
 		}
 		change.Selection = l.selection
-		a := triageAction{l.machine, l.thread, newUUID(), *change, l.current, l.provider, savedHost{}}
+		a := triageAction{l.machine, l.thread, newUUID(), *change, l.current, l.provider, l.host}
 		id, err := rememberSavedVisibility(l.ctx, l.client, a)
 		if err != nil {
 			l.busy = false
@@ -80,10 +81,19 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 		var result api.AppLifecycleReceipt
 		var err error
 		if q != nil {
-			result, err = l.client.EditTriage(l.ctx, l.machine, l.thread, id, *q, seen)
-			err = finishSavedVisibility(l.ctx, l.client, triageAction{l.machine, l.thread, id, *q, seen, l.provider, savedHost{}}, result, err)
+			switch {
+			case l.host.route == "":
+				result, err = l.client.EditTriage(l.ctx, l.machine, l.thread, id, *q, seen)
+			case q.Operation == "delete":
+				result, err = l.client.ConversationLifecycleAt(l.ctx, l.host.authority, l.host.route, l.thread, id, q)
+			default:
+				result, err = l.client.EditTriageAt(l.ctx, l.host.authority, l.host.route, l.thread, id, *q, seen)
+			}
+			err = finishSavedVisibility(l.ctx, l.client, triageAction{l.machine, l.thread, id, *q, seen, l.provider, l.host}, result, err)
 		} else if local, ok := l.client.PendingTriages(l.ctx, l.machine)[l.thread]; id == "" && ok {
 			result = local
+		} else if l.host.route != "" {
+			result, err = l.client.ConversationLifecycleAt(l.ctx, l.host.authority, l.host.route, l.thread, id, nil)
 		} else {
 			result, err = l.client.ConversationLifecycle(l.ctx, l.machine, l.thread, id, nil)
 		}
@@ -122,7 +132,7 @@ func (l *lifecycleMenu) accept(r lifecycleReply) {
 		return
 	}
 	if l.id != "" && l.change != nil && r.result.ID == l.id && (r.result.State == "applied" || r.result.State == "queued") {
-		l.undo.remember(triageAction{l.machine, l.thread, l.id, *l.change, l.current, l.provider, savedHost{}})
+		l.undo.remember(triageAction{l.machine, l.thread, l.id, *l.change, l.current, l.provider, l.host})
 	}
 	if r.result.Lifecycle != nil && r.result.State != "queued" {
 		if serverTime, err := time.Parse(time.RFC3339Nano, r.result.Lifecycle.ObservedAt); err == nil {
@@ -349,18 +359,22 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg, canConfirm bool) (tea.Cmd, bool) 
 			l.notice = ""
 			return nil, false
 		}
-		now := time.Now()
-		if !l.clock.IsZero() {
-			now = l.clock.Add(time.Since(l.sampled)).Local()
-		}
-		until := now.Add(time.Hour)
-		if key == "9" {
-			future := now.AddDate(0, 0, 1)
-			until = time.Date(future.Year(), future.Month(), future.Day(), 9, 0, 0, 0, now.Location())
-		}
-		q = api.AppLifecycleChange{Operation: "snooze", Until: until.Format(time.RFC3339)}
+		q = l.snoozeChange(key == "9")
 	default:
 		return nil, false
 	}
 	return l.send(&q, false), false
+}
+
+func (l *lifecycleMenu) snoozeChange(tomorrow bool) api.AppLifecycleChange {
+	now := time.Now()
+	if !l.clock.IsZero() {
+		now = l.clock.Add(time.Since(l.sampled)).Local()
+	}
+	until := now.Add(time.Hour)
+	if tomorrow {
+		future := now.AddDate(0, 0, 1)
+		until = time.Date(future.Year(), future.Month(), future.Day(), 9, 0, 0, 0, now.Location())
+	}
+	return api.AppLifecycleChange{Operation: "snooze", Until: until.Format(time.RFC3339)}
 }

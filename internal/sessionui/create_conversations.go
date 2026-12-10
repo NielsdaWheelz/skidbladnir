@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
@@ -20,10 +19,10 @@ type retainedSelection struct {
 	row   api.AgentConversationRow
 }
 
-// A browser detail keeps its exact row even when the fold hides that row.
+// The retained operation owns the exact row while checking or asking.
 type conversationPicker struct {
-	recovery   *recoveryChoice
-	opening    string
+	live       *api.LiveTarget
+	host       savedHost
 	scope      retainedScope
 	cwd, query string
 	cursor     int
@@ -33,16 +32,13 @@ type conversationPicker struct {
 	anchor                  browserRowKey
 	target                  *retainedSelection
 	screen                  string
-	choice                  string
 	lifecycle               *lifecycleMenu
 	changes                 *savedChangeMenu
-	changeResult            *savedChangeResult
 	changeOperation         statusOperation
 	sendingChange, planning bool
 	page                    api.AgentConversationPage
 	selected                []retainedSelection
-	bulk, bulkCustom        bool
-	bulkWake                string
+	bulk                    bool
 }
 type conversationSearch struct{ cancel context.CancelFunc }
 
@@ -57,44 +53,11 @@ func (m *model) conversationScopeProblem() string {
 	if m.blurred {
 		return "search paused"
 	}
-	p := m.fold.conversations
+	p := m.savedBrowser.detail
 	if p == nil {
 		return "selection changed"
 	}
 	return m.savedScopeProblem(p.scope)
-}
-
-func (m *model) finishSavedVisibility() tea.Cmd {
-	if p := m.fold.conversations; p != nil && p.screen == "visibility" && p.lifecycle == nil {
-		return m.closeSavedDetail(p)
-	}
-	return nil
-}
-
-func (m *model) conversationKeys() []key {
-	p := m.fold.conversations
-	switch {
-	case p.changes != nil:
-		return m.savedChangeKeys(p)
-	default:
-		return m.savedDetailKeys(p)
-	}
-}
-
-func (m *model) conversationLines(capacity, width int) []line {
-	p := m.fold.conversations
-	switch {
-	case p.changes != nil:
-		return m.savedChangeLines(p, capacity)
-	case p.lifecycle != nil:
-		var result []line
-		for _, s := range p.lifecycle.lines() {
-			result = append(result, line{{text: s}})
-		}
-		return result
-	default:
-		return m.savedDetailLines(p, capacity)
-	}
 }
 
 func retainedLabel(row api.AgentConversationRow) string {

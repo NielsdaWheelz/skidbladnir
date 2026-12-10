@@ -12,7 +12,7 @@ type paneStageNavigation struct {
 }
 
 func (m *model) paneModal() bool {
-	if m.bar != nil || m.page() != nil || m.side.popup != popupNone || m.fold.kind != foldNone {
+	if m.bar != nil || m.page() != nil || m.side.popup != popupNone {
 		return true
 	}
 	if p := m.chat(); p != nil {
@@ -101,7 +101,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 	case tea.PasteMsg:
 		if origin, ok := m.shortcutOrigin.(navManaged); ok {
 			m.shortcutOrigin, m.nav = nil, nil
-			if !m.samePaneReader(origin) || m.listKeys || m.fold.kind != foldNone || m.rail.moving || m.navOpening != nil {
+			if !m.samePaneReader(origin) || m.listKeys || m.rail.moving || m.navOpening != nil {
 				return nil, true
 			}
 			return nil, false
@@ -444,14 +444,6 @@ func (m *model) movePaneSelection(gesture paneGesture) tea.Cmd {
 		return tea.Batch(observed, m.resumePane(e.binding))
 	case paneInvoke:
 		command := m.invokePane(s.region, e.item.target)
-		// Browser forms need the rail's keys. The checkout popup takes its own
-		// keys from tmux and never routes them through either pane.
-		if m.navRoute != nil && m.fold.kind != foldNone && m.rail.state.StageKeys {
-			v := m.nativeVisit()
-			command = tea.Batch(command, m.moveKeys(func() movementResult {
-				return movementResult{err: m.rail.client.Keys(v.id, false)}
-			}))
-		}
 		return tea.Batch(observed, command)
 	}
 	return observed

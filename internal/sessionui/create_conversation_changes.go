@@ -33,14 +33,6 @@ func (m *model) readSavedReminders() tea.Cmd {
 type savedChangeMenu struct {
 	change   fleetclient.SavedConversationChange
 	checking bool
-	problem  string
-}
-
-type savedChangeResult struct {
-	change   fleetclient.SavedConversationChange
-	status   string
-	terminal bool
-	failed   bool
 }
 
 type savedConversationActionMsg struct {
@@ -54,7 +46,7 @@ type savedConversationActionMsg struct {
 }
 
 func (m *model) changeSavedConversation(row api.AgentConversationRow, operation string, confirm bool) tea.Cmd {
-	p := m.fold.conversations
+	p := m.savedBrowser.detail
 	if p == nil || p.target == nil || p.sendingChange || m.conversationScopeProblem() != "" {
 		return nil
 	}
@@ -84,7 +76,7 @@ func (m *model) sendSavedConversation(p *conversationPicker, host savedHost, row
 	}
 	op := m.status.beginEffect()
 	p.changeOperation = op
-	p.sendingChange, p.changeResult = true, nil
+	p.sendingChange = true
 	client, ctx := m.client, m.ctx
 	return tea.Batch(m.readSavedReminders(), func() tea.Msg {
 		receipt, err := client.ChangeConversationAt(ctx, host.authority, host.route, change.ID, change.Request)
@@ -154,10 +146,10 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 		p.sendingChange = false
 	}
 	status, terminal, failed := savedChangeOutcome(msg)
-	if failed && terminal {
+	if failed {
 		m.status.finish(msg.operation, statusFailure{savedChangeLabel(msg.change) + " · " + status})
 	} else {
-		m.status.finish(msg.operation, nil)
+		m.status.finish(msg.operation, statusReceipt{savedChangeLabel(msg.change) + " · " + status})
 	}
 	q := msg.change.Request
 	if terminal && (msg.receipt.State == "applied" || msg.receipt.State == "observed") {
@@ -177,16 +169,14 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 			m.triage.remember(triageAction{msg.change.Machine, q.Conversation.Thread, msg.change.ID, api.AppLifecycleChange{Operation: op, Selection: &api.SavedConversationScope{Profile: q.Profile, Account: q.Conversation.Account, CWD: q.CWD}}, nil, q.Conversation.Provider, savedHost{}})
 		}
 	}
-	if p == m.fold.conversations && (msg.menu == nil || msg.menu == p.changes) {
-		p.changes = &savedChangeMenu{change: msg.change}
-		p.changeResult = &savedChangeResult{msg.change, status, terminal, failed}
+	if p == m.savedBrowser.detail {
+		m.closeSavedDetail(p)
 	}
 	return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog())
 }
 
 func (m *model) openSavedReminder(p *conversationPicker, change fleetclient.SavedConversationChange, check bool) tea.Cmd {
 	p.changes = &savedChangeMenu{change: change}
-	p.changeResult = nil
 	if check {
 		return m.checkSavedReminder(p)
 	}
@@ -198,7 +188,7 @@ func (m *model) checkSavedReminder(p *conversationPicker) tea.Cmd {
 	if v == nil || v.checking {
 		return nil
 	}
-	v.checking, v.problem, p.changeResult = true, "", nil
+	v.checking = true
 	change, ctx, client := v.change, m.ctx, m.client
 	op := m.status.begin()
 	p.changeOperation = op
@@ -214,30 +204,30 @@ func (m *model) checkSavedReminder(p *conversationPicker) tea.Cmd {
 	}
 }
 
-func (m *model) savedChangeKeys(p *conversationPicker) []key {
-	v := p.changes
-	dismiss := func(m *model) tea.Cmd {
-		if err := m.client.DismissConversationChange(m.ctx, v.change.Machine, v.change.ID); err != nil {
-			v.problem = "could not dismiss local reminder"
+func (m *model) askDismissSavedReminder(row browserRow) tea.Cmd {
+	changeIndex := slices.IndexFunc(m.savedBrowser.pending, func(c fleetclient.SavedConversationChange) bool {
+		return c.Machine == row.key.scope.machine && c.ID == row.key.id
+	})
+	if changeIndex < 0 {
+		return nil
+	}
+	change := m.savedBrowser.pending[changeIndex]
+	q := &question{verb: "dismiss"}
+	q.check = func(m *model) barFacts {
+		if !slices.Contains(m.savedBrowser.pending, change) {
+			return barFacts{ended: statusFailure{"reminder is gone"}}
+		}
+		return barFacts{subject: change.Label, evidence: []string{"local reminder only · does not cancel the host action"}}
+	}
+	q.perform = func(m *model) tea.Cmd {
+		if err := m.client.DismissConversationChange(m.ctx, change.Machine, change.ID); err != nil {
+			m.fail("could not dismiss local reminder")
 			return nil
 		}
-		m.closeSavedDetail(p)
 		return m.readSavedReminders()
 	}
-	back := key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
-		if r := p.changeResult; r != nil && r.terminal {
-			return dismiss(m)
-		}
-		return m.closeSavedDetail(p)
-	}}
-	if v.checking {
-		return []key{back}
-	}
-	if r := p.changeResult; r != nil && r.terminal {
-		return []key{back, {keys: []string{"enter"}, show: "enter", label: "done", rank: 1, act: dismiss}}
-	}
-	return []key{back, {keys: []string{"enter"}, show: "enter", label: "check again", rank: 1, act: func(m *model) tea.Cmd { return m.checkSavedReminder(p) }},
-		{keys: []string{"x"}, show: "x", label: "dismiss locally", rank: 2, act: dismiss}}
+	m.ask(q)
+	return nil
 }
 
 func savedChangeLabel(change fleetclient.SavedConversationChange) string {
@@ -249,17 +239,4 @@ func savedChangeLabel(change fleetclient.SavedConversationChange) string {
 		op = "delete native archive"
 	}
 	return op + " · " + change.Label
-}
-
-func (m *model) savedChangeLines(p *conversationPicker, capacity int) []line {
-	v := p.changes
-	if v == nil {
-		return nil
-	}
-	header := "pending change · check again"
-	if v.checking {
-		header = "checking original receipt…"
-	}
-	rows := []line{{{text: header, bold: true}}}
-	return append(rows, line{{text: savedChangeLabel(v.change)}}, line{{text: m.profileIdentity(v.change.Machine, v.change.Request.Conversation.Provider, v.change.Request.Profile).Mark() + " on " + v.change.Machine}}, line{{text: "action " + v.change.ID}})
 }

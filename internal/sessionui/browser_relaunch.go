@@ -79,7 +79,7 @@ func (m *model) resumeBrowser() browserResume {
 
 func (m *model) relaunchBrowser() tea.Cmd {
 	if m.rail.moving || m.navOpening != nil ||
-		m.fold.kind != foldNone || m.chat() != nil && m.chat().paneModal() {
+		m.chat() != nil && m.chat().paneModal() {
 		m.fail("leave this editor before relaunching")
 		return nil
 	}

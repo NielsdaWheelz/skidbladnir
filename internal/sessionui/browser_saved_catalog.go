@@ -245,7 +245,7 @@ func (m *model) catalogHasProblem() bool {
 
 func (m *model) catalogAction(c *savedCatalog, source *savedSource) *savedStatusAction {
 	reasons, _ := source.coverage.(savedPartial)
-	if !c.closedOnly || source.cancel != nil || m.fold.kind != foldNone || m.busy || m.blurred ||
+	if !c.closedOnly || source.cancel != nil || m.busy || m.blurred ||
 		!slices.Contains(reasons, api.CatalogWriterStateUnknown) || m.savedScopeProblem(source.scope) != "" {
 		return nil
 	}

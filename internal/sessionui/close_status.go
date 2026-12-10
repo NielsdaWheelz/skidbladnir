@@ -46,15 +46,6 @@ func (m *model) reconcileCloses(peer fleetclient.Peer) {
 	}
 }
 
-func (m *model) leaveStatusQuestion() {
-	if p := m.fold.conversations; p != nil {
-		if p.lifecycle != nil {
-			p.lifecycle.confirmDelete = false
-		}
-
-	}
-}
-
 func (m *model) actionStatus() statusForeground {
 	if open := m.rail.waitingReader; open != nil && m.navOpening == nil {
 		return statusWorking{"opening " + open.reader.name + "… · esc cancel"}
@@ -62,12 +53,12 @@ func (m *model) actionStatus() statusForeground {
 	if m.chat() != nil {
 		return nil
 	}
-	if p := m.fold.conversations; p != nil {
+	if p := m.savedBrowser.detail; p != nil {
 		switch {
 		case p.sendingChange:
 			return statusWorking{"updating saved conversation…"}
-		case p.lifecycle != nil && p.lifecycle.confirmDelete:
-			return p.lifecycle.deleteQuestion()
+		case p.search != nil || p.planning || p.lifecycle != nil && p.lifecycle.busy:
+			return statusWorking{"checking saved conversation…"}
 
 		}
 	}

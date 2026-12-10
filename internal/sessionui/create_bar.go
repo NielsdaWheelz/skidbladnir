@@ -281,7 +281,7 @@ type createSetupRead struct {
 }
 
 func (m *model) requestLaunch(origin navBinding, target api.LiveTarget, clone, drawer bool) tea.Cmd {
-	if m.busy || m.bar != nil || m.fold.kind != foldNone {
+	if m.busy || m.bar != nil {
 		return nil
 	}
 	if !clone {
