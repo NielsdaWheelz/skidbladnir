@@ -1965,10 +1965,10 @@ filter live rows, not the saved catalog. agent history has its own search.
 **size.** the browser clips text to physical cells. the bar, the window's
 last three rows, holds status, the caption and key hints in every layout.
 the minimum window height is four rows, which keeps one list row. below it
-skid paints only `enlarge`. `q` and `ctrl+c` quit. skid drops other key presses,
-pastes and mouse events, and continues handling resize and focus. the strip
-requires five rows and six columns. the browser tab bar requires six rows, and
-the blank after the strip and bar requires twelve.
+skid paints only `enlarge`. `q` and `ctrl+c` quit unless a write is in flight.
+skid drops other key presses, pastes and mouse events, and continues handling
+resize and focus. the strip requires five rows and six columns. the browser
+tab bar requires six rows. the blank after the strip and bar requires twelve.
 
 a key that opens an effect fold or sends its action checks the current
 window. `x`, `s` and their send keys require the whole question and effect.

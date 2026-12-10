@@ -298,7 +298,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if m.height < minimumHeight {
 		switch input := message.(type) {
 		case tea.KeyPressMsg:
-			if key := input.String(); key == "ctrl+c" || key == "q" {
+			if key := input.String(); !m.busy && m.quotaDetails.pending == nil && (key == "ctrl+c" || key == "q") {
 				return m, tea.Quit
 			}
 			return m, nil

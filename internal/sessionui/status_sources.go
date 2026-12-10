@@ -66,9 +66,6 @@ func (m *model) statusPresentation() statusPresentation {
 }
 
 func (m *model) statusFrame(width, bodyWidth, bodyHeight int) statusPresentation {
-	if _, height := m.windowSize(); height < minimumHeight {
-		return statusPresentation{}
-	}
 	return m.status.frame(m.statusForeground(), m.statusConditions(), width, bodyWidth, bodyHeight)
 }
 
@@ -179,10 +176,9 @@ func (m *model) statusPainted() bool {
 }
 
 func (m *model) statusCanConfirm() bool {
-	width, height := m.windowSize()
 	q, ok := m.statusForeground().(statusQuestion)
-	return ok && height >= minimumHeight && m.ownsStatusKeys() && !m.blurred && !m.rail.moving &&
-		(m.chat() == nil || !m.chat().blurred) && q.fits(width) &&
+	return ok && m.ownsStatusKeys() && !m.blurred && !m.rail.moving &&
+		(m.chat() == nil || !m.chat().blurred) && q.fits(m.statusWidth()) &&
 		(m.navOutput == nil || q == m.status.question && m.statusPainted())
 }
 

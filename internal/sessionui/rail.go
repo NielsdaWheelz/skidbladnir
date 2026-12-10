@@ -595,7 +595,7 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	var ended, action tea.Cmd
 	if m.nativeVisit() != nil {
 		ended = m.readRail(nil)
-		if m.rail.moving || m.rail.err != nil || m.chat() != nil {
+		if m.height < minimumHeight || m.rail.moving || m.rail.err != nil || m.chat() != nil {
 			return ended
 		}
 		if _, pointer := message.(tea.MouseMsg); !pointer && m.rail.state.StageKeys {

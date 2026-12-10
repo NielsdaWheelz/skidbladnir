@@ -224,6 +224,9 @@ func (m *model) keys() []key {
 		entries = []key{
 			{keys: []string{"y"}, show: "y", label: "send", rank: 1,
 				can: func(m *model) string {
+					if !m.statusCanConfirm() {
+						return "enlarge to confirm"
+					}
 					f := m.fold
 					current := m.rowForReference(f.request.Ref)
 					if current == nil {
@@ -231,9 +234,6 @@ func (m *model) keys() []key {
 					}
 					if !current.Available {
 						return f.name + " on " + f.machine + " is " + m.rowUnavailability(*current) + "; nothing was sent."
-					}
-					if !m.statusCanConfirm() {
-						return "enlarge to confirm"
 					}
 					return ""
 				},

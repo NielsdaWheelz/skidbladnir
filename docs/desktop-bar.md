@@ -86,7 +86,7 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 - rows counted from the bottom: keys at h−1, caption at h−2, status at h−3.
 - this holds in the table (<110), rail (110–161) and wide (162+) layouts, with or without a stage, and in standalone managed `skid enter`.
 - the stage ends at h−4 and its size is fixed for a given window size.
-- the minimum window height is 4. below it skid paints only `enlarge`. `q` and `ctrl+c` quit. skid drops other key presses, pastes and mouse events.
+- the minimum window height is 4. below it skid paints only `enlarge`. `q` and `ctrl+c` quit unless a write is in flight. skid drops other key presses, pastes and mouse events.
 - direct native `skid enter` has no bar. the guest owns the tty.
 - while idle, every layout shows the same three rows, including a table with a stage and standalone mode.
   - status: notices, by today's priority.
@@ -506,7 +506,7 @@ good content:
 
 - **deleted**:
   - `fold.go`, all of it: fold kinds, `foldLines`, `composeInline`, `composeFoot`, `capacity`, `foldRoom`, the lost fold.
-  - `statusQuestion` with its `[y/n]`, `yes`, `bodyFits`, `consequence` and `statusAtFooter`.
+  - `statusQuestion` with its `[y/n]`, `yes`, `bodyFits` and `consequence`.
   - `leaveStatusQuestion`.
   - `close_review.go` except `CloseReviewResult` and `CloseReviewProgress`.
   - the y grant of `review_input.go`: `explicitPress`, `earlyY`, the question counters, `WorkYHandled`, `EarlyConfirmation`, `ErrEarlyConfirm`. `Park`, `drainTTY` and framing stay.

@@ -192,7 +192,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		}
 		if m.navRoute != nil {
 			updated := m.readRail(nil)
-			if m.rail.state.StageKeys || m.nav == nil {
+			if m.height < minimumHeight || m.rail.state.StageKeys || m.nav == nil {
 				return updated, true
 			}
 			m.shortcutOrigin = nil

@@ -53,10 +53,9 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 		t.Fatalf("a window below the minimum height painted more than enlarge: %q", got)
 	}
 	m.width, m.fold = 80, fold{kind: foldConfirm, name: "a", machine: "b"}
-	for height, want := range map[int]bool{minimumHeight: true, minimumHeight - 1: false} {
-		if m.height = height; m.statusCanConfirm() != want {
-			t.Fatalf("height %d: a question below the minimum must not confirm", height)
-		}
+	m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if m.browserNavigated || m.fold.kind != foldConfirm {
+		t.Fatal("enlarge dispatched a confirmation for the hidden question")
 	}
 }
 
@@ -135,10 +134,57 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 	if m.view.words != "" || m.cursor != 0 {
 		t.Fatal("enlarge edited the search or moved the hidden cursor")
 	}
-	for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
-		_, cmd := m.Update(key)
-		if cmd == nil || cmd() != (tea.QuitMsg{}) {
-			t.Fatalf("%s did not quit from enlarge", key.String())
-		}
+	for _, state := range []struct {
+		name    string
+		busy    bool
+		pending *quotaConfirmation
+	}{{name: "idle"}, {name: "busy", busy: true}, {name: "quota pending", pending: &quotaConfirmation{}}} {
+		t.Run(state.name, func(t *testing.T) {
+			m.busy, m.quotaDetails.pending = state.busy, state.pending
+			for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
+				_, cmd := m.Update(key)
+				if state.busy || state.pending != nil {
+					if cmd != nil {
+						t.Fatalf("enlarge acted on %s during a write", key)
+					}
+				} else if cmd == nil || cmd() != (tea.QuitMsg{}) {
+					t.Fatalf("%s did not quit from enlarge", key)
+				}
+			}
+		})
+	}
+}
+
+func TestR5GrantAfterRegrow(t *testing.T) {
+	m := model{width: 80, height: 24, cursor: -1, ctx: t.Context(), ground: ground{noColor: true},
+		client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"})}
+	m.rebuild()
+	m.navOutput = &paneOutput{}
+	m.fold = fold{kind: foldConfirm, name: "a", machine: "b"}
+	m.View()
+	m.navOutput.statusFrame.Store(m.status.version)
+	if !m.statusCanConfirm() {
+		t.Fatal("the initial painted question did not grant confirmation")
+	}
+	m.height = minimumHeight - 1
+	m.View()
+	m.height = 24
+	if m.statusCanConfirm() {
+		t.Fatal("regrowing restored the old grant before painting")
+	}
+	m.View()
+	if m.statusCanConfirm() {
+		t.Fatal("an unwritten frame granted confirmation")
+	}
+	m.navOutput.statusFrame.Store(m.status.version)
+	if !m.statusCanConfirm() {
+		t.Fatal("the newly painted frame did not restore the grant")
+	}
+}
+
+func TestEnlargeMarksLaunchFrame(t *testing.T) {
+	m := model{width: 80, height: minimumHeight - 1, launchVisit: &visitLaunch{paint: 7}}
+	if got := m.View().WindowTitle; got != paneFrameTitle+"7" {
+		t.Fatalf("enlarge launch frame title = %q", got)
 	}
 }

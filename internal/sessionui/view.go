@@ -345,7 +345,11 @@ func (m *model) View() tea.View {
 		if height > 0 {
 			lines[height-1] = statusLine("enlarge", quietRole, width)
 		}
-		return tea.View{Content: m.render(lines), AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
+		view := tea.View{Content: m.render(lines), AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
+		if v := m.launchVisit; v != nil && v.paint != 0 {
+			view.WindowTitle = paneFrameTitle + strconv.FormatUint(v.paint, 10)
+		}
+		return view
 	}
 	if launch {
 		return m.visitLaunchView()
@@ -395,7 +399,7 @@ func (m *model) View() tea.View {
 	m.status.record(painted.status)
 	frame := m.paintPaneFrame(painted)
 	m.updatePaneFrame(frame)
-	paneHints := painted.status.question.consequence == "" && m.side.popup != popupShown
+	paneHints := painted.status.question.consequence == ""
 	if region, choice, active := m.paneFocus(); active {
 		m.markPaneFrame(painted, region, choice)
 		if paneHints {
