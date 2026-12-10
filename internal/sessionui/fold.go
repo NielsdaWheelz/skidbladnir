@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -14,42 +13,30 @@ type foldKind uint8
 
 const (
 	foldNone foldKind = iota
-	foldConfirm
 	foldBranch
-	foldParent
-	foldRename
-	foldGroup
 	foldDraft
 	foldConversations
 	foldLiveActions
 	foldKeys
-	foldDetails
 	foldUsage
 )
 
 type fold struct {
 	kind          foldKind
-	request       fleetclient.Request
-	name, machine string
 	seeded        bool
 	branch        *branchDialog
 	usage         usagePage
 	conversations *conversationPicker
 	browser       browserRowKey
 	actionIndex   int
-	lost          *lostDraft
 }
 
 func (f fold) savedConversationPicker() bool {
 	return f.kind == foldConversations && f.conversations != nil && f.conversations.worktrees == nil
 }
 
-func (f fold) metadata() bool {
-	return f.kind == foldRename || f.kind == foldGroup
-}
-
 func (f fold) inline() bool {
-	return f.lost == nil && (f.metadata() || f.kind == foldParent || f.kind == foldDraft && f.seeded)
+	return f.kind == foldDraft && f.seeded
 }
 
 // A lost opening never acquires the successor row, even if its subject returns.
@@ -62,25 +49,10 @@ func (m *model) reconcileRowLoss(lostMachine string) {
 	}
 	if lostMachine != "" {
 		switch m.fold.kind {
-		case foldConfirm:
-			m.fail(m.fold.name + " on " + m.fold.machine + " is no longer listed · interrupt not sent")
-			m.fold = fold{}
-			m.activationDisarmed = true
-		case foldRename, foldGroup, foldParent:
-			if m.fold.lost == nil {
-				m.captureLostDraft()
-			}
 		case foldDraft:
 			m.fold.seeded = false
 		case foldConversations:
 			m.fold.conversations.draft.seeded = false
-		}
-	}
-	if editor := m.metadata; editor != nil && m.parkedWrite == nil && !m.fold.metadata() && m.rowForReference(editor.request.Ref) == nil {
-		if editor.checking {
-			m.retainDraft(editor.lostDraft())
-		} else {
-			m.metadata = nil
 		}
 	}
 }
@@ -102,16 +74,9 @@ func (m *model) foldRoom(f fold) string {
 	chrome := m.chromeFor(f)
 	width := max(0, chrome.rowWidth-rowNameStart)
 	capacity := f.capacity(chrome.body)
-	subject := f.name + " on " + f.machine
 	var count, cells int
 	var action string
 	switch f.kind {
-	case foldParent:
-		count, cells, action = 2, 12, "to edit parent of "+subject
-	case foldRename:
-		count, cells, action = 1, len("name  ")+8, "to rename "+subject
-	case foldGroup:
-		count, cells, action = 2, len("group  ")+16, "to change the group of "+subject
 	case foldDraft:
 		count, cells, action = 6, 19, "for the new session draft"
 	case foldConversations:
@@ -167,7 +132,7 @@ func (f *frame) composeInline(cursor int, lines []line) {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldUsage || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
+	return f.kind == foldUsage || f.kind == foldBranch || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -257,29 +222,6 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 	var raised []bool
 	background := m.ground.raise
 	switch {
-	case dialog.lost != nil:
-		d := dialog.lost
-		room := max(0, width-len(d.field)-2)
-		row := line{{text: d.field + "  "}}
-		row = d.draft.appendRow(row, room, true, nil)
-		if d.draft.text() == "" && d.field == "parent" {
-			row = append(row, span{text: trimField(d.selectedLabel, room, true), role: quietRole})
-		}
-		lines = append(lines, row)
-		for _, s := range wrapped(d.name+" on "+d.host+" is no longer listed · "+d.verdict(m), width) {
-			lines = append(lines, line{{text: s, role: quietRole}})
-		}
-		if d.field == "parent" && d.draft.text() != "" {
-			for _, s := range wrapped("selected parent  "+d.selectedLabel, width) {
-				lines = append(lines, line{{text: s, role: quietRole}})
-			}
-		}
-	case dialog.kind == foldDetails:
-		window := m.historyWindow(capacity, width)
-		at := min(m.detailOffset, window.last())
-		for _, text := range window.rows[at:min(len(window.rows), at+window.room)] {
-			lines = append(lines, line{{text: text}})
-		}
 	case dialog.kind == foldUsage:
 		// The page draws on the ground; only the cursor's block is raised.
 		background = nil
@@ -287,42 +229,8 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 		for len(lines) < capacity {
 			lines = append(lines, nil)
 		}
-	case dialog.kind == foldBranch, dialog.kind == foldConfirm:
+	case dialog.kind == foldBranch:
 		return nil
-	case dialog.kind == foldParent:
-		lines = m.parentLines(width)
-	case dialog.metadata():
-		editor := m.metadata
-		editing := !m.busy && !editor.checking && !editor.saveFocused
-		label, room := "name  ", width-6
-		var focus func() bool
-		if dialog.kind == foldGroup {
-			label, room = "group  ", (width-7)/2
-			if !m.busy && !editor.checking {
-				focus = func() bool { editor.saveFocused = false; return true }
-			}
-		}
-		row := line{{text: label, role: quietRole}}
-		if fields := editor.draft.paint(room, 1, editing, focus); len(fields) > 0 {
-			for _, part := range fields[0] {
-				part.bold = editing
-				row = append(row, part)
-			}
-		}
-		lines = append(lines, row)
-		if dialog.kind == foldRename {
-			break
-		}
-		preview, pickerRole := m.groupCandidate(editor.draft.text(), &editor.selection, width-row.width()-2)
-		if !editing {
-			pickerRole = quietRole
-		}
-		lines[0] = append(row, span{text: "  " + preview, role: pickerRole})
-		_, verdict, _ := m.metadataRequest(false)
-		lines = append(lines, line{{text: "save", bold: !m.busy && !editor.checking && editor.saveFocused}, {text: "  " + verdict, role: quietRole}})
-		if editor.saveFocused && capacity == 1 {
-			lines = lines[1:]
-		}
 	case dialog.kind == foldDraft:
 		background = m.ground.forge
 		lines = m.createLines(capacity, width)
@@ -372,20 +280,6 @@ func trimField(text string, room int, focused bool) string {
 		return "…" + tail(text, room-1)
 	}
 	return text
-}
-
-// candidate draws a choice as its field will read after tab, within width: both
-// marks kept and the label's tail inside them.
-func candidate(label string, width int) string {
-	return "‹ " + trimField(cmp.Or(displaytext.SingleLine(label), "—"), width-4, true) + " ›"
-}
-
-// groupCandidate is the selected group as a gold candidate, or a quiet status.
-func (m *model) groupCandidate(draft string, selection *groupSelection, width int) (string, role) {
-	if choice, _, selected := selection.current(m.groupChoices(draft)); selected {
-		return candidate(choice.label.String(), width), goldRole
-	}
-	return "no choice selected", quietRole
 }
 
 func sessionFormField(name, value string, width int, focused, choice, keepTail bool) line {

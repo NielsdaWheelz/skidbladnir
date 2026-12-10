@@ -77,7 +77,7 @@ func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sou
 					old.Pane != pane || old.Serial != source.EmptySerial || old.Nonce != source.Nonce ||
 					!slices.Contains(source.Sessions, old.Server.SessionToken(old.Session)) {
 					next := slot.Intent
-					next.AppThread, next.NativeThread, next.Evidence, next.Reason = "", "", "", "reservation_replaced"
+					next.AppThread, next.NativeThread, next.Evidence, next.Title, next.Reason = "", "", "", "", "reservation_replaced"
 					origin := closeDigest([]byte(operation + "/" + pane))
 					if err := invalidateRecoveryObservation(ctx, tx, slot, time.Now().UnixMilli(), origin, next); err != nil {
 						return err

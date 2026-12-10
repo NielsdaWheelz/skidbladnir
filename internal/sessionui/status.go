@@ -14,9 +14,8 @@ import (
 
 type statusForeground interface{ foregroundStatus() }
 type statusQuestion struct {
-	text, yes   string
-	bodyFits    bool
-	consequence string
+	text, yes string
+	bodyFits  bool
 }
 type statusWorking struct{ text string }
 type statusProgress struct{ text string }
@@ -32,7 +31,7 @@ func (q statusQuestion) prompt() string {
 }
 
 func (q statusQuestion) fits(width int) bool {
-	return q.bodyFits && max(ansi.StringWidth(q.prompt()), ansi.StringWidth(q.consequence)) <= width
+	return q.bodyFits && ansi.StringWidth(q.prompt()) <= width
 }
 
 type statusResult interface{ resultStatus() }
@@ -105,6 +104,14 @@ func (s *windowStatus) track(operation statusOperation) {
 func (s *windowStatus) beginEffect() statusOperation {
 	operation := s.begin()
 	s.track(operation)
+	return operation
+}
+
+func (s *windowStatus) beginWork(text string) statusOperation {
+	operation := s.beginEffect()
+	pending := s.slot.(statusPending)
+	pending.copy = text
+	s.slot = pending
 	return operation
 }
 
@@ -376,8 +383,8 @@ func (shown *statusPresentation) inspect(selection statusInspection, failure str
 	shown.inspectionHints = statusLine(hints, quietRole, width)
 }
 
-func (s *windowStatus) record(shown statusPresentation) {
-	if s.painted != shown.key || s.question != shown.question {
+func (s *windowStatus) record(shown statusPresentation, changed bool) {
+	if changed || s.painted != shown.key || s.question != shown.question {
 		s.painted, s.question = shown.key, shown.question
 		s.version++
 	}

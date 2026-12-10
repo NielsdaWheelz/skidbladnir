@@ -19,6 +19,7 @@ type field struct {
 	width, scroll int
 	accept        func(string) bool
 	masked        bool
+	escaped       bool
 }
 
 func newField(value string, mode textedit.Mode, accept func(string) bool) field {
@@ -138,6 +139,9 @@ func (f *field) glyph(atom textedit.Atom) string {
 		return "•"
 	}
 	text, _ := atom.Text()
+	if f.escaped {
+		return barValue(text)
+	}
 	return text
 }
 
@@ -318,14 +322,8 @@ func (m *model) fieldEffect(f *field, input fieldInput) tea.Cmd {
 
 func (m *model) activeBrowserField() (*field, func() tea.Cmd) {
 	switch {
-	case m.fold.lost != nil:
-		return &m.fold.lost.draft, nil
 	case m.busy:
 		return nil, nil
-	case m.fold.metadata():
-		return m.metadataField(), func() tea.Cmd { m.metadataChanged(); return nil }
-	case m.fold.kind == foldParent && m.parentEditor.choosing():
-		return &m.parentEditor.query, m.parentQueryChanged
 	case m.fold.kind == foldConversations:
 		p := m.fold.conversations
 		if l := p.lifecycle; l != nil {

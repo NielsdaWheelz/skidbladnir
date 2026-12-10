@@ -142,13 +142,23 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 		}
 		var page api.CurrentPage
 		if json.Unmarshal(body, &page) != nil || page.Rows == nil || len(page.Rows) > api.CurrentPageRows || page.ObservedAt.IsZero() {
+			// Older variants can fail the current row decoder before its header is checked.
+			var header struct {
+				CurrentProtocol string `json:"currentProtocol"`
+			}
+			if cursor == "" && json.Unmarshal(body, &header) == nil && header.CurrentProtocol != api.CurrentProtocol {
+				return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
+			}
 			return Peer{}, Failed("protocol_error", "not_sent").Error
 		}
 		if cursor == "" {
+			if page.CurrentProtocol != api.CurrentProtocol {
+				return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
+			}
 			if page.Authority == nil {
 				return Peer{}, Failed("protocol_error", "not_sent").Error
 			}
-			if page.Authority.Protocol != api.LifecycleProtocol || page.CurrentProtocol != api.CurrentProtocol {
+			if page.Authority.Protocol != api.LifecycleProtocol {
 				return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
 			}
 			if page.Authority.Host != target.Machine ||
@@ -186,6 +196,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 				return Peer{}, Failed("protocol_error", "not_sent").Error
 			}
 			session.Slot, session.Readiness, session.Surface, session.Scope = &row.Slot, row.State.Readiness, row.State.Surface, row.Scope
+			session.RecoveryReason, session.Candidate = row.State.Reason, row.Candidate
 			session.LiveTargets = []api.LiveTarget{live}
 			peer.Sessions = append(peer.Sessions, session)
 		}
@@ -270,7 +281,7 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 	if row.Status != nil && row.Status.Valid() {
 		status = *row.Status
 	}
-	session := Session{Name: row.Name, NameMode: string(api.NameAutomatic), CWD: row.Workspace, Group: label, TerminalStatus: status}
+	session := Session{Name: row.Name, CWD: row.Workspace, Group: label, TerminalStatus: status}
 	if native, ok := RawTerminalForLive(target); ok {
 		session.Ref, session.ActivePaneID, session.ForegroundUnknown = native.cliRef(), native.PaneID, true
 		if native.Root != "" {
@@ -303,8 +314,8 @@ func (row Session) ManagedLiveTarget() (api.LiveTarget, bool) {
 }
 
 // ResolveRecovery submits exactly the saved selection under the observed host authority.
-func (c *Client) ResolveRecovery(ctx context.Context, caps api.HostIdentity, key api.OperationKey, slot api.RecoverySlotRef, conversation api.ReviewConversation) (api.LifecycleLaunchReceipt, error) {
-	return c.PutLifecycleLaunch(ctx, caps, key, api.ResolveRecoveryCreate{SessionID: slot.SessionID, ExpectedRevision: slot.Revision,
+func (c *Client) ResolveRecovery(ctx context.Context, caps api.HostIdentity, key api.OperationKey, slot api.RecoverySlotRef, conversation api.ReviewConversation, useProfileSettings bool) (api.LifecycleLaunchReceipt, error) {
+	return c.PutLifecycleLaunch(ctx, caps, key, api.ResolveRecoveryCreate{UseProfileSettings: useProfileSettings, SessionID: slot.SessionID, ExpectedRevision: slot.Revision,
 		Saved: api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: conversation}})
 }
 
@@ -313,6 +324,9 @@ func (c *Client) DiscardRecovery(ctx context.Context, caps api.HostIdentity, key
 }
 
 func (s Session) RecoveryNotice() string {
+	if s.RecoveryReason != "" {
+		return "recovery · " + strings.ReplaceAll(s.RecoveryReason, "_", " ")
+	}
 	switch s.Readiness {
 	case api.RecoveryNeedsChoice:
 		return "would need a conversation choice"
@@ -325,11 +339,17 @@ func (s Session) RecoveryNotice() string {
 func RecoveryLabel(state api.RecoveryCurrentState) string {
 	switch state.Kind {
 	case "choose":
-		return "choose a conversation"
+		if state.Reason == "choose_reopen_settings" {
+			return "choose reopen settings"
+		}
+		return "choose a conversation · " + strings.ReplaceAll(state.Reason, "_", " ")
 	case "opening":
 		return "reopening…"
 	case "unverified":
-		return "opened terminal · conversation unverified"
+		if state.Reason == "close_unverified" {
+			return "close not yet verified"
+		}
+		return strings.ReplaceAll(state.Reason, "_", " ")
 	case "blocked":
 		return "blocked · " + strings.ReplaceAll(state.Reason, "_", " ")
 	}

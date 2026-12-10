@@ -237,17 +237,6 @@ func (m *model) openSeededDraft(seed createForm, cwd string) string {
 	return ""
 }
 
-func (m *model) parentChoices(query string, excluded *api.SessionRef) []api.SessionRef {
-	var refs []api.SessionRef
-	for _, choice := range parentCandidates(m.peers, query) {
-		id := api.SessionRef(choice.key.(parentValue))
-		if excluded == nil || !m.parentMoveExcluded(id, *excluded) {
-			refs = append(refs, id)
-		}
-	}
-	return refs
-}
-
 // parentRow is the available session a parent choice names, or nil.
 func (m *model) parentRow(id api.SessionRef) *fleetclient.Row {
 	if node := m.tree[id]; node != nil && node.row.Available && !node.row.Session.ParentUnresolved {

@@ -8,12 +8,15 @@ import base64
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import unicodedata
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import closing
 from datetime import UTC, datetime
+from functools import cache
 from itertools import islice, product
 from pathlib import Path
 from typing import Any
@@ -32,6 +35,7 @@ from ._codex_catalog import (
     exact_membership,
     indexed_members,
     membership_pages,
+    pages,
 )
 from ._codex_worker_controls import thread_membership
 from ._worker_qualification import CODEX_ACCOUNT_OPERATIONS, load_qualification
@@ -161,11 +165,62 @@ def _title_phase(title: str) -> str:
     return title
 
 
-async def _codex_title_thread(client: CodexAppServerClient, title: str, observed_cwd: Path) -> str | None:
+def _codex_session_names(home: Path) -> bytes:
+    # Stock 0.174 appends every rename here, including rollouts not yet in the
+    # logical thread index. Only the latest entry for an id is current.
+    try:
+        return (home / "session_index.jsonl").read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def _codex_index_names(database: Path) -> dict[str, str]:
+    # Candidate ids only. The native server owns account eligibility, archive
+    # status and exact thread reads. Never open a transcript or create a DB.
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
+        return dict(db.execute("SELECT id, name FROM threads WHERE name IS NOT NULL AND name != ''"))
+
+
+async def _codex_title_rows(
+    client: CodexAppServerClient, candidates: set[str], indexed_names: dict[str, str] | None,
+) -> AsyncIterator[tuple[dict, bool]]:
+    params = {"currentAccountOnly": True, "modelProviders": [], "sourceKinds": list(CODEX_THREAD_SOURCES),
+              "limit": PAGE, "sortKey": "created_at"}
+    # Names and UUIDs absent from the database can refer to unindexed rollouts.
+    # Prove membership in the physical catalog before counting them. An indexed
+    # id omitted from both exact account-scoped queries is outside this account.
+    pending = candidates.difference(indexed_names or ())
+    for archived in (False, True):
+        request = {**params, "archived": archived, "useStateDbOnly": True}
+        if indexed_names is None:
+            async for rows, _ in pages(client, request):
+                for row in rows:
+                    row = object_value(row)
+                    pending.discard(row.get("id"))
+                    yield row, archived
+        else:
+            for occurrence in (await indexed_members(client, request, candidates)).values():
+                if not occurrence.row:
+                    raise ArchiveError("source_conflict")
+                pending.discard(occurrence.row.get("id"))
+                yield occurrence.row, archived
+
+    if pending:
+        for archived in (False, True):
+            found: dict[str, Occurrence] = {}
+            async for _ in membership_pages(client, {**params, "archived": archived}, found, pending):
+                pass
+            for ident, occurrence in found.items():
+                if not occurrence.row or occurrence.row.get("id") != ident:
+                    raise ArchiveError("source_conflict")
+                yield occurrence.row, archived
+
+
+async def _codex_title_thread(client: CodexAppServerClient, title: str, observed_cwd: Path, home: Path) -> dict[str, str]:
     # The foreground may use a project-only or custom title. A similarly
     # named thread elsewhere in its account cannot supply the missing name.
     if len(title) >= 240:
-        return None  # the whole OSC may already have been cut mid-grapheme
+        return {"reason": "title_unsupported"}  # the whole OSC may already have been cut mid-grapheme
     account = await account_observation(client)
     config = object_value(await client.request("config/read", {"cwd": str(observed_cwd), "includeLayers": True}))
     tui = object_value(object_value(config.get("config")).get("tui") or {})
@@ -177,7 +232,7 @@ async def _codex_title_thread(client: CodexAppServerClient, title: str, observed
     activity = template[:1] in (["activity"], ["spinner"])
     items = template[1:] if activity else template
     if not items or items[0] not in ("thread-name", "thread-title", "thread") or items[1:] not in ([], ["project-name"], ["project"]):
-        return None
+        return {"reason": "title_unsupported"}
     labels = {title}  # a literal indicator is a possible part of the actual thread name
     if activity:
         stripped = title.removeprefix("● ")
@@ -209,44 +264,84 @@ async def _codex_title_thread(client: CodexAppServerClient, title: str, observed
         return projects[cwd]
 
     if items[1:] and await project(observed_cwd) in labels:
-        return None
-    match = None
-    supported = False
-    seen: set[str] = set()
-    ambiguous = False
-    for archived in (False, True):
-        found: dict[str, Occurrence] = {}
-        async for _ in membership_pages(client, {
-            "archived": archived, "currentAccountOnly": True, "modelProviders": [],
-            "sourceKinds": list(CODEX_THREAD_SOURCES), "limit": PAGE, "sortKey": "updated_at",
-        }, found, None):
-            pass
-        for ident, occurrence in found.items():
-            row = occurrence.row
-            if not uuid(ident) or ident in seen or not row or row.get("id") != ident:
-                raise ArchiveError("source_conflict")
-            seen.add(ident)
-            name = row.get("name")
-            if name is not None and not isinstance(name, str):
-                raise ArchiveError("source_conflict")
-            label = _title_phase(_codex_title_part(name or (ident if items[0] != "thread-name" else ""), 48))
-            if not label or not any(value == label or value.startswith(label + " | ") for value in labels):
-                continue
-            cwd = Path(string(row.get("cwd")))
-            if not cwd.is_absolute():
-                raise ArchiveError("source_conflict")
-            full = f"{label} | {await project(cwd)}" if items[1:] else label
-            if label not in labels and full not in labels:
-                continue
-            # A direct literal can veto an indistinguishable composite, but
-            # only the configured title shape can establish a destination.
-            supported = full in labels
-            if match is not None or archived:
-                ambiguous = True
-            match = ident
-    if await account_observation(client) != account:
+        return {"reason": "title_missing"}
+
+    @cache
+    def possible(name: str | None, ident: str) -> str:
+        label = _title_phase(_codex_title_part(name or (ident if items[0] != "thread-name" else ""), 48))
+        return label if label and any(value == label or value.startswith(label + " | ") for value in labels) else ""
+
+    journal = _codex_session_names(home)
+    names: dict[str, str] = {}
+    for line in journal.splitlines():
+        entry = object_value(json.loads(line))
+        ident, name = entry.get("id"), entry.get("thread_name")
+        if not uuid(ident) or not isinstance(name, str):
+            raise ArchiveError("source_conflict")
+        names[ident] = name
+
+    # Read two small name indexes, then request only candidate ids. Full-size
+    # thread/list rows carry previews and cost seconds per pane in large homes.
+    store = object_value(object_value(await client.request("config/read", {})).get("config"))
+    db_home = Path(string(store["sqlite_home"])) if store.get("sqlite_home") is not None else home
+    database = db_home / "state_5.sqlite"
+    if not db_home.is_absolute():
         raise ArchiveError("source_conflict")
-    return match if supported and not ambiguous else None
+    indexed_names = None
+    if database.is_file() and (store.get("thread_store") or {"type": "local"}) == {"type": "local"}:
+        try:
+            indexed_names = _codex_index_names(database)
+        except sqlite3.Error:
+            pass  # Missing/incompatible index uses complete native pagination.
+    candidates = {ident for ident, name in names.items() if possible(name, ident)}
+    if items[0] != "thread-name":
+        candidates.update(ident for value in labels if uuid(ident := value.partition(" | ")[0]))
+    if indexed_names is not None:
+        candidates.update(ident for ident, name in indexed_names.items() if possible(name, ident))
+
+    matches: list[tuple[dict, str]] = []
+    seen: set[str] = set()
+
+    async for row, archived in _codex_title_rows(client, candidates, indexed_names):
+        ident, name = row.get("id"), row.get("name")
+        if not uuid(ident) or ident in seen or name is not None and not isinstance(name, str):
+            raise ArchiveError("source_conflict")
+        seen.add(ident)
+        label = possible(name or names.get(ident), ident)
+        if name and ident in names and name != names[ident] and (label or possible(names[ident], ident)):
+            raise ArchiveError("source_conflict")
+        if not label:
+            continue
+        cwd = Path(string(row.get("cwd")))
+        if not cwd.is_absolute():
+            raise ArchiveError("source_conflict")
+        full = f"{label} | {await project(cwd)}" if items[1:] else label
+        if full in labels or label in labels:
+            # A literal name can veto an indistinguishable composite, but
+            # only the configured title shape can establish a destination.
+            reason = "conversation_archived" if archived else ""
+            matches.append((row, reason if full in labels else "title_not_found"))
+
+    result = {"reason": "title_not_found"}
+    if len(matches) > 1:
+        result = {"reason": "title_not_unique"}
+    elif matches:
+        row, reason = matches[0]
+        if reason:
+            result = {"reason": reason}
+        else:
+            # Confirm the one proposed destination without hydrating turns or
+            # opening a writer. A stale logical row can outlive its rollout.
+            response = object_value(await client.request("thread/read", {"threadId": row["id"], "includeTurns": False}))
+            current = object_value(response.get("thread"))
+            if any(current.get(key) != row.get(key) for key in ("id", "name", "cwd", "path")):
+                raise ArchiveError("source_conflict")
+            result = {"native": row["id"]}
+    if indexed_names is not None and indexed_names != _codex_index_names(database):
+        raise ArchiveError("source_conflict")
+    if await account_observation(client) != account or journal != _codex_session_names(home):
+        raise ArchiveError("source_conflict")
+    return result
 
 
 async def codex_rows(
@@ -810,7 +905,7 @@ async def _reference_page(
 
 
 async def _read(options: argparse.Namespace) -> dict[str, Any]:
-    deadline = asyncio.get_running_loop().time() + _CATALOG_SECONDS
+    deadline = asyncio.get_running_loop().time() + (10.0 if options.recovery_title is not None else _CATALOG_SECONDS)
     provider = options.provider.title()
     home = options.account_home
     account = scope(provider, home)
@@ -838,7 +933,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         if provider != "Codex" or not Path(options.cwd).is_absolute() or not options.recovery_title or len(options.recovery_title) > 240:
             raise ArchiveError("unsupported")
         async with asyncio.timeout_at(deadline), observer as client:
-            return {"native": await _codex_title_thread(client, options.recovery_title, Path(options.cwd))}
+            return await _codex_title_thread(client, options.recovery_title, Path(options.cwd), home)
     from . import _app_lifecycle, _thread_order
     from ._app_history import AppHistory, _path
     from ._conversations import _current_row, _records, find_conversation
@@ -1290,6 +1385,7 @@ def main(arguments: list[str]) -> None:
         AgentRuntimeError,
         AgentRuntimeDefect,
         CodexAppServerResponseError,
+        sqlite3.Error,
         OSError,
         subprocess.SubprocessError,
         ImportError,

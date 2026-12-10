@@ -17,7 +17,6 @@ const (
 	browserSaved
 	browserPending
 	browserSource
-	browserDraft
 	browserRecovery
 	browserLaunch
 	browserCreateDraft
@@ -70,9 +69,9 @@ func sessionBrowserRow(row *fleetclient.Row) browserRow {
 func sessionSurfaceRefusal(row *fleetclient.Row) string {
 	switch row.Session.Open.Kind {
 	case "external":
-		return "external terminal · open on " + row.Label
+		return row.Session.Name + " is an external terminal · use it on " + row.Label
 	case "unsupported":
-		return "unsupported session"
+		return "skid can't change " + row.Session.Name + " · unsupported session"
 	}
 	return ""
 }
@@ -88,8 +87,6 @@ func (m *model) browserOpenLabel() string {
 			return "check launch"
 		case browserCreateDraft:
 			return "resume draft"
-		case browserDraft:
-			return r.title
 		case browserSession:
 			if r.key.actor.PID != 0 {
 				return "open chat"

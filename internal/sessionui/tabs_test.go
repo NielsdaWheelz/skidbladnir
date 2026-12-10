@@ -74,6 +74,7 @@ func TestTabBar(t *testing.T) {
 	t.Cleanup(reader.cancel)
 	pressClose := func() tea.MouseReleaseMsg {
 		t.Helper()
+		m.settleBar()
 		bar := ansi.Strip(strings.SplitN(m.View().Content, "\n", 2)[0])
 		before, _, found := strings.Cut(bar, "×")
 		if !found {

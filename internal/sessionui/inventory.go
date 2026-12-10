@@ -296,14 +296,12 @@ func (m *model) afterInventory(machine string) {
 	m.syncReaderVisits(machine)
 	m.retireSavedMachine(machine)
 	m.rebuildFromPeers()
-	observed := fleetclient.ObservedGroups(m.peers)
 	if m.fold.kind == foldDraft {
 		if machine == m.form.machine.Handle && m.form.reviewed == nil {
 			m.pinDraftHost()
 		}
 		m.form.createForm = m.form.refreshPick(m.createWorld())
 	}
-	m.reconcileMetadata(machine, observed)
 }
 
 func (m *model) cancelContext(index int) {

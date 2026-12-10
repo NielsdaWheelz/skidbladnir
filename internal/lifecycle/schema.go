@@ -2,7 +2,7 @@ package lifecycle
 
 const hostMetaSchema = `
 CREATE TABLE meta (
- singleton INTEGER PRIMARY KEY CHECK(singleton=1), format INTEGER NOT NULL CHECK(format=4),
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), format INTEGER NOT NULL CHECK(format=5),
  host TEXT NOT NULL, generation TEXT NOT NULL, incarnation TEXT NOT NULL,
  gated INTEGER NOT NULL CHECK(gated IN (0,1)), restore_pending INTEGER NOT NULL DEFAULT 0 CHECK(restore_pending IN (0,1)), view_revision INTEGER NOT NULL DEFAULT 0
 ) STRICT;`

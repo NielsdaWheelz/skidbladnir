@@ -1,296 +1,126 @@
 package sessionui
 
 import (
-	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
-// A metadata editor owns its draft and exact target through post-write reads,
-// including when escape returns to the list before reconciliation completes.
-type metadataEditor struct {
-	name, host   string
-	request      fleetclient.Request
-	draft        field
-	selection    groupSelection
-	saveFocused  bool
-	checking     bool
-	acknowledged bool
-	submitted    bool
-	observed     bool
-	failure      *fleetclient.Failure
+func (m *model) barSubject(row fleetclient.Row) string {
+	if m.client != nil && row.Session.Ref.Machine == m.client.DefaultMachine().Handle {
+		return row.Session.Name
+	}
+	return row.Session.Name + " on " + row.Label
 }
 
-func editGuard(kind foldKind, operation string) func(*model) string {
-	guard := rowGuard(operation)
-	return func(m *model) string {
-		if m.metadata != nil && m.metadata.checking {
-			row := m.selectedRow()
-			if row == nil {
-				return "checking previous metadata change"
+func (m *model) boundSubject(id api.SessionRef, opener string, matches func(*fleetclient.Row) bool) (*fleetclient.Row, barFacts) {
+	if node := m.tree[id]; node != nil {
+		row := &node.row
+		f := barFacts{subject: m.barSubject(*row)}
+		if !row.Available {
+			f.why = row.Label + " is unavailable · wait for it to answer"
+			return row, f
+		}
+		if matches == nil || matches(row) {
+			return row, f
+		}
+	}
+	return nil, barFacts{subject: opener, ended: statusReceipt{opener + " is gone"}}
+}
+
+func (m *model) newRename(row fleetclient.Row) *question {
+	expected := row.Session.Naming()
+	value := expected.Name
+	opener := m.barSubject(row)
+	q := &question{verb: "rename", slot: &slot{
+		kind: textSlot, label: "to", placeholder: "automatic title", input: newField(value, textedit.Line, nil),
+	}}
+	q.check = func(m *model) barFacts {
+		current, f := m.boundSubject(row.Session.Ref.SessionRef(), opener, nil)
+		if current == nil || f.why != "" {
+			return f
+		}
+		const alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+		name := q.slot.input.text()
+		switch {
+		case current.Session.NameMode == "":
+			f.why = "checking the title of " + opener + " · wait a moment"
+		case expected != current.Session.Naming():
+			f.ended = statusFailure{opener + " was renamed meanwhile · press r to try again"}
+		case name == "" && expected.Mode == "automatic":
+			f.why = "already automatic · type a name"
+		case name != "" && name == expected.Name:
+			f.why = "already named " + name + " · type a new name"
+		case name != "" && (len(name) > 64 || strings.IndexByte(alnum, name[0]) < 0 || strings.Trim(name, alnum+"-_") != ""):
+			f.why = "use 1–64 ascii letters, digits, - or _ · start with a letter or digit"
+		}
+		return f
+	}
+	q.perform = func(m *model) tea.Cmd {
+		naming := fleetclient.Naming{Mode: "automatic"}
+		if name := q.slot.input.text(); name != "" {
+			naming = fleetclient.Naming{Mode: "manual", Name: name}
+		}
+		request := fleetclient.Request{Operation: "rename", Ref: row.Session.Ref.Reference, ExpectedNaming: &expected, Naming: &naming}
+		subject := m.barFrame.facts.subject
+		return m.execute(request, subject, "renaming "+subject+"…")
+	}
+	return q
+}
+
+func (m *model) newGroup(row fleetclient.Row) *question {
+	value := row.Session.Group.String()
+	opener := m.barSubject(row)
+	q := &question{verb: "move", slot: &slot{
+		kind: textSlot, label: "to group", placeholder: "none", input: newField(value, textedit.Line, nil),
+	}}
+	q.check = func(m *model) barFacts {
+		current, f := m.boundSubject(row.Session.Ref.SessionRef(), opener, nil)
+		if current == nil {
+			return f
+		}
+		text := q.slot.input.text()
+		label, err := group.ParseDraft(text)
+		if text != "" {
+			f.label = "to new group"
+		}
+		groups := fleetclient.ObservedGroups(m.peers)
+		f.options = make([]barOption, 0, len(groups))
+		for _, g := range groups {
+			if g.IsUnassigned() {
+				continue
 			}
-			return row.Session.Name + " on " + row.Label + ": checking previous metadata change; refresh before editing"
-		}
-		if refusal := guard(m); refusal != "" {
-			return refusal
-		}
-		row := m.selectedRow()
-		if kind == foldParent && m.parkedParents[row.Session.Ref.SessionRef()] == nil && row.Session.ParentUnresolved {
-			return "parent unresolved; parent edit disabled"
-		}
-		return m.foldRoom(fold{kind: kind, name: row.Session.Name, machine: row.Label})
-	}
-}
-
-func (m *model) openMetadata(operation string) {
-	row := m.selectedRow()
-	m.fold.kind, m.fold.name, m.fold.machine = foldGroup, row.Session.Name, row.Label
-	if operation == "rename" {
-		m.fold.kind = foldRename
-	}
-	if editor := m.metadata; editor != nil && editor.request.Operation == operation && editor.request.Ref.SessionEqual(row.Session.Ref.Reference) {
-		subject := row.Session.Name + " on " + row.Label + ": "
-		if editor.acknowledged {
-			m.fail(subject + "metadata changed after saving. review and save again.")
-		} else if editor.failure != nil {
-			m.fail(subject + editor.failureText())
-		}
-		return
-	}
-	editor := &metadataEditor{name: row.Session.Name, host: row.Label, request: fleetclient.Request{Operation: operation, Ref: row.Session.Ref.Reference}}
-	draft := row.Session.Group.String()
-	if operation == "rename" {
-		naming := row.Session.Naming()
-		editor.request.ExpectedNaming = &naming
-		draft = row.Session.Name
-	} else {
-		editor.selection.prefill(draft, m.groupChoices(draft))
-	}
-	editor.draft = newField(draft, textedit.Line, nil)
-	m.metadata = editor
-}
-
-func (m *model) metadataKeys() []key {
-	editor := m.metadata
-	entries := []key{{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
-		act: func(m *model) tea.Cmd {
-			m.selectField(nil)
-			m.fold = fold{}
-			if !editor.checking {
-				m.metadata = nil
-			}
-			return nil
-		}}}
-	if editor.checking {
-		return entries
-	}
-	save := func(automatic bool) key {
-		request, refusal, invalidGroup := m.metadataRequest(automatic)
-		entry := key{keys: []string{"enter", "ctrl+s"}, show: "enter", label: "save", rank: 1,
-			can: func(m *model) string {
-				if refusal != "" {
-					return refusal
-				}
-				return m.foldRoom(m.fold)
-			},
-			act: func(m *model) tea.Cmd {
-				editor.submitted, editor.observed = true, false
-				editor.request, editor.failure, editor.acknowledged = request, nil, false
-				return m.execute(request, m.fold.name+" on "+m.fold.machine)
-			}}
-		if invalidGroup {
-			entry.onRefusal = func(*model) { editor.saveFocused = false }
-		}
-		return entry
-	}
-	commit := save(false)
-	if m.fold.kind == foldRename {
-		automatic := save(true)
-		automatic.keys, automatic.show, automatic.label, automatic.rank = []string{"ctrl+t"}, "ctrl+t", "use automatic title", 2
-		return append(entries, commit, automatic)
-	} else {
-		toggle := key{keys: []string{"shift+tab"}, keepsResult: true, show: "shift-tab", label: "back", rank: 4,
-			act: func(m *model) tea.Cmd {
-				editor.saveFocused = !editor.saveFocused
-				if !editor.saveFocused {
-					draft := editor.draft.text()
-					editor.selection.prefill(draft, m.groupChoices(draft))
-				}
-				return nil
-			}}
-		if editor.saveFocused {
-			toggle.keys = append(toggle.keys, "tab")
-			return append(entries, toggle, commit)
-		}
-		commit.keys, commit.show, commit.label = []string{"ctrl+s"}, "ctrl-s", "save draft"
-		draft := editor.draft.text()
-		choices := m.groupChoices(draft)
-		accepted, err := editor.selection.accept(draft, choices)
-		return append(entries, toggle, commit,
-			key{keys: []string{"tab", "enter"}, keepsResult: true, show: "enter", label: "next", rank: 2,
-				can: func(*model) string {
-					if err != nil {
-						return group.ErrInvalid.Error()
-					}
-					return ""
-				},
-				act: func(*model) tea.Cmd {
-					editor.draft.replace(accepted)
-					editor.saveFocused = true
-					m.selectField(nil)
-					editor.selection.prefill(accepted, choices)
-					return nil
-				}},
-			key{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "choose", rank: 3,
-				act: func(*model) tea.Cmd { editor.selection.cycle(choices, true); return nil }},
-			key{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { editor.selection.cycle(choices, false); return nil }})
-	}
-}
-
-func (m *model) metadataField() *field {
-	if m.fold.metadata() && m.fold.lost == nil && !m.busy && !m.metadata.checking && !m.metadata.saveFocused {
-		return &m.metadata.draft
-	}
-	return nil
-}
-
-func (m *model) metadataChanged() {
-	if m.fold.kind == foldGroup {
-		draft := m.metadata.draft.text()
-		m.metadata.selection.reset(draft, m.groupChoices(draft))
-	}
-}
-
-func (m *model) metadataRequest(automatic bool) (request fleetclient.Request, refusal string, invalidGroup bool) {
-	editor := m.metadata
-	request = editor.request
-	if editor.checking {
-		return request, "checking inventory", false
-	}
-	if m.fold.kind == foldGroup {
-		label, err := group.ParseDraft(editor.draft.text())
-		if err != nil {
-			return request, group.ErrInvalid.Error(), true
-		}
-		request.Group = label
-	}
-	current := m.rowForReference(request.Ref)
-	if current == nil {
-		return request, "session no longer listed; save disabled", false
-	}
-	if !current.Available {
-		return request, m.rowRefusal(*current, "save"), false
-	}
-	if m.fold.kind == foldGroup {
-		if current.Session.Group == request.Group {
-			return request, "unchanged; save disabled", false
-		}
-		return request, "", false
-	}
-	naming := fleetclient.Naming{Mode: "manual", Name: editor.draft.text()}
-	if automatic {
-		naming = fleetclient.Naming{Mode: "automatic"}
-	} else if !fleetclient.ValidSessionName(naming.Name) {
-		return request, "use 1–64 letters, numbers, underscores, or hyphens. start with a letter or number.", false
-	}
-	if automatic && current.Session.NameMode != "manual" || current.Session.Naming() == naming {
-		return request, "unchanged; save disabled", false
-	}
-	request.Naming = &naming
-	return request, "", false
-}
-
-func (m *model) completeMetadata(operation statusOperation, subject string, failure *fleetclient.Failure) {
-	editor := m.metadata
-	editor.failure = failure
-	editor.acknowledged = failure == nil
-	editor.checking = failure == nil || failure.Dispatch == "unknown" || accessRejected(failure) ||
-		failure.Code == "SessionNotFound" || failure.Code == "SessionIdentityMismatch" || failure.Code == "InternalError" ||
-		failure.Code == "SessionNameConflict" || failure.Code == "SessionNameChanged"
-	if failure != nil {
-		m.status.finish(operation, statusFailure{subject + ": " + editor.failureText()})
-	}
-}
-
-func (editor *metadataEditor) failureText() string {
-	if editor.failure.Dispatch == "unknown" {
-		return "metadata change outcome unknown."
-	}
-	return fleetview.ErrorMessage(*editor.failure, editor.request)
-}
-
-func (m *model) reconcileMetadata(machine string, observed []group.Label) {
-	// Reconcile the submitted request even after its draft was parked or discarded.
-	for i := len(m.metadataChecks) - 1; i >= 0; i-- {
-		e := m.metadataChecks[i]
-		if e.request.Ref.Machine != machine {
-			continue
-		}
-		if row := m.rowForReference(e.request.Ref); row != nil && row.Available {
-			e.observe(*row)
-			m.metadataChecks = slices.Delete(m.metadataChecks, i, i+1)
-		}
-	}
-	editor := m.metadata
-	editing := m.fold.metadata()
-	if editor == nil {
-		return
-	}
-	if editor.request.Operation == "group" {
-		editor.selection.retain(groupChoices(editor.draft.text(), observed))
-	}
-	if m.busy || editor.request.Ref.Machine != machine {
-		return
-	}
-	row := m.rowForReference(editor.request.Ref)
-	if row == nil || !row.Available {
-		return
-	}
-	selected := m.selectedRow()
-	visible := editing && m.fold.lost == nil && selected != nil && editor.request.Ref.SessionEqual(selected.Session.Ref.Reference)
-	if editor.checking {
-		matches := editor.observe(*row)
-		uncertain := editor.failure != nil && editor.failure.Dispatch == "unknown"
-		if matches && (editor.acknowledged || uncertain) {
-			if visible {
-				m.fold = fold{}
-			}
-			if m.fold.lost == nil {
-				m.metadata = nil
-			}
-			if !visible {
-				return
-			}
-			subject := row.Session.Name + " on " + row.Label + ": "
-			if uncertain {
-				m.fail(subject + "request outcome unknown; requested metadata observed")
-			}
-			return
-		}
-		if editor.acknowledged && visible {
-			m.fail(row.Session.Name + " on " + row.Label + ": metadata changed after saving. review and save again.")
-		}
-	}
-	if editor.request.Operation == "rename" {
-		naming := row.Session.Naming()
-		if naming != *editor.request.ExpectedNaming {
-			editor.request.ExpectedNaming = &naming
-			if editor.failure == nil && visible {
-				m.fail(row.Session.Name + " on " + row.Label + ": the session name or naming mode changed. review and save again.")
+			f.options = append(f.options, barOption{key: g.String(), label: g.String()})
+			if g == label {
+				f.label = "to group"
 			}
 		}
+		if f.why != "" {
+			return f
+		}
+		switch {
+		case err != nil:
+			f.why = "use up to 64 characters · only interior ordinary spaces, no controls"
+		case label == current.Session.Group && label.IsUnassigned():
+			f.why = "already ungrouped · type a group"
+		case label == current.Session.Group:
+			f.why = "already in " + label.String() + " · type another group"
+		}
+		return f
 	}
-}
-
-func (editor *metadataEditor) observe(row fleetclient.Row) bool {
-	editor.checking = false
-	editor.observed = row.Session.Group == editor.request.Group
-	if editor.request.Operation == "rename" {
-		editor.observed = row.Session.Naming() == *editor.request.Naming
+	q.perform = func(m *model) tea.Cmd {
+		label, _ := group.ParseDraft(q.slot.input.text())
+		request := fleetclient.Request{Operation: "group", Ref: row.Session.Ref.Reference, Group: label}
+		subject := m.barFrame.facts.subject
+		pending := "moving " + subject + " to " + label.String() + "…"
+		if label.IsUnassigned() {
+			pending = "ungrouping " + subject + "…"
+		}
+		return m.execute(request, subject, pending)
 	}
-	return editor.observed
+	return q
 }

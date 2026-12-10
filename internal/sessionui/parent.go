@@ -1,68 +1,12 @@
 package sessionui
 
 import (
-	"slices"
-
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
-type parentEditor struct {
-	exact    *exactParentEditor
-	ref      fleetclient.Reference
-	expected api.Relationship
-	parent   *api.SessionRef
-	query    field
-	choice   fieldSelection[api.SessionRef]
-	review   bool
-}
-
-func (e *parentEditor) locked() bool {
-	return e.exact.busy || e.exact.request != nil
-}
-
-func (e *parentEditor) choosing() bool {
-	return !e.review && !e.locked()
-}
-
-func (m *model) openParent() tea.Cmd {
-	row := m.selectedRow()
-	id := row.Session.Ref.SessionRef()
-	m.fold = fold{kind: foldParent, name: row.Session.Name, machine: row.Label}
-	editor := m.parkedParents[id]
-	delete(m.parkedParents, id)
-	m.parentEditor = editor
-	if editor != nil && editor.exact.request != nil {
-		return nil
-	}
-	p, err := m.exactParentRow(row)
-	if err != nil {
-		m.fold = fold{}
-		m.parentEditor = nil
-		m.fail(err.Error())
-		return nil
-	}
-	e := &parentEditor{ref: row.Session.Ref.Reference, exact: &exactParentEditor{child: p}}
-	m.parentEditor = e
-	return m.readParentEditor(e)
-}
-
-// A parked draft belongs to its exact subject; it must not block independent
-// edits, including local clears that do not need the hub slot.
-func (m *model) parkParentEditor() {
-	e := m.parentEditor
-	if e != nil && e.exact.request != nil {
-		if m.parkedParents == nil {
-			m.parkedParents = make(map[api.SessionRef]*parentEditor)
-		}
-		m.parkedParents[e.ref.SessionRef()] = e
-	}
-	m.parentEditor = nil
-}
-
-// parentMoveExcluded follows observed relationships across all filters. A held
-// ancestor or repeated lifetime cannot establish a safe destination.
+// A held ancestor or repeated lifetime cannot establish a safe destination.
 func (m *model) parentMoveExcluded(id, root api.SessionRef) bool {
 	for node := m.tree[id]; node != nil; node = node.relatedParent {
 		if node.row.Session.Ref.SessionRef() == root || node.unresolved {
@@ -72,168 +16,145 @@ func (m *model) parentMoveExcluded(id, root api.SessionRef) bool {
 	return false
 }
 
-func (m *model) parentEditorChoices() []api.SessionRef {
-	id := m.parentEditor.ref.SessionRef()
-	return m.parentChoices(m.parentEditor.query.text(), &id)
+func parentKey(endpoint api.ParentEndpoint) string {
+	key, _ := api.EncodeJSON(endpoint)
+	return string(key)
 }
 
-func (m *model) parentCandidate() {
-	e := m.parentEditor
-	e.choice.choice = nil
-	choices := m.parentEditorChoices()
-	query := e.query.text()
-	if query == "" && e.parent == nil {
-		e.choice.choice = &choices[0]
-	} else if query == "" && e.parent != nil && slices.Contains(choices, *e.parent) {
-		e.choice.choice = e.parent
-	} else if query != "" && len(choices) > 0 {
-		e.choice.choice = &choices[0]
+func (m *model) parentOption(row fleetclient.Row) (barOption, api.ParentEndpoint) {
+	option := barOption{label: m.barSubject(row)}
+	endpoint, err := m.exactParentRow(&row)
+	if err == nil {
+		option.key = parentKey(endpoint)
 	}
-}
-func (m *model) parentQueryChanged() tea.Cmd {
-	if m.parentEditor.query.text() == "" {
-		m.parentEditor.parent = nil
-	}
-	m.parentCandidate()
-	return nil
-}
-func (m *model) parentLabel(ref *api.SessionRef) string {
-	if ref == nil || *ref == (api.SessionRef{}) {
-		return "top-level"
-	}
-	row := m.parentRow(*ref)
-	if row == nil {
-		return "current parent unavailable"
-	}
-	return row.Session.Name + " on " + row.Label
-}
-func (m *model) parentRefusal() string {
-	e := m.parentEditor
-	if e.query.text() != "" {
-		return "choose a parent first"
-	}
-	row := m.rowForReference(e.ref)
-	if row == nil {
-		return "session no longer listed; save disabled"
+	if option.key == "" {
+		option.key = row.Session.Ref.Handle()
+		option.refusal = option.label + " isn't live · pick another parent"
 	}
 	if !row.Available {
-		return m.rowRefusal(*row, "save")
+		option.refusal = row.Label + " is unavailable"
 	}
-	width := max(0, m.chrome().rowWidth-rowNameStart)
-	if len(wrapped("parent  "+m.parentLabel(e.parent), width))+1 > m.fold.capacity(m.chrome().body) {
-		return "window too small to review parent"
-	}
-	if api.SameParent(e.parent, e.expected.Parent) {
-		return "unchanged; save disabled"
-	}
-	if e.parent != nil && (m.parentRow(*e.parent) == nil || !slices.Contains(m.parentEditorChoices(), *e.parent)) {
-		return "selected parent unavailable"
-	}
-	return ""
+	return option, endpoint
 }
-func (m *model) parentKeys() []key {
-	e := m.parentEditor
-	if w := e.exact; w != nil && (w.busy || w.request != nil || !w.expected.Child.Valid()) {
-		return m.parentReconcileKeys(e)
+
+func (m *model) boundParentOption(endpoint *api.ParentEndpoint) barOption {
+	if endpoint == nil {
+		return barOption{key: "top", label: "top level"}
 	}
-	entries := []key{{keys: []string{"esc"}, show: "esc", label: "close", keep: true, act: func(m *model) tea.Cmd {
-		m.fold = fold{}
-		m.parkParentEditor()
+	id := endpointRef(*endpoint)
+	name := id.Handle()
+	if node := m.tree[id]; node != nil {
+		if exact, err := m.exactParentRow(&node.row); err == nil && exact == *endpoint {
+			name = m.barSubject(node.row)
+		}
+	}
+	return barOption{key: parentKey(*endpoint), label: name}
+}
+
+func (m *model) parentDestination(p *api.ParentEndpoint) string {
+	if p == nil {
+		return "to top level"
+	}
+	return "under " + m.boundParentOption(p).label
+}
+
+func (m *model) parentSubject(child api.ParentEndpoint, opener string) barFacts {
+	_, facts := m.boundSubject(endpointRef(child), opener, func(row *fleetclient.Row) bool {
+		exact, err := m.exactParentRow(row)
+		return err == nil && exact == child
+	})
+	return facts
+}
+
+func (m *model) openParent() tea.Cmd {
+	row := m.selectedRow()
+	subject, id := m.barSubject(*row), row.Session.Ref.SessionRef()
+	child, err := m.exactParentRow(row)
+	if err != nil {
+		m.fail(subject + " changed · press p again")
 		return nil
-	}}}
-	save := key{keys: []string{"ctrl+s"}, show: "ctrl-s", label: "save", rank: 1, can: (*model).parentRefusal, act: func(m *model) tea.Cmd {
-		return m.sendParentEditor(e, false)
-	}}
-	if !e.choosing() {
-		save.keys = append(save.keys, "enter")
-		save.show = "enter"
-		entries = append(entries, save)
-		if e.review {
-			entries = append(entries, key{keys: []string{"shift+tab", "tab"}, keepsResult: true, show: "shift-tab", label: "back", rank: 2, act: func(*model) tea.Cmd { e.review = false; return nil }})
-		}
-		return entries
 	}
-	entries = append(entries, save,
-		key{keys: []string{"enter", "tab"}, show: "enter", label: "choose", rank: 2, can: func(*model) string {
-			if e.query.text() != "" && e.choice.choice == nil || e.choice.choice != nil && !slices.Contains(m.parentEditorChoices(), *e.choice.choice) {
-				return "choose a matching parent or clear the field"
-			}
-			if e.choice.choice != nil {
-				width := max(0, m.chrome().rowWidth-rowNameStart)
-				if 1+len(wrapped("‹ "+m.parentLabel(e.choice.choice)+" ›", width)) > m.fold.capacity(m.chrome().body) {
-					return "window too small to review parent"
+	move := &parentMove{origin: child, opener: subject}
+	top := m.boundParentOption(nil)
+	q := &question{verb: "move", slot: &slot{kind: pickSlot, label: "under"}}
+	var picked *api.ParentEndpoint
+	s := q.slot
+	q.check = func(m *model) barFacts {
+		facts := m.parentSubject(child, subject)
+		facts.options = []barOption{top}
+		expected := move.request.Expected
+		picked = nil
+		for _, node := range m.nodes {
+			if !m.parentMoveExcluded(node.row.Session.Ref.SessionRef(), id) {
+				option, endpoint := m.parentOption(node.row)
+				if option.key == s.selected.key && option.refusal == "" {
+					picked = &endpoint
 				}
+				facts.options = append(facts.options, option)
 			}
-			return ""
-		}, act: func(*model) tea.Cmd {
-			if e.choice.choice != nil {
-				choice := *e.choice.choice
-				var parent *api.SessionRef
-				if choice != (api.SessionRef{}) {
-					parent = &choice
-				}
-				e.parent = parent
-			}
-			m.selectField(nil)
-			e.query = field{}
-			if !m.pinParentChoice(e) {
-				return nil
-			}
-			e.review = true
-			return nil
-		}},
-		key{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "choose", rank: 3, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), true); return nil }},
-		key{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), false); return nil }},
-	)
-	return entries
+		}
+		if s.selected.key == top.key {
+			facts.label = "to"
+		}
+		if facts.ended != nil || facts.why != "" {
+			return facts
+		}
+		at := s.index(facts.options)
+		switch {
+		case expected.Revision == "":
+			facts.note, facts.why = "checking "+facts.subject+"'s parent…", "checking the current parent · wait a moment"
+		case s.selected.key == "":
+			facts.why = "nothing matches '" + s.filter() + "' · backspace to widen"
+		case at >= 0 && facts.options[at].refusal != "":
+			facts.why = facts.options[at].refusal
+		case at < 0:
+			facts.why = s.selected.label + " is gone · pick another parent"
+			facts.note = facts.why
+		case s.selected.key == top.key && expected.Parent == nil:
+			facts.why = "already top level · pick a parent"
+		case picked != nil && expected.Parent != nil && picked.Session() == expected.Parent.Session():
+			facts.why = "already under " + facts.options[at].label + " · pick another parent"
+		}
+		return facts
+	}
+	q.perform = func(m *model) tea.Cmd {
+		move.request.Next = picked
+		move.key = api.OperationKey{Incarnation: move.request.Hub.StoreIncarnation, ID: api.NewUUID()}
+		return m.sendParent(move, q.verb)
+	}
+	m.ask(q)
+	return m.readParent(q, move, row.Session.ParentUnresolved)
 }
 
-func (m *model) parentLines(width int) []line {
-	e := m.parentEditor
-	if w := e.exact; w != nil {
-		if w.request != nil {
-			subject := m.parentLabel(endpointRef(&w.request.Expected.Child))
-			dest := m.parentLabel(endpointRef(w.request.Next))
-			text := "move " + subject + " to " + dest
-			if w.foreign {
-				text = "other session: " + text
-			}
-			if w.cancelReview {
-				text = "cancel " + text + "?"
-			}
-			return []line{{{text: text}}, {{text: w.phase + " · " + w.key.String(), role: quietRole}}}
-		}
-		if w.busy {
-			return []line{{{text: "checking current parent…"}}}
-		}
-		if !w.expected.Child.Valid() {
-			return []line{{{text: "current parent unavailable"}}}
-		}
+func (m *model) askParentRecovery(move *parentMove) {
+	r := move.request
+	child := r.Expected.Child
+	subject := m.boundParentOption(&child).label
+	hadChild := m.parentSubject(child, subject).ended == nil
+	q := &question{verb: "finish"}
+	phase := move.phase
+	evidence := "an earlier move is " + phase
+	if phase == "checking" || phase == "preparing" {
+		q.verb = "stop"
+		evidence += " · nothing has moved yet"
 	}
-
-	var lines []line
-	if !e.choosing() {
-		for _, part := range wrapped("parent  "+m.parentLabel(e.parent), width) {
-			lines = append(lines, line{{text: part}})
-		}
-		lines = append(lines, line{{text: "save", bold: true}})
-	} else {
-		query := e.query.text()
-		row := line{{text: "parent  "}}
-		row = e.query.appendRow(row, width-8, !m.busy, nil)
-		if query == "" {
-			row = append(row, span{text: trimField(m.parentLabel(e.parent), max(0, width-8), true), role: quietRole})
-		}
-		lines = append(lines, row)
-		if query != "" || e.choice.choice != nil && (e.parent == nil && *e.choice.choice != (api.SessionRef{}) || e.parent != nil && *e.choice.choice != *e.parent) {
-			label := "no matching sessions"
-			if e.choice.choice != nil && slices.Contains(m.parentEditorChoices(), *e.choice.choice) {
-				label = "‹ " + m.parentLabel(e.choice.choice) + " ›"
-			}
-			for _, part := range wrapped(label, width) {
-				lines = append(lines, line{{text: part, role: quietRole}})
-			}
-		}
+	if child != move.origin {
+		evidence = phase + " · blocks moving " + move.opener
 	}
-	return lines
+	q.check = func(m *model) barFacts {
+		facts := m.parentSubject(child, subject)
+		if !hadChild && facts.ended != nil {
+			// An already absent child still has a sealed hub operation to settle.
+			facts = barFacts{subject: subject}
+		}
+		if phase == "aborting" {
+			facts.subject = "stopping the move of " + facts.subject
+		} else {
+			facts.subject = "moving " + facts.subject + " " + m.parentDestination(r.Next)
+		}
+		facts.evidence = []string{evidence, phase, ""}
+		return facts
+	}
+	q.perform = func(m *model) tea.Cmd { return m.sendParent(move, q.verb) }
+	m.ask(q)
 }
