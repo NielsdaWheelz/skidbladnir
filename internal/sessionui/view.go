@@ -86,6 +86,7 @@ type pointerHit struct {
 	target  pointerTarget
 	first   int // the index in its line of the span that carries the control
 	preview *branchDialog
+	field   fieldHit
 }
 
 type pointerControl struct {
@@ -99,6 +100,7 @@ type span struct {
 	link                          string
 	background, foreground        color.Color
 	pointer                       *pointerControl
+	field                         *fieldMarker
 	preview                       *branchDialog
 	text                          string
 	role                          role
@@ -106,6 +108,7 @@ type span struct {
 	underRole                     role
 	bold, italic, strike, inverse bool
 	bare                          bool // the pointer's underline passes over it
+	fieldText                     bool // an already laid out field glyph
 }
 
 type line []span
@@ -215,6 +218,7 @@ type paintedBrowser struct {
 	status          statusPresentation
 	selection       selectionPanel
 	footer          windowFooter
+	fields          []fieldHit
 }
 
 func (p paintedBrowser) at(x, y int) pointerHit {
@@ -224,6 +228,9 @@ func (p paintedBrowser) at(x, y int) pointerHit {
 	if p.selection.contains(x, y) {
 		panel := p.selection
 		return (paintedBrowser{lines: panel.rows, width: panel.width}).at(x-panel.x, y-panel.y)
+	}
+	if hit := hitField(p.fields, x, y); hit.marker != nil {
+		return pointerHit{field: hit}
 	}
 	left := 0
 	for index, part := range p.lines[y] {
@@ -292,6 +299,9 @@ func (m *model) paint() paintedBrowser {
 		m.window(&painted)
 	}
 	m.paintFooter(&painted, m.caption(f))
+	for y, row := range painted.lines {
+		painted.fields = row.fieldHits(painted.fields, 0, y)
+	}
 	return painted
 }
 
@@ -446,6 +456,8 @@ func (m *model) View() tea.View {
 		caret := *chat.caret
 		caret.X, caret.Y = caret.X+left, caret.Y+top
 		view.Cursor = &caret
+	} else if m.keysOwner() == keysList && !m.busy && m.status.inspection == nil {
+		view.Cursor = m.ground.fieldCaret(painted.fields)
 	}
 	stage := stagePress{shown: m.shown(), reader: p, left: left, top: top, width: stageWidth, height: stageHeight, pointer: chat.pointer}
 	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd { return m.framePointer(painted, stage, msg) }

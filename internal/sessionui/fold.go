@@ -3,7 +3,6 @@ package sessionui
 import (
 	"cmp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
@@ -287,24 +286,35 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 		lines = m.parentLines(width)
 	case dialog.metadata():
 		editor := m.metadata
-		draft := displaytext.SingleLine(m.metadataDraftDisplay())
 		editing := !m.busy && !editor.checking && !editor.saveFocused
+		label, room := "name  ", width-6
+		var focus func()
+		if dialog.kind == foldGroup {
+			label, room = "group  ", (width-7)/2
+			if !m.busy && !editor.checking {
+				focus = func() { editor.saveFocused = false }
+			}
+		}
+		row := line{{text: label, role: quietRole}}
+		if fields := editor.draft.paint(room, 1, editing, focus); len(fields) > 0 {
+			for _, part := range fields[0] {
+				part.bold = editing
+				row = append(row, part)
+			}
+		}
+		lines = append(lines, row)
 		if dialog.kind == foldRename {
-			value := trimField(draft, width-6, editing)
-			lines = append(lines, line{{text: "name  ", role: quietRole}, {text: value, bold: editing}})
-		} else {
-			draft = trimField(draft, (width-7)/2, editing)
-			lines = append(lines, line{{text: "group  ", role: quietRole}, {text: draft, bold: editing}})
-			preview, pickerRole := m.groupCandidate(editor.draft, &editor.selection, width-ansi.StringWidth(draft)-9)
-			if !editing {
-				pickerRole = quietRole
-			}
-			lines[0] = append(lines[0], span{text: "  " + preview, role: pickerRole})
-			_, verdict, _ := m.metadataRequest(false)
-			lines = append(lines, line{{text: "save", bold: !m.busy && !editor.checking && editor.saveFocused}, {text: "  " + verdict, role: quietRole}})
-			if editor.saveFocused && capacity == 1 {
-				lines = lines[1:]
-			}
+			break
+		}
+		preview, pickerRole := m.groupCandidate(editor.draft.text(), &editor.selection, width-row.width()-2)
+		if !editing {
+			pickerRole = quietRole
+		}
+		lines[0] = append(row, span{text: "  " + preview, role: pickerRole})
+		_, verdict, _ := m.metadataRequest(false)
+		lines = append(lines, line{{text: "save", bold: !m.busy && !editor.checking && editor.saveFocused}, {text: "  " + verdict, role: quietRole}})
+		if editor.saveFocused && capacity == 1 {
+			lines = lines[1:]
 		}
 	case dialog.kind == foldDraft:
 		background = m.ground.forge
@@ -322,7 +332,9 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 		room := width
 		for part := range lines[index] {
 			item := &lines[index][part]
-			item.text = ansi.Truncate(displaytext.SingleLine(item.text), max(0, room), "…")
+			if !item.fieldText {
+				item.text = ansi.Truncate(displaytext.SingleLine(item.text), max(0, room), "…")
+			}
 			room -= ansi.StringWidth(item.text)
 		}
 		if columns == 0 {
@@ -353,20 +365,6 @@ func trimField(text string, room int, focused bool) string {
 		return "…" + tail(text, room-1)
 	}
 	return text
-}
-
-func (m *model) metadataDraftDisplay() string {
-	if m.fold.kind == foldGroup {
-		return groupDraftDisplay(m.metadata.draft)
-	}
-	return sessionNameDraftDisplay(m.metadata.draft)
-}
-
-func sessionNameDraftDisplay(draft string) string {
-	if !fleetclient.ValidSessionName(draft) {
-		return strconv.QuoteToASCII(draft)
-	}
-	return draft
 }
 
 // candidate draws a choice as its field will read after tab, within width: both

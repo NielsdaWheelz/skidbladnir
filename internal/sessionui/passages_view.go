@@ -88,6 +88,9 @@ type passageView struct {
 	clickedWork     func() tea.Cmd
 	wheelTranscript bool
 
+	panelFieldHits    []fieldHit
+	fieldMouseHandled bool
+
 	keptCodeNote                     string // note of a quote whose reader closed under it
 	figureButton                     passageFigureButton
 	promptHit                        promptHint

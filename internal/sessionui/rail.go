@@ -607,7 +607,14 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	case tea.KeyPressMsg:
 		action = m.onKey(message)
 	case tea.PasteMsg:
-		action = m.editText(message.Content, insertRunes)
+		if field := m.metadataField(); field != nil {
+			if field.paste(message.Content) {
+				m.metadataChanged()
+				m.selectField(field)
+			}
+		} else {
+			action = m.editText(message.Content, insertRunes)
+		}
 	case tea.MouseMsg:
 		action = m.pointerInput(message, painted)
 	}

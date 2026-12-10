@@ -203,8 +203,10 @@ func (p *passageView) paintPanel(panel *passagePanel, bottom int, stage func(int
 	}
 	stage(top, p.ground.renderLine(title.filled(panel.fill, p.textW)))
 	p.panelHits = make(map[int]answerHit)
+	p.panelFieldHits = nil
 	for i, row := range panel.rows[start : start+n] {
 		y := top + i + 1
+		p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, y)
 		stage(y, p.ground.renderLine(row.filled(panel.fill, p.textW)))
 		if hit, ok := panel.choices[start+i]; ok {
 			p.panelHits[y] = hit

@@ -148,7 +148,7 @@ func (e *metadataEditor) lostDraft() *lostDraft {
 	if e.request.Operation == "group" {
 		field = "group"
 	}
-	return &lostDraft{name: e.name, host: e.host, field: field, metadata: e, text: e.draft}
+	return &lostDraft{name: e.name, host: e.host, field: field, metadata: e, text: e.draft.text()}
 }
 
 func (m *model) captureLostDraft() {

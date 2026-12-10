@@ -59,6 +59,8 @@ type model struct {
 	chatMouse             tea.MouseMsg
 	chatPress             *stagePress
 	chromePress           bool
+	fieldDrag             *field
+	selectedField         *field
 	discardMouse          bool
 	triage                triageNotice
 	launches              []*launchFlight

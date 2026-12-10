@@ -61,8 +61,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 			m.activationDisarmed = false
 		}
 		m.editSearch(change(m.view.words))
-	case m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused:
-		m.editMetadataText(change(m.metadata.draft))
 	case m.fold.kind == foldParent && m.parentEditor.choosing():
 		m.editParentQuery(change(m.parentEditor.query))
 	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
@@ -120,6 +118,14 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return m.quitOnCancel()
+	}
+	if field := m.metadataField(); field != nil {
+		if input := field.key(tea.Key(message)); input.handled {
+			if input.changed {
+				m.metadataChanged()
+			}
+			return m.fieldEffect(field, input)
+		}
 	}
 
 	for _, entry := range m.keys() {

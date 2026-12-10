@@ -7,6 +7,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // A metadata editor owns its draft and exact target through post-write reads,
@@ -14,7 +15,7 @@ import (
 type metadataEditor struct {
 	name, host   string
 	request      fleetclient.Request
-	draft        string
+	draft        field
 	selection    groupSelection
 	saveFocused  bool
 	checking     bool
@@ -60,14 +61,16 @@ func (m *model) openMetadata(operation string) {
 		}
 		return
 	}
-	editor := &metadataEditor{name: row.Session.Name, host: row.Label, request: fleetclient.Request{Operation: operation, Ref: row.Session.Ref.Reference}, draft: row.Session.Group.String()}
+	editor := &metadataEditor{name: row.Session.Name, host: row.Label, request: fleetclient.Request{Operation: operation, Ref: row.Session.Ref.Reference}}
+	draft := row.Session.Group.String()
 	if operation == "rename" {
 		naming := row.Session.Naming()
 		editor.request.ExpectedNaming = &naming
-		editor.draft = row.Session.Name
+		draft = row.Session.Name
 	} else {
-		editor.selection.prefill(editor.draft, m.groupChoices(editor.draft))
+		editor.selection.prefill(draft, m.groupChoices(draft))
 	}
+	editor.draft = newField(draft, textedit.Line, nil)
 	m.metadata = editor
 }
 
@@ -75,6 +78,7 @@ func (m *model) metadataKeys() []key {
 	editor := m.metadata
 	entries := []key{{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
 		act: func(m *model) tea.Cmd {
+			m.selectField(nil)
 			m.fold = fold{}
 			if !editor.checking {
 				m.metadata = nil
@@ -106,15 +110,15 @@ func (m *model) metadataKeys() []key {
 	commit := save(false)
 	if m.fold.kind == foldRename {
 		automatic := save(true)
-		automatic.keys, automatic.show, automatic.label, automatic.rank = []string{"ctrl+a"}, "ctrl-a", "use automatic title", 2
-		entries = append(entries, commit, automatic,
-			key{keys: []string{"ctrl+u"}, act: func(m *model) tea.Cmd { m.editMetadataText(""); return nil }})
+		automatic.keys, automatic.show, automatic.label, automatic.rank = []string{"ctrl+t"}, "ctrl+t", "use automatic title", 2
+		return append(entries, commit, automatic)
 	} else {
 		toggle := key{keys: []string{"shift+tab"}, keepsResult: true, show: "shift-tab", label: "back", rank: 4,
 			act: func(m *model) tea.Cmd {
 				editor.saveFocused = !editor.saveFocused
 				if !editor.saveFocused {
-					editor.selection.prefill(editor.draft, m.groupChoices(editor.draft))
+					draft := editor.draft.text()
+					editor.selection.prefill(draft, m.groupChoices(draft))
 				}
 				return nil
 			}}
@@ -123,9 +127,10 @@ func (m *model) metadataKeys() []key {
 			return append(entries, toggle, commit)
 		}
 		commit.keys, commit.show, commit.label = []string{"ctrl+s"}, "ctrl-s", "save draft"
-		choices := m.groupChoices(editor.draft)
-		draft, err := editor.selection.accept(editor.draft, choices)
-		entries = append(entries, toggle, commit,
+		draft := editor.draft.text()
+		choices := m.groupChoices(draft)
+		accepted, err := editor.selection.accept(draft, choices)
+		return append(entries, toggle, commit,
 			key{keys: []string{"tab", "enter"}, keepsResult: true, show: "enter", label: "next", rank: 2,
 				can: func(*model) string {
 					if err != nil {
@@ -134,25 +139,29 @@ func (m *model) metadataKeys() []key {
 					return ""
 				},
 				act: func(*model) tea.Cmd {
-					editor.draft, editor.saveFocused = draft, true
-					editor.selection.prefill(draft, choices)
+					editor.draft.replace(accepted)
+					editor.saveFocused = true
+					m.selectField(nil)
+					editor.selection.prefill(accepted, choices)
 					return nil
 				}},
-			key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "choose", rank: 3,
+			key{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "choose", rank: 3,
 				act: func(*model) tea.Cmd { editor.selection.cycle(choices, true); return nil }},
-			key{keys: []string{"right"}, keepsResult: true, act: func(*model) tea.Cmd { editor.selection.cycle(choices, false); return nil }},
-			key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 5,
-				act: func(m *model) tea.Cmd { m.editMetadataText(""); return nil }})
+			key{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { editor.selection.cycle(choices, false); return nil }})
 	}
-	return append(entries,
-		key{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace})
 }
 
-func (m *model) editMetadataText(draft string) {
-	editor := m.metadata
-	editor.draft = draft
+func (m *model) metadataField() *field {
+	if m.fold.metadata() && m.fold.lost == nil && !m.busy && !m.metadata.checking && !m.metadata.saveFocused {
+		return &m.metadata.draft
+	}
+	return nil
+}
+
+func (m *model) metadataChanged() {
 	if m.fold.kind == foldGroup {
-		editor.selection.reset(draft, m.groupChoices(draft))
+		draft := m.metadata.draft.text()
+		m.metadata.selection.reset(draft, m.groupChoices(draft))
 	}
 }
 
@@ -163,7 +172,7 @@ func (m *model) metadataRequest(automatic bool) (request fleetclient.Request, re
 		return request, "checking inventory", false
 	}
 	if m.fold.kind == foldGroup {
-		label, err := group.ParseDraft(editor.draft)
+		label, err := group.ParseDraft(editor.draft.text())
 		if err != nil {
 			return request, group.ErrInvalid.Error(), true
 		}
@@ -182,10 +191,10 @@ func (m *model) metadataRequest(automatic bool) (request fleetclient.Request, re
 		}
 		return request, "", false
 	}
-	naming := fleetclient.Naming{Mode: "manual", Name: editor.draft}
+	naming := fleetclient.Naming{Mode: "manual", Name: editor.draft.text()}
 	if automatic {
 		naming = fleetclient.Naming{Mode: "automatic"}
-	} else if !fleetclient.ValidSessionName(editor.draft) {
+	} else if !fleetclient.ValidSessionName(naming.Name) {
 		return request, "use 1–64 letters, numbers, underscores, or hyphens. start with a letter or number.", false
 	}
 	if automatic && current.Session.NameMode != "manual" || current.Session.Naming() == naming {
@@ -232,7 +241,7 @@ func (m *model) reconcileMetadata(machine string, observed []group.Label) {
 		return
 	}
 	if editor.request.Operation == "group" {
-		editor.selection.retain(groupChoices(editor.draft, observed))
+		editor.selection.retain(groupChoices(editor.draft.text(), observed))
 	}
 	if m.busy || editor.request.Ref.Machine != machine {
 		return
