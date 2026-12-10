@@ -45,8 +45,7 @@ func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.Operat
 	}
 	var settings sessions.RecoveryLaunchSettings
 	if command.UseProfileSettings {
-		if auto || slot.Intent.Kind != "native" || slot.Intent.SettingsData != "" || slot.Intent.Profile == "" ||
-			slot.Intent.Reason == "" || !nativeRecoveryWriterExited(slot) {
+		if auto || !slot.canChooseProfileSettings() || !nativeRecoveryWriterExited(slot) {
 			return slot, permit, request, errRecoverySettings
 		}
 	} else if slot.Intent.SettingsData == "" || strictjson.Decode([]byte(slot.Intent.SettingsData), &settings) != nil {
@@ -80,7 +79,8 @@ func (s LaunchService) prepareRecoveryChoice(ctx context.Context, key api.Operat
 		request = api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchNative,
 			Profile: slot.Intent.Profile, CWD: slot.Intent.CWD, ExpectedAccount: slot.Intent.Account, Conversation: &command.Saved.Conversation}
 		permit, err = s.Runtime.PrepareLifecycleAgent(ctx, key.Incarnation, generation, request, false, false)
-		if err == nil && (permit.Conversation == nil || !permit.Conversation.MatchesAccount(slot.Intent.Provider, slot.Intent.Account) || !api.ValidUUID(permit.NativeThread)) {
+		if err == nil && (permit.Conversation == nil || !permit.Conversation.MatchesAccount(slot.Intent.Provider, slot.Intent.Account) ||
+			!api.ValidUUID(permit.NativeThread) || command.Saved.Conversation.Thread != permit.Conversation.Thread && command.Saved.Conversation.Thread != permit.NativeThread) {
 			err = ErrBinding
 		}
 	} else {
@@ -136,14 +136,22 @@ func (s *Store) admitRecoveryLaunch(ctx context.Context, tx *sql.Tx, key api.Ope
 		// can withhold a duplicate launch; it cannot transfer the writer.
 		var occupied bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM recovery_session r JOIN instance i ON i.id=r.instance
-            WHERE r.id!=? AND r.live_executor=? AND i.phase IN ('active','closing')
+            WHERE r.id!=? AND i.phase IN ('active','closing','unresolved')
             AND lower(r.provider)=lower(?) AND r.account=? AND (r.app_thread=? OR r.native_thread=?))`,
-			old.SessionID, s.executor, permit.Conversation.Provider, permit.Conversation.Account, permit.Conversation.Thread, permit.NativeThread).Scan(&occupied)
+			old.SessionID, permit.Conversation.Provider, permit.Conversation.Account, permit.Conversation.Thread, permit.NativeThread).Scan(&occupied)
 		if err != nil {
 			return err
 		}
 		if occupied {
 			return errRecoveryAlreadyOpen
+		}
+		// A gateway may restart between dispatch and observing the successor.
+		// Its existing instance carries the owner's display across that gap.
+		if old.Instance != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE instance SET (name,group_name)=(SELECT name,group_name FROM instance WHERE id=?)
+				WHERE id=?`, old.Instance, successor); err != nil {
+				return err
+			}
 		}
 	}
 	if a.auto {

@@ -77,7 +77,9 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 				readiness = api.RecoveryReady
 			case intent.Reason == "" && intent.AppThread != "":
 				readiness = api.RecoveryReady
-			case slot.ManagedOwnerHome || intent.Settings == "" && intent.SettingsData == "":
+			case slot.canChooseProfileSettings():
+				readiness = api.RecoveryNeedsChoice
+			case slot.ManagedOwnerHome || intent.SettingsData == "":
 				readiness = api.RecoveryCannotOpen
 			}
 			row.State = api.RecoveryCurrentState{Kind: "open", Target: &active.Target, Surface: slot.LiveSurface, Readiness: readiness, Reason: intent.Reason}
@@ -127,6 +129,14 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 	return revision, rows, nil
 }
 
+// The public offer needs a captured process identity. Actual dispatch checks
+// its exit and the exact reserved destination again.
+func (slot recoverySession) canChooseProfileSettings() bool {
+	i := slot.Intent
+	return i.Kind == "native" && i.Reason != "" && i.SettingsData == "" && i.Profile != "" && i.Account != "" &&
+		slot.NativePID > 0 && slot.NativeStart != "" && slot.HostBoot != ""
+}
+
 func pendingRecoveryState(ctx context.Context, tx *sql.Tx, slot recoverySession) (api.RecoveryCurrentState, error) {
 	var key api.OperationKey
 	var phase api.LaunchPhase
@@ -137,45 +147,38 @@ func pendingRecoveryState(ctx context.Context, tx *sql.Tx, slot recoverySession)
 	if err == nil && !key.Valid() {
 		return api.RecoveryCurrentState{}, ErrBinding
 	}
-	profileChoice := slot.Intent.Kind == "native" && slot.Intent.SettingsData == "" && slot.Destination != "" && slot.Intent.Profile != "" && slot.Intent.Account != ""
+	refused := false
 	if err == nil {
 		switch phase {
 		case api.LaunchReserved, api.LaunchDispatching:
 			return api.RecoveryCurrentState{Kind: "opening", Operation: &key}, nil
 		case api.LaunchRefused, api.LaunchCanceled:
-			if profileChoice {
-				allowed, err := recoverySessionAllows(ctx, tx, slot.RecoverySlotRef, chooseRecoveryGuard)
-				if err != nil {
-					return api.RecoveryCurrentState{}, err
-				}
-				if allowed {
-					return api.RecoveryCurrentState{Kind: "choose", Reason: "choose_reopen_settings"}, nil
-				}
-			}
-			if slot.Intent.SettingsData != "" && !slot.ManagedOwnerHome {
-				return api.RecoveryCurrentState{Kind: "choose", Reason: "reopen_not_admitted"}, nil
-			}
-			return api.RecoveryCurrentState{Kind: "blocked", Reason: "reopen_not_admitted"}, nil
+			refused = true
 		default:
 			return api.RecoveryCurrentState{Kind: "unverified", Operation: &key, Reason: "conversation_or_writer_unverified"}, nil
 		}
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return api.RecoveryCurrentState{}, err
 	}
-	if slot.PaneMissing {
+	if slot.canChooseProfileSettings() && slot.Destination != "" {
+		allowed, err := recoverySessionAllows(ctx, tx, slot.RecoverySlotRef, chooseRecoveryGuard)
+		if err != nil {
+			return api.RecoveryCurrentState{}, err
+		}
+		if allowed {
+			return api.RecoveryCurrentState{Kind: "choose", Reason: "choose_reopen_settings"}, nil
+		}
+	}
+	if refused {
+		if slot.Intent.SettingsData != "" && !slot.ManagedOwnerHome {
+			return api.RecoveryCurrentState{Kind: "choose", Reason: "reopen_not_admitted"}, nil
+		}
+		return api.RecoveryCurrentState{Kind: "blocked", Reason: "reopen_not_admitted"}, nil
+	}
+	if slot.PaneMissing && slot.Destination == "" {
 		return api.RecoveryCurrentState{Kind: "choose", Reason: "pane_disappeared_without_removal_proof"}, nil
 	}
 	if slot.Intent.Reason != "" {
-		if profileChoice {
-			allowed, err := recoverySessionAllows(ctx, tx, slot.RecoverySlotRef, chooseRecoveryGuard)
-			if err != nil {
-				return api.RecoveryCurrentState{}, err
-			}
-			if allowed {
-				return api.RecoveryCurrentState{Kind: "choose", Reason: "choose_reopen_settings"}, nil
-			}
-		}
 		if slot.Intent.Kind != "unclassified" && slot.Intent.Settings == "" && slot.Intent.SettingsData == "" {
 			return api.RecoveryCurrentState{Kind: "blocked", Reason: "original_launch_settings_unverified"}, nil
 		}

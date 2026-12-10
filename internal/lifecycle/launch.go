@@ -1056,6 +1056,13 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 			}
 		}
 		var exit any
+		if permit.Destination != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT coalesce(nullif(i.name,''),r.profile),i.group_name,r.cwd
+				FROM instance i JOIN recovery_session r ON r.instance=i.id WHERE i.id=?`, instance).
+				Scan(&display.name, &display.group, &display.workspace); err != nil {
+				return err
+			}
+		}
 		if phase == "refused" && (permit.RecoverySettings != nil || permit.Destination != nil) {
 			// The effect owner proved revocation. The refusal receipt
 			// remains immutable, while this instance holds no custody.
