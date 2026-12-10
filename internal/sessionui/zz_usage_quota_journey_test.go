@@ -905,9 +905,7 @@ func TestJourneyQuotaDemandsExpiryDetail(t *testing.T) {
 // red on baseline: ←→ move between profiles; the views are `now` and `history`.
 func TestJourneyUsageViewsStep(t *testing.T) {
 	spendTitle := "usage   quota   ‹spend›                                            as of 15:10"
-	// pr 2 draws today's spend body under the new title, whose first line names
-	// the range this way; pr 3's range line reads "24h  dec 8 15:10 – dec 9 15:10".
-	day := "24h · all providers · all accounts"
+	day := "24h  dec 8 15:10 – dec 9 15:10"
 	usageJourney(t, usageDefaultWorld(), func(h *usageHarness) {
 		t := h.t
 		title := func() string {

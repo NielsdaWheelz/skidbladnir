@@ -292,7 +292,7 @@ func newUsageHarness(t *testing.T, f *usageFleet) *usageHarness {
 		ground: usageGround(true),
 		ctx:    &usageExecGuard{Context: ctx, h: h}, client: client,
 		rail:   rail{client: &compositor.Client{}, state: compositor.State{Columns: 120, Rows: 50, Focused: true}},
-		cursor: -1, width: 120, height: 50, now: time.Now(),
+		cursor: -1, width: 120, height: 50, now: time.Now(), zone: time.UTC,
 	}
 	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()

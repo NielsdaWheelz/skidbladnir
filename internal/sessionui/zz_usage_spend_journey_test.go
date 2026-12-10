@@ -1533,8 +1533,15 @@ func TestJourneyPriceWriteBodyKept(t *testing.T) {
 		// and narrows the machines in a checklist behind m.
 		// Today's body, under either title, still carries the c and m screens.
 		baseline := slices.Contains(rows, "m machines · c custom prices")
+		// Until the price fold binds enter on a model row, the page still opens
+		// the screens behind c, and m steps the machine filter.
+		screens := false
 		write := func(input, output string) {
-			if baseline {
+			if !baseline {
+				journeyCursorTo(h, "claude-opus-5-5")
+				screens = !strings.HasPrefix(h.keys(), "enter")
+			}
+			if baseline || screens {
 				h.press("c")
 				for i := 0; i < 10 && !strings.Contains(strings.Join(h.frame(), "\n"), "› claude-opus-5-5"); i++ {
 					h.press("down")
@@ -1544,7 +1551,6 @@ func TestJourneyPriceWriteBodyKept(t *testing.T) {
 				h.press("ctrl+s")
 				return
 			}
-			journeyCursorTo(h, "claude-opus-5-5")
 			h.press("enter", "ctrl+u", input, "tab", "ctrl+u")
 			h.press(strings.Split(output, "")...)
 			h.press("enter")
@@ -1560,9 +1566,12 @@ func TestJourneyPriceWriteBodyKept(t *testing.T) {
 			t.Errorf("a save to every machine wrote\n got %q\nwant %q", got, want)
 		}
 
-		if baseline {
+		switch {
+		case baseline:
 			h.press("esc", "m", "n", "space", "enter")
-		} else {
+		case screens:
+			h.press("esc", "m")
+		default:
 			h.press("m")
 		}
 		n = len(h.requests())
