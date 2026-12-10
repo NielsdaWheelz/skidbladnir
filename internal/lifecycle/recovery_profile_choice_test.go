@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -20,8 +21,9 @@ import (
 // choice. The permit must not attest to the predecessor's access settings.
 type nativeProfileChoice struct {
 	LaunchRuntime
-	server  tmux.ServerIdentity
-	creates int
+	server            tmux.ServerIdentity
+	creates           int
+	observationBudget time.Duration
 }
 
 func (p nativeProfileChoice) PrepareLifecycleAgent(_ context.Context, _ api.StoreIncarnation, generation string, r api.AgentLaunchRequest, background, aside bool) (sessions.LifecycleLaunchPermit, error) {
@@ -36,7 +38,10 @@ func (p *nativeProfileChoice) CreateLifecycleAgent(_ context.Context, permit ses
 	return sessions.LifecycleAgentResult{Receipt: api.AgentLaunchReceipt{LaunchID: permit.Generation, State: "unknown", Interface: api.LaunchNative}}, nil
 }
 
-func (p *nativeProfileChoice) ObserveLifecycleAgent(_ context.Context, permit sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error) {
+func (p *nativeProfileChoice) ObserveLifecycleAgent(ctx context.Context, permit sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		p.observationBudget = time.Until(deadline)
+	}
 	to := permit.Destination
 	target := api.Target{TmuxID: to.Session, PaneID: to.Pane, IdentityToken: to.Server.SessionToken(to.Session)}
 	binding := api.NewOwnedBinding(target, permit.Generation)
@@ -141,6 +146,12 @@ func TestLostNativeSlotRequiresExplicitProfileChoice(t *testing.T) {
 		t.Fatalf("expected one unknown dispatch: %+v", dispatched)
 	}
 	store.executor = api.NewUUID()
+	must(svc.ObserveRecoveryAttempts(ctx))
+	var phase string
+	must(store.db.QueryRow("SELECT phase FROM operation WHERE incarnation=? AND id=?", nextKey.Incarnation, nextKey.ID).Scan(&phase))
+	if phase != "opened" || runner.observationBudget <= time.Second {
+		t.Fatalf("background observation: phase=%s budget=%s", phase, runner.observationBudget)
+	}
 	opened, err := svc.Get(ctx, "owner", nextKey)
 	must(err)
 	if opened.Phase != api.LaunchOpened || opened.Target == nil || opened.Saved == nil || opened.Saved.Conversation != saved.Conversation || runner.creates != 1 {

@@ -386,7 +386,12 @@ func (s LaunchService) ObserveRecoveryAttempts(ctx context.Context) error {
 	}
 	var observed error
 	for _, a := range operations {
-		_, err := s.Get(ctx, a.owner, a.key)
+		if err := ctx.Err(); err != nil {
+			return errors.Join(observed, err)
+		}
+		check, cancel := context.WithTimeout(ctx, 15*time.Second)
+		_, err := s.Get(check, a.owner, a.key)
+		cancel()
 		observed = errors.Join(observed, err)
 	}
 	return observed

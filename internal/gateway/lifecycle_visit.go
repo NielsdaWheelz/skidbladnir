@@ -212,9 +212,24 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	started := make(chan struct{})
 	changed := make(chan struct{}, 1)
 	maintenance := make(chan nativeCurrentSample, 1)
+	recheck := make(chan struct{}, 1)
 	var workers sync.WaitGroup
 	var opening sync.Map
 	workers.Go(func() { g.sessions.WatchNativePanes(ctx, started, changed) })
+	// A late provider confirmation may need a catalog read and a pane census.
+	// Its time budget is independent of live display and new recovery admissions.
+	workers.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-recheck:
+				if err := g.launches.ObserveRecoveryAttempts(ctx); err != nil && ctx.Err() == nil {
+					g.logger.Debug("Recovery.LaunchObservationDeferred", "error", err)
+				}
+			}
+		}
+	})
 	workers.Go(func() {
 		firstInput := lifecycle.NativeFirstInputService{Store: g.lifecycle, Runtime: g.sessions}
 		for {
@@ -248,9 +263,10 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 				if err := errors.Join(nativeErr, managedErr); err != nil && ctx.Err() == nil {
 					g.logger.Debug("Recovery.ReopenScanFailed", "error", err)
 				}
-				recheck, cancel := context.WithTimeout(ctx, time.Second)
-				_ = g.launches.ObserveRecoveryAttempts(recheck)
-				cancel()
+				select {
+				case recheck <- struct{}{}:
+				default:
+				}
 				if err := errors.Join(g.maintainCurrentNative(ctx, sample), firstInput.Reconcile(ctx)); err != nil && ctx.Err() == nil {
 					g.logger.Debug("Current.MaintenanceFailed", "error", err)
 				}
