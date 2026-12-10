@@ -30,6 +30,7 @@ type branchDialog struct {
 	origin      navBinding
 	session     api.SessionAddress
 	predicted   []api.SessionAddress
+	returnRows  []browserRowKey
 }
 
 func (m *model) openClose() tea.Cmd {
@@ -155,6 +156,18 @@ func (m *model) askClose(row *fleetclient.Row, pane *fleetclient.RawTerminalTarg
 	}
 	q.perform = func(m *model) tea.Cmd {
 		w := d.lifecycle
+		if origin == nil && m.selectedEntry() != nil {
+			for _, row := range m.rows[m.cursor+1:] {
+				if row.key.kind == browserSession || row.key.kind == browserRaw {
+					d.returnRows = append(d.returnRows, row.key)
+				}
+			}
+			for _, row := range slices.Backward(m.rows[:m.cursor]) {
+				if row.key.kind == browserSession || row.key.kind == browserRaw {
+					d.returnRows = append(d.returnRows, row.key)
+				}
+			}
+		}
 		selection := fleetclient.CloseSelection{Target: w.target, Key: w.key, Group: group()}
 		mode := "terminal"
 		if managed {
