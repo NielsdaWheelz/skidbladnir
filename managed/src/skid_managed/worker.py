@@ -4341,6 +4341,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             require_delegation=options.worktree == "delegated",
             provider=options.provider,
             account=worker.input_account,
+            check_trust=options.provider == "claude",
         )
         try:
             mapped = _worktrees.external_roots(

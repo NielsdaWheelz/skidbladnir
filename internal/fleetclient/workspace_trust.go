@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,9 +24,8 @@ func validWorkspaceDirectory(directory string) bool {
 func validWorkspaceTrustTarget(target api.AgentWorkspaceTrustTarget) bool {
 	return validWorkspaceDirectory(target.CWD) && validWorkspaceDirectory(target.Root) &&
 		target.Profile != "" && target.Provider == "Claude" && api.ValidSHA256(target.Account) &&
-		(target.Scope == "project" && target.LaunchID == "" ||
-			target.Scope == "session" && target.CWD == target.Root &&
-				(target.LaunchID == "" || api.ValidUUID(target.LaunchID)))
+		(target.LaunchID == "" || target.CWD == target.Root && api.ValidUUID(target.LaunchID)) &&
+		(target.Scope == "project" || target.Scope == "session" && target.CWD == target.Root)
 }
 
 func (client *Client) workspaceTrust(ctx context.Context, request Request) Result {
@@ -47,9 +47,16 @@ func (client *Client) workspaceTrust(ctx context.Context, request Request) Resul
 	case "inspect":
 		route.method = http.MethodPost
 		input = api.AgentWorkspaceTrustInspect{Profile: request.Profile, CWD: request.CWD, LaunchID: request.TrustLaunchID, Scratch: request.Scratch}
+	case "inspect-worktree":
+		if !api.ValidUUID(request.TrustLaunchID) || !api.ValidSHA256(request.ExpectedAccount) {
+			return Failed("invalid_input", "not_sent")
+		}
+		route.method, route.path = http.MethodPost, api.AgentWorktreeTrustPath
+		input = api.AgentWorktreeTrustInspect{Profile: request.Profile, Account: request.ExpectedAccount,
+			CWD: request.CWD, LaunchID: request.TrustLaunchID, Repositories: request.WorktreeRepositories}
 	case "grant":
 		if !api.ValidUUID(request.ID) || strictjson.Decode([]byte(request.Text), &target) != nil ||
-			!validWorkspaceTrustTarget(target) || target.Scope == "session" && target.LaunchID != request.ID {
+			!validWorkspaceTrustTarget(target) || (target.Scope == "session" || target.LaunchID != "") && target.LaunchID != request.ID {
 			return Failed("invalid_input", "not_sent")
 		}
 		route.method, route.write = http.MethodPut, true
@@ -82,6 +89,21 @@ func (client *Client) workspaceTrust(ctx context.Context, request Request) Resul
 		failure.ActionID = request.ID
 		return Result{Error: failure}
 	}
+	if request.TrustVerb == "inspect-worktree" {
+		var view api.AgentWorktreeTrustView
+		if strictjson.Decode(encoded, &view) != nil || view.LaunchID != request.TrustLaunchID || view.Roots == nil || len(view.Roots) > 129 {
+			return Failed("protocol_error", route.dispatch())
+		}
+		for i, row := range view.Roots {
+			if !validWorkspaceTrustTarget(row.Target()) || row.Profile != request.Profile || row.Account != request.ExpectedAccount ||
+				row.CWD != row.Root || row.Scope != "project" || row.LaunchID != "" || row.ID != "" || row.Reason != "" ||
+				!(row.State == "trusted" && row.TrustedBy == row.Root || row.State == "needs_approval" && row.TrustedBy == "") ||
+				slices.ContainsFunc(view.Roots[:i], func(other api.AgentWorkspaceTrustView) bool { return other.Root == row.Root }) {
+				return Failed("protocol_error", route.dispatch())
+			}
+		}
+		return success(view)
+	}
 	var result api.AgentWorkspaceTrustView
 	valid := strictjson.Decode(encoded, &result) == nil && validWorkspaceTrustTarget(result.Target())
 	if result.TrustedBy != "" {
@@ -90,12 +112,16 @@ func (client *Client) workspaceTrust(ctx context.Context, request Request) Resul
 				(result.CWD == result.Root || result.TrustedBy == result.Root))
 	}
 	if request.TrustVerb == "inspect" {
+		id := ""
+		if result.Scope == "session" || request.Scratch {
+			id = request.TrustLaunchID
+		}
 		valid = valid && result.ID == "" && result.Profile == request.Profile && result.Reason == "" &&
-			(result.Scope != "session" || result.LaunchID == request.TrustLaunchID) &&
+			result.LaunchID == id && (!request.Scratch || result.Scope == "project") &&
 			(result.State == "trusted" || result.State == "needs_approval")
 	} else {
 		valid = valid && result.ID == request.ID &&
-			(result.Scope != "session" || result.LaunchID == request.ID) &&
+			(result.Scope != "session" && result.LaunchID == "" || result.LaunchID == request.ID) &&
 			(result.State == "applied" || result.State == "observed" || result.State == "refused" || result.State == "unknown") &&
 			(request.TrustVerb != "grant" || result.Target() == target)
 	}

@@ -1,6 +1,20 @@
 package api
 
 const AgentWorkspaceTrustPath = "/v1/agent-workspace-trust"
+const AgentWorktreeTrustPath = AgentWorkspaceTrustPath + "/worktree"
+
+type AgentWorktreeTrustInspect struct {
+	Profile      string   `json:"profile"`
+	Account      string   `json:"account"`
+	CWD          string   `json:"cwd"`
+	LaunchID     string   `json:"launchId"`
+	Repositories []string `json:"repositories,omitzero"`
+}
+
+type AgentWorktreeTrustView struct {
+	LaunchID string                    `json:"launchId"`
+	Roots    []AgentWorkspaceTrustView `json:"roots"`
+}
 
 type AgentWorkspaceTrustInspect struct {
 	Scratch  bool   `json:"scratch,omitempty"`
@@ -10,7 +24,8 @@ type AgentWorkspaceTrustInspect struct {
 }
 
 // Consent names the account, actual directory and native trust scope that the
-// caller inspected. Home consent is valid for exactly one separate launch.
+// caller inspected. Home consent is launch-scoped. A project decision names
+// a launch only for its exact planned scratch directory.
 type AgentWorkspaceTrustTarget struct {
 	Profile  string `json:"profile"`
 	Provider string `json:"provider"`

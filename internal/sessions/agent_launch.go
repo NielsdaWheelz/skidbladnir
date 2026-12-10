@@ -846,13 +846,28 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if request.CWD != "" || request.Conversation != nil || request.ForkFrom != nil || request.NewWorktree || request.ResumeFrom != "" {
 			return api.AgentLaunchReceipt{}, errors.New("scratch requires a fresh conversation")
 		}
-		// The idempotent folder allocation precedes the regular managed writer reservation.
+		var expected string
+		grant, err := manager.readTrust(selectionID)
+		if err == nil {
+			profile, _ := manager.Profile(agentruntime.ProfileKey(request.Profile))
+			account, err := agentruntime.AccountScope(profile)
+			if err != nil || grant.Scope != "project" || grant.LaunchID != selectionID ||
+				grant.Profile != request.Profile || grant.Account != account ||
+				grant.State != "applied" && grant.State != "observed" {
+				birth.Receipt.State, birth.Receipt.Reason = "refused", "workspace_selection_changed"
+				return birth.Receipt, manager.writeBirth(birth)
+			}
+			expected = grant.CWD
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return birth.Receipt, err
+		}
+		// The idempotent folder allocation precedes the managed writer reservation.
 		if permit.TrustOperation != "" {
 			if err = manager.bindLaunchSelection(permit); err != nil {
 				return api.AgentLaunchReceipt{}, err
 			}
 		}
-		request.CWD, err = manager.newScratch(selectionID)
+		request.CWD, err = manager.newScratch(selectionID, expected)
 		if err != nil {
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 			return birth.Receipt, manager.writeBirth(birth)

@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
 
 
@@ -52,10 +53,13 @@ def _config(path: Path) -> dict:
     return value
 
 
-def inspect(directory: Path, *, session_home: bool = False) -> dict[str, str]:
-    cwd = directory.resolve(strict=True)
+def inspect(directory: Path, *, session_home: bool = False, planned: bool = False) -> dict[str, str]:
+    cwd = directory.resolve(strict=not planned)
     home = Path.home().resolve(strict=True)
-    if not directory.is_absolute() or not cwd.is_dir():
+    if not directory.is_absolute() or not cwd.is_dir() and (
+        not planned or directory != cwd or os.path.lexists(cwd)
+        or any(p.exists() and not p.is_dir() for p in cwd.parents)
+    ):
         raise ValueError("workspace must be an existing absolute directory")
     if cwd == home:
         return {
@@ -65,18 +69,21 @@ def inspect(directory: Path, *, session_home: bool = False) -> dict[str, str]:
             "state": "trusted" if session_home else "needs_approval",
         }
     root, candidates = _locations(cwd, home)
-    return _project_decision(cwd, home, root, candidates)
+    return _project_decision(cwd, home, root, candidates, _projects(home))
 
 
-def _project_decision(cwd, home, root, candidates):
+def _projects(home):
     account = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home)
     if not account.is_absolute():
         raise ValueError("invalid native account")
+    return _config(account / ".claude.json").get("projects", {})
+
+
+def _project_decision(cwd, home, root, candidates, projects):
     if root == home:
         # A git worktree with the home directory as its registered main root
         # cannot turn a home decision into durable account-wide authority.
         raise ValueError("unsupported native home checkout scope")
-    projects = _config(account / ".claude.json").get("projects", {})
     for candidate in candidates:
         if candidate == home:
             continue
@@ -92,12 +99,34 @@ def _project_decision(cwd, home, root, candidates):
     return {"cwd": str(cwd), "root": str(root), "scope": "project", "state": "needs_approval"}
 
 
+def worktree_root_views(sources: Iterable[Path]) -> list[dict[str, str]]:
+    home = Path.home().resolve(strict=True)
+    projects = _projects(home)
+    roots = {}
+    for source in sources:
+        if not os.path.lexists(source / ".git"):
+            raise ValueError("missing native checkout")
+        root, _ = _locations(source, home)
+        if root not in roots:
+            roots[root] = _project_decision(root, home, root, (root,), projects)
+    return list(roots.values())
+
+
+def require_worktree_trust(source: Path, cwd: Path, repositories: Iterable[Path], *, plain: bool) -> None:
+    from .errors import LaunchRefused
+
+    if plain and (inspect(source)["state"] != "trusted" or inspect(cwd, planned=True)["state"] != "trusted"):
+        raise LaunchRefused("workspace_trust_required")
+    if any(view["state"] != "trusted" for view in worktree_root_views(repositories)):
+        raise LaunchRefused("workspace_trust_required")
+
+
 def planned_worktree_trusted(source: Path, target: Path) -> bool:
     """A linked checkout can use only the main checkout grant or its own exact grant."""
     try:
         home = Path.home().resolve(strict=True)
         root, _ = _locations(source, home)
-        return _project_decision(target, home, root, (root, target))["state"] == "trusted"
+        return _project_decision(target, home, root, (root, target), _projects(home))["state"] == "trusted"
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return False
 
@@ -143,7 +172,7 @@ async def _native_grant(executable: Path, cwd: Path, root: Path) -> bool | None:
 
 def main(arguments: list[str]) -> None:
     from ._retained_conversations import scope
-    from .errors import AgentRuntimeError
+    from .errors import AgentRuntimeError, LaunchRefused
 
     parser = argparse.ArgumentParser(description="inspect or grant one native Claude workspace")
     parser.add_argument("provider", choices=["claude"])
@@ -152,6 +181,11 @@ def main(arguments: list[str]) -> None:
     parser.add_argument("--executable", required=True, type=Path)
     parser.add_argument("--cwd", required=True, type=Path)
     parser.add_argument("--grant", type=Path)
+    parser.add_argument("--planned-scratch", action="store_true")
+    parser.add_argument("--worktree-results", type=Path)
+    repositories = parser.add_mutually_exclusive_group()
+    repositories.add_argument("--repo", action="append", type=Path)
+    repositories.add_argument("--no-repos", action="store_true")
     options = parser.parse_args(arguments)
     account = options.account_home
     try:
@@ -161,8 +195,26 @@ def main(arguments: list[str]) -> None:
             os.environ.pop("CLAUDE_CONFIG_DIR", None)
         else:
             os.environ["CLAUDE_CONFIG_DIR"] = str(account)
-        view = inspect(options.cwd)
-    except (OSError, ValueError, RuntimeError, AgentRuntimeError, subprocess.SubprocessError):
+        if options.worktree_results is not None:
+            from ._worktree_layout import worktree_container, worktree_sources
+
+            if options.grant is not None or options.planned_scratch:
+                raise ValueError("conflicting workspace operations")
+            cwd = options.cwd.resolve(strict=True)
+            if cwd != options.cwd or not cwd.is_dir():
+                raise ValueError("invalid checkout source")
+            project, top, _, _, sources = worktree_sources(cwd, [] if options.no_repos else options.repo)
+            if not top and (
+                inspect(cwd)["state"] != "trusted"
+                or inspect(worktree_container(options.worktree_results, project).resolve(), planned=True)["state"] != "trusted"
+            ):
+                raise ValueError("the generated plain cwd lacks existing native trust")
+            print(json.dumps(worktree_root_views(sources)))
+            return
+        if options.planned_scratch and options.grant is not None:
+            raise ValueError("workspace must exist before granting it")
+        view = inspect(options.cwd, planned=options.planned_scratch)
+    except (OSError, ValueError, RuntimeError, AgentRuntimeError, LaunchRefused, subprocess.SubprocessError):
         if options.grant is None:
             raise SystemExit(1) from None
         # No native writer has been opened. Return the requested selection so

@@ -160,6 +160,7 @@ func New(host context.Context, config Config) *Gateway {
 	gateway.routes.Handle("GET "+api.WorktreeLayoutPath, endpoint{HandlerFunc: gateway.worktreeLayout, query: true})
 	mutation("PUT "+api.WorktreeLayoutPath+"/{verb}", gateway.worktreeLayout)
 	gateway.routes.HandleFunc("POST "+api.AgentWorkspaceTrustPath, gateway.inspectWorkspaceTrust)
+	gateway.routes.HandleFunc("POST "+api.AgentWorktreeTrustPath, gateway.inspectWorktreeTrust)
 	mutation("PUT "+api.AgentWorkspaceTrustPath+"/{id}", gateway.grantWorkspaceTrust)
 	gateway.routes.HandleFunc("GET "+api.AgentWorkspaceTrustPath+"/{id}", gateway.observeWorkspaceTrust)
 	mutation("PUT /v1/sessions/{tmuxId}/group", gateway.setSessionGroup)

@@ -335,8 +335,9 @@ skid workspace-trust grant (--machine LABEL | --machine-id HANDLE) --id UUID --s
 skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   inspect shows the selected account, canonical workspace and scope. grant
   takes the inspected profile, provider, account, cwd, root, scope and optional
-  launchId as a JSON object on stdin. for home consent, inspect with a fresh
-  launch id, grant with that same id, then separately start with that id.
+  launchId as a JSON object on stdin. for home or scratch, inspect with a
+  fresh launch id, grant with that same id, then separately start with it.
+  scratch inspection does not create the folder.
   observe reads the original grant by id without granting consent.
 `},
 	{"shell", `skid shell REF [--json]

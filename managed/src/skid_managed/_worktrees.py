@@ -201,6 +201,7 @@ def _prepare(
     project_commands,
     require_delegation,
     run_setup_script,
+    check_trust,
 ):
     record = _record(results, socket_name, launch_id)
     record.parent.mkdir(mode=0o700, exist_ok=True)
@@ -243,7 +244,8 @@ def _prepare(
         choices["delegatedBaseOid"] = inherited["baseOid"]
     with (results / "worktree-operations.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if record.exists():
+        fresh = not record.exists()
+        if not fresh:
             row = json.loads(record.read_bytes())
             layout.members(row)
             if any(row.get(k) != v for k, v in identity.items()) or any(
@@ -269,17 +271,27 @@ def _prepare(
                 require_current_branch,
                 project_commands,
                 delegation=inherited,
+                check_trust=check_trust,
             )
             if os.path.lexists(plan["root"]):
                 raise LaunchRefused("worktree_selection_changed")
             row = {**identity, **choices, **plan, "state": "allocating"}
-            replace_file(record, json.dumps(row).encode())
         cwd = Path(row["cwd"])
         if row["state"] != "allocating":
             layout.revision(row)
             if not cwd.is_dir():
                 raise LaunchRefused("worktree_unavailable")
             return cwd
+        if check_trust and not fresh:
+            from ._claude_trust import require_worktree_trust
+
+            members = row["repositories"]
+            require_worktree_trust(
+                source, cwd, (Path(member["source"]) for member in members),
+                plain=not any(cwd.is_relative_to(Path(member["root"])) for member in members),
+            )
+        if fresh:
+            replace_file(record, json.dumps(row).encode())
         active_branch = row["branch"]
         try:
             if "layoutCommand" in row:
@@ -344,6 +356,7 @@ async def prepare(
     project_commands=True,
     require_delegation=False,
     run_setup_script=True,
+    check_trust=False,
 ) -> Path:
     try:
         return await asyncio.to_thread(
@@ -364,6 +377,7 @@ async def prepare(
             project_commands,
             require_delegation,
             run_setup_script,
+            check_trust,
         )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise LaunchRefused("worktree_setup_required") from error
