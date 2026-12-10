@@ -68,55 +68,45 @@ func (p *passageView) selectedPlanReceipt() *passageWorkReceipt {
 	return receipt
 }
 
-func (p *passageView) paintPlan(stage func(int, string)) {
-	plan := p.detail.plan
+func (p *passageView) paintPlanEdit(stage func(int, string)) {
 	stage(2, "proposed plan")
-	hint := "esc back"
-	if p.detailProblem() != "" {
-		p.paintModalFooter(stage, hint)
-		return
-	}
-	switch {
-	case plan.export == nil:
-		stage(4, "opening proposed plan…")
-	case plan.editing:
-		stage(4, "save plan to workspace")
-		width := max(1, p.textW)
-		row := 6
-		for _, line := range strings.Split(ansi.Hardwrap("an existing file at this path will be replaced.", width, true), "\n") {
-			stage(row, line)
-			row++
-		}
-		host := p.ref.Machine
-		for _, machine := range p.client.Machines() {
-			if machine.Handle == host {
-				host = machine.Label
-				break
-			}
-		}
-		for _, line := range strings.Split(ansi.Hardwrap("workspace  "+displaytext.SingleLine(host+":"+p.latest.WorkspaceCWD), width, true), "\n") {
-			if row >= p.height-7 {
-				break
-			}
-			stage(row, line)
-			row++
-		}
+	stage(4, "save plan to workspace")
+	width := max(1, p.textW)
+	row := 6
+	for _, line := range strings.Split(ansi.Hardwrap("an existing file at this path will be replaced.", width, true), "\n") {
+		stage(row, line)
 		row++
-		p.paintReaderField(stage, row, "> ", &plan.path, 1, true)
-		hint = "enter save · esc cancel"
-	default:
-		p.paintDetailText(plan.export.Markdown, stage)
-		hint = "c copy plan · d download markdown"
-		if p.canSavePlan() {
-			hint += " · s save to workspace"
-		}
-		if p.selectedPlanReceipt() != nil {
-			hint += " · r check receipt"
-		}
-		hint += " · esc back"
 	}
-	hints := strings.Split(ansi.Wordwrap(hint, max(1, p.textW), ""), "\n")
-	p.paintModalFooter(stage, hints...)
+	host := p.ref.Machine
+	for _, machine := range p.client.Machines() {
+		if machine.Handle == host {
+			host = machine.Label
+			break
+		}
+	}
+	for _, line := range strings.Split(ansi.Hardwrap("workspace  "+displaytext.SingleLine(host+":"+p.latest.WorkspaceCWD), width, true), "\n") {
+		if row >= p.height-7 {
+			break
+		}
+		stage(row, line)
+		row++
+	}
+	p.paintReaderField(stage, row+1, "> ", &p.detail.plan.path, 1, true)
+	p.keysPaint.words = "enter save · esc cancel"
+}
+
+func (p *passageView) planKeys() string {
+	if p.detailProblem() != "" || p.detail.plan.export == nil {
+		return "esc back"
+	}
+	hint := "c copy · d download · esc back"
+	if p.canSavePlan() {
+		hint += " · s save to workspace"
+	}
+	if p.selectedPlanReceipt() != nil {
+		hint += " · r check receipt"
+	}
+	return hint
 }
 
 func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {

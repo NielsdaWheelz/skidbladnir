@@ -95,16 +95,12 @@ func (m *model) acceptSavedHistory(r savedHistoryRead) {
 
 func (h *savedHistoryView) content() pageContent {
 	s := h.source
-	width, height := h.size()
+	width, _ := h.size()
+	if h.file != nil {
+		return h.file.page("linked file", width)
+	}
 	width = max(1, width-2)
 	c := pageContent{title: "saved preview · " + displaytext.SingleLine(s.title())}
-	if h.file != nil {
-		c.title = "linked file · " + displaytext.SingleLine(h.file.name)
-		for _, row := range h.file.rows(width, max(1, height-pageBody)) {
-			c.rows = append(c.rows, line{{text: row}})
-		}
-		return c
-	}
 	switch {
 	case h.loading:
 		c.empty = "reading saved messages…"

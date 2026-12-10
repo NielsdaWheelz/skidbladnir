@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
 func (p *passageView) requestListeners(selection string) tea.Cmd {
@@ -71,31 +72,23 @@ func (p *passageView) listenerKey(k string) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) paintListeners(line func(int, string)) {
+func (p *passageView) listenersPage() pageContent {
 	d := p.terminalDrawer
-	line(1, "local listeners · "+d.choice.label)
+	page := pageContent{title: "local listeners · " + displaytext.SingleLine(d.choice.label)}
 	if d.mode == "listener-wait" {
-		return
+		page.empty = "reading local listeners…"
+		return page
 	}
-	if d.mode == "listener-confirm" {
-		p.keysPaint.words = "y stop · n cancel"
-		row := d.servers[d.row]
-		line(3, row.Command)
-		line(4, net.JoinHostPort(row.Address, strconv.Itoa(row.Port)))
-		return
+	if p.browser.status.result() == nil {
+		page.empty = "no local tcp listeners in this shell"
 	}
-	room := max(1, p.height-4)
-	top := max(0, d.row-room+1)
-	for i := top; i < min(len(d.servers), top+room); i++ {
-		row := d.servers[i]
-		marker := "  "
-		if i == d.row {
-			marker = "› "
-		}
-		line(3+i-top, fmt.Sprintf("%s%s · %s · pid %d", marker, net.JoinHostPort(row.Address, strconv.Itoa(row.Port)), row.Command, row.PID))
+	for _, row := range d.servers {
+		page.rows = append(page.rows, line{{text: fmt.Sprintf("%s · %s · pid %d",
+			listenerAddress(row), displaytext.SingleLine(row.Command), row.PID)}})
 	}
-	if len(d.servers) == 0 && p.browser.status.result() == nil {
-		line(3, "no local TCP listeners in this shell")
-	}
-	p.keysPaint.words = "↑↓ choose · enter review stop · r refresh · esc back"
+	return page
+}
+
+func listenerAddress(row api.TerminalListener) string {
+	return net.JoinHostPort(row.Address, strconv.Itoa(row.Port))
 }

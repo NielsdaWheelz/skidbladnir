@@ -244,23 +244,20 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) paintThreadPicker(stage func(int, string)) {
+func (p *passageView) threadReferencePage() pageContent {
 	picker := p.threadPicker
-	if picker.pulls != nil {
-		p.paintPullPicker(stage)
-		return
+	page := pageContent{
+		title: "conversation reference",
+		lead:  readerPageField("search conversations  ", &picker.query, p.textW, true),
 	}
-	stage(2, "conversation reference")
-	p.paintReaderField(stage, 3, "search conversations  ", &picker.query, 1, true)
-	count := max(1, p.height-7)
-	start := min(max(0, picker.row-count+1), len(picker.threads))
-	for i, row := range picker.threads[start:min(start+count, len(picker.threads))] {
-		focus := " "
-		if start+i == picker.row {
-			focus = ">"
-		}
-		stage(4+i, fmt.Sprintf("%s %s · %s · %s", focus, displaytext.SingleLine(row.Title),
-			displaytext.SingleLine(row.EnvironmentID), displaytext.SingleLine(row.ThreadID)))
+	if picker.loading {
+		page.empty = "reading conversations…"
+	} else {
+		page.empty = "no matching conversations"
 	}
-	p.paintModalFooter(stage, "enter searches or selects · esc closes")
+	for _, row := range picker.threads {
+		page.rows = append(page.rows, line{{text: fmt.Sprintf("%s · %s · %s", displaytext.SingleLine(row.Title),
+			displaytext.SingleLine(row.EnvironmentID), displaytext.SingleLine(row.ThreadID))}})
+	}
+	return page
 }

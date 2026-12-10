@@ -226,55 +226,49 @@ func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
 	return p.insertText(text)
 }
 
-func (p *passageView) paintWorkspace(stage func(int, string)) {
+func (p *passageView) workspacePage() (pageContent, string) {
 	picker := p.workspacePicker
 	if picker.chooseSource {
-		stage(2, "add context")
+		page := pageContent{title: "add context"}
 		for i, label := range []string{"file reference", "conversation reference"} {
 			if i == 0 && !p.canReferenceWorkspace() || i == 1 && !p.canReferenceThreads() {
 				label += " · unavailable"
 			}
-			prefix := "  "
-			if i == picker.row {
-				prefix = "› "
-			}
-			stage(4+i, prefix+label)
+			page.rows = append(page.rows, line{{text: label}})
 		}
-		p.paintModalFooter(stage, "↑↓ choose · enter open · esc back")
-		return
+		return page, "↑↓ choose · enter open · esc back"
 	}
-	stage(2, "workspace reference · "+displaytext.SingleLine(picker.list.Directory))
-	p.paintReaderField(stage, 3, "relative path  ", &picker.path, 1, true)
-	hints := []string{"↑↓ select"}
-	if !picker.loading {
-		if picker.path.text() != "" {
-			hints = append(hints, "enter/tab insert path")
-		} else if len(picker.list.Entries) > 0 && picker.list.Entries[picker.row].Kind == "directory" {
-			hints = append(hints, "enter open folder", "tab insert folder")
-		} else if len(picker.list.Entries) > 0 {
-			hints = append(hints, "enter/tab insert file")
-		}
-		if path := picker.fileToView(); p.canInspectWorkspaceFile() && fs.ValidPath(path) && path != "." {
-			hints = append(hints, "ctrl+o view file")
-		}
-		if picker.list.Parent != "" {
-			hints = append(hints, "ctrl+p parent folder")
-		}
+	page := pageContent{title: "workspace reference", lead: readerPageField("relative path  ", &picker.path, p.textW, true)}
+	if picker.list.Directory != "" {
+		page.title += " · " + displaytext.SingleLine(picker.list.Directory)
 	}
-	rows := keyHintRows(p.textW, append(hints, "esc close")...)
-	footer := max(4, p.height-1-len(rows))
-	count := footer - 4
-	start := min(max(0, picker.row-count+1), len(picker.list.Entries))
-	for index, row := range picker.list.Entries[start:min(start+count, len(picker.list.Entries))] {
-		prefix := "  "
-		if start+index == picker.row {
-			prefix = "> "
-		}
+	for _, row := range picker.list.Entries {
 		name := row.Path
 		if row.Kind == "directory" {
 			name += "/"
 		}
-		stage(4+index, prefix+displaytext.SingleLine(name))
+		page.rows = append(page.rows, line{{text: displaytext.SingleLine(name)}})
 	}
-	p.paintModalFooter(stage, rows...)
+	if picker.loading {
+		page.empty = "reading workspace…"
+		return page, "esc back"
+	}
+	hints := []string{"esc back", "↑↓ select"}
+	switch {
+	case picker.path.text() != "":
+		hints = append(hints, "enter/tab insert path")
+	case len(picker.list.Entries) == 0:
+		page.empty = "no workspace entries"
+	case picker.list.Entries[picker.row].Kind == "directory":
+		hints = append(hints, "enter open folder", "tab insert folder")
+	default:
+		hints = append(hints, "enter/tab insert file")
+	}
+	if path := picker.fileToView(); p.canInspectWorkspaceFile() && fs.ValidPath(path) && path != "." {
+		hints = append(hints, "ctrl+o view file")
+	}
+	if picker.list.Parent != "" {
+		hints = append(hints, "ctrl+p parent folder")
+	}
+	return page, strings.Join(hints, " · ")
 }

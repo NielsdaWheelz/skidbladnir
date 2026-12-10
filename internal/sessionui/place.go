@@ -5,15 +5,39 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const pageTitle, pageBody = 1, 3 // stage rows 2 and 4
 
 type pageContent struct {
 	title, empty string
+	lead         line
 	rows         []line
 	more         map[int][]line // continuation lines, not additional cursor stops
 	focus        map[int]int    // focused field within a row's continuation
+}
+
+func pageTextRows(text []string) []line {
+	rows := make([]line, 0, len(text))
+	for _, part := range text {
+		rows = append(rows, line{{text: part}})
+	}
+	return rows
+}
+
+func pageReadStep(key string, room int) int {
+	switch key {
+	case "up":
+		return -1
+	case "down":
+		return 1
+	case "pgup":
+		return -max(1, room)
+	case "pgdown":
+		return max(1, room)
+	}
+	return 0
 }
 
 type place interface {
@@ -111,16 +135,32 @@ func (c pageContent) lineAt(row int) int {
 	return at
 }
 
+func (c pageContent) body() int {
+	if c.lead != nil {
+		return pageBody + 1
+	}
+	return pageBody
+}
+
+func pageTop(c pageContent, top, room int) int {
+	return min(max(0, top), max(0, c.lineAt(len(c.rows))-max(1, room)))
+}
+
 func pagePosition(c pageContent, cursor, top, room int) (int, int) {
-	room = max(1, room)
+	room = max(1, room+pageBody-c.body())
 	cursor = min(max(0, cursor), max(0, len(c.rows)-1))
-	first := c.lineAt(cursor) + c.focus[cursor]
-	top = min(max(0, top), max(0, c.lineAt(len(c.rows))-room))
-	return cursor, min(first, max(top, first-room+1))
+	at := c.lineAt(cursor)
+	offset, field := c.focus[cursor]
+	first, last := at+offset, at+offset
+	if extra := len(c.more[cursor]); !field && extra < room {
+		last += extra
+	}
+	return cursor, min(first, max(pageTop(c, top, room), last-room+1))
 }
 
 func pageHeading(title string, cursor, total, width int) line {
 	count := fmt.Sprintf("%d of %d", min(cursor+1, total), total)
+	title = ansi.Truncate(title, max(0, width-3-len(count)), "…")
 	return barClip(line{{text: " " + title, bold: true}, {text: "  " + count, role: quietRole}}, width)
 }
 
@@ -130,12 +170,16 @@ func pageFrame(content pageContent, cursor, top, width, height int) []line {
 	if height > pageTitle {
 		rows[pageTitle] = pageHeading(content.title, cursor, len(content.rows), width)
 	}
-	if height > pageBody && len(content.rows) == 0 {
-		rows[pageBody] = barClip(line{{text: " " + content.empty, role: quietRole}}, width)
+	body := content.body()
+	if height > pageBody && content.lead != nil {
+		rows[pageBody] = barClip(append(line{{text: " "}}, content.lead...), width)
 	}
-	y := pageBody - top
+	if height > body && len(content.rows) == 0 && content.empty != "" {
+		rows[body] = barClip(line{{text: " " + content.empty, role: quietRole}}, width)
+	}
+	y := body - top
 	put := func(mark span, row line) {
-		if y >= pageBody && y < height {
+		if y >= body && y < height {
 			rows[y] = barClip(append(line{mark}, row...), width)
 		}
 		y++
@@ -165,11 +209,10 @@ func (p *page) move(m *model, delta int) {
 }
 
 func (p *page) position(c pageContent, height int) (int, int) {
-	room := max(1, height-pageBody)
 	if p.scrolled {
-		return min(max(0, p.cursor), max(0, len(c.rows)-1)), min(max(0, p.top), max(0, c.lineAt(len(c.rows))-room))
+		return min(max(0, p.cursor), max(0, len(c.rows)-1)), pageTop(c, p.top, height-c.body())
 	}
-	return pagePosition(c, p.cursor, p.top, room)
+	return pagePosition(c, p.cursor, p.top, height-pageBody)
 }
 
 func (p *page) bindings(m *model) []key {

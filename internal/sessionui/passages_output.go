@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
@@ -36,42 +37,38 @@ func (a *passageOutputActions) count() int {
 	return len(a.block.Templates) + len(a.block.ShellCommands) + len(a.block.LinkedFiles)
 }
 
-func (p *passageView) paintOutputActions(stage func(int, string)) {
+func (p *passageView) outputActionPage() (pageContent, string) {
 	a := p.outputActions
-	heading := fmt.Sprintf("output actions · %d of %d", a.row+1, a.count())
-	if a.count() > 1 && len(a.block.LinkedFiles) > 0 {
-		heading += " · ↑↓"
+	page := pageContent{title: "output actions", more: make(map[int][]line, 1)}
+	keys := "esc back"
+	add := func(label, detail, action string) {
+		at := len(page.rows)
+		page.rows = append(page.rows, line{{text: displaytext.SingleLine(label)}})
+		if at == a.row {
+			paragraphs := []string{detail}
+			if notice := a.block.LinkedFileNotice; notice != "" {
+				paragraphs = append(paragraphs, "", notice)
+			}
+			page.more[at] = pageTextRows(wrappedParagraphs(paragraphs, p.textW-2))
+			keys = action + " · esc back"
+		}
 	}
-	stage(2, heading)
-	var title, text, action string
-	if a.row < len(a.block.Templates) {
-		t := a.block.Templates[a.row]
-		title, text, action = t.Label, t.Text, "ctrl+y use template"
-	} else if a.row >= len(a.block.Templates)+len(a.block.ShellCommands) {
-		link := a.block.LinkedFiles[a.row-len(a.block.Templates)-len(a.block.ShellCommands)]
-		title, text, action = "linked file", link.Label, "enter inspect file"
-	} else {
-		b := a.block.ShellCommands[a.row-len(a.block.Templates)]
-		title, text, action = b.Checkout, b.Command, "enter run in terminal"
+	for _, template := range a.block.Templates {
+		add(template.Label, template.Text, "ctrl+y use template")
 	}
-	paragraphs := []string{title, "", text}
-	if a.block.LinkedFileNotice != "" {
-		paragraphs = append(paragraphs, "", a.block.LinkedFileNotice)
+	for _, command := range a.block.ShellCommands {
+		add("terminal command · "+command.Checkout, command.Command, "enter run in terminal")
 	}
-	lines := wrappedParagraphs(paragraphs, p.textW)
-	room := max(1, p.height-7)
-	a.top = min(a.top, max(0, len(lines)-room))
-	for i, line := range lines[a.top:min(len(lines), a.top+room)] {
-		stage(4+i, line)
+	for _, link := range a.block.LinkedFiles {
+		add("linked file", link.Label, "enter inspect file")
 	}
-	hint := action + " · esc back"
-	if a.count() > 1 && len(a.block.LinkedFiles) == 0 {
-		hint += " · ↑↓ choose"
+	if a.count() > 1 {
+		keys += " · ↑↓ choose"
 	}
-	if len(lines) > room {
-		hint += " · pgup/pgdn read"
+	if len(page.more[a.row])+1 > p.height-pageBody {
+		keys += " · pgup/pgdn read"
 	}
-	p.paintModalFooter(stage, hint)
+	return page, keys
 }
 
 func (p *passageView) outputActionKey(key string) tea.Cmd {
@@ -85,10 +82,11 @@ func (p *passageView) outputActionKey(key string) tea.Cmd {
 			step = -1
 		}
 		a.row, a.top = max(0, min(a.count()-1, a.row+step)), 0
-	case "pgup":
-		a.top = max(0, a.top-max(1, p.height-7))
-	case "pgdown":
-		a.top += max(1, p.height-7)
+	case "pgup", "pgdown":
+		page, _ := p.outputActionPage()
+		room := max(1, p.height-pageBody)
+		last := max(0, len(page.more[a.row])+1-room)
+		a.top = min(max(0, min(a.top, last)+pageReadStep(key, room)), last)
 	case "ctrl+y", "enter":
 		// Inserting focuses the composer. Repeating its key must never submit the draft.
 		template := a.row < len(a.block.Templates)

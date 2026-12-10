@@ -71,6 +71,7 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	// The terminal may still show this frame while a later layout is pending.
 	panelHits, pendingHits, panelX, panelWidth := p.panelHits, p.pendingHits, p.startX, p.textW
 	focus, composerHit, panelFieldHits := p.readerFocus, p.composerHit, p.panelFieldHits
+	history, thread, workspace := p.inputHistory, p.threadPicker, p.workspacePicker
 	panel := p.work
 	var workHits map[int]func() tea.Cmd
 	if panel != nil {
@@ -88,9 +89,18 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 		p.shellHit = shell
 		mouse := msg.Mouse()
 		paintedField := hitField(panelFieldHits, mouse.X, mouse.Y)
-		current := ownsKeys && overlay == p.activeOverlay() && focus == p.readerFocus
+		active := p.activeOverlay()
+		current := ownsKeys && overlay == active && focus == p.readerFocus && frameWidth == p.width && frameHeight == p.height
+		switch overlay {
+		case inputHistoryOverlay:
+			current = current && history == p.inputHistory
+		case threadPickerOverlay:
+			current = current && thread == p.threadPicker && thread.history == nil && thread.watchPull == ""
+		case workspaceOverlay:
+			current = current && workspace == p.workspacePicker && !workspace.chooseSource
+		}
 		p.fieldMouseHandled = !current && paintedField.marker != nil ||
-			current && (p.composerPointer(msg, composerHit) ||
+			current && (overlay == noOverlay && p.composerPointer(msg, composerHit) ||
 				p.browser != nil && p.browser.fieldPointer(msg, paintedField, p.panelFieldHits))
 		if p.fieldMouseHandled {
 			return nil
@@ -107,7 +117,8 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth {
 			p.clickedPending = pendingHits[click.Y]
 		}
-		if ok && click.Button == tea.MouseLeft && panel != nil && panel == p.work && frameWidth == p.width && frameHeight == p.height && click.X >= panelX && click.X < panelX+panelWidth {
+		if ok && click.Button == tea.MouseLeft && overlay == workOverlay && active == workOverlay && panel == p.work &&
+			frameWidth == p.width && frameHeight == p.height && click.X >= panelX && click.X < panelX+panelWidth {
 			p.clickedWork = workHits[click.Y]
 		}
 		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && frameWidth == p.width && frameHeight == p.height && panelX == p.startX && panelWidth == p.textW && panelHits[click.Y].same(p.panelHits[click.Y]) {
@@ -163,41 +174,61 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		if overlay == terminalOverlay {
 			drawerKeys := p.keysPaint
 			defer func() { p.keysPaint = drawerKeys }()
+		} else {
+			p.panelFieldHits = nil
+			p.keysPaint = passageKeys{}
 		}
 	}
 	stage := func(y int, text string) { place(p.startX, y, p.textW, text) }
+	drawRows := func(rows []line) {
+		for y, row := range rows {
+			if len(row) != 0 {
+				p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, y)
+				stage(y, p.ground.renderLine(row))
+			}
+		}
+	}
+	drawPage := func(page pageContent, cursor, top int) {
+		cursor, top = pagePosition(page, cursor, top, height-pageBody)
+		drawRows(pageFrame(page, cursor, top, p.textW, height))
+	}
 	bold := func(text string) string { return p.ground.renderLine(line{{text: text, bold: true}}) }
 	p.paintHeading(place)
 	side := 0
 	switch overlay {
 	case linkedFileOverlay:
 		v := p.linkedFile
-		stage(2, "linked file · "+displaytext.SingleLine(v.name))
-		for i, line := range v.rows(p.textW, max(1, p.height-4)) {
-			stage(4+i, line)
-		}
-		hint := "↑↓ read · esc back"
+		drawPage(v.page("linked file", p.textW), v.top, v.top)
+		p.keysPaint.words = "↑↓ read · esc back"
 		if v.pagedText() {
-			hint = "←→ page · ↑↓ read · esc back"
+			p.keysPaint.words = "←→ page · ↑↓ read · esc back"
 		}
 		if v.pin != nil {
-			hint = "enter open file · esc back"
+			p.keysPaint.words = "enter open file · esc back"
 		}
-		p.paintModalFooter(stage, hint)
 		return lines, nil
 	case outputOverlay:
-		p.paintOutputActions(stage)
+		a := p.outputActions
+		page, keys := p.outputActionPage()
+		p.keysPaint.words = keys
+		room := max(1, height-pageBody)
+		offset := min(a.top, max(0, len(page.more[a.row])+1-room))
+		top := pageTop(page, page.lineAt(a.row)+offset, room)
+		drawRows(pageFrame(page, a.row, top, p.textW, height))
 		return lines, nil
 	case attachmentPreviewOverlay:
 		v := p.attachmentPreview
-		stage(2, "preview · "+displaytext.SingleLine(v.name))
-		for i, line := range v.rows(p.textW, max(1, p.height-4)) {
-			stage(4+i, line)
-		}
-		p.paintModalFooter(stage, "↑↓ scroll · esc back")
+		drawPage(v.page("preview", p.textW), v.top, v.top)
+		p.keysPaint.words = "↑↓ read · esc back"
 		return lines, nil
 	case attachmentPickerOverlay:
-		p.paintAttachments(stage)
+		if p.attachmentPicker.mime != "" {
+			p.paintAttachmentPath(stage)
+		} else {
+			page, keys := p.attachmentPage()
+			p.keysPaint.words = keys
+			drawPage(page, p.attachmentPicker.row, 0)
+		}
 		return lines, nil
 	case promptEditOverlay:
 		selected := p.promptEdit
@@ -214,7 +245,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 			}
 			row++
 		}
-		p.paintModalFooter(stage, "esc cancel")
+		p.keysPaint.words = "esc cancel"
 		return lines, nil
 	case lifecycleOverlay:
 		content := p.lifecycle.lines(p.textW)
@@ -222,7 +253,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 			p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, 2+i)
 			stage(2+i, p.ground.renderLine(row))
 		}
-		p.paintModalFooter(stage, content[len(content)-1][0].text)
+		p.keysPaint.words = content[len(content)-1][0].text
 		if ownsKeys {
 			return lines, p.ground.fieldCaret(p.panelFieldHits)
 		}
@@ -239,34 +270,88 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 			}
 			stage(5+i, label)
 		}
-		p.paintModalFooter(stage, "↑↓ profile · enter switch · esc cancel")
+		p.keysPaint.words = "↑↓ profile · enter switch · esc cancel"
 		return lines, nil
 	case detailOverlay:
 		side = p.ledgerSideWidth()
-		if side == 0 {
-			p.paintDetail(stage)
-			return lines, nil
+		if side != 0 {
+			break
 		}
+		d := p.detail
+		switch {
+		case d.ledger != nil:
+			page, keys := p.ledgerPage(p.textW)
+			p.keysPaint.words = keys
+			drawPage(page, d.top, d.top)
+		case d.plan != nil && d.plan.editing && d.plan.export != nil && p.detailProblem() == "":
+			p.paintPlanEdit(stage)
+		default:
+			cursor := d.top
+			p.keysPaint.words = "↑↓ read · esc back"
+			switch {
+			case d.plan != nil:
+				p.keysPaint.words = p.planKeys()
+			case d.figure != nil:
+				cursor = d.figure.row
+			case d.block != nil && len(d.block.Figures) > 0 && p.planCurrent():
+				p.keysPaint.words = p.figureChoiceKeys()
+			}
+			drawPage(p.detailPage(), cursor, cursor)
+		}
+		return lines, nil
 	case workOverlay:
-		p.paintWork(stage)
+		fork := p.local.Fork
+		if p.work.confirm != nil || p.work.forkTrust && fork != nil && fork.Trust != nil && !fork.Opening {
+			p.paintWorkQuestion(stage)
+		} else {
+			drawRows(p.workPage(height))
+		}
 		if ownsKeys {
 			return lines, p.ground.fieldCaret(p.panelFieldHits)
 		}
 		return lines, nil
 	case inputHistoryOverlay:
-		p.paintInputHistory(stage)
+		page, keys := p.inputHistoryPage()
+		p.keysPaint.words = keys
+		drawPage(page, p.inputHistory.row, 0)
 		return lines, nil
 	case threadPickerOverlay:
-		p.paintThreadPicker(stage)
+		picker := p.threadPicker
+		switch {
+		case picker.history != nil:
+			page, keys := p.pullHistoryPage()
+			p.keysPaint.words = keys
+			if picker.history.detail == nil {
+				drawPage(page, picker.history.index, page.lineAt(picker.history.index))
+			} else {
+				drawPage(page, picker.history.scroll, picker.history.scroll)
+			}
+		case picker.watchPull != "":
+			p.paintPullWatchOffer(stage)
+		case picker.pulls != nil:
+			page, keys := p.pullPage()
+			p.keysPaint.words = keys
+			drawPage(page, picker.row, 0)
+		default:
+			drawPage(p.threadReferencePage(), picker.row, 0)
+			p.keysPaint.words = "↑↓ choose · enter search or select · esc back"
+		}
 		return lines, nil
 	case workspaceOverlay:
-		p.paintWorkspace(stage)
+		page, keys := p.workspacePage()
+		p.keysPaint.words = keys
+		drawPage(page, p.workspacePicker.row, 0)
 		return lines, nil
 	case transcriptOverlay:
 		p.paintTranscript(stage)
 		return lines, nil
 	case stashOverlay:
-		p.paintStash(stage)
+		if p.stashPicker.confirmation == "review" {
+			p.paintStashReview(stage)
+		} else {
+			drawPage(p.stashPage(), p.stashPicker.row, 0)
+			p.keysPaint.words = "↑↓ choose · enter restore · d delete · esc back"
+		}
 		return lines, nil
 	}
 	if p.child != nil && p.focus == passageEditor && overlay == noOverlay {
@@ -278,7 +363,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 				}
 				stage(4+i, displaytext.SingleLine(text))
 			}
-			p.paintModalFooter(stage, "esc back")
+			p.keysPaint.words = "esc back"
 			return lines, nil
 		}
 		for i, row := range p.childFormRows() {
@@ -409,11 +494,14 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		for y := p.startY; y < bottom; y++ {
 			place(x, y, 1, p.ground.renderLine(line{{text: "│", role: faintRole}}))
 		}
-		p.paintLedgerInspector(side-2, bottom, func(y int, text string) {
-			if y < bottom {
-				place(x+2, y, side-2, text)
+		page, keys := p.ledgerPage(side - 2)
+		p.keysPaint = passageKeys{words: keys}
+		cursor, top := pagePosition(page, p.detail.top, p.detail.top, bottom-pageBody)
+		for y, row := range pageFrame(page, cursor, top, side-2, bottom) {
+			if len(row) != 0 {
+				place(x+2, y, side-2, p.ground.renderLine(row))
 			}
-		})
+		}
 	}
 	return lines, caret
 }
@@ -453,16 +541,6 @@ func (p *passageView) keysLine(width, count int) line {
 		hints = append(hints, span{text: ansi.Cut(footer, b.x+b.width, ansi.StringWidth(footer)), role: quietRole})
 	}
 	return frameLine(statusHints(hints, count, room), right, width)
-}
-
-func (p *passageView) paintModalFooter(stage func(int, string), hints ...string) int {
-	last := len(hints) - 1
-	start := max(0, p.height-last)
-	for i, hint := range hints[:last] {
-		stage(start+i, hint)
-	}
-	p.keysPaint.words = hints[last]
-	return start
 }
 
 func dropPhrases(text string, room int) string {

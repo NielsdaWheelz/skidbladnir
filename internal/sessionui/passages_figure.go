@@ -25,6 +25,7 @@ type passageFigure struct {
 	problem    string
 	opened     bool
 	superseded bool
+	row        int
 }
 
 // The mouse press belongs to the label in the last drawn frame.
@@ -113,7 +114,7 @@ func figureTitle(f api.ReviewFigure) string {
 	return name
 }
 
-func (p *passageView) paintFigureChoice(stage func(int, string)) {
+func (p *passageView) figureChoiceKeys() string {
 	d := p.detail
 	figure := d.block.Figures[d.figureIndex]
 	parts := []string{figureTitle(figure)}
@@ -132,7 +133,7 @@ func (p *passageView) paintFigureChoice(stage func(int, string)) {
 		}
 	}
 	parts = append(parts, "esc back")
-	p.paintModalFooter(stage, strings.Join(parts, " · "))
+	return strings.Join(parts, " · ")
 }
 
 func (p *passageView) figureKey(key string) (bool, tea.Cmd) {
@@ -141,7 +142,7 @@ func (p *passageView) figureKey(key string) (bool, tea.Cmd) {
 		switch key {
 		case "esc", "ctrl+]":
 			f.cancel()
-			d.figure, d.top = nil, 0
+			d.figure = nil
 			return key == "esc", nil
 		case "up", "down", "pgup", "pgdown":
 			return false, nil
@@ -167,7 +168,7 @@ func (p *passageView) figureKey(key string) (bool, tea.Cmd) {
 		}
 		ctx, cancel := context.WithCancel(p.ctx)
 		view := &passageFigure{descriptor: f, source: key == "s", ctx: ctx, cancel: cancel}
-		d.figure, d.top = view, 0
+		d.figure = view
 		ref, item := p.ref, *d.block.Detail
 		return true, func() tea.Msg {
 			bytes, mime, superseded, err := p.client.ReviewFigure(ctx, ref, d.conversation, d.epoch, item, f, view.source)
@@ -234,7 +235,7 @@ func (p *passageView) acceptFigure(r passageFigureRead) tea.Cmd {
 	}
 }
 
-func (p *passageView) paintFigure(stage func(int, string)) {
+func (p *passageView) figurePage() pageContent {
 	f := p.detail.figure
 	title := figureTitle(f.descriptor)
 	if f.source {
@@ -243,18 +244,17 @@ func (p *passageView) paintFigure(stage func(int, string)) {
 	if f.superseded {
 		title += " · earlier revision"
 	}
-	stage(2, title)
+	page := pageContent{title: title}
 	if p.detailProblem() != "" {
-		p.paintModalFooter(stage, "esc back")
-		return
+		return page
 	}
 	switch {
 	case !f.opened:
-		stage(4, "loading…")
+		page.empty = "loading…"
 	case f.source:
-		p.paintDetailText(f.text, stage)
+		page.rows = detailTextRows(f.text, p.textW)
 	default:
-		stage(4, "open in local preview")
+		page.empty = "open in local preview"
 	}
-	p.paintModalFooter(stage, "↑↓/pgup/pgdn read · esc back")
+	return page
 }

@@ -873,13 +873,12 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			p.shellPointer(event, p.shellHit)
 			return p, nil
 		case detailOverlay:
-			detail := p.detail
 			if wheel, ok := event.(tea.MouseWheelMsg); ok {
 				switch wheel.Button {
 				case tea.MouseWheelUp:
-					detail.top = max(0, detail.top-3)
+					p.scrollDetail(-3)
 				case tea.MouseWheelDown:
-					detail.top += 3
+					p.scrollDetail(3)
 				}
 			}
 			return p, nil
@@ -1123,7 +1122,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			}
 			return v.open()
 		default:
-			v.scroll(key.String(), max(1, p.height-4))
+			v.scroll(key.String(), p.textW, p.height)
 		}
 		return nil
 	case attachmentPreviewOverlay:
@@ -1132,7 +1131,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			v.cancel()
 			p.attachmentPreview = nil
 		} else {
-			v.scroll(key.String(), max(1, p.height-4))
+			v.scroll(key.String(), p.textW, p.height)
 		}
 		return nil
 	case outputOverlay:
@@ -1162,17 +1161,10 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 				return cmd
 			}
 		}
-		switch key.String() {
-		case "esc":
+		if key.String() == "esc" {
 			p.detail = nil
-		case "up":
-			detail.top = max(0, detail.top-1)
-		case "down":
-			detail.top++
-		case "pgup":
-			detail.top = max(0, detail.top-max(1, p.height-5))
-		case "pgdown":
-			detail.top += max(1, p.height-5)
+		} else if step := pageReadStep(key.String(), p.height-pageBody); step != 0 {
+			p.scrollDetail(step)
 		}
 		return nil
 	case switchOverlay:
