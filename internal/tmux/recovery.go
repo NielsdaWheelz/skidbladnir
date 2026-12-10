@@ -492,7 +492,7 @@ func (client Client) restorePane(ctx context.Context, server ServerIdentity, com
 		var terminal []string
 		var err error
 		if pane.OwnedShell {
-			terminal, err = client.RawTerminalCommand(pane.CWD, api.NewUUID(), "", false)
+			terminal, err = client.RawTerminalCommand(pane.CWD, api.NewUUID(), "", false, false)
 		} else {
 			terminal, err = client.TerminalCommand(pane.CWD, "")
 		}

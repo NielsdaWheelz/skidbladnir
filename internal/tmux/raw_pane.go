@@ -18,6 +18,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workload"
 )
 
 //go:embed raw_pane.conf
@@ -39,7 +40,7 @@ func (client Client) ProjectTerminalHost(server ServerIdentity) map[string]strin
 }
 
 // RawTerminalCommand is used only for a new shell explicitly created through Skid.
-func (client Client) RawTerminalCommand(directory, generation, launch string, holdInput bool) ([]string, error) {
+func (client Client) RawTerminalCommand(directory, generation, launch string, holdInput, automatic bool) ([]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -49,12 +50,19 @@ func (client Client) RawTerminalCommand(directory, generation, launch string, ho
 	if holdInput {
 		args = append(args, "hold-input")
 	}
+	if automatic {
+		args = append(args, "automatic")
+	}
 	return args, nil
 }
 
 // OwnRawTerminal becomes the permanent tmux client in the outer pane. The shell
 // executes the normal login startup with its outer workspace's TMUX and TMUX_PANE.
 func OwnRawTerminal(args []string) error {
+	automatic := len(args) >= 7 && args[len(args)-1] == "automatic"
+	if automatic {
+		args = args[:len(args)-1]
+	}
 	holdInput := len(args) == 7 && args[6] == "hold-input"
 	if (len(args) != 5 && len(args) != 6 && !holdInput) || !filepath.IsAbs(args[0]) || !socketNamePattern.MatchString(args[1]) || !api.ValidUUID(args[2]) {
 		return errors.New("invalid owned terminal invocation")
@@ -116,13 +124,23 @@ func OwnRawTerminal(args []string) error {
 	if len(args) >= 6 {
 		launch = args[5]
 	}
+	command, unit, err := workload.ShellCommand(args[2], automatic, exe, "terminal-exec", args[3], launch, args[4], allowed)
+	if err != nil {
+		return err
+	}
+	// Publish whether this shell must cross automatic admission in the same
+	// tmux operation that creates it, before its process can register the scope.
+	if !automatic {
+		unit = ""
+	}
 	// The first anchor's generation doubles as this private server's epoch.
 	// Subsequent anchors keep the epoch even when the first shell has exited.
 	argv := []string{args[0], "-u", "-S", filepath.Join(directory, args[1]), "-f", config,
 		"set-option", "-soq", ServerEpochOption, "v1-" + strings.ReplaceAll(args[2], "-", ""), ";", "set-option", "-g", "history-limit", parts[3], ";", "new-session", "-s", args[2],
-		"-e", "SKID_RAW_ANCHOR=" + parts[2], "-e", "SKID_RAW_PANE=" + pane, "-c", formatLiteral(string(cwd)), "--",
-		"/usr/bin/env", "TMUX=" + outer, "TMUX_PANE=" + pane, exe, "terminal-exec", args[3], launch, args[4], allowed,
-		";", "set-option", "-t", "=" + args[2] + ":", "history-limit", parts[3]}
+		"-e", "SKID_RAW_ANCHOR=" + parts[2], "-e", "SKID_RAW_PANE=" + pane, "-e", "SKID_RAW_WORKLOAD=" + unit, "-c", formatLiteral(string(cwd)), "--",
+		"/usr/bin/env", "TMUX=" + outer, "TMUX_PANE=" + pane}
+	argv = append(argv, command...)
+	argv = append(argv, ";", "set-option", "-t", "="+args[2]+":", "history-limit", parts[3])
 	if holdInput {
 		argv = append(argv, ";", "select-pane", "-d", "-t", "="+args[2]+":")
 	}
@@ -133,6 +151,7 @@ func OwnRawTerminal(args []string) error {
 // client. A new shell gets a new session name even if tmux reuses its outer pane ID.
 type RawOwner struct {
 	api.RawPane
+	AutomaticWorkload       bool // this generation was launched into the automatic slice
 	OuterPID, ShellPID      int
 	Title                   string // title set by the application in the inner pane
 	Viewers                 int    // attached clients other than the permanent anchor
@@ -145,7 +164,7 @@ type RawOwner struct {
 // readRawAnchors observes the permanent clients on the private server.
 func (client Client) readRawAnchors(ctx context.Context, generation string) (map[int]RawOwner, error) {
 	filter := "#{==:#{client_tty},#{SKID_RAW_ANCHOR}}"
-	fields := inventoryFields("client_pid", "SKID_RAW_PANE", "session_id", "session_name", "pane_id", "pane_pid", "pane_current_path", "pane_current_command", "session_windows", "window_panes", "session_attached", "client_tty", "SKID_RAW_ANCHOR", "pane_title")
+	fields := inventoryFields("client_pid", "SKID_RAW_PANE", "session_id", "session_name", "pane_id", "pane_pid", "pane_current_path", "pane_current_command", "session_windows", "window_panes", "session_attached", "client_tty", "SKID_RAW_ANCHOR", "pane_title", "SKID_RAW_WORKLOAD")
 	args := []string{"-f", filter, "-F", fields}
 	list := commandText("list-clients", args...)
 	if generation != "" {
@@ -160,7 +179,7 @@ func (client Client) readRawAnchors(ctx context.Context, generation string) (map
 	}
 	anchors := map[int]RawOwner{}
 	for len(data) > 0 {
-		f, rest, err := parseInventoryFields(data, 14, "owned_terminal")
+		f, rest, err := parseInventoryFields(data, 15, "owned_terminal")
 		if err != nil {
 			return nil, err
 		}
@@ -177,7 +196,7 @@ func (client Client) readRawAnchors(ctx context.Context, generation string) (map
 		anchors[anchorPID] = RawOwner{
 			RawPane:  api.RawPane{PaneID: f[1], Generation: f[3], CWD: f[6], Command: f[7]},
 			OuterPID: anchorPID, ShellPID: shellPID, InnerSession: f[2], InnerPane: f[4], InnerServer: server,
-			Viewers: clients - 1, Title: f[13],
+			Viewers: clients - 1, Title: f[13], AutomaticWorkload: f[14] == workload.Shell.Unit(f[3]),
 		}
 	}
 	return anchors, nil

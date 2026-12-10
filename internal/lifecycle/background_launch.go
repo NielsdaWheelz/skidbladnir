@@ -48,8 +48,16 @@ func (s LaunchService) PriorBirth(ctx context.Context, birth string) (api.Operat
 	return key, err
 }
 
+func (s LaunchService) StartBackground(ctx context.Context, key api.OperationKey, cmd api.CreateCommand) (api.LifecycleLaunchReceipt, error) {
+	return s.Put(ctx, backgroundLaunchOwner, "", key, cmd, nil)
+}
+
+func (s LaunchService) GetBackground(ctx context.Context, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
+	return s.Get(ctx, backgroundLaunchOwner, key)
+}
+
 func (s LaunchService) RunBackground(ctx context.Context, key api.OperationKey, cmd api.CreateCommand) (api.LifecycleLaunchReceipt, error) {
-	receipt, err := s.Put(ctx, backgroundLaunchOwner, "", key, cmd, nil)
+	receipt, err := s.StartBackground(ctx, key, cmd)
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for err == nil && (receipt.Phase == api.LaunchReserved || receipt.Phase == api.LaunchDispatching) {
@@ -57,7 +65,7 @@ func (s LaunchService) RunBackground(ctx context.Context, key api.OperationKey, 
 		case <-ctx.Done():
 			return receipt, ctx.Err()
 		case <-tick.C:
-			receipt, err = s.Get(ctx, backgroundLaunchOwner, key)
+			receipt, err = s.GetBackground(ctx, key)
 		}
 	}
 	return receipt, err

@@ -94,9 +94,14 @@ func (g *Gateway) scheduledTarget(ctx context.Context, t api.Target, scope autom
 	return target, controls, nil
 }
 
-var errScheduleLaunchRefused = errors.New("the selected conversation did not start")
+var (
+	errScheduleLaunchRefused = errors.New("the selected conversation did not start")
+	errScheduleLaunchPending = errors.New("waiting for the requested conversation to start")
+)
 
-func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task) (api.ReviewTarget, managedworker.Response, error) {
+type backgroundLaunch func(context.Context, api.OperationKey, api.CreateCommand) (api.LifecycleLaunchReceipt, error)
+
+func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task, launch backgroundLaunch) (api.ReviewTarget, managedworker.Response, error) {
 	scope := task.Scope
 	if task.ThreadMode == "continue" {
 		current, err := g.sessions.CurrentConversation(ctx, scope.Thread)
@@ -104,7 +109,7 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 			return api.ReviewTarget{}, managedworker.Response{}, err
 		}
 		scope.Provider, scope.Profile, scope.Account, scope.CWD = current.Provider, current.Profile, current.Account, current.CWD
-		return g.resumeConversation(ctx, task.Launch, scope)
+		return g.resumeConversation(ctx, task.Launch, scope, launch)
 	}
 	profile, ok := g.sessions.Profile(agentruntime.ProfileKey(scope.Profile))
 	if !ok {
@@ -119,7 +124,7 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 		request.Effort = &scope.Effort
 	}
 	scope.Thread = task.Launch.ID
-	return g.launchScheduledDestination(ctx, task.Launch, api.AgentCreate{Options: request}, scope)
+	return g.launchScheduledDestination(ctx, task.Launch, api.AgentCreate{Options: request}, scope, launch)
 }
 
 func (g *Gateway) resumeWorkflow(ctx context.Context, id string, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
@@ -127,11 +132,11 @@ func (g *Gateway) resumeWorkflow(ctx context.Context, id string, scope automatio
 	if err != nil {
 		return api.ReviewTarget{}, managedworker.Response{}, err
 	}
-	return g.scheduleDestination(ctx, automation.Task{Scope: scope, ThreadMode: "continue", Launch: key})
+	return g.scheduleDestination(ctx, automation.Task{Scope: scope, ThreadMode: "continue", Launch: key}, g.launches.RunBackground)
 }
 
 // Resume the specified conversation in its verified account and workspace.
-func (g *Gateway) resumeConversation(ctx context.Context, key api.OperationKey, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
+func (g *Gateway) resumeConversation(ctx context.Context, key api.OperationKey, scope automation.Scope, launch backgroundLaunch) (api.ReviewTarget, managedworker.Response, error) {
 	if g.lifecycle == nil {
 		return api.ReviewTarget{}, managedworker.Response{}, lifecycle.ErrIncarnation
 	}
@@ -153,19 +158,22 @@ func (g *Gateway) resumeConversation(ctx context.Context, key api.OperationKey, 
 	host := g.lifecycle.Capabilities()
 	return g.launchScheduledDestination(ctx, key, api.ResumeCreate{
 		Saved: api.SavedAddress{Host: host.Host, Enrollment: host.Enrollment, Conversation: conversation}, Options: request,
-	}, scope)
+	}, scope, launch)
 }
 
-func (g *Gateway) launchScheduledDestination(ctx context.Context, key api.OperationKey, command api.CreateCommand, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
+func (g *Gateway) launchScheduledDestination(ctx context.Context, key api.OperationKey, command api.CreateCommand, scope automation.Scope, launch backgroundLaunch) (api.ReviewTarget, managedworker.Response, error) {
 	if g.lifecycle == nil || key.Incarnation != g.lifecycle.Incarnation() {
 		return api.ReviewTarget{}, managedworker.Response{}, lifecycle.ErrIncarnation
 	}
-	birth, err := g.launches.RunBackground(ctx, key, command)
+	birth, err := launch(ctx, key, command)
 	if err != nil {
 		return api.ReviewTarget{}, managedworker.Response{}, err
 	}
 	if birth.Phase == api.LaunchRefused {
 		return api.ReviewTarget{}, managedworker.Response{}, fmt.Errorf("%w: %s", errScheduleLaunchRefused, birth.Reason)
+	}
+	if birth.Phase == api.LaunchReserved || birth.Phase == api.LaunchDispatching {
+		return api.ReviewTarget{}, managedworker.Response{}, errScheduleLaunchPending
 	}
 	if birth.Phase != api.LaunchOpened || birth.Target == nil || birth.Effects == nil || birth.Effects.Target == nil {
 		return api.ReviewTarget{}, managedworker.Response{}, review.ErrDeliveryUnknown
@@ -198,9 +206,12 @@ func (g *Gateway) dispatchScheduled(ctx context.Context, task automation.Task) e
 			return g.schedules.Finish(task, "failed", "the schedule owner is unavailable", "", false, time.Now())
 		}
 	}
-	target, controls, err := g.scheduleDestination(ctx, task)
+	target, controls, err := g.scheduleDestination(ctx, task, g.launches.StartBackground)
 	if errors.Is(err, sessions.ErrConversationTransition) && task.ThreadMode == "continue" {
-		return g.schedules.Hold(task, time.Now())
+		return g.schedules.Hold(task, "waiting for the conversation to finish switching providers", time.Now())
+	}
+	if errors.Is(err, errScheduleLaunchPending) {
+		return g.schedules.Hold(task, err.Error(), time.Now())
 	}
 	if err != nil {
 		return g.schedules.Finish(task, "failed", "the requested conversation could not be opened", "", false, time.Now())
@@ -256,6 +267,17 @@ func (g *Gateway) runSchedules(ctx context.Context, old []automation.Task) {
 	// claim could create the very second prompt that the receipt prevents.
 	for _, task := range old {
 		r, e := g.currentReviewInput(ctx, task.InputID, false)
+		// Delivery records its input before contacting the worker. The gateway
+		// can die after the launch was recorded and before the timer was rearmed.
+		if errors.Is(e, review.ErrMissing) && g.lifecycle != nil && task.Launch.Incarnation == g.lifecycle.Incarnation() {
+			birth, err := g.launches.GetBackground(ctx, task.Launch)
+			if err == nil && (birth.Phase == api.LaunchReserved || birth.Phase == api.LaunchDispatching || birth.Phase == api.LaunchOpened) {
+				if err := g.schedules.Hold(task, errScheduleLaunchPending.Error(), time.Now()); err != nil {
+					g.logger.Warn("Schedule.RecoveryFailed", "error", err)
+				}
+				continue
+			}
+		}
 		if err := g.finishSchedule(task, r, e, r.Target.Thread); err != nil {
 			g.logger.Warn("Schedule.RecoveryFailed", "error", err)
 		}

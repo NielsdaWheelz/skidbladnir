@@ -556,6 +556,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		}
 	}
 
+	// A child OOM policy is reloadable. Keep it out of the unit definition
+	// whose replacement requires draining tmux. Both startup paths reload the
+	// user manager, including ordinary updates which start only the gateway.
+	if runtime.GOOS == "linux" {
+		if err = writeTerminalOOMPolicy(terminal); err != nil {
+			return fmt.Errorf("terminal oom policy installation failed: %w", err)
+		}
+	}
 	if runtimeChange || *restartTerminals {
 		if *restartTerminals {
 			capture, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -594,7 +602,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			}
 		}
 		if runtimeChange {
-			if err = i.writeService(terminal); err != nil {
+			if err = writeServiceFile(terminal.path, terminal.text); err != nil {
 				return fmt.Errorf("terminal service definition failed: %w", err)
 			}
 		}
@@ -660,7 +668,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	// Each service file is replaced atomically. The previous gateway still
 	// has its original definition until the first replacement succeeds.
 	for _, s := range i.gatewayServices() {
-		if err = i.writeService(s); err != nil {
+		if err = writeServiceFile(s.path, s.text); err != nil {
 			return err
 		}
 		reopenGateway = false
@@ -829,7 +837,7 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 		}
 	}
 	for _, s := range append(i.gatewayServices(), i.terminalService("")) {
-		paths = append(paths, s.path)
+		paths = append(paths, s.ownedFiles()...)
 	}
 	installed := false
 	for _, path := range paths {
@@ -901,7 +909,7 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 				return err
 			}
 		}
-		paths = append(paths, s.path)
+		paths = append(paths, s.ownedFiles()...)
 	}
 	for _, path := range paths {
 		if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -919,6 +927,10 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 		return err
 	}
 	if runtime.GOOS == "linux" {
+		// Other drop-ins belong to the operator.
+		if err = os.Remove(filepath.Dir(terminal.path + terminalOOMDropIn)); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+			return err
+		}
 		if err = command(ctx, i.stdout, i.stderr, "systemctl", "--user", "daemon-reload"); err != nil {
 			return err
 		}
