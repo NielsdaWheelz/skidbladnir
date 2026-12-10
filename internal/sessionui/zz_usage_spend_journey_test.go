@@ -562,7 +562,7 @@ func TestJourneySpendFilters(t *testing.T) {
 	})
 }
 
-// "`partial` · `not kept` (`usageCoverage.bucket`). a run of empty days with
+// "`partial` · `not kept` (`spendCoverage.bucket`). a run of empty days with
 // equal coverage is one row"; "`by day` (`by hour` for 24h), newest first"
 // (spend view); sheet, day and hour rows wide and at 23 cells, the retention
 // note in 24h; its notes 16 and 21. No empty run of hours crosses midnight,
@@ -1512,7 +1512,7 @@ func TestJourneyUsageHistoryIssueKept(t *testing.T) {
 }
 
 // Preservation: "targets are the machines in the filter, as now"; "an untouched
-// field keeps each machine's own value (`usagePriceSave.change`, unchanged)"
+// field keeps each machine's own value (`priceSave.change`, unchanged)"
 // (price fold). macbook and dev-server hold different cache read prices for
 // claude-opus-5-5 and desktop none; a save of input and output sends each
 // machine the bytes the baseline sends it, first to every machine, then with
