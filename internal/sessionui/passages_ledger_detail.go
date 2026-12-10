@@ -15,7 +15,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/charmbracelet/x/ansi"
 )
 
 type ledgerSection uint8
@@ -194,14 +193,8 @@ func (p *passageView) ledgerDetailKey(key tea.KeyPressMsg) tea.Cmd {
 		if r.section == ledgerRaw && r.raw == nil {
 			return p.readLedgerRaw(0, false)
 		}
-	case "up":
-		d.top = max(0, d.top-1)
-	case "down":
-		d.top++
-	case "pgup":
-		d.top = max(0, d.top-max(1, p.height-8))
-	case "pgdown":
-		d.top += max(1, p.height-8)
+	case "up", "down", "pgup", "pgdown":
+		p.scrollDetail(pageReadStep(key.String(), p.height-pageBody))
 	case "left", "right":
 		if r.section == ledgerOutput {
 			return p.readLedgerOutput(key.String() == "left", false)
@@ -341,11 +334,10 @@ func (p *passageView) ledgerSideWidth() int {
 	return 0
 }
 
-func (p *passageView) paintLedgerInspector(width, bottom int, stage func(int, string)) {
+func (p *passageView) ledgerPage(width int) (pageContent, string) {
 	r := p.detail.ledger
 	names := [4]string{"input", "output", "facts", "raw"}
-	stage(2, "inspect · "+names[r.section])
-	used := 4
+	page := pageContent{title: "inspect · " + names[r.section]}
 	_, _, before := r.output.edge(true)
 	_, _, after := r.output.edge(false)
 	if r.section == ledgerOutput {
@@ -356,8 +348,7 @@ func (p *passageView) paintLedgerInspector(width, bottom int, stage func(int, st
 			status = "partial output · ←→ page"
 		}
 		if status != "" {
-			stage(used, status)
-			used++
+			page.lead = line{{text: status}}
 		}
 	}
 	if r.section == ledgerInput && r.waiting != nil {
@@ -365,23 +356,13 @@ func (p *passageView) paintLedgerInspector(width, bottom int, stage func(int, st
 			if i < 9 && r.waiting.Form == nil && r.waiting.ResponseMode != "message" && r.waiting.AnswerUnavailableReason == "" {
 				option = fmt.Sprintf("%d  %s", i+1, option)
 			}
-			stage(used, displaytext.SingleLine(option))
-			used++
+			page.rows = append(page.rows, line{{text: displaytext.SingleLine(option)}})
 		}
-		used++
 	} else if r.section == ledgerRaw && r.raw != nil && r.raw.Status == "present" {
-		stage(used, fmt.Sprintf("record %d of %d · bytes %d–%d of %d", r.record+1, len(r.records), r.raw.Offset+1, r.raw.Offset+len(r.raw.Data), r.raw.Length))
-		used++
+		page.lead = line{{text: fmt.Sprintf("record %d of %d · bytes %d–%d of %d",
+			r.record+1, len(r.records), r.raw.Offset+1, r.raw.Offset+len(r.raw.Data), r.raw.Length)}}
 	}
-	var lines []string
-	for text := range strings.SplitSeq(r.text(), "\n") {
-		lines = append(lines, strings.Split(ansi.Wordwrap(displaytext.SingleLine(text), max(1, width-2), ""), "\n")...)
-	}
-	room := max(1, bottom-used-2)
-	p.detail.top = min(p.detail.top, max(0, len(lines)-room))
-	for i, text := range lines[p.detail.top:min(len(lines), p.detail.top+room)] {
-		stage(used+i, text)
-	}
+	page.rows = append(page.rows, detailTextRows(r.text(), width)...)
 	hint := "tab section · ↑↓ read · y copy · esc back"
 	if r.section == ledgerRaw {
 		hint = "tab section · ←→ page · [] record · y copy · esc back"
@@ -390,5 +371,5 @@ func (p *passageView) paintLedgerInspector(width, bottom int, stage func(int, st
 	} else if r.waiting != nil && r.target != nil && p.detailProblem() == "" {
 		hint += " · enter answer"
 	}
-	p.paintModalFooter(stage, hint)
+	return page, hint
 }

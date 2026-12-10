@@ -134,15 +134,27 @@ func (c pageContent) lineAt(row int) int {
 	return at
 }
 
-func pagePosition(c pageContent, cursor, top, room int) (int, int) {
+func (c pageContent) body() int {
 	if c.lead != nil {
-		room--
+		return pageBody + 1
 	}
-	room = max(1, room)
+	return pageBody
+}
+
+func pageTop(c pageContent, top, room int) int {
+	return min(max(0, top), max(0, c.lineAt(len(c.rows))-max(1, room)))
+}
+
+func pagePosition(c pageContent, cursor, top, room int) (int, int) {
+	room = max(1, room+pageBody-c.body())
 	cursor = min(max(0, cursor), max(0, len(c.rows)-1))
-	first := c.lineAt(cursor) + c.focus[cursor]
-	top = min(max(0, top), max(0, c.lineAt(len(c.rows))-room))
-	return cursor, min(first, max(top, first-room+1))
+	at := c.lineAt(cursor)
+	offset, field := c.focus[cursor]
+	first, last := at+offset, at+offset
+	if extra := len(c.more[cursor]); !field && extra < room {
+		last += extra
+	}
+	return cursor, min(first, max(pageTop(c, top, room), last-room+1))
 }
 
 // pageFrame paints clamped coordinates into a stage or reading column.
@@ -152,10 +164,9 @@ func pageFrame(content pageContent, cursor, top, width, height int) []line {
 		count := fmt.Sprintf("%d of %d", min(cursor+1, len(content.rows)), len(content.rows))
 		rows[pageTitle] = barClip(line{{text: " " + content.title, bold: true}, {text: "  " + count, role: quietRole}}, width)
 	}
-	body := pageBody
-	if height > body && content.lead != nil {
-		rows[body] = barClip(append(line{{text: " "}}, content.lead...), width)
-		body++
+	body := content.body()
+	if height > pageBody && content.lead != nil {
+		rows[pageBody] = barClip(append(line{{text: " "}}, content.lead...), width)
 	}
 	if height > body && len(content.rows) == 0 && content.empty != "" {
 		rows[body] = barClip(line{{text: " " + content.empty, role: quietRole}}, width)
@@ -192,11 +203,10 @@ func (p *page) move(m *model, delta int) {
 }
 
 func (p *page) position(c pageContent, height int) (int, int) {
-	room := max(1, height-pageBody)
 	if p.scrolled {
-		return min(max(0, p.cursor), max(0, len(c.rows)-1)), min(max(0, p.top), max(0, c.lineAt(len(c.rows))-room))
+		return min(max(0, p.cursor), max(0, len(c.rows)-1)), pageTop(c, p.top, height-c.body())
 	}
-	return pagePosition(c, p.cursor, p.top, room)
+	return pagePosition(c, p.cursor, p.top, height-pageBody)
 }
 
 func (p *page) bindings(m *model) []key {

@@ -158,14 +158,17 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		defer func() { p.keysPaint = drawerKeys }()
 	}
 	stage := func(y int, text string) { place(p.startX, y, p.textW, text) }
-	drawPage := func(page pageContent, cursor, top int) {
-		cursor, top = pagePosition(page, cursor, top, height-pageBody)
-		for y, row := range pageFrame(page, cursor, top, p.textW, height) {
+	drawRows := func(rows []line) {
+		for y, row := range rows {
 			if len(row) != 0 {
 				p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, y)
 				stage(y, p.ground.renderLine(row))
 			}
 		}
+	}
+	drawPage := func(page pageContent, cursor, top int) {
+		cursor, top = pagePosition(page, cursor, top, height-pageBody)
+		drawRows(pageFrame(page, cursor, top, p.textW, height))
 	}
 	bold := func(text string) string { return p.ground.renderLine(line{{text: text, bold: true}}) }
 	p.paintHeading(place)
@@ -181,7 +184,13 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		return lines, nil
 	}
 	if p.outputActions != nil {
-		p.paintOutputActions(stage)
+		a := p.outputActions
+		page, keys := p.outputActionPage()
+		p.keysPaint.words = keys
+		room := max(1, height-pageBody)
+		offset := min(a.top, max(0, len(page.more[a.row])+1-room))
+		top := pageTop(page, page.lineAt(a.row)+offset, room)
+		drawRows(pageFrame(page, a.row, top, p.textW, height))
 		return lines, nil
 	}
 	if v := p.attachmentPreview; v != nil {
@@ -213,7 +222,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			}
 			row++
 		}
-		p.paintModalFooter(stage, "esc cancel")
+		p.keysPaint.words = "esc cancel"
 		return lines, nil
 	}
 	if p.lifecycle != nil {
@@ -222,7 +231,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, 2+i)
 			stage(2+i, p.ground.renderLine(row))
 		}
-		p.paintModalFooter(stage, content[len(content)-1][0].text)
+		p.keysPaint.words = content[len(content)-1][0].text
 		if ownsKeys {
 			return lines, p.ground.fieldCaret(p.panelFieldHits)
 		}
@@ -240,14 +249,16 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			}
 			stage(5+i, label)
 		}
-		p.paintModalFooter(stage, "↑↓ profile · enter switch · esc cancel")
+		p.keysPaint.words = "↑↓ profile · enter switch · esc cancel"
 		return lines, nil
 	}
 	side := p.ledgerSideWidth()
 	if d := p.detail; d != nil && side == 0 {
 		switch {
 		case d.ledger != nil:
-			p.paintLedgerInspector(p.textW, height, stage)
+			page, keys := p.ledgerPage(p.textW)
+			p.keysPaint.words = keys
+			drawPage(page, d.top, d.top)
 		case d.plan != nil && d.plan.editing && d.plan.export != nil && p.detailProblem() == "":
 			p.paintPlanEdit(stage)
 		default:
@@ -266,7 +277,12 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		return lines, nil
 	}
 	if p.work != nil && p.threadPicker == nil && p.answer == nil {
-		p.paintWork(stage)
+		fork := p.local.Fork
+		if p.work.confirm != nil || p.work.forkTrust && fork != nil && fork.Trust != nil && !fork.Opening {
+			p.paintWorkQuestion(stage)
+		} else {
+			drawRows(p.workPage(height))
+		}
 		if ownsKeys {
 			return lines, p.ground.fieldCaret(p.panelFieldHits)
 		}
@@ -329,7 +345,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 				}
 				stage(4+i, displaytext.SingleLine(text))
 			}
-			p.paintModalFooter(stage, "esc back")
+			p.keysPaint.words = "esc back"
 			return lines, nil
 		}
 		for i, row := range p.childFormRows() {
@@ -443,11 +459,14 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		for y := p.startY; y < bottom; y++ {
 			place(x, y, 1, p.ground.renderLine(line{{text: "│", role: faintRole}}))
 		}
-		p.paintLedgerInspector(side-2, bottom, func(y int, text string) {
-			if y < bottom {
-				place(x+2, y, side-2, text)
+		page, keys := p.ledgerPage(side - 2)
+		p.keysPaint = passageKeys{words: keys}
+		cursor, top := pagePosition(page, p.detail.top, p.detail.top, bottom-pageBody)
+		for y, row := range pageFrame(page, cursor, top, side-2, bottom) {
+			if len(row) != 0 {
+				place(x+2, y, side-2, p.ground.renderLine(row))
 			}
-		})
+		}
 	}
 	return lines, caret
 }
@@ -493,16 +512,6 @@ func (p *passageView) keysLine(width, count int) line {
 		hints = append(hints, span{text: ansi.Cut(footer, b.x+b.width, ansi.StringWidth(footer)), role: quietRole})
 	}
 	return frameLine(statusHints(hints, count, room), right, width)
-}
-
-func (p *passageView) paintModalFooter(stage func(int, string), hints ...string) int {
-	last := len(hints) - 1
-	start := max(0, p.height-last)
-	for i, hint := range hints[:last] {
-		stage(start+i, hint)
-	}
-	p.keysPaint.words = hints[last]
-	return start
 }
 
 func (p *passageView) footerHint() string {

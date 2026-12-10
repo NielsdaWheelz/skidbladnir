@@ -284,15 +284,9 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		return p.openFork()
 	}
 	if panel.detail != "" {
-		switch key {
-		case "up":
-			panel.top = max(0, panel.top-1)
-		case "down":
-			panel.top++
-		case "pgup":
-			panel.top = max(0, panel.top-max(1, p.height-6))
-		case "pgdown":
-			panel.top += max(1, p.height-6)
+		if step := pageReadStep(key, p.height-pageBody); step != 0 {
+			last := max(0, len(p.workDetailPage().rows)-1)
+			panel.top = min(max(0, min(panel.top, last)+step), last)
 		}
 		return nil
 	}
@@ -626,165 +620,189 @@ func (p *passageView) taskLabel(label, id string) string {
 	return ansi.Truncate(displaytext.SingleLine(label), max(1, p.textW-ansi.StringWidth(idLabel)-3), "…") + " · " + idLabel
 }
 
-func (p *passageView) paintWork(stage func(int, string)) {
+func (p *passageView) paintWorkQuestion(stage func(int, string)) {
 	panel := p.work
-	panel.hits = make(map[int]func() tea.Cmd)
+	panel.hits = nil
 	if fork := p.local.Fork; panel.forkTrust && fork != nil && fork.Trust != nil && !fork.Opening {
 		for i, text := range fork.Trust.lines(p.ref.Machine, p.browser.profileIdentity(p.ref.Machine, fork.Trust.Target.Provider, fork.Trust.Target.Profile), "enter opens the conversation result", p.textW, p.height-4, &panel.top) {
 			stage(2+i, text)
 		}
-		p.paintModalFooter(stage, "esc back")
+		p.keysPaint.words = "esc back"
 		return
 	}
-	heading := map[string]string{"tasks": "tasks", "tools": "tools and settings", "queue": "queued messages"}[panel.destination]
-	if panel.detail == "usage limits" {
-		heading = "usage limits"
-	}
-	if panel.confirm != nil {
-		heading = actionOfferLabel(panel.confirm.offer)
-		if panel.destination == "tasks" {
-			heading = p.taskLabel(heading, panel.confirm.offer.Target)
-		}
+	confirm := panel.confirm
+	heading := actionOfferLabel(confirm.offer)
+	if panel.destination == "tasks" {
+		heading = p.taskLabel(heading, confirm.offer.Target)
 	}
 	stage(1, displaytext.SingleLine(heading))
-	rows := p.destinationRows()
-	workAt := slices.IndexFunc(rows, func(row passageWorkRow) bool { return row.work.ID == panel.id })
-	end := p.height - 3
-	hint := "esc back"
-	if panel.confirm != nil && panel.confirm.offer.Operation == "queue.edit" && panel.confirm.queueBase == "" {
+	if confirm.offer.Operation == "queue.edit" && confirm.queueBase == "" {
 		stage(3, "reading the queued message…")
-	} else if panel.confirm != nil {
-		if panel.confirm.queue != nil {
-			stage(end, fmt.Sprintf(""+attachmentChord+" files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
-			end--
-		}
-		form := panel.confirm.form.panel(panel.confirm.inputOffer(), p.textW)
-		stage(2, form.title)
-		room := max(0, end-4)
-		start := max(0, form.cursor-room+1)
-		for i, row := range form.rows[start:min(len(form.rows), start+room)] {
-			p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, 3+i)
-			stage(3+i, p.ground.renderLine(row))
-		}
-		stage(end-1, form.status)
-		stage(end, form.hint)
-	} else if panel.detail != "" {
-		var paragraphs []string
-		if panel.detail == "usage limits" {
-			stage(2, "usage limits")
-			paragraphs = panel.limits
-		} else if panel.detail == "goal" {
-			stage(2, "goal")
-			if workAt >= 0 && rows[workAt].work.Kind == "goal" {
-				goal := rows[workAt].work
-				paragraphs = []string{goal.State, "native goal id", goal.ID, "", goal.Label}
-			} else {
-				paragraphs = []string{"selected goal is no longer listed"}
-			}
-		}
-		output := wrappedParagraphs(paragraphs, p.textW)
-		height := max(1, end-3)
-		panel.top = min(panel.top, max(0, len(output)-height))
-		for i, line := range output[panel.top:min(len(output), panel.top+height)] {
-			stage(3+i, line)
-		}
-		hint = "↑↓ scroll · esc back"
-	} else if !p.workScope(panel.target, panel.epoch) {
-		p.paintModalFooter(stage, "esc back")
+		p.keysPaint.words = "esc back"
 		return
-	} else if panel.controls {
-		if workAt >= 0 {
-			label := defaultLabel(rows[workAt].work.Label, rows[workAt].work.Kind)
-			if panel.destination == "tasks" {
-				label = p.taskLabel(label, rows[workAt].work.ID)
-			}
-			stage(2, displaytext.SingleLine(label))
+	}
+	end := p.height - 3
+	if confirm.queue != nil {
+		stage(end, fmt.Sprintf(attachmentChord+" files (%d added) · alt+k link a conversation", len(confirm.queue.added)))
+		end--
+	}
+	form := confirm.form.panel(confirm.inputOffer(), p.textW)
+	stage(2, form.title)
+	room := max(0, end-4)
+	start := max(0, form.cursor-room+1)
+	for i, row := range form.rows[start:min(len(form.rows), start+room)] {
+		p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, 3+i)
+		stage(3+i, p.ground.renderLine(row))
+	}
+	stage(end-1, form.status)
+	p.keysPaint.words = form.hint
+}
+
+func (p *passageView) workDetailPage() pageContent {
+	panel := p.work
+	page := pageContent{title: panel.detail}
+	var paragraphs []string
+	switch panel.detail {
+	case "usage limits":
+		paragraphs = panel.limits
+	case "goal":
+		rows := p.destinationRows()
+		if at := slices.IndexFunc(rows, func(row passageWorkRow) bool { return row.work.ID == panel.id && row.work.Kind == "goal" }); at >= 0 {
+			goal := rows[at].work
+			paragraphs = []string{goal.State, "native goal id", goal.ID, "", goal.Label}
+		} else {
+			page.empty = "selected goal is no longer listed"
 		}
-		offers := p.workOffers(panel.id)
-		at := slices.IndexFunc(offers, func(o api.ReviewAvailableAction) bool {
-			return panel.offer != nil && reflect.DeepEqual(o, *panel.offer)
-		})
-		first := max(0, at-max(1, end-5)+1)
-		for i := first; i < len(offers) && 4+i-first < end; i++ {
-			offer := offers[i]
-			prefix := "  "
-			if i == at {
-				prefix = "› "
+	}
+	page.rows = pageTextRows(wrappedParagraphs(paragraphs, p.textW-2))
+	return page
+}
+
+func (p *passageView) workPage(height int) []line {
+	panel := p.work
+	panel.hits = nil
+	if panel.detail != "" {
+		page := p.workDetailPage()
+		p.workRecoveryLead(&page)
+		cursor, top := pagePosition(page, panel.top, panel.top, height-pageBody)
+		p.keysPaint.words = "↑↓ read · esc back"
+		return pageFrame(page, cursor, top, p.textW, height)
+	}
+	page := pageContent{title: map[string]string{"tasks": "tasks", "tools": "tools and settings", "queue": "queued messages"}[panel.destination]}
+	if !p.workScope(panel.target, panel.epoch) {
+		p.keysPaint.words = "esc back"
+		return pageFrame(page, -1, 0, p.textW, height)
+	}
+	rows := p.destinationRows()
+	at := slices.IndexFunc(rows, func(row passageWorkRow) bool { return row.work.ID == panel.id })
+	selection := panel.id
+	var activate []func() tea.Cmd
+	var openActions func() tea.Cmd
+
+	if panel.controls {
+		p.keysPaint.words = "↑↓ choose · enter review · esc back"
+		if at >= 0 {
+			d := rows[at].work
+			label := defaultLabel(d.Label, d.Kind)
+			if panel.destination == "tasks" {
+				label = p.taskLabel(label, d.ID)
 			}
+			page.title += " · " + displaytext.SingleLine(label)
+		}
+		page.empty = "no actions available for this item"
+		at = -1
+		for i, offer := range p.workOffers(panel.id) {
 			label := actionOfferLabel(offer)
 			if offer.Reason != "" {
 				label += " · " + offer.Reason
 			} else if !actionFormSupported(offer) && !rootStop(p.latest, offer) {
 				label += " · control details unavailable in this client"
 			}
-			y := 4 + i - first
-			stage(y, displaytext.SingleLine(prefix+label))
-			panel.hits[y] = func() tea.Cmd {
-				if !p.workScope(panel.target, panel.epoch) {
+			page.rows = append(page.rows, line{{text: displaytext.SingleLine(label)}})
+			if panel.offer != nil && reflect.DeepEqual(offer, *panel.offer) {
+				at = i
+			}
+			activate = append(activate, func() tea.Cmd {
+				if p.work != panel || !panel.controls || panel.id != selection || !p.workScope(panel.target, panel.epoch) {
 					return nil
 				}
 				return p.openOfferedAction(offer)
-			}
+			})
 		}
-		if len(offers) == 0 {
-			stage(4, "no actions available for this item")
-		}
-		hint = "↑↓ select · enter review · esc back"
 	} else {
-		at := workAt
-		first := max(0, at-max(1, end-4)+1)
-		for i := first; i < len(rows) && 2+i-first < end-1; i++ {
-			row := rows[i]
-			prefix := "  "
-			if row.work.ID == panel.id {
-				prefix = "› "
-			}
-			label := row.work.Label
-			if label == "" {
-				label = row.work.Kind
-			}
+		p.keysPaint.words = "↑↓ choose · enter actions · esc back"
+		if panel.destination == "tasks" {
+			p.keysPaint.words = "↑↓ choose · enter inspect · → actions · esc back"
+		}
+		page.empty = map[string]string{"tasks": "no tasks to show", "tools": "no tools or settings listed", "queue": "no queued messages"}[panel.destination]
+		for _, row := range rows {
+			label := defaultLabel(row.work.Label, row.work.Kind)
 			if row.work.State != "" {
 				label += " · " + row.work.State
 			}
-			label = prefix + strings.Repeat("  ", min(row.depth, max(0, p.textW/8))) + displaytext.SingleLine(label)
+			label = strings.Repeat("  ", min(row.depth, max(0, p.textW/8))) + displaytext.SingleLine(label)
 			if (taskWorkKind(row.work.Kind) || row.work.Kind == "turn") && row.work.ID != "" {
 				label = p.taskLabel(label, row.work.ID)
 			}
-			y := 2 + i - first
-			stage(y, label)
-			panel.hits[y] = func() tea.Cmd { return p.activateWorkRow(row) }
+			page.rows = append(page.rows, line{{text: label}})
+			activate = append(activate, func() tea.Cmd {
+				if p.work != panel || panel.controls || panel.detail != "" {
+					return nil
+				}
+				return p.activateWorkRow(row)
+			})
 		}
-		if len(rows) == 0 {
-			stage(3, map[string]string{"tasks": "no tasks to show", "tools": "no tools or settings listed", "queue": "no queued messages"}[panel.destination])
-		}
-		if workAt >= 0 && (panel.destination == "tasks" || rows[workAt].work.Kind == "goal") && len(p.workOffers(panel.id)) > 0 {
-			row := rows[workAt]
-			label := "actions for " + defaultLabel(row.work.Label, row.work.Kind)
-			stage(end-1, p.taskLabel(label, row.work.ID))
-			panel.hits[end-1] = func() tea.Cmd {
-				if p.work == panel && p.workScope(panel.target, panel.epoch) && panel.id == row.work.ID {
+		if at >= 0 && (panel.destination == "tasks" || rows[at].work.Kind == "goal") && len(p.workOffers(selection)) > 0 {
+			page.more = map[int][]line{at: {{{text: "→ actions", role: quietRole}}}}
+			openActions = func() tea.Cmd {
+				if p.work == panel && !panel.controls && panel.detail == "" && panel.id == selection && p.workScope(panel.target, panel.epoch) {
 					p.chooseControls()
 				}
 				return nil
 			}
 		}
-		help := "↑↓ select · enter actions · esc back"
-		if panel.destination == "tasks" {
-			help = "↑↓ select · enter inspect · → actions · esc back"
-		}
-		hint = help
 	}
-	if pending := p.local.WorkReceipt; pending != nil && panel.confirm == nil && (pending.Destination == panel.destination || pending.Destination == "") {
-		stage(end, displaytext.SingleLine("r check result · "+defaultLabel(pending.Label, pending.Action.Operation)+" "+pending.Action.TargetID))
-		panel.hits[end] = func() tea.Cmd {
+
+	p.workRecoveryLead(&page)
+
+	top := 0
+	if at >= 0 {
+		at, top = pagePosition(page, at, 0, height-pageBody)
+	}
+	for i, apply := range activate {
+		y := page.body() + page.lineAt(i) - top
+		if y >= page.body() && y < height {
+			panel.hits[y] = apply
+		}
+	}
+	if openActions != nil {
+		y := page.body() + page.lineAt(at) + 1 - top
+		if y >= page.body() && y < height {
+			panel.hits[y] = openActions
+		}
+	}
+	return pageFrame(page, at, top, p.textW, height)
+}
+
+func (p *passageView) workRecoveryLead(page *pageContent) {
+	panel := p.work
+	panel.hits = make(map[int]func() tea.Cmd)
+	if pending := p.local.WorkReceipt; pending != nil && (pending.Destination == panel.destination || pending.Destination == "") {
+		page.lead = line{{text: displaytext.SingleLine("r check result · " + defaultLabel(pending.Label, pending.Action.Operation) + " " + pending.Action.TargetID)}}
+		panel.hits[pageBody] = func() tea.Cmd {
 			if p.local.WorkReceipt != nil && p.local.WorkReceipt.ID == pending.ID {
 				return p.checkControl()
 			}
 			return nil
 		}
-	} else if p.local.Fork != nil && panel.confirm == nil {
-		stage(end, "o open conversation result")
-		panel.hits[end] = func() tea.Cmd { return p.workKey(tea.KeyPressMsg{Code: 'o'}) }
+	} else if fork := p.local.Fork; fork != nil {
+		page.lead = line{{text: "o open conversation result"}}
+		panel.hits[pageBody] = func() tea.Cmd {
+			if p.local.Fork == fork {
+				return p.workKey(tea.KeyPressMsg{Code: 'o'})
+			}
+			return nil
+		}
 	}
-	p.paintModalFooter(stage, hint)
+
 }

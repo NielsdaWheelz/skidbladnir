@@ -159,9 +159,9 @@ func (p *passageView) paintTranscript(stage func(int, string)) {
 		stage(4, "reading retained transcript…")
 	}
 	if state.cancel != nil {
-		p.paintModalFooter(stage, "esc cancels transfer")
+		p.keysPaint.words = "esc cancels transfer"
 	} else {
-		p.paintModalFooter(stage, "esc returns")
+		p.keysPaint.words = "esc back"
 	}
 }
 

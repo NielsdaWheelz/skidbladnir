@@ -148,7 +148,13 @@ func detailTextRows(text string, width int) []line {
 func (p *passageView) scrollDetail(step int) {
 	d := p.detail
 	if d.ledger != nil {
-		d.top = max(0, d.top+step)
+		width := p.textW
+		if side := p.ledgerSideWidth(); side != 0 {
+			width = side - 2
+		}
+		page, _ := p.ledgerPage(width)
+		last := max(0, len(page.rows)-1)
+		d.top = min(max(0, min(d.top, last)+step), last)
 		return
 	}
 	cursor := &d.top
