@@ -9,6 +9,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestBrowserErrorsAboveFooter(t *testing.T) {
@@ -36,9 +37,8 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 
 	m.width, m.height = 18, 3
 	m.fail("could not close session")
-	painted = m.paint().lines
-	if len(painted) != m.height || !strings.Contains(m.render([]line{painted[1]}), "error · could") || painted[1].width() > m.width {
-		t.Fatalf("narrow browser failed to show the error above its footer: %v", painted)
+	if got := ansi.Strip(m.View().Content); got != "\n\nenlarge" {
+		t.Fatalf("a window below the minimum height painted more than enlarge: %q", got)
 	}
 }
 

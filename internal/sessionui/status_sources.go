@@ -178,8 +178,6 @@ func (m *model) statusAtFooter() statusForeground {
 	if !ok {
 		return foreground
 	}
-	footer := m.footer()
-	q.bodyFits = q.bodyFits && footer.status >= 0 && footer.hints > footer.status
 	if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
 		q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
 	}

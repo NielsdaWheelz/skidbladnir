@@ -30,7 +30,7 @@ type side struct {
 	drawn     bool        // as followSide last saw it
 	pressedAt time.Time   // the last press on it
 	editing   bool        // the editor command is running
-	popup     bool        // a reader is open or capturing
+	popup     popupPhase  // the checkout popup's review fetch or display
 
 	unknownReview *sideAction   // a lost create reply with no scoped host result
 	copyReview    pointerTarget // the exact link whose browser handoff failed

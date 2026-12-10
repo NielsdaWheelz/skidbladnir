@@ -400,7 +400,7 @@ func (m *model) tabbed() bool { return m.rail.tabs != ([9]browserRowKey{}) }
 
 func (m *model) stage() (left, top, width, height int) {
 	if m.standalone {
-		return 0, 0, m.width, max(0, m.height-2)
+		return 0, 0, m.width, m.footer().body()
 	}
 	r := m.rail.state.Stage
 	return r.Left, r.Top, r.Width, r.Height

@@ -277,8 +277,17 @@ func (client *Client) Paint(quiet string) error {
 	return err
 }
 
-// CheckoutDiff shows a read-only popup without changing the stage's size.
+// CheckoutDiff shows a read-only popup over the stage's rectangle without
+// changing the stage's size.
 func (client *Client) CheckoutDiff(ctx context.Context, data []byte) error {
+	state, err := client.State()
+	if err != nil {
+		return err
+	}
+	s := state.Stage
+	if !s.Fits() {
+		return errors.New("enlarge to show changes")
+	}
 	file, err := os.CreateTemp(client.directory, "checkout-diff-")
 	if err != nil {
 		return err
@@ -289,13 +298,22 @@ func (client *Client) CheckoutDiff(ctx context.Context, data []byte) error {
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	args := []string{"display-popup", "-E", "-B", "-w", "100%", "-h", "100%", "-e", "SKID_CHECKOUT_DIFF=" + path}
+	// tmux puts a popup's top row at -y less its height.
+	args := []string{"display-popup", "-E", "-B", "-x", strconv.Itoa(s.Left), "-y", strconv.Itoa(s.Top + s.Height),
+		"-w", strconv.Itoa(s.Width), "-h", strconv.Itoa(s.Height), "-e", "SKID_CHECKOUT_DIFF=" + path}
 	if clipboard := os.Getenv("SKID_VIEWER_CLIPBOARD"); clipboard != "" {
 		args = append(args, "-e", "SKID_VIEWER_CLIPBOARD="+clipboard)
 	}
 	args = append(args, "--")
 	args = append(args, paneCommand(client.command, "checkout-diff", "")...)
-	return client.control(ctx, args...).Run()
+	err = client.control(ctx, args...).Run()
+	// A resize closes the popup before its program exits, and tmux then
+	// reports 128+SIGHUP. That close is visible and asks for no failure.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 128+int(syscall.SIGHUP) {
+		return nil
+	}
+	return err
 }
 
 func (client *Client) run(args ...string) (string, error) {

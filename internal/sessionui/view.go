@@ -248,9 +248,8 @@ func (m *model) currentPointer(x, y int) pointerHit {
 
 func (m *model) paint() paintedBrowser {
 	if m.standalone {
-		footer := m.footer()
-		painted := paintedBrowser{lines: make([]line, max(0, m.height)), width: m.width, footer: footer, status: m.statusPresentation()}
-		m.paintFooter(&painted)
+		painted := paintedBrowser{lines: make([]line, m.height), width: m.width, footer: m.footer(), status: m.statusPresentation()}
+		m.paintFooter(&painted, m.caption(frame{}))
 		return painted
 	}
 	f := m.frame()
@@ -282,9 +281,6 @@ func (m *model) paint() paintedBrowser {
 	for i, item := range f.band {
 		lines[f.footer.body()-len(f.band)+i] = margin(item)
 	}
-	if f.footer.caption >= 0 {
-		lines[f.footer.caption] = margin(f.rule)
-	}
 
 	statusWidth := m.statusWidth()
 	bodyWidth, bodyHeight := m.inspectionSize()
@@ -297,43 +293,55 @@ func (m *model) paint() paintedBrowser {
 	if m.hasStage() {
 		painted = m.window(painted)
 	}
-	m.paintFooter(&painted)
+	m.paintFooter(&painted, m.caption(f))
 	return painted
 }
 
-func (m *model) paintFooter(painted *paintedBrowser) {
+func (m *model) paintFooter(painted *paintedBrowser, caption line) {
 	f, shown := painted.footer, painted.status
-	if f.hints >= 0 {
-		count := 0
-		if m.ownsStatusKeys() {
-			count = shown.issueCount
-		}
-		var hints line
-		if p := m.chat(); m.status.inspection != nil {
-			hints = shown.inspectionHints
-		} else if consequence := shown.question.consequence; consequence != "" {
-			hints = statusLine(consequence, quietRole, painted.width)
-		} else if p != nil && m.keysOwner() == keysTenant {
-			hints = p.keysLine(painted.width, count)
-		} else {
-			hints = statusHints(m.keyHints(statusHintRoom(painted.width, count)), count, painted.width)
-		}
-		painted.lines[f.hints] = hints
+	count := 0
+	if m.ownsStatusKeys() {
+		count = shown.issueCount
 	}
-	if f.status != f.hints || f.hints >= 0 && len(painted.lines[f.hints]) == 0 {
-		f.paintStatus(shown.row, func(y int, row line) { painted.lines[y] = row })
+	var hints line
+	if p := m.chat(); m.side.popup == popupShown {
+		// The popup has the keys and closes on esc.
+		hints = appendHint(nil, key{show: "esc", label: "back"})
+	} else if m.status.inspection != nil {
+		hints = shown.inspectionHints
+	} else if consequence := shown.question.consequence; consequence != "" {
+		hints = statusLine(consequence, quietRole, painted.width)
+	} else if p != nil && m.keysOwner() == keysTenant {
+		hints = p.keysLine(painted.width, count)
+	} else {
+		hints = statusHints(m.keyHints(statusHintRoom(painted.width, count)), count, painted.width)
 	}
+	painted.lines[f.hints] = hints
+	painted.lines[f.caption] = caption
+	painted.lines[f.status] = shown.row
 }
 
 func (m *model) View() tea.View {
 	p := m.chat()
+	width, height := m.windowSize()
+	small := height < minimumHeight
 	launch := m.launchVisit != nil && m.launchVisit.park == nil
 	branch := m.fold.branch
 	showDiff := p != nil && p.diff != nil && (branch == nil || branch.reader != p)
-	if p != nil && (launch || showDiff || m.status.inspection != nil) {
+	if p != nil && (small || launch || showDiff || m.status.inspection != nil) {
 		p.setTranscriptHeight(0)
 		p.rootPainted, p.readPainted, p.appPainted = false, "", ""
 		m.chatPaint = stagePaint{}
+	}
+	if small {
+		// Nothing else is painted, so Update drops input that could act on it.
+		lines := make([]line, height)
+		if height > 0 {
+			lines[height-1] = line{{text: ansi.Truncate("enlarge", width, "…"), role: quietRole}}
+		}
+		view := tea.NewView(m.render(lines))
+		view.AltScreen, view.ReportFocus, view.MouseMode = true, true, tea.MouseModeAllMotion
+		return m.panePaint(view)
 	}
 	if launch {
 		return m.visitLaunchView()
@@ -348,7 +356,6 @@ func (m *model) View() tea.View {
 	left, top, stageWidth, stageHeight := m.stage()
 	if p != nil {
 		if showDiff && m.status.inspection == nil {
-			width, height := m.windowSize()
 			for diff := p.diff; diff != nil; diff = diff.parent {
 				diff.width, diff.height = width, height
 			}
@@ -370,7 +377,7 @@ func (m *model) View() tea.View {
 		}
 		if m.status.inspection == nil && m.chatPaint.rows == nil {
 			owns := m.keysOwner() == keysTenant && !m.rail.moving && m.closeInput == nil && m.parkClose == nil &&
-				m.fold.kind == foldNone && !m.side.popup && m.status.inspection == nil
+				m.fold.kind == foldNone && m.side.popup == popupNone && m.status.inspection == nil
 			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
 		}
 		if m.keysOwner() == keysTenant {
@@ -391,7 +398,7 @@ func (m *model) View() tea.View {
 	m.status.record(painted.status)
 	frame := m.paintPaneFrame(painted)
 	m.updatePaneFrame(frame)
-	paneHints := painted.footer.hints > painted.footer.status && painted.status.question.consequence == ""
+	paneHints := painted.status.question.consequence == ""
 	if region, choice, active := m.paneFocus(); active {
 		m.markPaneFrame(painted, region, choice)
 		if paneHints {
@@ -524,9 +531,6 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 			}
 		}
 		lines[y] = l
-	}
-	if list.footer.caption >= 0 {
-		lines[list.footer.caption] = list.lines[list.footer.caption]
 	}
 	return framed
 }

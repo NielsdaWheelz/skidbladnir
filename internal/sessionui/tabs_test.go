@@ -56,7 +56,7 @@ func TestTabBar(t *testing.T) {
 	m.rail.activeTab = 2
 	m.width, m.height = 80, 24
 	m.rail.state.Columns, m.rail.state.Rows = m.width, m.height
-	m.rail.state.Stage = compositor.Stage{Top: 1, Width: 80, Height: 21}
+	m.rail.state.Stage = compositor.Stage{Top: 1, Width: 80, Height: 20}
 	if got := ansi.Strip(m.renderLine(m.tabBar(m.width, true))); got != "╭ 1 編集 shell × ╮ ┏ 2 編集 shell × ┓" {
 		t.Fatalf("wide tab bar: %q", got)
 	}

@@ -90,10 +90,10 @@ func TestDesktopFrameSelectionFit(t *testing.T) {
 	}
 	m.rail.client = &compositor.Client{}
 	for _, tc := range []struct{ columns, left, stage, height int }{
-		{109, 0, 109, 7}, {110, 29, 81, 6}, {161, 29, 132, 6}, {162, 29, 100, 6}, {200, 29, 138, 6},
+		{109, 0, 109, 6}, {110, 29, 81, 6}, {161, 29, 132, 6}, {162, 29, 100, 6}, {200, 29, 138, 6},
 	} {
 		t.Run(fmt.Sprint(tc.columns), func(t *testing.T) {
-			m.rail.state.Columns, m.rail.state.Rows = tc.columns, 10
+			m.rail.state.Columns, m.rail.state.Rows, m.height = tc.columns, 10, 10
 			m.rail.state.Stage = compositor.Stage{Left: tc.left, Top: 1, Width: tc.stage, Height: tc.height}
 			footer := m.footer()
 			if m.onSide(tc.columns-1, 1) != (tc.columns >= 162) || m.onSide(tc.columns-1, footer.hints) {

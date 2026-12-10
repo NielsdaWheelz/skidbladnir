@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
@@ -35,28 +36,14 @@ type tablePlacement struct {
 	index, line, heading int
 }
 
-// windowFooter measures the reserved rows before any surface lays out its body.
+// windowFooter is the bar: the window's last compositor.FooterRows rows,
+// in every layout. The stage ends above it.
 type windowFooter struct{ status, caption, hints int }
 
-func measureFooter(height int, caption bool) windowFooter {
-	f := windowFooter{status: height - 2, caption: -1, hints: height - 1}
-	if caption {
-		f.caption = f.status
-		f.status--
-	}
-	if height == 1 {
-		f.status = 0
-	}
-	return f
-}
+// minimumHeight is one body row above the bar. Below it only enlarge paints.
+const minimumHeight = compositor.FooterRows + 1
 
 func (f windowFooter) body() int { return max(0, f.status) }
-
-func (f windowFooter) paintStatus(row line, set func(int, line)) {
-	if f.status >= 0 && len(row) != 0 {
-		set(f.status, row)
-	}
-}
 
 func statusHintRoom(width, count int) int {
 	if count > 0 && width >= len(issuesHint) {
@@ -66,17 +53,7 @@ func statusHintRoom(width, count int) int {
 }
 
 func (m *model) footer() windowFooter {
-	if m.standalone {
-		return measureFooter(m.height, false)
-	}
-	if s := m.rail.state; m.hasStage() {
-		f := measureFooter(s.Rows, false)
-		if status := s.Stage.Top + s.Stage.Height; status < f.status {
-			f.caption, f.status = f.status, status
-		}
-		return f
-	}
-	return measureFooter(m.height, m.height >= 6)
+	return windowFooter{status: m.height - compositor.FooterRows, caption: m.height - 2, hints: m.height - 1}
 }
 
 func (m *model) inspectionSize() (int, int) {
@@ -102,7 +79,7 @@ type frame struct {
 	fold                       []line
 	band                       []line
 	bankedReads                []quotaDemand
-	rule                       line
+	hidden                     bool // rows above or below the viewport
 }
 
 func (f frame) bandLimit() int { return (f.body + len(f.band) - len(f.fold)) / 2 }
@@ -115,10 +92,10 @@ func (m *model) listBody() frame {
 		f.width -= 2
 		f.rowWidth--
 	}
-	f.strip = f.body > 0 && m.height >= 4 && m.width >= 6
+	f.strip = f.body > 0 && m.width >= 6
 	f.blank = f.body > 1 && m.height >= 12 && f.strip
 	// The table draws the tab bar under the strip; beside a visit it is the session's.
-	f.bar = f.body > 1 && m.height >= 5 && f.strip && !m.hasStage() && m.tabbed()
+	f.bar = f.body > 1 && f.strip && !m.hasStage() && m.tabbed()
 	for _, drawn := range [...]bool{f.strip, f.bar, f.blank} {
 		if drawn {
 			f.body--
@@ -149,7 +126,7 @@ func (m *model) chromeFor(dialog fold) frame {
 	if m.band && showUsage {
 		f.band, f.bankedReads = m.usageBand(f.bandLimit(), f.width)
 	}
-	if showUsage && (pinned || !picker) && len(f.band) == 0 && f.footer.caption >= 0 && f.width >= 12 && f.body > len(f.fold)+1 {
+	if showUsage && (pinned || !picker) && len(f.band) == 0 && f.width >= 12 && f.body > len(f.fold)+1 {
 		if usage := m.weeklyQuota(f.width, pinned); len(usage) != 0 {
 			f.band = []line{usage}
 		}
@@ -211,19 +188,32 @@ func (m *model) frame() frame {
 			f.composeInline(m.cursor, lines)
 		}
 	}
-	hidden := len(f.rows) < f.live
+	f.hidden = len(f.rows) < f.live
 	for i := range f.shelf {
 		f.rows = append(f.rows, tablePlacement{index: f.live + i, line: f.body + i, heading: -1})
 	}
-	if f.footer.caption < 0 {
-		return f
+	return f
+}
+
+// caption is the bar's middle row, across the window. While the list is drawn
+// it describes the selected row. A stage at column 0 covers the list, so the
+// caption describes the shown session with every fact a list would carry.
+func (m *model) caption(f frame) line {
+	width := m.statusWidth()
+	ruleWidth := width
+	if width >= 4 {
+		ruleWidth -= 2
 	}
-	room := f.width
-	if f.width >= 12 {
+	room := ruleWidth
+	if ruleWidth >= 12 {
 		room -= 5
 	}
 	var caption line
-	switch {
+	switch left, _, _, _ := m.stage(); {
+	case m.hasStage() && left == 0:
+		if i := m.rowIndex(m.shown().ref); i >= 0 {
+			caption = m.tableCaption(&m.rows[i], frame{}, room)
+		}
 	case m.fold.kind == foldDraft && !m.fold.seeded:
 		label := "new session on "
 		if _, terminal := m.form.target.(terminalTarget); terminal {
@@ -240,18 +230,20 @@ func (m *model) frame() frame {
 		}
 		caption = line{{text: ansi.Truncate(label, room, "…")}}
 	case m.cursor >= 0 && m.fold.kind != foldUsageHistory:
-		caption = m.tableCaption(f, hidden, room)
+		caption = m.tableCaption(m.selectedEntry(), f, room)
 	}
-	if f.width < 12 {
-		f.rule = caption
-		return f
+	rule := caption
+	if ruleWidth >= 12 {
+		rule = append(line{{text: "── ", role: quietRole}}, caption...)
+		if len(caption) > 0 {
+			rule = append(rule, span{text: " "})
+		}
+		rule = append(rule, span{text: strings.Repeat("─", max(0, ruleWidth-rule.width())), role: quietRole})
 	}
-	f.rule = append(line{{text: "── ", role: quietRole}}, caption...)
-	if len(caption) > 0 {
-		f.rule = append(f.rule, span{text: " "})
+	if width >= 4 {
+		rule = append(line{{text: " "}}, rule...)
 	}
-	f.rule = append(f.rule, span{text: strings.Repeat("─", max(0, f.width-f.rule.width())), role: quietRole})
-	return f
+	return rule
 }
 
 // Section decoration uses spare lines, never the last line for a row.
@@ -600,8 +592,7 @@ func (m *model) tableLines(f frame) []line {
 	return lines
 }
 
-func (m *model) tableCaption(f frame, hidden bool, room int) line {
-	entry := m.selectedEntry()
+func (m *model) tableCaption(entry *browserRow, f frame, room int) line {
 	if entry == nil {
 		return nil
 	}
@@ -626,7 +617,7 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		{text: "   "},
 		{text: displaytext.SingleLine(view.Label), role: signSpan(view.Sign).role, italic: !m.rowAttachable(*row)},
 	}
-	if m.guest {
+	if m.guest && entry == m.selectedEntry() {
 		note := "left the queue"
 		switch m.view.kind {
 		case viewGroup:
@@ -676,7 +667,7 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		}
 		caption = append(caption, span{text: prefix + place, role: quietRole})
 	}
-	if hidden {
+	if f.hidden {
 		caption = append(caption, span{text: fmt.Sprintf("   %d of %d", m.cursor+1, f.live), role: quietRole})
 	}
 

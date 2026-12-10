@@ -286,6 +286,13 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			return m, nil
 		}
 	}
+	// Below the minimum only enlarge is painted. Input would act on nothing seen.
+	if _, height := m.windowSize(); height < minimumHeight {
+		switch message.(type) {
+		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg:
+			return m, nil
+		}
+	}
 
 	if k, ok := message.(tea.KeyPressMsg); ok && !k.IsRepeat && k.Code == 'y' && k.Mod&^(tea.ModCapsLock|tea.ModNumLock) == 0 && m.inputTTY != nil &&
 		m.parkClose == nil && m.fold.branch == nil {
@@ -534,8 +541,12 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.acceptSideRun(message)
 	case editorMsg:
 		m.onEditor(message)
+	case diffFetched:
+		m.side.popup = popupShown
+		ctx, comp := m.ctx, m.rail.client
+		command = func() tea.Msg { return diffClosed{message.operation, comp.CheckoutDiff(ctx, message.data)} }
 	case diffClosed:
-		m.side.popup = false
+		m.side.popup = popupNone
 		if message.err != nil {
 			m.status.finish(message.operation, statusFailure{reviewError(message.err)})
 		}
