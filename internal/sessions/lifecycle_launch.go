@@ -16,6 +16,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workload"
 )
 
 // Persist the selected effects in the same transaction that arms dispatch.
@@ -43,6 +44,32 @@ type LifecycleLaunchPermit struct {
 	SourceProvider   string                    `json:"sourceProvider,omitempty"`
 	Incarnation      api.StoreIncarnation      `json:"incarnation,omitempty"`
 	Server           tmux.ServerIdentity       `json:"server"`
+}
+
+// AutomaticWorkload covers host recovery, admitted children (including asides)
+// and native assignments. Direct user launches use the ordinary work slice.
+func (p *LifecycleLaunchPermit) AutomaticWorkload() bool {
+	return p != nil && (p.Background || p.Admission != nil || p.AssignmentCaller != "")
+}
+
+func (m *Manager) ObserveWorkloadStart(ctx context.Context, permit LifecycleLaunchPermit) (workload.Start, error) {
+	if permit.Server.Epoch == "" {
+		return workload.AutomaticStart(ctx, workload.Managed, permit.Generation)
+	}
+	start, err := workload.AutomaticStart(ctx, workload.Shell, permit.Generation)
+	if err != nil || !start.Missing {
+		return start, err
+	}
+	// The exact tmux anchor can exist before its launcher submits the unit.
+	// Previously unscoped shells have no automatic workload tag.
+	_, raw, err := m.observeLifecycleTerminal(ctx, permit)
+	if errors.Is(err, tmux.ErrLaunchUnwitnessed) || errors.Is(err, tmux.ErrTargetChanged) || errors.Is(err, tmux.WorkspaceSourceChanged) {
+		return start, nil
+	}
+	if err == nil {
+		start.Registering = raw.AutomaticWorkload
+	}
+	return start, err
 }
 
 // An observed grant belongs to the slot, not a picker request. The caller

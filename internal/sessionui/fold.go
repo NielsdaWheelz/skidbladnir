@@ -25,8 +25,7 @@ const (
 	foldLiveActions
 	foldKeys
 	foldDetails
-	foldQuota
-	foldUsageHistory
+	foldUsage
 )
 
 type fold struct {
@@ -35,7 +34,7 @@ type fold struct {
 	name, machine string
 	seeded        bool
 	branch        *branchDialog
-	usageHistory  *usageHistoryView
+	usage         usagePage
 	conversations *conversationPicker
 	browser       browserRowKey
 	actionIndex   int
@@ -88,7 +87,7 @@ func (m *model) reconcileRowLoss(lostMachine string) {
 }
 
 func (f fold) capacity(body int) int {
-	if f.kind == foldQuota || f.kind == foldUsageHistory {
+	if f.kind == foldUsage {
 		return body
 	}
 	if f.foot() {
@@ -108,8 +107,6 @@ func (m *model) foldRoom(f fold) string {
 	var count, cells int
 	var action string
 	switch f.kind {
-	case foldConfirm:
-		return "" // The status row owns confirmation fit, including after resize.
 	case foldParent:
 		count, cells, action = 2, 12, "to edit parent of "+subject
 	case foldRename:
@@ -129,21 +126,6 @@ func (m *model) foldRoom(f fold) string {
 		return ""
 	}
 	return "window too small " + action + "; nothing was sent."
-}
-
-func (m *model) confirmRefusal() string {
-	f := m.fold
-	current := m.rowForReference(f.request.Ref)
-	if current == nil {
-		return "the selected session changed"
-	}
-	if !current.Available {
-		return f.name + " on " + f.machine + " is " + m.rowUnavailability(*current) + "; nothing was sent."
-	}
-	if !m.statusCanConfirm() {
-		return "enlarge to confirm"
-	}
-	return ""
 }
 
 func (f *frame) composeInline(cursor int, lines []line) {
@@ -186,7 +168,7 @@ func (f *frame) composeInline(cursor int, lines []line) {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldUsageHistory || f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
+	return f.kind == foldUsage || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -207,14 +189,6 @@ type textWindow struct {
 
 func (w textWindow) last() int { return max(0, len(w.rows)-w.room) }
 
-func (w textWindow) appendTo(header []line, offset int) []line {
-	at := min(offset, w.last())
-	for _, text := range w.rows[at:min(len(w.rows), at+w.room)] {
-		header = append(header, line{{text: text}})
-	}
-	return header
-}
-
 func (m *model) formCondition() statusCondition {
 	problem := func(text string) statusCondition {
 		if text == "" {
@@ -226,9 +200,6 @@ func (m *model) formCondition() statusCondition {
 	case foldConversations:
 		p := m.fold.conversations
 		if p.worktrees != nil {
-			if cmds := p.layoutCommands; cmds != nil {
-				return problem(cmp.Or(cmds.problem, cmds.layout.Problem))
-			}
 			if attempt := m.worktreeRemoval; attempt != nil && !attempt.running {
 				return problem("worktree removal unconfirmed · " + attempt.input.Root)
 			}
@@ -260,15 +231,6 @@ func (m *model) formCondition() statusCondition {
 		if v := m.form.defaults; v != nil {
 			return problem(v.problem)
 		}
-		if p := m.form.send; p != nil && p.open {
-			if p.preview != nil {
-				return problem(p.preview.problem)
-			}
-			if p.waiting || p.plainPaste {
-				return nil
-			}
-			return problem(p.notice)
-		}
 		if f := m.form.createForm; m.form.refusal != "" && f.text != "" {
 			w := m.createWorld()
 			if _, ok := f.chosen(w, f.candidates(w)); ok {
@@ -277,9 +239,10 @@ func (m *model) formCondition() statusCondition {
 			return problem(f.choiceProblem())
 		}
 		return problem(m.form.refusal)
-	case foldUsageHistory:
-		if v := m.fold.usageHistory; v.priceScreen == "edit" && v.draft != nil {
-			return problem(v.draft.error)
+	case foldUsage:
+		if v := m.pageSpend(); v != nil {
+			editing, _ := v.price.(priceEditing)
+			return problem(editing.draft.error)
 		}
 	}
 	return nil
@@ -291,6 +254,7 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 	}
 	width := max(0, columns-rowNameStart)
 	var lines []line
+	var raised []bool
 	background := m.ground.raise
 	switch {
 	case dialog.lost != nil:
@@ -305,17 +269,18 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 			}
 		}
 	case dialog.kind == foldDetails:
-		lines = m.historyWindow(capacity, width).appendTo(nil, m.detailOffset)
-	case dialog.kind == foldUsageHistory:
-		v := dialog.usageHistory
-		header, window := v.window(capacity, width)
-		lines = window.appendTo(header, v.offset)
+		window := m.historyWindow(capacity, width)
+		at := min(m.detailOffset, window.last())
+		for _, text := range window.rows[at:min(len(window.rows), at+window.room)] {
+			lines = append(lines, line{{text: text}})
+		}
+	case dialog.kind == foldUsage:
+		// The page draws on the ground; only the cursor's block is raised.
+		background = nil
+		lines, raised = m.usageLines(capacity, width)
 		for len(lines) < capacity {
 			lines = append(lines, nil)
 		}
-	case dialog.kind == foldQuota:
-		header, window := m.quotaWindow(capacity, width)
-		lines = window.appendTo(header, m.quotaDetails.offset)
 	case dialog.kind == foldBranch, dialog.kind == foldConfirm:
 		return nil
 	case dialog.kind == foldParent:
@@ -365,10 +330,14 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 			continue
 		}
 		spine := line{{text: "▌", role: goldRole}, {text: strings.Repeat(" ", min(rowNameStart-1, columns-1))}}
-		if dialog.savedConversationPicker() || dialog.kind == foldUsageHistory {
+		fill := background
+		switch {
+		case index < len(raised) && raised[index]:
+			fill = m.ground.raise
+		case dialog.savedConversationPicker() || dialog.kind == foldUsage:
 			spine[0] = span{text: " "}
 		}
-		lines[index] = append(spine, lines[index]...).filled(background, columns)
+		lines[index] = append(spine, lines[index]...).filled(fill, columns)
 	}
 	return lines
 }
@@ -448,8 +417,8 @@ func (m *model) createLines(capacity, width int) []line {
 	if v := m.form.defaults; v != nil && v.editor != nil {
 		return m.newThreadEditorLines(width)
 	}
-	if p := m.form.send; p != nil && p.open {
-		return m.initialPromptLines(capacity, width)
+	if f := m.form.submission; f != nil {
+		return []line{{{text: "launch on " + f.receipt.Host}}, {{text: displaytext.SingleLine(f.receipt.Echo.CWD)}}, {{text: cmp.Or(f.pending, "checking launch…")}}}
 	}
 	return paintCreate(m.form.createForm, m.createWorld(), width, m.form.refusal, m.form.retained)
 }

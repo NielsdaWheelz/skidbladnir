@@ -49,8 +49,8 @@ func QuestionAttachmentRoute() AttachmentRoute {
 	return AttachmentRoute{Operation: "question", Types: append(slices.Clone(stillMediaTypes), fileMediaType)}
 }
 
-// An initial prompt has no live writer yet. The new writer verifies this
-// provisional selection against its qualified offers before the first send.
+// A message to a target with no live writer yet has no qualified offers. The
+// new writer verifies this provisional selection against them before the first send.
 func InitialAttachmentRoute(provider string) AttachmentRoute {
 	types := append(slices.Clone(stillMediaTypes), fileMediaType)
 	if strings.EqualFold(provider, "Claude") {
@@ -120,20 +120,10 @@ func PrepareReviewAttachment(ctx context.Context, path string, routes []Attachme
 		return nil, err
 	}
 	defer file.Close()
-	return file.selected(ctx, routes, previous, false)
+	return file.selected(ctx, routes, previous)
 }
 
-// PrepareInitialAttachment chooses a single portable payload for every selected initial destination.
-func PrepareInitialAttachment(ctx context.Context, path string, routes []AttachmentRoute, previous []api.ReviewAttachment) (*ReviewAttachmentFile, error) {
-	f, err := OpenReviewAttachment(path, "file")
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return f.selected(ctx, routes, previous, true)
-}
-
-func (file *ReviewAttachmentFile) selected(ctx context.Context, routes []AttachmentRoute, previous []api.ReviewAttachment, all bool) (*ReviewAttachmentFile, error) {
+func (file *ReviewAttachmentFile) selected(ctx context.Context, routes []AttachmentRoute, previous []api.ReviewAttachment) (*ReviewAttachmentFile, error) {
 	dir, err := os.MkdirTemp("", "skid-attachment-")
 	if err != nil {
 		return nil, err
@@ -144,7 +134,7 @@ func (file *ReviewAttachmentFile) selected(ctx context.Context, routes []Attachm
 	if err != nil {
 		return nil, err
 	}
-	if err := sealed.prepare(ctx, source, dir, routes, previous, all); err != nil {
+	if err := sealed.prepare(ctx, source, dir, routes, previous); err != nil {
 		sealed.Close()
 		return nil, err
 	}
@@ -155,7 +145,7 @@ func (file *ReviewAttachmentFile) resolve(ctx context.Context, routes []Attachme
 	if !file.automatic {
 		return nil
 	}
-	sealed, err := file.selected(ctx, routes, previous, false)
+	sealed, err := file.selected(ctx, routes, previous)
 	if err != nil {
 		return err
 	}
@@ -175,7 +165,7 @@ func (request Request) selectedAttachments(ctx context.Context, routes []Attachm
 	return parts, nil
 }
 
-func (file *ReviewAttachmentFile) prepare(ctx context.Context, source, dir string, routes []AttachmentRoute, previous []api.ReviewAttachment, all bool) error {
+func (file *ReviewAttachmentFile) prepare(ctx context.Context, source, dir string, routes []AttachmentRoute, previous []api.ReviewAttachment) error {
 	var header [512]byte
 	n, err := file.file.ReadAt(header[:], 0)
 	if err != nil && err != io.EOF {
@@ -185,16 +175,12 @@ func (file *ReviewAttachmentFile) prepare(ctx context.Context, source, dir strin
 	var info review.ImageFacts
 	budget := func(t string) int {
 		var room int
-		for i, route := range routes {
+		for _, route := range routes {
 			available := route.room(t, previous)
 			if info.Frames > 1 && strings.HasPrefix(t, "image/") && strings.EqualFold(route.Provider, "Codex") && route.Operation != "question" {
 				available = 0 // The native visual input flattens animations.
 			}
-			if all && i > 0 {
-				room = min(room, available)
-			} else {
-				room = max(room, available)
-			}
+			room = max(room, available)
 		}
 		return room
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workload"
 )
 
 var (
@@ -31,6 +32,7 @@ type LaunchRuntime interface {
 	CreateLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, group.Label) (sessions.LifecycleAgentResult, error)
 	CreateLifecycleAside(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.ReviewAsideLaunch) (sessions.LifecycleAgentResult, error)
 	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
+	ObserveWorkloadStart(context.Context, sessions.LifecycleLaunchPermit) (workload.Start, error)
 	PresentCodexOpen(context.Context, api.AgentConversation, api.LifecycleLaunchReceipt) api.LifecycleLaunchReceipt
 	MatchLifecycleWriter(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.SessionBinding) (api.AgentLaunchReceipt, error)
 	ObserveManagedCodexExit(context.Context, sessions.LifecycleLaunchPermit, string, api.ManagedBinding) string
@@ -392,7 +394,8 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 
 	} else if selected.shell != nil {
 		permit, err = s.Runtime.PrepareLifecycleTerminal(ctx, key.Incarnation, record.generation.String)
-		permit.Background = owner == backgroundLaunchOwner
+		// A reviewed command opens a shell at the user's request, including the memory editor.
+		permit.Background = owner == backgroundLaunchOwner && beforeBirth == nil
 		if err == nil && selected.source != nil {
 			if binding, managed := selected.source.Binding.(api.ManagedBinding); managed {
 				var writer api.ReviewConversation
@@ -489,7 +492,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	if choice != nil || replacement != nil {
 		s.Store.publishCurrent(ctx)
 	}
-	effect, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+	effect, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStartupTimeout)
 	defer cancel()
 	return s.dispatch(effect, key, record.instance, selected, permit, fork, beforeBirth)
 }
@@ -675,6 +678,33 @@ func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.Ins
 	return
 }
 
+const launchStartupTimeout = 12 * time.Second
+
+// A raw terminal can exist before systemd admits its shell. A verified
+// provider binding proves that its process already started.
+func (s LaunchService) workloadWait(ctx context.Context, permit sessions.LifecycleLaunchPermit, effect *sessions.LifecycleAgentResult) string {
+	if !permit.AutomaticWorkload() || effect.Receipt.State == "reattached" || effect.Receipt.State == "refused" && effect.Receipt.LaunchID != "" ||
+		effect.Binding != nil && (permit.Server.Epoch == "" || permit.Conversation != nil) {
+		return ""
+	}
+	start, err := s.Runtime.ObserveWorkloadStart(ctx, permit)
+	switch {
+	case err != nil:
+		// Losing the user manager is not proof that its pending start disappeared.
+		return "waiting to confirm workload status"
+	case start.Registering:
+		return "waiting for the workload to start"
+	case start.Queued:
+		return "waiting for a workload slot"
+	case effect.Binding == nil && !start.Entered.IsZero():
+		// The systemd timestamp is rounded down to a whole second.
+		if until := start.Entered.Add(time.Second + launchStartupTimeout); until.After(effect.AwaitProviderUntil) {
+			effect.AwaitProviderUntil = until
+		}
+	}
+	return ""
+}
+
 func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, instance api.InstanceID, selected launchSelection, permit sessions.LifecycleLaunchPermit, fork func(context.Context) AsideFork, beforeBirth func(context.Context) error) (api.LifecycleLaunchReceipt, error) {
 	var effect sessions.LifecycleAgentResult
 	var display launchDisplay
@@ -732,14 +762,15 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 	preflightRefused := selected.original.Valid() && permit.Server.Epoch == "" && permit.Conversation != nil &&
 		strings.EqualFold(permit.Conversation.Provider, "Codex") && effect.Receipt.LaunchID == "" && effect.Binding == nil &&
 		errors.Is(effectErr, sessions.ErrAgentLaunchPreflightUnavailable)
+	wait := s.workloadWait(finish, permit, &effect)
 	var revoked bool
-	if effect.Receipt.State == "refused" || preflightRefused {
+	if wait == "" && (effect.Receipt.State == "refused" || preflightRefused) {
 		revoked, _ = s.Runtime.RevokeLifecycleLaunch(finish, permit)
 	}
 	if revoked && preflightRefused {
 		effect.Receipt = api.AgentLaunchReceipt{LaunchID: permit.Generation, Interface: api.LaunchManaged, State: "refused", Reason: "writer_unavailable"}
 	}
-	return s.finishLaunch(finish, key, instance, permit, effect, effectErr, display, revoked)
+	return s.finishLaunch(finish, key, instance, permit, effect, effectErr, display, revoked, wait)
 }
 
 func (s LaunchService) recordAsideFork(ctx context.Context, key api.OperationKey, instance api.InstanceID, permit sessions.LifecycleLaunchPermit) error {
@@ -852,6 +883,11 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 	} else {
 		effect, err = s.Runtime.ObserveLifecycleAgent(ctx, permit)
 	}
+	wait := s.workloadWait(ctx, permit, &effect)
+	if wait != "" {
+		// The original job can still run after the gateway restarts.
+		return s.finishLaunch(ctx, key, record.instance, permit, effect, err, display, false, wait)
+	}
 	var revoked bool
 	if effect.Receipt.State == "refused" {
 		revoked, _ = s.Runtime.RevokeLifecycleLaunch(ctx, permit)
@@ -877,7 +913,7 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 			}
 		}
 	}
-	return s.finishLaunch(ctx, key, record.instance, permit, effect, err, display, revoked)
+	return s.finishLaunch(ctx, key, record.instance, permit, effect, err, display, revoked, "")
 }
 
 type launchDisplay struct {
@@ -893,13 +929,17 @@ func setLaunchConversation(receipt *api.LifecycleLaunchReceipt, conversation api
 	}
 }
 
-func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, instance api.InstanceID, permit sessions.LifecycleLaunchPermit, effect sessions.LifecycleAgentResult, effectErr error, display launchDisplay, revoked bool) (receipt api.LifecycleLaunchReceipt, result error) {
+func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, instance api.InstanceID, permit sessions.LifecycleLaunchPermit, effect sessions.LifecycleAgentResult, effectErr error, display launchDisplay, revoked bool, wait string) (receipt api.LifecycleLaunchReceipt, result error) {
 	receipt = api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchUnresolved, Reason: "outcome unknown · check launch", Custody: "held", Placement: permit.Admission}
 	if effect.Receipt.LaunchID != "" {
 		receipt.Effects = &effect.Receipt
 	}
 	phase := "unresolved"
-	if effect.Receipt.State == "reattached" {
+	if wait != "" {
+		receipt.Effects = nil
+		receipt.Phase, receipt.Reason = api.LaunchDispatching, wait
+		phase = "dispatching"
+	} else if effect.Receipt.State == "reattached" {
 		receipt.Reason = "an existing writer lacks a matching host claim · check launch"
 	} else if effect.Binding != nil && effectErr == nil {
 		target := api.LiveTarget{Address: api.LiveAddress{

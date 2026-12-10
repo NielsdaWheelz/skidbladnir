@@ -16,8 +16,7 @@ import (
 type fieldEdit int
 
 const (
-	insertTyped fieldEdit = iota
-	insertPaste
+	insertRunes fieldEdit = iota
 	eraseLast
 )
 
@@ -43,12 +42,18 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 	case m.fold.lost != nil:
 		draft := m.fold.lost
 		draft.text = change(draft.text)
-	case m.fold.usageHistory != nil && m.fold.usageHistory.priceScreen == "edit":
-		d := m.fold.usageHistory.draft
-		if next := change(d.fields[d.field]); (d.field != 0 || !d.existing) && next != d.fields[d.field] {
-			d.fields[d.field] = next
-			d.touched[d.field] = true
-			d.error = ""
+	case m.fold.usage.spendEntered:
+		// A switch case cannot bind pageSpend's result.
+		// A `mixed` or `unread` field holds no value, so the first character
+		// replaces it.
+		editing, ok := m.spend.price.(priceEditing)
+		if !ok || strings.Trim(text, "0123456789.,") != "" {
+			return nil
+		}
+		d := &editing.draft
+		if next := change(d.fields[d.field]); next != d.fields[d.field] {
+			d.fields[d.field], d.touched[d.field], d.error = next, true, ""
+			m.spend.price = editing
 		}
 	case m.busy:
 	case m.fold.kind == foldNone && m.sessionSearch.typing:
@@ -68,7 +73,7 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		if len(value) <= 16 {
 			p.bulkWake = value
 		}
-	case m.fold.kind == foldConversations && !m.fold.conversations.bulk && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil && m.fold.conversations.layoutCommands == nil:
+	case m.fold.kind == foldConversations && !m.fold.conversations.bulk && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil:
 		query := m.fold.conversations.query
 		if value := change(query); value != query {
 			return m.searchConversations(value)
@@ -77,11 +82,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		if m.form.defaults.editor != nil {
 			m.editDefaultsText(change)
 		}
-	case m.fold.kind == foldDraft && m.form.send != nil && m.form.send.open && m.form.trust == nil:
-		if edit == insertPaste && !m.form.send.waiting && m.form.send.field == "" {
-			return m.pasteInitialPrompt(text)
-		}
-		return m.editInitialPrompt(change)
 	case m.fold.kind == foldDraft && m.form.submission == nil && m.form.trust == nil:
 		return m.editForm(change, erase)
 	}
@@ -105,10 +105,10 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		return action
 	}
 	pressed := message.String()
-	if m.quotaDetails.pending != nil {
+	if _, sending := m.quotaDetails.review.(reviewSending); sending {
 		return nil
 	}
-	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter" || !m.sessionSearch.typing && pressed == "y") {
+	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter") {
 		return nil
 	}
 	if !m.busy && pressed == "ctrl+c" {
@@ -140,7 +140,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		m.closeFold()
 		return nil
 	}
-	return m.editText(message.Text, insertTyped)
+	return m.editText(message.Text, insertRunes)
 }
 
 // press is an admitted key's entry pressed, by its key or by a click on a
@@ -220,10 +220,8 @@ func (m *model) keys() []key {
 		entries = m.lostKeys()
 	case m.fold.kind == foldDetails:
 		entries = m.detailKeys()
-	case m.fold.kind == foldUsageHistory:
-		entries = m.usageHistoryKeys()
-	case m.fold.kind == foldQuota:
-		entries = m.quotaDetailKeys()
+	case m.fold.kind == foldUsage:
+		entries = m.usageKeys()
 	case m.fold.kind == foldBranch:
 		return nil
 	case m.fold.kind == foldConfirm:
@@ -233,7 +231,15 @@ func (m *model) keys() []key {
 					if !m.statusCanConfirm() {
 						return "enlarge to confirm"
 					}
-					return m.confirmRefusal()
+					f := m.fold
+					current := m.rowForReference(f.request.Ref)
+					if current == nil {
+						return "the selected session changed"
+					}
+					if !current.Available {
+						return f.name + " on " + f.machine + " is " + m.rowUnavailability(*current) + "; nothing was sent."
+					}
+					return ""
 				},
 				act: func(m *model) tea.Cmd {
 					question := m.fold
@@ -361,7 +367,7 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
 			can: func(m *model) string {
-				if m.parkedLaunch != nil || m.recoverableShell() != nil {
+				if m.parkedLaunch != nil && m.parkedLaunch.submission != nil {
 					return "a launch is parked · N checks its receipt"
 				}
 				if refusal := localRowGuard("create")(m); refusal != "" {
@@ -380,7 +386,7 @@ func (m *model) tableKeys() []key {
 				if managedSession(m.selectedRow().Session) {
 					return "open the conversation to see its available controls."
 				}
-				return m.foldRoom(m.interruption())
+				return ""
 			}, act: func(m *model) tea.Cmd { m.fold = m.interruption(); return nil }},
 		{keys: []string{"T"}, show: "T", label: "terminal here", group: "create", rank: 10,
 			can: func(m *model) string {
@@ -415,7 +421,7 @@ func (m *model) tableKeys() []key {
 			can: (*model).liveActionGuard, act: (*model).openLiveActions},
 		m.usageKey(11),
 		{keys: []string{"R"}, show: "shift-r", label: "agent history", group: "browser", rank: 2, act: func(m *model) tea.Cmd { return m.openAgentHistory("recent", false) }},
-		{keys: []string{"U"}, show: "shift-u", label: "usage", group: "browser", rank: 12, act: (*model).openQuotaDetails},
+		{keys: []string{"U"}, show: "shift-u", label: "usage", group: "browser", rank: 12, act: (*model).openUsage},
 		{keys: []string{"?"}, show: "?", label: "keys", group: "browser", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},
 		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.nativeVisit() == nil,
@@ -593,7 +599,8 @@ func (m *model) newTabKey() key {
 // Both parts of a tab follow the numbered shortcut's modal rules. Closing a
 // background tab needs no connection to its session.
 func (m *model) tabKey(target pointerTarget) (key, bool) {
-	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.browser || m.quotaDetails.pending != nil {
+	_, sending := m.quotaDetails.review.(reviewSending)
+	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.browser || sending {
 		return key{}, false
 	}
 	shortcut := "alt+" + strconv.Itoa(target.tab)

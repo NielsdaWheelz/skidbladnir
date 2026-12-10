@@ -34,7 +34,6 @@ type conversationPicker struct {
 	search         *conversationSearch
 	problem        string
 	confirmRemoval *api.AgentWorktreeRemoval
-	layoutCommands *layoutCommandPicker
 	worktreeOffer  *worktreeRemoval
 
 	anchor                        browserRowKey

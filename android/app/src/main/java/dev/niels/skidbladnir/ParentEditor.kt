@@ -27,7 +27,7 @@ internal data class ParentEditorState(
     val choices: List<ParentEditChoice> = emptyList(),
     val expected: LifecycleParentBinding? = null,
     val selection: ParentEditChoice? = null,
-    val authority: LifecycleAuthority? = null,
+    val authority: HostIdentity? = null,
     val fleet: String? = null,
     val attempt: LifecycleParentAttempt? = null,
     val receipt: LifecycleParentReceipt? = null,
@@ -47,7 +47,7 @@ internal class ParentEdits(
     context: Context, private val store: MachineStore, private val scope: CoroutineScope,
     private val credential: (MachineHandle) -> MachineCredential?, private val refresh: (Set<MachineHandle>) -> Unit,
 ) {
-    private data class Hub(val fleet: String, val credential: MachineCredential, val authority: LifecycleAuthority)
+    private data class Hub(val fleet: String, val credential: MachineCredential, val authority: HostIdentity)
     private val keys = context.getSharedPreferences("parent-edits-v2", Context.MODE_PRIVATE)
     var state by mutableStateOf<ParentEditorState?>(null)
         private set
@@ -56,11 +56,11 @@ internal class ParentEdits(
         val paired = withContext(Dispatchers.IO) { store.association() }?.takeIf { it.joined && it.fleetId.matches(Regex("[a-f0-9]{64}")) }
             ?: throw ReviewCallFailure(null, "Fleet membership unavailable")
         val credential = paired.hubCredential() ?: throw ReviewCallFailure(null, "Parent hub unavailable")
-        return Hub(paired.fleetId, credential, GatewayClient.readParentAuthority(credential).value())
+        return Hub(paired.fleetId, credential, GatewayClient.readHostAdvertisement(credential).value().identity)
     }
 
     private fun saved(fleet: String): LifecycleParentAttempt? = keys.getString(fleet, null)?.let {
-        try { productJson.decodeFromString<LifecycleParentAttempt>(it) }
+        try { decodeSavedParentAttempt(it).also { attempt -> if (attempt == null) keys.edit().remove(fleet).apply() } }
         catch (_: IllegalArgumentException) { throw ReviewCallFailure(null, "Saved parent change unreadable") }
     }
 

@@ -47,9 +47,15 @@ type acquiredInput struct {
 	msg   tea.Msg
 }
 
-func (m *model) newReaderProgram() *tea.Program {
-	return tea.NewProgram(m, tea.WithContext(m.ctx), tea.WithInput(readerModes{m.inputTTY.input}),
+func (m *model) runReaderProgram() error {
+	// Commands can finish after the event loop stops accepting their replies.
+	locks, release := context.WithCancel(context.WithoutCancel(m.ctx))
+	defer release()
+	m.launchLocks = locks
+	m.inputTTY.program = tea.NewProgram(m, tea.WithContext(m.ctx), tea.WithInput(readerModes{m.inputTTY.input}),
 		tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile), tea.WithFilter(m.inputTTY.admitInput))
+	_, err := m.inputTTY.program.Run()
+	return err
 }
 
 // The event loop must admit the concrete mouse event before Bubble Tea asks
@@ -261,14 +267,13 @@ func runDirect(ctx context.Context, client *fleetclient.Client, input, output *o
 		}
 		return api.LiveTarget{}, err
 	}
-	m := &model{ctx: ctx, client: client, standalone: true, inputTTY: tty, cursor: -1, ground: terminalGround(output)}
+	m := &model{ctx: ctx, client: client, standalone: true, inputTTY: tty, cursor: -1, ground: terminalGround(output), zone: viewerZone()}
 	m.width, m.height, _ = term.GetSize(int(output.Fd()))
 	m.initRoster()
 	setup(m)
 	m.recapFocus = startDesktopReviewFocus(ctx, client)
 	m.navOutput = &paneOutput{File: output}
-	tty.program = m.newReaderProgram()
-	_, err := tty.program.Run()
+	err := m.runReaderProgram()
 	m.recapFocus.close()
 	cancel()
 	tty.done.Wait()

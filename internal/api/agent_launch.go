@@ -115,7 +115,6 @@ type AgentLaunchRequest struct {
 	RunAs            *LaunchAuthority   `json:"runAs,omitempty"`
 
 	DelegatedWorktree    *DelegatedWorktree `json:"delegatedWorktree,omitempty"`
-	RequireGitProject    bool               `json:"requireGitProject,omitempty"`
 	WorktreeRepositories []string           `json:"worktreeRepositories,omitzero"`
 	WorktreeBranch       string             `json:"worktreeBranch,omitempty"`
 	WorktreeBaseRef      string             `json:"worktreeBaseRef,omitempty"`
@@ -159,12 +158,7 @@ func (r AgentLaunchRequest) ValidInterface() bool {
 	if r.Interface != LaunchNative || r.SessionProtocol != "" || r.Profile == "" {
 		return false
 	}
-	return !r.Scratch && !r.NewWorktree && !r.RestoreArchive && r.ForkFrom == nil && r.DefaultsRevision == "" && r.DelegationModes == nil && r.DelegatedWorktree == nil && !r.RequireGitProject && r.WorktreeRepositories == nil && r.WorktreeBranch == "" && r.WorktreeBaseRef == "" && len(r.AdditionalDirectories) == 0 && !r.TrustAdditionalDirs
-}
-
-// Fan-out starts fresh writers at an explicitly selected git base.
-func (request AgentLaunchRequest) ValidGitRequirement() bool {
-	return !request.RequireGitProject || (request.NewWorktree && request.WorktreeBaseRef != "" && request.ExpectedAccount != "" && request.Conversation == nil && request.ForkFrom == nil && !request.SelectedRetained && !request.RestoreArchive && !request.Scratch && request.ResumeFrom == "")
+	return !r.Scratch && !r.NewWorktree && !r.RestoreArchive && r.ForkFrom == nil && r.DefaultsRevision == "" && r.DelegationModes == nil && r.DelegatedWorktree == nil && r.WorktreeRepositories == nil && r.WorktreeBranch == "" && r.WorktreeBaseRef == "" && len(r.AdditionalDirectories) == 0 && !r.TrustAdditionalDirs
 }
 
 // Exact recovery accepts only the old birth id and the expected native conversation.
@@ -174,7 +168,7 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 		request.OptionalTmuxName == nil && request.Objective == nil && request.Group == nil &&
 		request.Parent == nil && request.Admission == "" && request.ExpectedAccount == "" && request.EnrollmentScope == "" && request.DefaultsRevision == "" &&
 		request.ForkFrom == nil && len(request.AdditionalDirectories) == 0 && !request.TrustAdditionalDirs &&
-		!request.RequireGitProject && request.WorktreeRepositories == nil && request.WorktreeBranch == "" && request.WorktreeBaseRef == "" && !request.Scratch && !request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
+		request.WorktreeRepositories == nil && request.WorktreeBranch == "" && request.WorktreeBaseRef == "" && !request.Scratch && !request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
 }
 
 type AgentLaunchReceipt struct {

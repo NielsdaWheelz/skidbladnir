@@ -23,7 +23,6 @@ type lifecycleAgentOptions struct {
 	SelectedRetained      bool               `json:"selectedRetained,omitempty"`
 	DelegationModes       *DelegationModes   `json:"delegationModes,omitempty"`
 	DelegatedWorktree     *DelegatedWorktree `json:"delegatedWorktree,omitempty"`
-	RequireGitProject     bool               `json:"requireGitProject,omitempty"`
 	WorktreeRepositories  []string           `json:"worktreeRepositories,omitzero"`
 	WorktreeBranch        string             `json:"worktreeBranch,omitempty"`
 	WorktreeBaseRef       string             `json:"worktreeBaseRef,omitempty"`
@@ -69,7 +68,7 @@ func (o lifecycleAgentOptions) request() (AgentLaunchRequest, error) {
 		Model: s.Model, Effort: s.Effort, OptionalTmuxName: o.OptionalTmuxName,
 		Objective: o.Objective, Group: o.Group, ForkFrom: o.ForkFrom, Scratch: o.Scratch,
 		NewWorktree: o.NewWorktree, RestoreArchive: o.RestoreArchive, SelectedRetained: o.SelectedRetained,
-		DelegationModes: o.DelegationModes, DelegatedWorktree: o.DelegatedWorktree, RequireGitProject: o.RequireGitProject,
+		DelegationModes: o.DelegationModes, DelegatedWorktree: o.DelegatedWorktree,
 		WorktreeRepositories: o.WorktreeRepositories, WorktreeBranch: o.WorktreeBranch, WorktreeBaseRef: o.WorktreeBaseRef,
 		AdditionalDirectories: o.AdditionalDirectories, TrustAdditionalDirs: o.TrustAdditionalDirs, Assignment: o.Assignment, FirstInputID: o.FirstInputID,
 	}
@@ -145,7 +144,7 @@ func lifecycleOptions(r AgentLaunchRequest) (lifecycleAgentOptions, error) {
 		CWD:          r.CWD, OptionalTmuxName: r.OptionalTmuxName, Objective: r.Objective,
 		Group: r.Group, ForkFrom: r.ForkFrom, Scratch: r.Scratch, NewWorktree: r.NewWorktree,
 		RestoreArchive: r.RestoreArchive, SelectedRetained: r.SelectedRetained, DelegationModes: r.DelegationModes,
-		DelegatedWorktree: r.DelegatedWorktree, RequireGitProject: r.RequireGitProject,
+		DelegatedWorktree:    r.DelegatedWorktree,
 		WorktreeRepositories: r.WorktreeRepositories, WorktreeBranch: r.WorktreeBranch, WorktreeBaseRef: r.WorktreeBaseRef,
 		AdditionalDirectories: r.AdditionalDirectories, TrustAdditionalDirs: r.TrustAdditionalDirs, Assignment: r.Assignment, FirstInputID: r.FirstInputID,
 	}

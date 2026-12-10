@@ -88,8 +88,8 @@ type Session struct {
 	directPID           int // observed root of an ordinary pane on the admitted tmux server
 	activeRawOwner      *tmuxclient.RawOwner
 	RawPanes            []api.RawPane
-	foreground          *processinfo.Observation
-	foregroundFailed    bool
+	activeProcess       *processinfo.Observation // the active pane's foreground group leader
+	activeProcessFailed bool
 	TmuxID              string
 	ActivePaneID        string
 	TmuxName            string
@@ -105,44 +105,42 @@ type Session struct {
 	Group               group.Label
 	Character           catalog.Entry
 	CWD                 string
-	ActiveCommand       string
 	AttachedClients     int
 	Parent              *api.SessionRef
 	ParentRevision      string
 	ParentUnresolved    bool
 	Previous            []api.SessionRef
+
+	ObservedImportedRoot string // birth root of an observed ordinary pane, independent of direct-open eligibility
+	Foreground           string // foreground evidence for an imported pane, which has no RawPane
+	ForegroundUnknown    bool
 }
 
 // Open describes the surface this captured session owns. An identified agent
 // opens only its own pane; an unrelated owned shell cannot admit that agent.
 func (session Session) Open() api.SessionOpen {
-	open := api.SessionOpen{Kind: "external"}
 	switch {
 	case session.ConversationID != "":
-		open = api.SessionOpen{Kind: "managed", Target: &api.Target{ConversationID: session.ConversationID}}
+		return api.SessionOpen{Kind: "managed", Target: &api.Target{ConversationID: session.ConversationID}}
 	case session.Agent != nil && session.Agent.WorkerSocket != "":
-		open = api.SessionOpen{Kind: "managed", Target: &api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
-	case session.Agent != nil && session.directPID == 0:
-		for _, p := range session.RawPanes {
-			if p.PaneID == session.ActivePaneID {
-				open = api.SessionOpen{Kind: "terminal", PaneID: p.PaneID, Generation: p.Generation}
-				break
+		return api.SessionOpen{Kind: "managed", Target: &api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
+	case session.directPID > 0:
+		return api.SessionOpen{Kind: "direct", Target: &api.Target{Root: session.directRoot, TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
+	case session.Agent != nil, len(session.RawPanes) == 1:
+		for _, pane := range session.RawPanes {
+			if session.Agent == nil || pane.PaneID == session.ActivePaneID {
+				return api.SessionOpen{Kind: "terminal", PaneID: pane.PaneID, Generation: pane.Generation}
 			}
 		}
-	case len(session.RawPanes) == 1:
-		pane := session.RawPanes[0]
-		open = api.SessionOpen{Kind: "terminal", PaneID: pane.PaneID, Generation: pane.Generation}
 	case len(session.RawPanes) > 1:
-		open = api.SessionOpen{Kind: "choosePane"}
-	case session.directPID > 0:
-		open = api.SessionOpen{Kind: "direct", Target: &api.Target{Root: session.directRoot, TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
+		return api.SessionOpen{Kind: "choosePane"}
 	}
-	return open
+	return api.SessionOpen{Kind: "external"}
 }
 
-// ForegroundFailed reports that this sample could not identify the pane's
-// foreground process. Agent and Connection are then unknown, not absent.
-func (session Session) ForegroundFailed() bool { return session.foregroundFailed }
+// ActiveProcessFailed reports an error sampling the active pane's foreground
+// process. Agent and Connection are then unknown. A missing leader is not an error.
+func (session Session) ActiveProcessFailed() bool { return session.activeProcessFailed }
 
 type ObservedSession struct {
 	ObservedAt time.Time

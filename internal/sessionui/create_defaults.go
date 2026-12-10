@@ -82,7 +82,7 @@ func (m *model) newThreadProfileLabel(key string) string {
 
 func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 	v := m.form.defaults
-	if m.fold.kind != foldDraft || m.form.trust != nil || m.form.send != nil && m.form.send.open || v == nil || r.owner != v ||
+	if m.fold.kind != foldDraft || m.form.trust != nil || v == nil || r.owner != v ||
 		v.host != m.form.machine.Handle || v.profile != m.form.agent().profile || v.cwd != m.newThreadCWD() {
 		return nil
 	}
@@ -324,7 +324,7 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 	}
 }
 
-func groupedWindow(n int) string {
+func groupedDigits(n int) string {
 	text := strconv.Itoa(n)
 	for i := len(text) - 3; i > 0; i -= 3 {
 		text = text[:i] + "," + text[i:]
@@ -390,14 +390,14 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 	}
 	value := "profile default"
 	if n := r.window.AutoCompactWindow; n != nil {
-		value = groupedWindow(*n)
+		value = groupedDigits(*n)
 	}
 	v.problem = ""
 	if w.check {
 		v.status = "saved window · " + value
 		attempted := "profile default"
 		if n, err := strconv.Atoi(strings.TrimSpace(previous)); err == nil {
-			attempted = groupedWindow(n)
+			attempted = groupedDigits(n)
 		}
 		if attempted != value {
 			w.text = previous
@@ -644,7 +644,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 				case w.reselect:
 					values[i] = "select a profile"
 				case w.saved != nil && w.saved.AutoCompactWindow != nil:
-					values[i] = groupedWindow(*w.saved.AutoCompactWindow) + " · profile"
+					values[i] = groupedDigits(*w.saved.AutoCompactWindow) + " · profile"
 				case w.saved != nil:
 					values[i] = "profile default"
 				case w.loading:

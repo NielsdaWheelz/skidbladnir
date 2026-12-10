@@ -14,6 +14,9 @@ func (m *model) statusWidth() int {
 func (m *model) statusForeground() statusForeground {
 	action := m.actionStatus()
 	if q, asking := action.(statusQuestion); asking {
+		if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
+			q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
+		}
 		return q
 	}
 	p := m.chat()
@@ -38,19 +41,11 @@ func (m *model) statusForeground() statusForeground {
 		if v := m.form.defaults; v != nil && v.editor == nil {
 			return statusWorking{"reading new-thread settings…"}
 		}
-		if p := m.form.send; p != nil && p.waiting && p.notice == "starting…" {
-			return statusWorking{p.notice}
-		}
 	}
 	if m.busy {
-		if m.pending.Operation == "start" && m.fold.kind == foldDraft {
-			return statusWorking{"starting…"}
-		}
 		switch m.pending.Operation {
 		case "stop":
 			return statusWorking{"sending interrupt…"}
-		case "start":
-			return statusWorking{"starting session…"}
 		case "shell":
 			return statusWorking{"opening terminal…"}
 		default:
@@ -66,7 +61,7 @@ func (m *model) statusPresentation() statusPresentation {
 }
 
 func (m *model) statusFrame(width, bodyWidth, bodyHeight int) statusPresentation {
-	return m.status.frame(m.statusAtFooter(), m.statusConditions(), width, bodyWidth, bodyHeight)
+	return m.status.frame(m.statusForeground(), m.statusConditions(), width, bodyWidth, bodyHeight)
 }
 
 func (m *model) statusConditions() []statusCondition {
@@ -127,27 +122,23 @@ func (m *model) browserStatus() []statusCondition {
 			conditions = append(conditions, statusIssue{"read", r.owner.Machine, "child work", r.key.ref.Encode(), r.owner.Session.Name + " · child work unavailable"})
 		}
 	}
-	if v := m.fold.usageHistory; v != nil {
-		for _, machine := range v.selected {
-			if v.picking == nil && (v.account.ID == "" || v.account.machine.Handle == machine.Handle) {
-				if failure := v.sources[machine.Handle].err; failure != nil {
-					conditions = append(conditions, statusIssue{"read", machine.Handle, "usage history", machine.Handle, machine.Label + " · usage history unavailable · " + reviewError(failure)})
-				}
+	if m.fold.usage.spend {
+		v := m.spend
+		for _, machine := range v.counting() {
+			if failed, ok := v.sources[machine.Handle].(sourceFailed); ok {
+				conditions = append(conditions, statusIssue{"read", machine.Handle, "usage history", machine.Handle, machine.Label + " · usage history unavailable · " + reviewError(failed.err)})
 			}
 		}
-		if v.priceScreen == "results" {
-			for _, machine := range v.save.draft.targets {
-				if failure := v.save.failure(machine); failure != "" {
-					conditions = append(conditions, statusIssue{"write", machine.Handle, "usage prices", machine.Handle, failure})
+		if writing, ok := v.price.(priceWriting); ok {
+			for _, machine := range writing.save.draft.targets {
+				if outcome, reason := writing.save.failure(machine); outcome != "" {
+					conditions = append(conditions, statusIssue{"write", machine.Handle, "usage prices", machine.Handle, machine.Label + " · price change " + outcome + " · " + reason})
 				}
 			}
 		}
 	}
-	if m.fold.kind == foldQuota {
-		d := &m.quotaDetails
-		if d.unavailable {
-			conditions = append(conditions, statusIssue{kind: "read", source: "quota", text: "reset details unavailable"})
-		}
+	if _, failed := m.quotaDetails.offer.(offerFailed); failed && m.fold.kind == foldUsage && !m.fold.usage.spend {
+		conditions = append(conditions, statusIssue{kind: "read", source: "quota", text: "reset details unavailable"})
 	}
 	left, _, _, _ := m.stage()
 	if m.nativeVisit() == nil || left > 0 || !m.rail.state.Live {
@@ -175,22 +166,8 @@ func (m *model) statusPainted() bool {
 	return m.navOutput == nil || m.navOutput.statusFrame.Load() == m.status.version
 }
 
-func (m *model) statusAtFooter() statusForeground {
-	foreground := m.statusForeground()
-	q, ok := foreground.(statusQuestion)
-	if !ok {
-		return foreground
-	}
-	footer := m.footer()
-	q.bodyFits = q.bodyFits && footer.status >= 0 && footer.hints > footer.status
-	if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
-		q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
-	}
-	return q
-}
-
 func (m *model) statusCanConfirm() bool {
-	q, ok := m.statusAtFooter().(statusQuestion)
+	q, ok := m.statusForeground().(statusQuestion)
 	return ok && m.ownsStatusKeys() && !m.blurred && !m.rail.moving &&
 		(m.chat() == nil || !m.chat().blurred) && q.fits(m.statusWidth()) &&
 		(m.navOutput == nil || q == m.status.question && m.statusPainted())

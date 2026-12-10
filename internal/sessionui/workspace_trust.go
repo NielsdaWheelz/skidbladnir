@@ -142,17 +142,12 @@ type createTrustResponse struct {
 	problem string
 }
 
-func (m *model) inspectCreateWorkspace(request fleetclient.Request, account string) tea.Cmd {
+func (m *model) inspectCreateWorkspace(request fleetclient.Request) tea.Cmd {
 	attempt := &createTrust{request: request}
 	m.form.trust, m.busy = attempt, true
 	ctx, client := m.ctx, m.client
-	profile := request.Profile
-	trustID := request.ID
-	if key, ok := api.ParseOperationKey(trustID); ok {
-		trustID = key.ID
-	}
 	return func() tea.Msg {
-		result, problem := inspectWorkspace(ctx, client, request.MachineID, profile, account, request.CWD, trustID, request.Conversation != nil, request.Scratch)
+		result, problem := inspectWorkspace(ctx, client, request.MachineID, request.Profile, request.ExpectedAccount, request.CWD, request.ID, request.Conversation != nil, request.Scratch)
 		return createTrustResponse{attempt, result, problem}
 	}
 }
@@ -187,17 +182,6 @@ func (m *model) createTrustKeys() []key {
 		return nil
 	}
 	scopeCheck := func(m *model) string {
-		if p := m.form.send; p != nil && p.open && p.next < len(p.requests) && p.requests[p.next].ID == attempt.request.ID {
-			peer := m.draftPeer()
-			if peer != nil && peer.OK && peer.Machine == attempt.request.MachineID.String() {
-				for _, profile := range peer.Profiles {
-					if profile.Supports(api.LaunchManaged) && profile.Provider == "Claude" && profile.Key == view.Target.Profile && profile.AccountScope == view.Target.Account {
-						return ""
-					}
-				}
-			}
-			return "the selected Claude account changed · choose it again"
-		}
 		scope, refusal := m.retainedScope()
 		if refusal != "" {
 			return refusal
@@ -246,14 +230,8 @@ func (m *model) createTrustKeys() []key {
 				if !request.Scratch {
 					request.CWD = view.Target.CWD
 				}
-				if p := m.form.send; p != nil && p.open && p.next < len(p.requests) && p.requests[p.next].ID == request.ID {
-					p.requests[p.next] = request
-					p.next++
-					m.form.trust = nil
-					return m.checkNextDraftWorkspace()
-				}
 				m.form.trust = nil
-				return m.submitDraftLaunches([]fleetclient.Request{request}, "", nil, false, m.captureRecall(request))
+				return m.submitLaunch(request)
 			}})
 	}
 	return keys

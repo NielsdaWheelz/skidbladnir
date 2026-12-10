@@ -35,7 +35,7 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) 
 		}
 		target, _ := live.BindingTarget()
 		return TerminalVisit{target: TerminalTargetFrom(target), binding: terminal.OwnedBinding(binding.Generation),
-			panePID: processinfo.PID(raw.ShellPID), cwd: session.CWD, agent: session.Agent, foreground: session.foreground, raw: raw}, nil
+			panePID: processinfo.PID(raw.ShellPID), cwd: session.CWD, agent: session.Agent, foreground: session.activeProcess, raw: raw}, nil
 	}
 	visit, _, err := manager.observeTerminalVisit(ctx, live)
 	return visit, err
@@ -64,12 +64,12 @@ func (manager *Manager) observeBoundRawTerminal(ctx context.Context, binding api
 	if err != nil {
 		return Session{}, nil, err
 	}
-	row := tmuxclient.InventoryRow{ID: bound.TmuxID, PaneID: bound.PaneID, PanePID: raw.ShellPID, CWD: raw.CWD, Command: raw.Command}
+	row := tmuxclient.InventoryRow{ID: bound.TmuxID, PaneID: bound.PaneID, PanePID: raw.ShellPID, CWD: raw.CWD}
 	session := enrichSession(server, row, manager.settings.Load())
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
 		return Session{}, nil, managedworker.ErrSessionProtocol
 	}
-	if session.ForegroundFailed() {
+	if session.ActiveProcessFailed() {
 		return Session{}, nil, ErrTerminalUnavailable
 	}
 	session.activeRawOwner = &raw.RawOwner
@@ -124,7 +124,7 @@ func (manager *Manager) observeTerminalVisit(ctx context.Context, live api.LiveT
 		if session.Open().Kind != "direct" || session.directRoot != bound.Root {
 			return visit, Session{}, nil
 		}
-		visit.cwd, visit.agent, visit.foreground = row.CWD, session.Agent, session.foreground
+		visit.cwd, visit.agent, visit.foreground = row.CWD, session.Agent, session.activeProcess
 		return visit, session, nil
 	default:
 		return TerminalVisit{}, Session{}, ErrTerminalTargetChanged
@@ -133,11 +133,11 @@ func (manager *Manager) observeTerminalVisit(ctx context.Context, live api.LiveT
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
 		return TerminalVisit{}, Session{}, managedworker.ErrSessionProtocol
 	}
-	if session.ForegroundFailed() {
+	if session.ActiveProcessFailed() {
 		return TerminalVisit{}, Session{}, ErrTerminalUnavailable
 	}
 	visit.rootPID = session.directPID
-	visit.agent, visit.foreground = session.Agent, session.foreground
+	visit.agent, visit.foreground = session.Agent, session.activeProcess
 	return visit, session, nil
 }
 
@@ -165,15 +165,15 @@ func (manager *Manager) observeImportedView(ctx context.Context, server tmuxclie
 	if s.Agent != nil && s.Agent.WorkerSocket != "" {
 		return Session{}, tmuxclient.PaneTarget{}, managedworker.ErrSessionProtocol
 	}
-	if s.ForegroundFailed() {
+	if s.ActiveProcessFailed() {
 		return Session{}, tmuxclient.PaneTarget{}, ErrTerminalUnavailable
 	}
 	if s.directRoot != target.Root || s.Open().Kind != "direct" {
 		root, err := processinfo.Observe(processinfo.PID(row.PanePID))
 		if err != nil || target.Root != strconv.Itoa(row.PanePID)+"."+string(root.StartIdentity) ||
-			s.Agent != nil || s.Connection != nil || s.foreground == nil ||
+			s.Agent != nil || s.Connection != nil || s.activeProcess == nil ||
 			(root.ExecutableBase() != "bash" && root.ExecutableBase() != "zsh") ||
-			s.foreground.SessionID != root.SessionID || s.foreground.TerminalDevice != root.TerminalDevice ||
+			s.activeProcess.SessionID != root.SessionID || s.activeProcess.TerminalDevice != root.TerminalDevice ||
 			!processinfo.InteractiveShellProcess(root, root.Executable) {
 			return Session{}, tmuxclient.PaneTarget{}, ErrTerminalTargetChanged
 		}

@@ -700,13 +700,13 @@ internal class SkidbladnirController(
         if (next.isEmpty()) state = SkidbladnirUiState.FleetConnect(FleetConnectMode.Install, FleetConnectPhase.Ready)
     }
 
-    private fun currentRecovery(authority: LifecycleAuthority, slot: RecoverySlot): LifecycleCurrentRow? {
+    private fun currentRecovery(authority: HostIdentity, slot: RecoverySlot): LifecycleCurrentRow? {
         val machine = machines[authority.host] ?: return null
         val snapshot = (machine.inventory as? InventoryState.Fresh)?.snapshot ?: return null
         return snapshot.pendingRecovery.singleOrNull { it.slot == slot }.takeIf { machine.canMutate && snapshot.lifecycleAuthority == authority }
     }
 
-    suspend fun recoveryCatalog(authority: LifecycleAuthority, slot: RecoverySlot, query: String, shelf: String): GatewayResult<RetainedConversations> {
+    suspend fun recoveryCatalog(authority: HostIdentity, slot: RecoverySlot, query: String, shelf: String): GatewayResult<RetainedConversations> {
         val row = currentRecovery(authority, slot)
         val scope = row?.scope
         val credential = machines.credential(authority.host)
@@ -719,7 +719,7 @@ internal class SkidbladnirController(
         return page
     }
 
-    suspend fun changeRecovery(authority: LifecycleAuthority, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?): String {
+    suspend fun changeRecovery(authority: HostIdentity, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?): String {
         val row = currentRecovery(authority, slot) ?: return "Recovery changed. Select the session again."
         if (key.storeIncarnation != authority.storeIncarnation || conversation != null &&
             (row.state !is RecoveryState.Choose || row.scope?.provider != conversation.provider || row.scope?.account != conversation.account)) {

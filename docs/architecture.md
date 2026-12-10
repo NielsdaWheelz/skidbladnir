@@ -67,7 +67,7 @@ lost tmux workspace with provider-confirmed managed conversation ids from its pr
 skid remembers the most recent 5h, general 7d and Fable readings from the
 enrolled machines for each Claude account. on client usage reads, a gateway
 can request native account usage through claude's `get_usage` control under an
-existing login. the desktop shows remaining percentages and reset countdowns offline.
+existing login. the desktop shows remaining percentages and refill countdowns offline.
 the managed claude footer shows used percentages from the same saved readings.
 desktop and android expose the chosen profile’s account details. an explicit
 confirmation can redeem one banked codex grant. for claude the owner opens
@@ -519,11 +519,23 @@ including an empty server, before any epoch/metadata write or terminal effect.
 
 on mac the signed `skid terminals` host starts and waits for package-manager
 `tmux -D -c 'exit 78'`; launchd supervises it in its ordinary process group. linux
-systemd supervises that tmux command directly. unexpected completion restarts; a
+systemd supervises that tmux command directly. skid installs an
+`OOMPolicy=continue` drop-in and reloads the user manager. if the kernel kills
+a child, the server and surviving panes keep running. unexpected tmux completion restarts; a
 collision exits without a restart loop. `-c` bypasses the default client command,
 which could otherwise create unintended sessions during concurrent startup. a
 collision can still run the existing default shell's initialization. skid preserves
 normal user configuration; incompatible exit settings fail readiness with an action.
+
+on linux, a host can install `skid-work.slice` in its user systemd configuration.
+each new pane shell then gets its own scope under that slice. its children
+inherit the scope. systemd starts each managed worker as a transient service,
+so a queued start survives a gateway restart. the gateway, tmux servers and
+existing panes keep their current placement. automatic launches
+use `skid-work-auto.slice`; the host can limit how many run concurrently. a
+queued launch stays pending until a slot opens. the host owns the memory limits
+and slot count. direct launches use the parent slice. if the whole slice hits
+its ceiling, linux can kill a process in any of its workloads.
 
 this is a process-lifecycle and consent-identity boundary, not containment. providers
 remain shell children and retain their own accounts, execution and history. native
@@ -647,11 +659,16 @@ partial answer.
 A row is `tmuxId, activePaneId, tmuxName, nameMode, identityToken,
 character{key,displayName}, attachedClients, terminalStatus, status` plus optional
 `launchProfile, agent{paneId,pid,startIdentity,provider,profile?,label?},
-connection{transport,id?}, objective, group, cwd, activeCommand`. `status` is the host-rendered presentation
+connection{transport,id?}, objective, group, cwd, foreground, foregroundUnknown`. `status` is the host-rendered presentation
 ([status presentation](../internal/api/status.go)). A
 row describes the current window's active pane. optional `rawPanes` lists every
 verified skid shell in the session, with its pane id, generation, window id and
-indices, cwd and foreground command. a connection row has no agent or cwd.
+indices, cwd, tmux's current command name, and `foreground`. `foreground` names
+the program holding a pane's tty and is absent while the pane's interactive
+shell holds it at its prompt. an inconclusive sample carries `foregroundUnknown`.
+an imported pane carries these fields at row level. owned panes carry them in
+`rawPanes`, since every pane of a session shares one row. a connection row
+has no agent or cwd.
 `attachedClients` counts direct workspace clients plus viewers of its owned
 panes. each shell’s permanent tmux anchor contributes zero. a profile
 is `{key, label, provider?, accountScope?}`; inventories carry `profiles: []`,
@@ -1526,7 +1543,7 @@ checkout. the browser presents facts from those observations.
 | `internal/agentcli` | `skid` argument parsing (the only request validator), help text, human and `--json` rendering, exit codes, browser launch, and the private `rail` and `stage` commands including the stage's private typed visit outcome |
 | `internal/sessionui` | peers, selection, folds and tabs. the shared desktop frame owns one shown stage tenant, one checkout read fenced by that binding, and paint and input routing |
 | `internal/terminalclient` | Bridging a TTY to one exact session over the terminal WebSocket and acknowledging the visit |
-| `internal/compositor` | The private browser tmux server: launch, the stage's floating pane and its rectangle (`StageSize`), pane focus and pointer routing, stage lifetime, popups and every control call |
+| `internal/compositor` | The private browser tmux server: launch, the stage's floating pane and its rectangle (`State().Stage`), pane focus and pointer routing, stage lifetime, popups and every control call |
 
 ### managed conversation screen
 
@@ -1802,26 +1819,23 @@ conversation, and its history owns the saved reading position and focus.
   pane over them. The first visit makes it, empty, as the server's first pane
   after the browser's, so nothing may make a pane, window or session before
   then; a popup makes no pane. It keeps that id for the server's life and is
-  hidden, never destroyed, between visits. Its rectangle is the window under
-  110 columns, from 110 the part right of the rail and a divider, and from 162
-  also left of a divider and the 32-column sidebar. Its first row is 1, under
-  the tab bar's line, while a tab exists and the window has 6 rows or more,
-  else 0. `StageSize` states the rectangle for the browser and `skid-place`
-  for the server, both given the row the bar asks, `@skid_top`, which only the
-  browser sets, for a visit, to 1 while a tab exists, and both granting it
-  only where the stage keeps 5 rows under it. A visit sets the row and places the pane before
-  spawning its program in the same command list, so the session starts at its
-  final size, and a resize places it again, across 6 rows too. When the first
-  tab is made or the last one goes during a visit, one call, guarded by the
-  visit's id, sets the row and places the pane again.
+  hidden, never destroyed, between visits. Its rectangle spans the window's
+  width under 110 columns, starts right of the rail and divider from 110,
+  and ends left of the second divider and sidebar from 162. The bottom
+  three rows belong to the bar. When the remaining height exceeds five rows,
+  the tab bar takes row 0, so a visit has room for a tab from nine window rows.
+  The browser reads the rectangle from compositor state. `skid-place` places
+  the pane before its program starts and places it again on resize.
   tmux unzooms a window to resize a floating pane, so the pane is placed only
   while a visit is live; otherwise the browser's pane is zoomed over it. A
   primary press gives the stage the keys, or beside a visit from 110 columns
   gives them to the rail on its 28 columns; on a divider, the tab bar or the
   sidebar it moves none. The server wakes the browser when the keys move. The
-  passage reader keeps the attached pane at its current dimensions beneath the
-  popup. The checkout host supplies the captured git
-  text. A failed paint or popup control call ends the browser with its error.
+  checkout popup covers the stage rectangle and keeps the attached pane at
+  its current dimensions. The checkout host supplies the captured git text.
+  The fetch blocks pane navigation. The browser checks the stage after the
+  fetch, and the compositor checks again before opening the popup. A failed
+  popup shows a notice. A failed compositor paint ends the browser.
 - **Editor**: the folder control and `e` run `/bin/sh -c <editor> sh <folder>` once on
   this computer. The report's folder, the checkout's top or the pane's own
   outside git, is `$1`, never part of the shell text. The child has its own
@@ -1953,11 +1967,14 @@ shelf. [shelf contract](settled-shelf.md) · [window notices](desktop-window-not
 search inherits the shelf scope of the view it started from. its words
 filter live rows, not the saved catalog. agent history has its own search.
 
-**size.** the browser clips text to physical cells. an occupied status takes
-a one-line window. from two rows, status and key hints each keep their row.
-the caption arrives at six rows in the full browser. the strip requires
-four rows and six columns. the browser tab bar requires five rows, and the
-blank after the strip and bar requires twelve.
+**size.** the browser clips text to physical cells. the bar, the window's
+last three rows, holds status, the caption and key hints in every layout.
+the minimum window height is four rows, which keeps one list row. below it
+skid paints only `enlarge`. `q` and `ctrl+c` quit unless a browser write or a
+quota redemption is in flight.
+skid drops other key presses, pastes and mouse events, and continues handling
+resize and focus. the strip requires five rows and six columns. the browser
+tab bar requires six rows. the blank after the strip and bar requires twelve.
 
 a key that opens an effect fold or sends its action checks the current
 window. `x`, `s` and their send keys require the whole question and effect.
@@ -1968,16 +1985,15 @@ chat fits at 12 columns and six stage rows. a creation that returns
 outside that range selects the session and reports the refused attach. a fold
 that loses room keeps its text, and its send rearms when it fits. a refusal
 names the action and reason. navigation, inspection, draft input, closing a
-fold, refresh and quit keep their ordinary key rules at every size.
+fold and refresh keep their ordinary key rules from four rows up.
 
 **rail.** from 110 columns a visit sits beside a 28-column rail and a one-cell
 divider. below 110 the stage fills the body. tmux resolves the stage rectangle,
 and the browser uses the same geometry for paint and hit-testing. the stage
-ends above status. the split keeps a list caption at nine rows, drops it at
-eight, and drops the tab at seven. below seven rows or twenty usable shell
-columns tmux returns the keys to the browser and status asks for a larger
-window. the host keeps the session running. attach again explicitly after
-enlarging.
+ends above the bar. it keeps its tab at nine rows and drops it at eight.
+below eight rows or twenty usable shell columns tmux returns the keys to the
+browser and status asks for a larger window. the host keeps the session
+running. attach again explicitly after enlarging.
 the rail is the table at 28 columns: the same keys, pastes, hints, folds, key
 map and size refusals. while a visit exists every key set, a disabled fold's
 included, ends with `ctrl-]`, which returns the keys to the stage, and
@@ -2035,14 +2051,12 @@ first row.
 **bar.** while a tab exists the browser draws the tab bar, one line. beside a
 visit from 110 columns it is the first line of the stage's columns and as
 wide as the stage, so from 162 the right sidebar keeps its own first line;
-under 110 it is the window's first line. it is drawn over a visit only in
-windows of 6 rows or more, a stage needing 5, and the stage then starts on
-line 2, one row shorter. in the table with no visit it is line 2, under the
-strip, or the search box in its place, from five rows wherever the strip is drawn; its margin is the table's and, as
-every table line, it leaves the last column blank. the rail beside a visit
-has none. over a managed reader it is the window's first line at every width
-in windows of 9 rows or more, a reader needing 8, and the reader below it is
-one row shorter; a reader run alone has none. tabs appear in number order.
+under 110 it is the window's first line. over a visit it needs nine window
+rows, leaving three for the bar and five for the stage. in the table with no
+visit it is line 2, under the strip or the search box in its place, from six
+rows wherever the strip is drawn. it uses the table's margin and leaves the
+last column blank. the rail beside a visit and a standalone reader have no
+tab bar. tabs appear in number order.
 each has a number, a name of up to 20 cells and a padded `×`. agent status
 signs and stale indicators appear when space permits. shell tabs omit the
 shell prompt sign. rounded upper corners enclose each tab, and the active
@@ -2245,9 +2259,8 @@ after a different machine, profile or directory settles.
 one. claude's `ctrl-t` trusts the listed directories for this launch.
 on directory, `ctrl-t` browses worktrees. worktree and scratch choices belong
 to placement, and managed antigravity permits an existing folder only.
-`ctrl-p` opens the initial message, and `F6` sends in the background and
-returns to the form. `ctrl-e` edits defaults without changing the form's
-profile. the group and parent editors outside the form keep their own keys.
+`ctrl-e` edits defaults without changing the form's profile. the group and
+parent editors outside the form keep their own keys.
 
 the form paints and validates from local state and inventory. a fresh
 managed submission resolves the host's defaults revision before assigning
@@ -2255,9 +2268,9 @@ its launch id. escape cancels a pending revision read and retires its reply.
 claude workspace approval prepares the exact account and folder before
 dispatch. once submitted, checking or parking the launch keeps the original
 request and id. `N` picks up a parked launch or approval. the first confirmed
-creation updates the private recall record, including when the initial send
-or reader open remains pending. terminal, retained, forked, multi-profile
-and process-recovered drafts leave recall alone. scratch changes the last
+creation updates the private recall record, including when the reader open
+remains pending. terminal, retained, forked and process-recovered drafts
+leave recall alone. scratch changes the last
 target and keeps its directory map.
 
 **tabs.** the browser holds up to nine numbered slots and remembers which is
@@ -2324,27 +2337,122 @@ for the palette.
 
 ### Desktop usage
 
-`shift-u` opens account details even without sessions or room for the usage
-band. it starts at the focused session's physical machine and profile when
-available. use the arrow keys to change profile or scroll, and escape to return.
-claude settings open on the viewing computer and the terminal shows the url.
+`shift-u` opens the usage page even without sessions or room for the usage
+band. it has two views: `quota` is what is left, `spend` what was used. left
+and right step between them; a click on the other view's name acts as that
+key and is refused where the key is. the page opens on `quota` every time,
+with the cursor on the focused session's profile, else the first account. up
+and down move the cursor; `pgup` and `pgdown` scroll half a body without
+moving it. `?` lists the view's keys. escape, `U` or `q` closes the page.
+claude settings open on the viewing computer and the page shows the url.
 
-- the compact weekly summary, expanded `u` band and `shift-u` details use
-  the same ordered profile projection. selecting a session selects its
-  configured profile. details arrows visit every name once, starting at the
-  first if no profile matches. the band clips rows after selection and
-  layout. colliding display labels use the configured keys.
-- opening either surface requests its facts. the footer requests detail
-  for visible codex rows when it can display expiry. one read per seat
-  serves shared demand. a passed deadline clears the date and requests a
-  refresh. prior measurements keep their original age.
-- details show grant terms and the reviewed account. cancel has initial
-  focus. a changed profile, conflict, count or expired review requires a
-  fresh review. a dispatched reset has a single receipt associated with
-  its original profile and account until the client exits.
-- a window fades when its reset passes. codex also fades by native
+- the compact weekly summary, the `u` band and the page use the same
+  ordered profile projection, `usageRows`. selecting a session selects its
+  configured profile. the band clips rows after selection and layout.
+  colliding display labels use the configured keys. the band reads each
+  row's 5h, 7d and fable windows; the page reads `usageRow.windows`, every
+  window it draws. a window has a meter (empty for the account's own
+  allowance), a length (zero when unknown), a balance, a usable percent, a
+  refill and the age of its oldest reading. a balance is a share of 0–100,
+  an amount without a scale, unread or disabled. a refill is a time left,
+  negative once passed, none pending (claude's refill without a time) or
+  unknown. codex lists its 5h and 7d windows, then each named meter's
+  windows, shortest first; the `codex` meter shows only where it differs
+  from the own windows. claude lists 5h, 7d and fable and keeps a window
+  with a refill and no amount. antigravity lists one bucket per window,
+  without a length. the `/usage` report keeps its own formatters.
+- opening either surface requests its facts. the band requests detail for
+  visible codex rows when it can display expiry. the page hides the band
+  and, by the same rule (`quotaDemands`), requests detail for every codex
+  account not in conflict: one host prepare per account about once a minute.
+  one read per seat serves shared demand. a passed deadline clears the date
+  and requests a refresh. prior measurements keep their original age.
+- the band and the page share one gauge rule, `gaugeCells`, described below
+  for the band's weekly gauge. on the page each window's stem uses its own
+  length, and a window without a length or past its refill draws none.
+  fable's cells between what the week can fund and what fable has left draw
+  quiet `╌`. every gauge on the page starts in one column: a label longer
+  than its cell (`30d`, `150m`) widens the cell on every row and the gauge
+  gives up the difference. a page row whose reading is an hour old or whose
+  refill passed draws its gauge and amount quietly; the band's fade is its
+  own.
+- `quota` draws a block per account in fleet order: the name line with one
+  age, the oldest of its windows' readings; the own windows; codex's banked
+  line; then each named meter's windows under a quiet heading. a line states
+  its own age only when its reading is staler than the account's. the
+  cursor's block adds only what `enter` acts on: a codex account's banked
+  resets, a claude account's settings address.
+- the cursor's codex account has an offer: none, reading, ready (the host's
+  preparation and the marked reset) or failed. the page prepares only
+  while `quota` shows, only a ready codex account with a banked count above
+  zero, and again once a minute or at a grant's expiry. a held offer stays
+  shown and spendable while it is read again. a reply for an earlier cursor
+  is dropped, and a usage read that contradicts a ready offer withdraws it.
+  the mark stays on its reset while that reset is selectable, else falls to
+  the first selectable one before the page paints. `tab` moves it.
+- the review is none, asking or sending. `enter` asks `use this reset for
+  <account>? [y/n]` in the status row, or refuses with `enlarge to confirm`
+  when the cursor's block is not wholly shown. asking or sending freezes the
+  offer: a prepare reply that lands then is dropped. while asking only `y`,
+  `n`, escape and `ctrl-r` act, and a usage read that contradicts the offer
+  withdraws the question. while sending no key acts.
+- the page spends what was shown. a reset is selectable while the profile
+  and the preparation are ready with the same account labels, the profile's
+  count equals the route's, the route's order is detailed and under an hour
+  old, the fleet and its revision are the viewer's, the route's machine is
+  reachable and the grant has not expired. `y` sends only when fleet,
+  profile, machine, account scope, seat, count and order still equal the
+  question's and the marked grant is still selectable. otherwise it refuses
+  with `reset offer changed` and sends nothing. a dispatched reset has a
+  single receipt associated with its original profile and account until the
+  client exits.
+- `spend` reads every machine in the machine filter when first entered
+  after `shift-u`, on `ctrl-r` and on a range or filter key. stepping views
+  reads nothing, and the range and filters last while the browser runs.
+  `1`–`4` choose 24h, 7d, 30d or 90d. `m` cycles all and each machine in
+  fleet order, and clears an account filter whose machine it leaves. `p`
+  cycles all, codex and claude, and clears the account filter. `a` cycles
+  all and each account the answered machines list. a read asks each machine
+  for the range ending at the viewer's clock (`at`) in the viewer's zone.
+  each machine is a `source`: reading, ready or failed. a reply for an
+  earlier read is dropped. a gateway that predates `at` answers
+  `InvalidRequest` and is asked again without it
+  ([issue](issues/usage-history-old-gateway-retry.md)).
+- `counted` totals, in fleet order, the machines that answered for the
+  window of the first that answered. under an account filter only that
+  account's machine counts. it is recomputed on every paint. a counting
+  machine still reading is marked `reading…`, a failed one `no answer` and
+  one that answered for another window `not counted`; none adds to a total.
+  every machine in the filter is still read, so `a` can cycle. models order
+  by cost, unpriced last by tokens. the range line names the counted
+  window, else the read's own.
+- spend's cursor is a row id, for a machine, model, kind or day, never an
+  index. it survives a reload. once every machine has answered, a cursor
+  whose row did not return takes the first row.
+- spend's zone is the viewer's, read once when the model is built
+  (`viewerZone`: `TZ`, else the zone `/etc/localtime` names, else utc), so
+  no key waits on a file.
+- `enter` on a model row opens the price fold under it: closed, editing or
+  writing. editing holds four fields, input, output, cache read and cache
+  write, in usd per million tokens, for the machines in the filter. a field
+  shows the value they share, `mixed` or `unread`; an untouched field keeps
+  each machine's own value. while the fold is open its keys are the only
+  keys. a valid `enter` writes, one line per machine: `saving…`, `saved` or
+  its failure. all saved closes the fold, reads the page again and reports
+  `price saved · <model>`. a failure keeps the lines. once every machine has
+  answered, `enter` retries the failed machines: a request already sent
+  goes again as the same bytes, one never built is built then. escape stops
+  waiting, closes the fold and reads again; a late reply is dropped. `x` on
+  a model row with a price clears it on the same machines, without a
+  question. prices stay per machine
+  ([issue](issues/usage-prices-fleet-owned.md)). a model without records in
+  the last 90 days has no row, so its price cannot be seen or cleared here.
+- every key paints its effect in its own update; reads arrive later and
+  repaint. no I/O sits between a key and its paint: a range or filter key
+  names the new range or filter and marks every machine `reading…` at once.
+- a band window fades when its refill passes. codex also fades by native
   measurement age. claude's stale ages follow its original fetch times.
-  faded windows keep their values and draw them quietly. a passed reset
+  faded windows keep their values and draw them quietly. a passed refill
   draws no stem. the profile name quiets when all its windows fade.
 - the base grid is 78 cells with the fable column and 69 without. positions below assume a full-width weekly gauge.
 
@@ -2354,14 +2462,16 @@ claude settings open on the viewing computer and the terminal shows the url.
   | Weekly gauge | 13 | 24 | | |
   | 7d | 38 | 5 | right | `━ 7d` (`═ 7d` plain) |
   | Fable | 45 | 7 | right | `  fable`, its first cell a sample of the Fable underline |
-  | Weekly countdown | 54 | 7 | left | `┴ reset` |
+  | Weekly countdown | 54 | 7 | left | `┴ refill` |
   | 5h | 64 | 5 | right | `5h` |
-  | 5h countdown | 71 | 7 | left | `reset` |
+  | 5h countdown | 71 | 7 | left | `refill` |
   | banked count | after the base grid | at least 6 | right | `banked` |
   | grant expiry | after banked count | at least 11 | left | `next expiry` |
 
   A right-aligned header ends at its column's last cell; a left-aligned one
-  starts at its x. the fable column exists when a claude row is known. without
+  starts at its x. `┴ refill` is eight cells: it takes one cell from the gap
+  after its column and is cut with the column when large counts shorten
+  it. the fable column exists when a claude row is known. without
   it, later columns shift nine cells left. a visible codex row adds the banked
   column. the gauge yields space for the count. extra width adds the expiry
   column. with a six-cell count, dates appear at 91 terminal columns, or 100
@@ -2390,12 +2500,12 @@ claude settings open on the viewing computer and the terminal shows the url.
   the unfundable part. With the general amount unknown it is single throughout.
   It is gold, quiet when Fable's window fades. It runs under every glyph in its
   range, including blanks, stems and the reveal's marks. The 7d window, weekly
-  reset and reveal determine the glyphs and their ink.
+  refill and reveal determine the glyphs and their ink.
 - Countdowns round down to whole minutes and show the two largest units:
   `2d 4h`, `3h 12m`, `41m`, `<1m`. A passed deadline shows its age: `<1m ago`,
   `12m ago`, `3h ago`, `2d ago`, `5w ago`, else the year and month. A countdown
   wider than seven cells is cut. The weekly column prints one countdown, the
-  general weekly reset's. countdowns are quiet. one turns ink when its own
+  general weekly refill's. countdowns are quiet. one turns ink when its own
   window is at 0% left with a future deadline.
 - `checking` and `unavailable` print as italic muted words at column 13, the
   rest of the row blank. A profile with neither a state nor a window prints a
@@ -2707,9 +2817,10 @@ claude settings open on the viewing computer and the terminal shows the url.
 - each visible column aligns across rows. a column is one quantity and a missing window is
   blank, so providers differ only in which cells are empty. the general weekly
   deadline owns its column even when a model-specific deadline differs.
-- Only the week has a gauge. A 5h percentage measures a different allowance
+- In the band only the week has a gauge. A 5h percentage measures a different allowance
   from the week's, so a shared track would invite a comparison it cannot
   support, and a five-hour window is spent in bursts rather than rationed.
+  The usage page gives every window its own row and track, so none shares one.
 - A cell can display one glyph and an independently coloured underline. Giving
   Fable the underline keeps the general gauge visible over their shared range.
   Their common scale lets Fable's end read against the stem.

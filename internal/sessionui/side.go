@@ -30,7 +30,7 @@ type side struct {
 	drawn     bool        // as followSide last saw it
 	pressedAt time.Time   // the last press on it
 	editing   bool        // the editor command is running
-	popup     bool        // a reader is open or capturing
+	popup     popupPhase
 
 	unknownReview *sideAction   // a lost create reply with no scoped host result
 	copyReview    pointerTarget // the exact link whose browser handoff failed
@@ -43,7 +43,7 @@ type sideReport struct {
 	checkout.Report
 	selectedFolder                         string
 	key                                    api.CheckoutKey
-	authority                              api.HostCapabilities
+	authority                              api.HostAdvertisement
 	detailState, reviewState, sharingState string
 	core                                   *checkout.Report
 	detail, review                         *checkout.Observation
@@ -84,7 +84,7 @@ func (r *sideReport) compose() {
 }
 
 type checkoutMsg struct {
-	authority  api.HostCapabilities
+	authority  api.HostAdvertisement
 	part       string
 	shown      shownKey
 	generation uint64
@@ -135,7 +135,7 @@ func (m *model) checkoutAfterInventory(previous, received fleetclient.Peer) {
 	if before == nil && after == nil {
 		return
 	}
-	if previous.LifecycleAuthority == nil || received.LifecycleAuthority == nil || *previous.LifecycleAuthority != *received.LifecycleAuthority || before == nil || after == nil || before.Ref != after.Ref || before.CWD != after.CWD {
+	if previous.LifecycleAuthority == nil || received.LifecycleAuthority == nil || !sameCheckoutHost(*previous.LifecycleAuthority, *received.LifecycleAuthority) || before == nil || after == nil || before.Ref != after.Ref || before.CWD != after.CWD {
 		s.invalidate()
 		return
 	}
@@ -242,13 +242,15 @@ func (m *model) followSide() tea.Cmd {
 	return tea.Batch(read, m.sidePoll())
 }
 
-func (m *model) checkoutAuthority(machine string) api.HostCapabilities {
-	for _, p := range m.peers {
-		if p.Machine == machine && p.LifecycleAuthority != nil {
-			return *p.LifecycleAuthority
-		}
+func sameCheckoutHost(a, b api.HostAdvertisement) bool {
+	return a.HostIdentity == b.HostIdentity && a.Checkout == b.Checkout
+}
+
+func (m *model) checkoutAuthority(machine string) api.HostAdvertisement {
+	if i := m.peerIndex(machine); i >= 0 && m.peers[i].LifecycleAuthority != nil {
+		return *m.peers[i].LifecycleAuthority
 	}
-	return api.HostCapabilities{}
+	return api.HostAdvertisement{}
 }
 
 // A reply belongs to the exact selection, enrollment, core read and section.
@@ -267,7 +269,7 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 		}
 		generation = s.report.sectionGeneration
 	}
-	if msg.generation != generation || msg.shown != m.shown() || msg.authority != m.checkoutAuthority(msg.shown.ref.Machine) || !m.observing() {
+	if msg.generation != generation || msg.shown != m.shown() || !sameCheckoutHost(msg.authority, m.checkoutAuthority(msg.shown.ref.Machine)) || !m.observing() {
 		return nil
 	}
 	var observation checkout.Observation
@@ -286,7 +288,7 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 		s.readAt = m.now
 		r := s.report
 		same := r != nil && r.core != nil && observation.Key != nil && *observation.Key == r.key &&
-			r.shown == msg.shown && r.authority == msg.authority && r.selectedFolder == observation.SelectedFolder
+			r.shown == msg.shown && sameCheckoutHost(r.authority, msg.authority) && r.selectedFolder == observation.SelectedFolder
 		if !same && s.sections != nil {
 			s.sections()
 			s.sections = nil

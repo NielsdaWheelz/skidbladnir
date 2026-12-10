@@ -140,33 +140,6 @@ func (p *passageView) offerWindowCapture(picker *passageAttachmentPicker) {
 	}
 }
 
-func (m *model) captureInitialWindow() tea.Cmd {
-	p := m.form.send
-	scope, _ := m.retainedScope()
-	if scope.machine == "" || m.form.retained != nil {
-		p.notice = "choose a destination for the initial message"
-		return nil
-	}
-	if len(p.files) >= api.ReviewAttachmentCount {
-		p.notice = "attachment limit reached"
-		return nil
-	}
-	ctx, cancel := context.WithCancel(m.ctx)
-	p.waiting, p.captureCancel, p.notice = true, cancel, "choose a window in the system picker"
-	cwd, program := m.newThreadCWD(), p.windowPicker
-	return func() tea.Msg {
-		defer cancel()
-		event := draftPromptRead{owner: p, captureScope: scope, captureCWD: cwd}
-		file, err := captureWindow(ctx, program)
-		if err != nil {
-			event.problem = err.Error()
-		} else {
-			event.file = file
-		}
-		return event
-	}
-}
-
 func (p *passageView) pickWindow(picker *passageAttachmentPicker) tea.Cmd {
 	if p.latest.Target == nil {
 		return nil

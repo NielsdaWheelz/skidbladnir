@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/workload"
 )
 
 var (
@@ -103,9 +105,13 @@ func (client Client) TerminalCommand(directory, launch string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	return []string{"--", executable, "terminal-exec",
+	command, _, err := workload.ShellCommand("", false, executable, "terminal-exec",
 		base64.RawURLEncoding.EncodeToString([]byte(directory)),
-		launch, base64.RawURLEncoding.EncodeToString([]byte(client.shellPath))}, nil
+		launch, base64.RawURLEncoding.EncodeToString([]byte(client.shellPath)))
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{"--"}, command...), nil
 }
 
 // CreateSession preserves the agent argv path. Terminal launches supply the

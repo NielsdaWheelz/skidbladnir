@@ -78,10 +78,10 @@ func (g *Gateway) resumeAtReset(ctx context.Context, c sessions.UsageRecoveryCan
 		if err != nil {
 			return err
 		}
-		host := g.lifecycle.Capabilities()
+		host := g.lifecycle.Identity()
 		target, controls, err = g.launchScheduledDestination(ctx, key, api.ExactResumeCreate{
 			Prior: prior, Expected: api.SavedAddress{Host: host.Host, Enrollment: host.Enrollment, Conversation: owner},
-		}, scope)
+		}, scope, g.launches.RunBackground)
 		if err != nil {
 			return err
 		}

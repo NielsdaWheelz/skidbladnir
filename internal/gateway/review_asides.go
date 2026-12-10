@@ -82,7 +82,7 @@ func (g *Gateway) putReviewAside(w http.ResponseWriter, r *http.Request) {
 				reviewError(w, review.ErrStale)
 				return
 			}
-			caps := g.lifecycle.Capabilities()
+			caps := g.lifecycle.Identity()
 			setup.Placement = api.ChildAdmission{ID: api.WorkflowID("review aside admission", key.String()), Parent: source,
 				ParentIncarnation: caps.StoreIncarnation, DestinationHost: caps.Host, DestinationEnrollment: caps.Enrollment, Launch: key}
 			intent.Setup = setup
@@ -92,7 +92,7 @@ func (g *Gateway) putReviewAside(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	placement := intent.Setup.Placement
-	caps := g.lifecycle.Capabilities()
+	caps := g.lifecycle.Identity()
 	if placement.Launch != key || !placement.Parent.Valid() || lifecycleSessionRef(placement.Parent) != intent.Setup.Supervisor ||
 		placement.DestinationHost != caps.Host || placement.DestinationEnrollment != caps.Enrollment {
 		reviewError(w, review.ErrStale)

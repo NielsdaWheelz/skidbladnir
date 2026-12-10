@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Transient
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
@@ -16,8 +17,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 
 internal const val CURRENT_HEADER = "X-Skid-Current"
 internal const val CURRENT_PROTOCOL = "current/2"
@@ -229,16 +232,32 @@ internal fun decodeLifecycleReference(encoded: String): LifecycleReference? = tr
 
 internal class LifecycleProtocolMismatch : IllegalArgumentException()
 
-@Serializable internal data class LifecycleAuthority(
+@Serializable internal data class HostIdentity(
     val protocol: String, val host: MachineHandle, val enrollment: String, val storeIncarnation: String,
-    val launchProfiles: Map<String, String> = emptyMap(),
-    val checkout: String? = null,
 ) {
     init {
         if (protocol != LIFECYCLE_PROTOCOL) throw LifecycleProtocolMismatch()
         require(enrollmentID.matches(enrollment) && hostID.matches(host.encoded) && uuid.matches(storeIncarnation))
     }
 }
+
+@Serializable internal data class HostAdvertisement(
+    private val protocol: String, private val host: MachineHandle, private val enrollment: String, private val storeIncarnation: String,
+    val launchProfiles: Map<String, String> = emptyMap(),
+) {
+    @Transient val identity = HostIdentity(protocol, host, enrollment, storeIncarnation)
+}
+
+internal fun decodeHostAdvertisement(raw: String): HostAdvertisement {
+    val body = productJson.parseToJsonElement(raw).jsonObject
+    if (body["currentProtocol"] != JsonPrimitive(CURRENT_PROTOCOL)) throw LifecycleProtocolMismatch()
+    return productJson.decodeFromJsonElement<HostAdvertisement>(body)
+}
+
+internal suspend fun GatewayClient.readHostAdvertisement(credential: MachineCredential): GatewayResult<HostAdvertisement> =
+    call(credential, "GET", listOf("v2", "capabilities"), null, 200, { raw ->
+        decodeHostAdvertisement(raw).also { require(it.identity.host == credential.machine.handle) }
+    })
 
 @Serializable internal data class RecoverySlot(val sessionId: String, val revision: Long) {
     init { require(uuid.matches(sessionId) && revision > 0) }
@@ -294,7 +313,7 @@ internal sealed interface RecoveryState {
     @SerialName("expires_at") @Serializable(with = InstantSerializer::class) val expiresAt: Instant,
     val rows: List<LifecycleCurrentRow>,
     val next: String? = null,
-    val authority: LifecycleAuthority? = null,
+    val authority: HostIdentity? = null,
     val currentProtocol: String? = null,
     val profiles: List<ProfileChoice> = emptyList(),
 ) {

@@ -29,19 +29,19 @@ type ParentBinding struct {
 }
 
 type ReparentRequest struct {
-	Hub      HostCapabilities `json:"hub" required:"true"`
-	Fleet    string           `json:"fleet" required:"true"`
-	Expected ParentBinding    `json:"expected" required:"true"`
-	Next     *ParentEndpoint  `json:"next" required:"true"`
+	Hub      HostIdentity    `json:"hub" required:"true"`
+	Fleet    string          `json:"fleet" required:"true"`
+	Expected ParentBinding   `json:"expected" required:"true"`
+	Next     *ParentEndpoint `json:"next" required:"true"`
 }
 
 type ReparentReceipt struct {
-	Hub        HostCapabilities `json:"hub" required:"true"`
-	Operation  OperationKey     `json:"operation" required:"true"`
-	Request    ReparentRequest  `json:"request" required:"true"`
-	Phase      string           `json:"phase" required:"true"`
-	Reason     string           `json:"reason,omitempty"`
-	Historical bool             `json:"historical,omitempty"`
+	Hub        HostIdentity    `json:"hub" required:"true"`
+	Operation  OperationKey    `json:"operation" required:"true"`
+	Request    ReparentRequest `json:"request" required:"true"`
+	Phase      string          `json:"phase" required:"true"`
+	Reason     string          `json:"reason,omitempty"`
+	Historical bool            `json:"historical,omitempty"`
 }
 
 func (r ReparentRequest) Members() []ParentEndpoint {

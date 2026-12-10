@@ -17,6 +17,7 @@ import (
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workload"
 )
 
 // CloseTarget receives one durable dispatch authorization. It never retries an
@@ -56,7 +57,11 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
 		}
 		pin := m.nativeClosePin(birth, target, raw.ShellPID, provider)
-		pin.Raw = &rawClosePin{raw.InnerServer, root.PID, root.StartIdentity}
+		pin.Raw = &rawClosePin{Server: raw.InnerServer, PID: root.PID, Start: root.StartIdentity}
+		if root.ExecutableBase() == "systemd-run" {
+			start, _ := workload.AutomaticStart(ctx, workload.Shell, b.Generation)
+			pin.Raw.PendingJob = start.JobID
+		}
 		if err := m.saveNativeClosePin(effectID, pin); err != nil {
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
 		}
@@ -93,7 +98,7 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 			anchor.InnerPane == raw.InnerPane && anchor.ShellPID == raw.ShellPID {
 			_, _ = m.tmux.CleanupRawAnchor(ctx, server, target.TmuxID, *anchor, effectKey)
 		}
-		return nativeCloseEffect(ctx, pin, interrupt, ownedRawExitProof(b, raw.InnerServer))
+		return m.ownedCloseEffect(ctx, effectID, b.Generation, pin, interrupt, ownedRawExitProof(b, raw.InnerServer))
 	case api.ImportedBinding:
 		bound, err := m.importedClose(ctx, t, mode)
 		if err != nil {
@@ -175,7 +180,7 @@ func (m *Manager) ObserveCloseTarget(ctx context.Context, key api.OperationKey, 
 		}
 		proof := ownedRawExitProof(b, server)
 		if marker == b.Generation {
-			return nativeCloseEffect(ctx, pin, closeInterrupt(mode), proof), true
+			return m.ownedCloseEffect(ctx, effectID, b.Generation, pin, closeInterrupt(mode), proof), true
 		}
 		// A missing socket or an armed marker says nothing about whether the
 		// original private shell is still running. Its kernel birth can prove
@@ -327,9 +332,10 @@ type nativeClosePin struct {
 }
 
 type rawClosePin struct {
-	Server tmux.ServerIdentity
-	PID    processinfo.PID
-	Start  processinfo.StartIdentity
+	PendingJob uint32 `json:"pendingJob,omitempty"`
+	Server     tmux.ServerIdentity
+	PID        processinfo.PID
+	Start      processinfo.StartIdentity
 }
 
 func ownedRawExitProof(b api.OwnedBinding, server tmux.ServerIdentity) string {
@@ -408,6 +414,23 @@ func (m *Manager) readNativeClosePin(id string) nativeClosePin {
 		return nativeClosePin{Provider: true}
 	}
 	return pin
+}
+
+// If this exact activation is still queued after its launcher exited, the
+// terminal could never have run the payload. A slot opening during close
+// falls back to ordinary provider exit evidence.
+func (m *Manager) ownedCloseEffect(ctx context.Context, effectID, generation string, pin nativeClosePin, interrupt, proof string) api.CloseEffect {
+	raw := pin.Raw
+	if raw != nil && raw.PendingJob != 0 && processBirthExited(raw.PID, raw.Start) {
+		start, err := workload.AutomaticStart(ctx, workload.Shell, generation)
+		if err == nil && start.JobID == raw.PendingJob {
+			closed := nativeClosePin{PID: raw.PID, Start: raw.Start, Raw: &rawClosePin{Server: raw.Server, PID: raw.PID, Start: raw.Start}}
+			if m.saveNativeClosePin(effectID, closed) == nil {
+				pin = closed
+			}
+		}
+	}
+	return nativeCloseEffect(ctx, pin, interrupt, proof)
 }
 
 func nativeCloseEffect(ctx context.Context, pin nativeClosePin, interrupt, proof string) api.CloseEffect {

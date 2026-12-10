@@ -29,7 +29,7 @@ const (
 	SplitColumns = 110
 	SideColumns  = 32
 	WideColumns  = 162
-	FooterRows   = 2
+	FooterRows   = 3 // the bar: status, caption and keys
 )
 
 //go:embed compositor.conf
@@ -41,7 +41,6 @@ func terminalConfig() string {
 		"SIDE_COLUMNS", strconv.Itoa(SideColumns), "WIDE_COLUMNS", strconv.Itoa(WideColumns),
 		"MINIMUM_ROWS", strconv.Itoa(terminal.MinimumRows), "MINIMUM_COLUMNS", strconv.Itoa(terminal.MinimumColumns),
 		"FOOTER_ROWS", strconv.Itoa(FooterRows),
-		"TAB_THRESHOLD", strconv.Itoa(FooterRows+terminal.MinimumRows+1),
 	).Replace(compositorConfig)
 }
 

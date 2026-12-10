@@ -209,15 +209,11 @@ func (m *model) paneFocus() (navRegion, navTarget, bool) {
 	return m.nav.region, m.nav.items[m.nav.region].target, true
 }
 
-func (m *model) paneHint(width int) (line, bool) {
-	region, target, show := m.paneFocus()
-	if !show {
-		return nil, false
-	}
+func (m *model) paneHint(region navRegion, width int) line {
 	name := [...]string{"browser", "work", "sidebar", "tabs"}[region]
 	action := "select an item"
-	if target != nil {
-		action = paneActionText(region, m.nav.items[region])
+	if item := m.nav.items[region]; item.target != nil {
+		action = paneActionText(region, item)
 		if ansi.StringWidth(action) > width {
 			action = "enlarge to activate"
 		}
@@ -229,7 +225,7 @@ func (m *model) paneHint(width int) (line, bool) {
 	if ansi.StringWidth(text)+ansi.StringWidth(" · tab/shift+tab · esc") <= width {
 		text += " · tab/shift+tab · esc"
 	}
-	return statusLine(text, goldRole, width), true
+	return statusLine(text, goldRole, width)
 }
 
 func paneActionText(region navRegion, item navItem) string {

@@ -110,7 +110,7 @@ func (g *Gateway) reserveMessageQuestion(ctx context.Context, group string, in a
 			if keyErr != nil {
 				return review.QuestionDecision{}, keyErr
 			}
-			target, controls, err = g.resumeConversation(ctx, key, scope)
+			target, controls, err = g.resumeConversation(ctx, key, scope, g.launches.RunBackground)
 			if err == nil {
 				socket, err = g.managedActor(ctx, target)
 			}

@@ -49,7 +49,7 @@ func (g *Gateway) startLifecycleDelegation(ctx context.Context, task *api.AgentD
 		if err != nil {
 			return err
 		}
-		caps, err := g.peers.LifecycleCapabilities(ctx, task.Machine)
+		caps, err := g.peers.HostIdentity(ctx, task.Machine)
 		if err != nil {
 			return err
 		}
@@ -97,7 +97,7 @@ func (g *Gateway) startLifecycleDelegation(ctx context.Context, task *api.AgentD
 			}
 		}
 	}
-	destination := api.HostCapabilities{Host: a.DestinationHost, Enrollment: a.DestinationEnrollment, StoreIncarnation: a.Launch.Incarnation}
+	destination := api.HostIdentity{Host: a.DestinationHost, Enrollment: a.DestinationEnrollment, StoreIncarnation: a.Launch.Incarnation}
 	launch, err := g.peers.PutLifecycleLaunch(ctx, destination, a.Launch, api.AgentCreate{Options: in, Placement: &a})
 	if err != nil {
 		var failure *fleetclient.Failure
@@ -110,6 +110,9 @@ func (g *Gateway) startLifecycleDelegation(ctx context.Context, task *api.AgentD
 		}
 	}
 	switch launch.Phase {
+	case api.LaunchReserved, api.LaunchDispatching:
+		task.Reason = receiptReason(launch.Reason, "waiting for the delegated launch")
+		return nil
 	case api.LaunchRefused, api.LaunchCanceled:
 		if _, err := g.closes.FinishChild(ctx, a); err != nil {
 			return err

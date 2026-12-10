@@ -293,7 +293,7 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage, 
 			return nil, err
 		}
 	}
-	target, c, err := g.scheduleDestination(ctx, task)
+	target, c, err := g.scheduleDestination(ctx, task, g.launches.RunBackground)
 	if errors.Is(err, errScheduleLaunchRefused) {
 		return stepTurn{Failed: err.Error()}, nil
 	}

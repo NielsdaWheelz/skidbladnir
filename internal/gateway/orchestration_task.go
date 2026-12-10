@@ -21,7 +21,7 @@ import (
 )
 
 func (g *Gateway) savedTaskConversation(target api.ReviewTarget) api.SavedAddress {
-	return api.SavedAddress{Host: target.Session.Machine, Enrollment: g.lifecycle.Capabilities().Enrollment,
+	return api.SavedAddress{Host: target.Session.Machine, Enrollment: g.lifecycle.Identity().Enrollment,
 		Conversation: api.ReviewConversation{Thread: target.Thread, Account: target.Account, Provider: target.Foreground.Provider}}
 }
 

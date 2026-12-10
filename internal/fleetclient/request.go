@@ -52,7 +52,6 @@ type Request struct {
 	TrustLaunchID    string
 	ID               string
 	FirstInputID     string
-	LaunchEnrollment string
 	AnswerActionID   string
 	Epoch            string
 	Mode             string
@@ -117,7 +116,6 @@ type Request struct {
 	WorktreeRepositories  []string
 	WorktreeBranch        string
 	WorktreeBaseRef       string
-	RequireGitProject     bool
 	AdditionalDirectories []string
 	TrustAdditionalDirs   bool
 }

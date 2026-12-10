@@ -1,12 +1,15 @@
 package sessionui
 
 import (
-	tea "charm.land/bubbletea/v2"
 	"errors"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
 func TestCheckoutErrorStaysAboveFooter(t *testing.T) {
@@ -42,5 +45,45 @@ func TestCheckoutIssuesPreserveComparison(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if m.basePicker != picker || m.View().Content != before {
 		t.Fatal("issues changed the active picker")
+	}
+}
+
+func TestBrowserCheckoutPopupHints(t *testing.T) {
+	m := model{width: 80, height: 24, cursor: -1, ctx: t.Context(), ground: ground{noColor: true},
+		client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"})}
+	m.rail.state.Stage = compositor.Stage{Width: 80, Height: 21}
+	m.rebuild()
+	keys := func() string {
+		rows := strings.Split(m.View().Content, "\n")
+		return strings.TrimSpace(rows[m.footer().hints])
+	}
+	before := keys()
+	if before == "" || m.openDiff(fleetclient.Reference{}, api.ReviewPageRequest{}) == nil {
+		t.Fatal("fixture cannot start a checkout fetch with browser hints")
+	}
+	if !m.paneModal() {
+		t.Fatal("checkout fetch released pane navigation")
+	}
+	if got := keys(); got != before {
+		t.Fatalf("checkout fetch changed the browser hints: %q", got)
+	}
+	m.Update(diffFetched{})
+	if got := keys(); got != "esc back" {
+		t.Fatalf("popup hints: %q", got)
+	}
+	m.Update(diffClosed{})
+	if got := keys(); got != before {
+		t.Fatalf("browser hints did not return after popup close: %q", got)
+	}
+
+	operation := m.status.begin()
+	m.openDiff(fleetclient.Reference{}, api.ReviewPageRequest{})
+	m.rail.state.Stage.Height = 4
+	_, command := m.Update(diffFetched{operation: operation})
+	if command != nil || m.side.popup != popupNone || keys() == "esc back" {
+		t.Fatal("a stage too small for the popup dispatched it or painted its hints")
+	}
+	if got := m.status.result(); got != (statusFailure{"enlarge to show changes"}) {
+		t.Fatalf("small-stage refusal: %v", got)
 	}
 }

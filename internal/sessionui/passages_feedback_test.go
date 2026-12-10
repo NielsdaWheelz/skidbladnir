@@ -13,7 +13,7 @@ import (
 func TestReaderErrorAboveFooter(t *testing.T) {
 	for _, width := range []int{32, 80} {
 		m := &model{standalone: true, width: width, height: 14, ground: ground{noColor: true}, cursor: -1}
-		p := &passageView{width: width, height: 12, ground: &m.ground, triage: &m.triage, browser: m}
+		p := &passageView{width: width, height: 11, ground: &m.ground, triage: &m.triage, browser: m}
 		m.tenant = p
 		p.latest.Activity = "offline"
 		p.focus = passageEditor
@@ -30,7 +30,7 @@ func TestReaderErrorAboveFooter(t *testing.T) {
 			t.Helper()
 			screen := ansi.Strip(m.View().Content)
 			rows := strings.Split(screen, "\n")
-			if len(rows) != m.height || strings.TrimSpace(rows[len(rows)-2]) != want || strings.TrimSpace(rows[len(rows)-1]) == "" || strings.Count(screen, want) != 1 {
+			if len(rows) != m.height || strings.TrimSpace(rows[len(rows)-3]) != want || strings.TrimSpace(rows[len(rows)-1]) == "" || strings.Count(screen, want) != 1 {
 				t.Fatalf("width %d: expected %q once just above the footer, got:\n%s", width, want, screen)
 			}
 		}
@@ -73,7 +73,7 @@ func TestReaderReceiptAfterNavigation(t *testing.T) {
 
 func TestReaderIssuesCoverEveryEmbeddedView(t *testing.T) {
 	m := &model{standalone: true, width: 65, height: 16, cursor: -1, ground: ground{noColor: true}}
-	p := &passageView{width: 65, height: 14, browser: m, ground: &m.ground, triage: &m.triage, latestFailure: "source unavailable"}
+	p := &passageView{width: 65, height: 13, browser: m, ground: &m.ground, triage: &m.triage, latestFailure: "source unavailable"}
 	m.tenant = p
 	for _, diff := range []*checkoutDiff{nil, {owner: p, width: p.width, height: p.height, ground: p.ground, request: api.ReviewPageRequest{Kind: "workspace-diff"}, loadError: "comparison unavailable", basePicker: &diffBasePicker{refs: []string{"selected"}}}} {
 		p.diff = diff

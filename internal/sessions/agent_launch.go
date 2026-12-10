@@ -23,6 +23,7 @@ import (
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workload"
 )
 
 var (
@@ -1118,10 +1119,13 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	}
 	if birth.Receipt.State == "unknown" {
 		// The durable birth now owns this dispatch, even if its caller disconnects.
-		err = manager.startManagedProcess(cwd, profile.Key, input.Worker)
+		err = manager.startManagedProcess(ctx, cwd, profile.Key, input.Worker, permit.AutomaticWorkload())
 		switch {
 		case err == nil:
 			birth.Receipt.Reason = "waiting for the provider to confirm the conversation"
+			birth.AwaitProviderUntil, _ = ctx.Deadline()
+		case errors.Is(err, workload.ErrSubmissionUnknown):
+			birth.Receipt.Reason = workload.ErrSubmissionUnknown.Error()
 			birth.AwaitProviderUntil, _ = ctx.Deadline()
 		case birth.Receipt.Target != nil || errors.Is(err, ErrCreateDispatchUnknown):
 			birth.Receipt.Reason = "the agent may have started; observe this launch id"

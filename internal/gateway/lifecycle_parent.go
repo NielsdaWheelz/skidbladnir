@@ -35,7 +35,7 @@ func (g *Gateway) readParent(w http.ResponseWriter, r *http.Request) {
 
 // A service must belong to the same enrolled hub as the caller's grant. In
 // particular a recovered member cannot act as the former fleet's coordinator.
-func (g *Gateway) enrolledHub(h api.HostCapabilities) bool {
+func (g *Gateway) enrolledHub(h api.HostIdentity) bool {
 	if g.fleet == nil {
 		return false
 	}
@@ -51,7 +51,7 @@ func (g *Gateway) ownsParent(req api.ReparentRequest) bool {
 }
 
 func (g *Gateway) hubParentEdit(w http.ResponseWriter, r *http.Request) {
-	if !g.enrolledHub(g.lifecycle.Capabilities()) {
+	if !g.enrolledHub(g.lifecycle.Identity()) {
 		writeLifecycleError(w, lifecycle.ErrFamilyChanged)
 		return
 	}
@@ -84,7 +84,7 @@ func (g *Gateway) hubParentEdit(w http.ResponseWriter, r *http.Request) {
 	replyLifecycle(w, result, err)
 }
 func (g *Gateway) abortParentEdit(w http.ResponseWriter, r *http.Request) {
-	if !g.enrolledHub(g.lifecycle.Capabilities()) {
+	if !g.enrolledHub(g.lifecycle.Identity()) {
 		writeLifecycleError(w, lifecycle.ErrFamilyChanged)
 		return
 	}

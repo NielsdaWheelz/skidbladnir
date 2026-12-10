@@ -35,7 +35,7 @@ func (g *Gateway) orchestrationHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	caps, owner := g.lifecycle.Capabilities(), g.lifecycleOwner(r)
+	caps, owner := g.lifecycle.Identity(), g.lifecycleOwner(r)
 	if owner == "" || caps.Host != q.Conversation.Host || caps.Enrollment != q.Conversation.Enrollment {
 		writeJSON(w, http.StatusOK, api.GapPage("saved_authority_changed", ""), nil)
 		return

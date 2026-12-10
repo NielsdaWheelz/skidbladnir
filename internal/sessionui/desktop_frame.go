@@ -44,7 +44,7 @@ func (m *model) cancelPointer() {
 }
 
 func (m *model) framePointer(chrome paintedBrowser, stage stagePress, input tea.MouseMsg) tea.Cmd {
-	if m.closeInput != nil || m.parkClose != nil {
+	if m.height < minimumHeight || m.closeInput != nil || m.parkClose != nil {
 		return nil
 	}
 	m.chatMouse, m.discardMouse = nil, false

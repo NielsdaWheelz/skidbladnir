@@ -35,7 +35,7 @@ func (g *Gateway) registerLifecycleClose(host context.Context) {
 	g.routes.Handle("GET /v2/admissions/{admission}", endpoint{HandlerFunc: g.lifecycleBirth, query: true})
 	g.routes.HandleFunc("PUT /v2/admissions/{admission}", g.lifecycleBirth)
 	if g.lifecycle != nil && g.sessions != nil {
-		caps := g.lifecycle.Capabilities()
+		caps := g.lifecycle.Identity()
 		g.closes = lifecycle.NewCloseService(host, g.lifecycle, g.sessions, g.peers)
 		g.closeWake = make(chan struct{}, 1)
 		g.launches.ParentProof = func(ctx context.Context, admission api.ChildAdmission) (api.ChildDisposition, error) {
