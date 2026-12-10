@@ -438,11 +438,11 @@ the hub only (`internal/hostconfig`):
 ```yaml
 version: 1
 profiles:                    # ordered; [] is valid and the installed default
-  - name: work2              # profile key
-    label: work 2            # the account; defaults to name
-    command: codex-work2     # alias accepted by the installed agent router
+  - name: work               # profile key
+    label: work              # the account; defaults to name
+    command: codex-work      # alias accepted by the installed agent router
     provider: codex          # codex or claude for an agent launch
-    home: ~/.codex-work2     # optional; requires provider
+    home: ~/.codex-work      # optional; requires provider
 # shell: /bin/zsh            # absolute bash or zsh; default: each host's login shell
 # terminal: apple-terminal   # mac notification clicks: apple-terminal | ghostty
 # default_machine: laptop    # desktop creation default, by machine name
@@ -469,17 +469,17 @@ profiles:                    # ordered; [] is valid and the installed default
    invalid one answers `ConfigInvalid` and the accepted settings stay. There is no
    file watcher; clients never upload settings; the hub stores accepted settings
    as JSON, not YAML bytes. profile labels default to the profile key. an explicit
-   label must contain 1–64 unicode scalars in plain nfc and some non-whitespace
-   text. control characters, bidi controls and line or paragraph separators are refused.
+   label must contain 1–64 unicode scalars in plain nfc and some text other than
+   whitespace and format characters. control characters, bidi controls and line
+   or paragraph separators are refused.
    a label names the profile's account; skid shows the provider beside it as a
-   mark or a word ([identity](design-language.md#4-voice)). labels compare
-   case-folded, as they render, without surrounding space. two profiles may not
-   share a provider and label, so clients never disambiguate. a provider-less
-   label renders bare, so it may not be `terminal`, the plain terminal choice.
-   no label may be `unknown`, `unverified`, `account unknown` or
-   `account unverified`, which would read as an unmatched profile
-   (`⬡ unknown`) or an unverified agy account (`✦ unverified`). an error names `label`, or `name`
-   when the label defaulted. the guide: name the account, never the provider;
+   mark or a word ([identity](design-language.md#4-voice)). two profiles may not
+   share a provider and case-folded label, so clients never add a key to tell
+   them apart. a provider-less label renders bare, so it may not be `terminal`,
+   the plain terminal choice. no label may be `unknown` or `unverified`, which
+   would read as an unmatched profile (`⬡ unknown`) or an unverified agy account
+   (`✦ unverified`). an error names `label`, or `name` when the label defaulted.
+   the guide: name the account, never the provider;
    lowercase; at most 9 cells, so the mark form fits the usage band's 11-cell
    name; digits spaced (`work 2`).
 4. `default_machine` is checked against the fleet's machine names

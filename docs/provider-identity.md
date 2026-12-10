@@ -123,6 +123,8 @@ skid apply: ConfigInvalid: profiles[1].label: reserved for an account state
 - refuse a profile whose `(provider, cases.Fold(label))` repeats an earlier one at `j`: `profiles[i].label: same <word> label as profiles[j]`, or `same label as profiles[j]` without a provider. both paths, so the owner finds both lines; "same" is folded, and the guide's lowercase keeps that unsurprising.
 - refuse a provider-less profile whose folded label is `terminal`, since it would read as the plain terminal choice: `profiles[i].label: reserved for the plain terminal`.
 - refuse any profile whose folded label is `unknown` or `unverified`, since `⬡ unknown` would read as the unknown state: `profiles[i].label: reserved for an account state`.
+- when the label defaulted from the key, each refusal names `profiles[i].name`, the yaml path that carries it.
+- the existing blank-label refusal reads the label as it prints (`displaytext.SingleLine`), so a label of only format characters, which would leave the account slot blank, is refused too.
 - `DefaultYAML`'s example label becomes `work`. `render.go`'s agy row gets label `personal`.
 
 [architecture](architecture.md) §5 says the label names the profile's account and skid shows the provider beside it.
@@ -191,7 +193,7 @@ the prs split by runtime, so no file belongs to two of them.
 3. **android**: `AgentIdentity.kt`, android row validation of profile⇔label, and every android row above. net negative loc.
 4. **dev-server** (other repo, after the release): `assets/skidbladnir/config.yaml` labels per the guide.
 
-1–3 ship in one release. ship order is clients then config. an old client with new labels would show `work` without its provider, which breaks i1. a new client with old labels shows `✻ Claude · Work`, which is ugly but correct. the hub's quota labels come from accepted settings, so they change only when the config does.
+1–3 ship in one release. ship order is clients then config. an old client with new labels would show `work` without its provider, which breaks i1. a new client with old labels shows `✻ Claude · Work`, which is ugly but correct. codex and claude labels come from the yaml, so they change only when the config does. the agy row's label comes from `render.go`, so it changes when dev-server pins the release and its `skid apply` re-renders: install the apk and every desktop before that pin.
 
 ## acceptance
 
@@ -212,5 +214,6 @@ red: one go test drives the sessionui model over a fixture fleet with all six id
 
 - android system fallback for `✻ ⬡ ✦` on the owner's handset (a5).
 - a label/profile mismatch on one row fences its whole machine, as every row error does today. per-row fencing would be a separate change.
+- labels that read as another identity still pass the hub: [lookalike profile labels](issues/lookalike-profile-labels.md).
 
 records to write when this ships: `docs/issues/provider-copy-casing.md` (sentences mix `Claude` and `claude`).

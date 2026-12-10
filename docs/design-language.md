@@ -192,15 +192,15 @@ The work line is two Frost strokes at the foot of a sign. It marks work
 continuing under a request, error, interruption or menu. See
 [status presentation](../internal/api/status.go).
 
-Provider marks are one text glyph each, in attribute lanes only (§4), never in
-the sign cell. A mark is one terminal cell of East Asian width N with no emoji
-presentation, followed by one U+0020, and shares no shape with a sign above or
-the browser's chrome (§17). The signs `●` `■` `≡` `·` `—` are width A, so the
-marks are the safer cells; the hexagon is open where `●` and `■` are filled,
-and nothing else skid draws is a star. A mark takes its span's role and has no
-ink of its own; colour belongs to state. Android draws the marks as Unicode
-text through system font fallback, since the bundled JetBrains Mono has none
-of them.
+Provider marks are one text glyph each, in attribute lanes, chips and headings
+only (§4), never in the sign cell. A mark is one terminal cell of East Asian
+width N with no emoji presentation, followed by one U+0020, and shares no shape
+with a sign above or the browser's chrome (§17). The signs `●` `■` `≡` `·` `—`
+are width A, so the marks are the safer cells; the hexagon is open where `●`
+and `■` are filled, and nothing else skid draws is a star. A mark takes its
+span's role and has no ink of its own; colour belongs to state. Android draws
+the marks as Unicode text through system font fallback, since the bundled
+JetBrains Mono has none of them.
 
 | Provider | Mark | Word | Provenance |
 | --- | --- | --- | --- |

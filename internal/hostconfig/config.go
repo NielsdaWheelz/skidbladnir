@@ -35,11 +35,11 @@ profiles: []
 # default_machine: laptop
 # editor: 'code "$1"'  # runs on the computer showing skid; "$1" is the folder
 # replace profiles: [] with:
-#   - name: work2
-#     label: work 2
-#     command: codex-work2
+#   - name: work
+#     label: work
+#     command: codex-work
 #     provider: codex
-#     home: ~/.codex-work2
+#     home: ~/.codex-work
 `
 
 type Profile struct {
@@ -236,7 +236,7 @@ func validateProfiles(profiles []Profile) error {
 			p.Label = p.Name
 			labelPath = prefix + ".name"
 		}
-		if !utf8.ValidString(p.Label) || utf8.RuneCountInString(p.Label) > 64 || strings.TrimSpace(p.Label) == "" || nfc.Normalize(p.Label) != p.Label ||
+		if !utf8.ValidString(p.Label) || utf8.RuneCountInString(p.Label) > 64 || strings.TrimSpace(displaytext.SingleLine(p.Label)) == "" || nfc.Normalize(p.Label) != p.Label ||
 			strings.ContainsFunc(p.Label, displaytext.IsControl) {
 			return fmt.Errorf("%s.label: use 1–64 visible nfc characters without display controls", prefix)
 		}
@@ -257,15 +257,14 @@ func validateProfiles(profiles []Profile) error {
 		default:
 			return fmt.Errorf("%s.provider: expected codex, claude or antigravity", prefix)
 		}
-		// Labels compare as they render. A provider-less label renders bare, so
-		// `terminal` would read as the plain terminal choice; the state labels
-		// would read as an unknown or unverified account in either form.
-		label := cases.Fold().String(strings.TrimSpace(displaytext.SingleLine(p.Label)))
+		// A provider-less label renders bare, so `terminal` would read as the
+		// plain terminal choice; `unknown` and `unverified` would read as an
+		// account state in either form.
+		label := cases.Fold().String(p.Label)
 		if label == "terminal" && p.Provider == "" {
 			return fmt.Errorf("%s: reserved for the plain terminal", labelPath)
 		}
-		switch label {
-		case "unknown", "unverified", "account unknown", "account unverified":
+		if label == "unknown" || label == "unverified" {
 			return fmt.Errorf("%s: reserved for an account state", labelPath)
 		}
 		account := [2]string{p.Provider, label}
