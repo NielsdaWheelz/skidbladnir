@@ -18,6 +18,15 @@ resolved when, in ghostty and in terminal.app with default settings, a real clau
 - no key acts on a card before that card was painted.
 - a key-script test in `internal/sessionui` covering reach, typeahead and draft conservation ran green. the owner chose to delete it afterwards.
 
+2026-12-10 cutover evidence: the fixture reader and actual gateway/worker
+answer path passed on macbook. over 50 samples each, key to frame p95 was
+under 18 ms and send to receipt p95 was 55 ms. the trace log
+`receipt-to-frame-mac-3/check.log` was reopened with sha256
+`a1b1425bb1916966c2cb3fca8d17378ab0ab0a598a28c06a5086e321e6a40a2c`.
+this proves the program's input and render path under the fixture, not the key
+encoding in either physical terminal app. the default terminal.app and ghostty
+manual journeys remain open.
+
 plan: [approvals and reader focus](../approvals-and-reader-focus.md).
 
 related: [unanswerable approval families](unanswerable-approval-families.md), [approval identity by equality](approval-identity-equality.md).

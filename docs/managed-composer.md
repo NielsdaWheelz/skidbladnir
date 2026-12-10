@@ -8,11 +8,11 @@ contract for the desktop chat's input area, designed against `f72c422b`. the com
 
 ```text
   ▸ editing ground.go · 0:42                              ctrl+c interrupt
-  ? run go test ./internal/sessionui                       option+i review
+  ? run go test ./internal/sessionui
   queued · then update design-language §17
 ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
 ▌ and make the rail run the full height of the draft▏
-  enter steer · tab queue                          claude-fable-5-2 · high
+  enter steer · tab queue · shift+tab answer       claude-fable-5-2 · high
                                                                   (status)
 shift+enter newline · ctrl+g commands · ctrl+f find · ctrl+↑ messages (keys)
 ```
@@ -28,7 +28,7 @@ with the model picker open the draft stays in view and the foot grows to three r
 
 | part, top to bottom | content |
 |---|---|
-| their rows | live step, requests, tasks and queued rows, in today's order. an approval row leads with bold ember `?`, bold ink label, on the ask fill when the ground has one. |
+| their rows | pending rows run upward from the draft in [reader order](approvals-and-reader-focus.md#reader-places-and-keys). an approval leads with ember `?` and expands when focused. a new row does not take keys from the draft. |
 | lip | one row of `▔` on raise, in the composer ink mixed 40% into raise. drawn when the stage has 24 rows or more. |
 | attachments, pasted-file offer | today's rows and content, on raise. |
 | draft | rail and text on raise. the rail marks every row: `▌` while typing, quiet `▏` while parked. text starts in column 2. the measure is the stage width less two, always. no placeholder. |
