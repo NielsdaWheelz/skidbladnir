@@ -327,15 +327,16 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 				return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 			})
 			now := time.Now()
-			if changedFiles {
-				wake(changed)
-			} else if now.Sub(lastRead) < 2*time.Second {
+			if !changedFiles && now.Sub(lastRead) < 2*time.Second {
 				continue
 			}
 			files, lastRead = current, now
 			read, cancel := context.WithTimeout(ctx, 2*time.Second)
-			g.publishClaudeCurrent(read, sample)
+			replaced := g.publishClaudeCurrent(read, sample)
 			cancel()
+			if replaced {
+				wake(changed)
+			}
 		}
 	})
 	workers.Go(func() {
@@ -541,7 +542,7 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 	return sample, nil
 }
 
-func (g *Gateway) publishClaudeCurrent(ctx context.Context, sample *nativeCurrentSample) {
+func (g *Gateway) publishClaudeCurrent(ctx context.Context, sample *nativeCurrentSample) (replaced bool) {
 	at := time.Now()
 	bindings := slices.Collect(maps.Keys(sample.claude))
 	rows := make([]sessions.Session, len(bindings))
@@ -553,10 +554,12 @@ func (g *Gateway) publishClaudeCurrent(ctx context.Context, sample *nativeCurren
 	for i, row := range rows {
 		binding := bindings[i]
 		base := sample.observed[binding]
+		replaced = replaced || base.Thread != row.ObservedClaudeThread || row.TerminalStatus.Reason == api.ReasonProcessFailed
 		display := apiSession(row, base.Display.Open)
 		current[binding] = sessions.NativeObservation{Display: display, Thread: row.ObservedClaudeThread}
 	}
 	g.current.PublishClaude(current, at)
+	return replaced
 }
 
 func (g *Gateway) publishManagedCurrent(ctx context.Context) {
