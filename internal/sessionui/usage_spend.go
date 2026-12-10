@@ -41,6 +41,9 @@ type priceTarget struct {
 	priced bool
 }
 
+// spendLines paints the range and filters, then the total and sections, a
+// blank line apart. A row carries its id and continues its section. The
+// cursor rests on its row, or on the first row if that id is absent.
 func spendLines(v spendView, width int) []usageBlock {
 	zone, wide := v.asOf.Location(), width >= 68
 	machines := v.counting()
@@ -179,7 +182,7 @@ func spendLines(v spendView, width int) []usageBlock {
 			}
 			l = line{lead, {text: cell(label, width-1-ansi.StringWidth(value.text)-ansi.StringWidth(lead.text)) + " "}, value}
 		}
-		return usageBlock{lines: usageRowNote(l, width, wide, "  ", "  ", span{text: note, role: quietRole}), row: id}
+		return usageBlock{lines: spendRowNote(l, width, wide, "  ", "  ", span{text: note, role: quietRole}), row: id}
 	}
 
 	switch {
@@ -350,6 +353,18 @@ func spendLines(v spendView, width int) []usageBlock {
 	return blocks
 }
 
+// spendRowNote draws the row, then the note after gap when wide and it fits, else packed under indent.
+func spendRowNote(row line, width int, wide bool, gap, indent string, note span) []line {
+	if note.text == "" {
+		return []line{row}
+	}
+	if wide && row.width()+ansi.StringWidth(gap+note.text) <= width {
+		note.text = gap + note.text
+		return []line{append(row, note)}
+	}
+	return appendUsagePacked([]line{row}, [][]span{usageWords(note.text, note.role)}, width, indent)
+}
+
 // spendCoverage is what the counted machines kept of the range: the earliest
 // and the latest instant from which one of them keeps its whole history.
 type spendCoverage struct{ first, full time.Time }
@@ -417,10 +432,11 @@ func (m *model) spendRows() (rows []usageBlock, at int) {
 	return rows, at
 }
 
-func (m *model) spendKeyTable() ([]key, bool) {
+// spendKeyTable returns the spend actions in ? list order and whether the
+// cursor can move. The footer uses rank to order the same hints.
+func (m *model) spendKeyTable() (keys []key, canMove bool) {
 	v := m.spend
 	rows, at := m.spendRows()
-	var keys []key
 	if at >= 0 && rows[at].price != nil {
 		// A reply that takes the cursor's model row away closes its price fold.
 		row, target := rows[at].row, *rows[at].price

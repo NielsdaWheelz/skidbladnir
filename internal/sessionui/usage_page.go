@@ -18,7 +18,9 @@ type usagePage struct {
 	spend, showKeys bool
 	spendEntered    bool
 	offset          int
-	// Follow the cursor again after a resize or a change to its block.
+	// The body size [capacity, width] at the last pgup or pgdown. At that
+	// size the page stays put. It follows the cursor after a resize, a view
+	// step, or a key that acts on the cursor's block.
 	scrolled [2]int
 }
 
@@ -46,6 +48,7 @@ func (m *model) closeUsage() {
 	m.fold = fold{}
 }
 
+// stepUsageView reads spend on its first visit after shift-u. Later steps keep that read.
 func (m *model) stepUsageView(spend bool) tea.Cmd {
 	if m.fold.usage.spend == spend {
 		return nil
@@ -56,6 +59,7 @@ func (m *model) stepUsageView(spend bool) tea.Cmd {
 		if m.spend == nil {
 			m.spend = &spendView{days: 30}
 		}
+		// A price fold whose page was closed under it does not return.
 		m.spend.price = priceClosed{}
 		return m.loadSpend()
 	}
@@ -113,37 +117,37 @@ func (m *model) usageKeys() []key {
 	toggle := func(m *model) tea.Cmd { m.fold.usage.showKeys = !m.fold.usage.showKeys; return nil }
 	closing := func(m *model) tea.Cmd { m.closeUsage(); return nil }
 	if m.fold.usage.showKeys {
-		keys := []key{{keys: []string{"esc", "?"}, show: "esc", label: "back", keep: true, act: toggle}}
-		keys = append(keys, usageStepKeys(0)...)
-		return append(keys, key{keys: []string{"U", "q"}, act: closing})
+		return []key{
+			{keys: []string{"esc", "?"}, show: "esc", label: "back", keep: true, act: toggle},
+			{keys: []string{"left"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
+			{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }},
+			{keys: []string{"U", "q"}, act: closing},
+		}
 	}
 	return append(m.usageKeyTable(),
 		key{keys: []string{"?"}, show: "?", label: "keys", keep: true, act: toggle},
 		key{keys: []string{"esc", "U", "q"}, show: "esc", label: "close", keep: true, act: closing})
 }
 
-func usageStepKeys(rank int) []key {
-	left := key{keys: []string{"left"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }}
-	if rank != 0 {
-		left.show, left.label, left.rank = "←→", "step view", rank
-	}
-	return []key{
-		left,
-		{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }},
-	}
-}
-
 // Keep table order for the ? list. The footer sorts separately by rank.
 func (m *model) usageKeyTable() []key {
-	var keys []key
-	canMove, label, rank, refresh := len(m.usage) > 1, "account", 3, (*model).refreshManually
+	var (
+		keys    []key
+		canMove bool
+		label   string
+		rank    int
+		refresh func(*model) tea.Cmd
+	)
 	if m.fold.usage.spend {
 		keys, canMove = m.spendKeyTable()
 		label, rank, refresh = "row", 7, (*model).loadSpend
 	} else {
-		keys = m.quotaKeyTable()
+		keys, canMove = m.quotaKeyTable(), len(m.usage) > 1
+		label, rank, refresh = "account", 3, (*model).refreshManually
 	}
-	keys = append(keys, usageStepKeys(rank)...)
+	keys = append(keys,
+		key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "step view", rank: rank, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
+		key{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }})
 	if canMove {
 		keys = append(keys,
 			key{keys: []string{"up", "k"}, keepsResult: true, show: "↑↓ jk", label: label, rank: rank + 1, act: func(m *model) tea.Cmd { m.moveUsageCursor(-1); return nil }},
@@ -292,9 +296,9 @@ func usageTitle(spend bool, right string, width int) line {
 type usageBlock struct {
 	lines  []line
 	cursor bool
-	row    string // a spend row's id; a row continues its section
-	price  *priceTarget
-	focus  int // the cursor block's line a short body keeps in view, 0 none
+	row    string       // a spend row's id; a row continues its section
+	price  *priceTarget // a spend model row's price target
+	focus  int          // the cursor block's line a short body keeps in view, 0 none
 }
 
 // usagePacked breaks parts, each a run of words, into lines at most width
@@ -347,17 +351,6 @@ func appendUsagePacked(lines []line, parts [][]span, width int, pad string) []li
 		lines = append(lines, append(line{{text: pad}}, l...))
 	}
 	return lines
-}
-
-func usageRowNote(row line, width int, wide bool, gap, indent string, note span) []line {
-	if note.text == "" {
-		return []line{row}
-	}
-	if wide && row.width()+ansi.StringWidth(gap+note.text) <= width {
-		note.text = gap + note.text
-		return []line{append(row, note)}
-	}
-	return appendUsagePacked([]line{row}, [][]span{usageWords(note.text, note.role)}, width, indent)
 }
 
 // usageWords is text as words for the terminal. Labels come from hosts, so a

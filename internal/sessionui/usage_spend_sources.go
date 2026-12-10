@@ -26,7 +26,6 @@ func (sourceReady) source()   {}
 func (sourceFailed) source()  {}
 
 type spendMsg struct {
-	view       *spendView
 	generation uint64
 	machine    string
 	source     source
@@ -104,7 +103,7 @@ func (m *model) loadSpend() tea.Cmd {
 				q.Del("at")
 				err = read()
 			}
-			msg := spendMsg{view: v, generation: generation, machine: machine.Handle, source: sourceReady{page}}
+			msg := spendMsg{generation: generation, machine: machine.Handle, source: sourceReady{page}}
 			if err != nil {
 				msg.source = sourceFailed{err}
 			}
@@ -119,7 +118,7 @@ func (m *model) loadSpend() tea.Cmd {
 // not return takes the first row.
 func (m *model) acceptSpend(message spendMsg) {
 	v := m.pageSpend()
-	if v != message.view || v.generation != message.generation {
+	if v == nil || v.generation != message.generation {
 		return
 	}
 	v.sources[message.machine] = message.source

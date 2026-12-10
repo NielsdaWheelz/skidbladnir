@@ -46,7 +46,7 @@ type priceDraft struct {
 }
 type priceSave struct {
 	draft    priceDraft
-	edits    api.UsagePrice
+	edits    [4]*float64
 	prepared map[string]api.UsagePriceChange // retain the exact request after dispatch
 	results  map[string]error                // absent while a machine is in flight
 }
@@ -55,6 +55,10 @@ type priceMsg struct {
 	machine  fleetclient.Machine
 	prepared *api.UsagePriceChange
 	err      error
+}
+
+func priceRates(p *api.UsagePrice) [4]**float64 {
+	return [4]**float64{&p.Input, &p.Output, &p.CacheRead, &p.CacheWrite}
 }
 
 // editPrice opens the fold on the model's price as the filter's machines hold
@@ -70,9 +74,9 @@ func (v *spendView) editPrice(model string) {
 		}
 		d.originals[machine.Handle] = s.page.PriceOverrides
 		price := s.page.PriceOverrides[model]
-		for j, r := range []*float64{price.Input, price.Output, price.CacheRead, price.CacheWrite} {
+		for j, field := range priceRates(&price) {
 			rate := ""
-			if r != nil {
+			if r := *field; r != nil {
 				rate = strconv.FormatFloat(*r, 'g', -1, 64)
 			}
 			if i == 0 {
@@ -89,11 +93,10 @@ func (v *spendView) editPrice(model string) {
 	v.price = priceEditing{d}
 }
 
-func (d priceDraft) parseEdits() (api.UsagePrice, error) {
-	var edits api.UsagePrice
-	fields := []**float64{&edits.Input, &edits.Output, &edits.CacheRead, &edits.CacheWrite}
-	for i, p := range fields {
-		if !d.touched[i] {
+func (d priceDraft) parseEdits() ([4]*float64, error) {
+	var edits [4]*float64
+	for i, touched := range d.touched {
+		if !touched {
 			continue
 		}
 		raw := strings.TrimSpace(d.fields[i])
@@ -105,7 +108,7 @@ func (d priceDraft) parseEdits() (api.UsagePrice, error) {
 		if !priceDecimal.MatchString(raw) || err != nil || math.IsInf(n, 0) {
 			return edits, fmt.Errorf("%s needs a nonnegative price", priceFields[i])
 		}
-		*p = &n
+		edits[i] = &n
 	}
 	return edits, nil
 }
@@ -115,17 +118,10 @@ func (s *priceSave) change(original api.UsagePrice) (api.UsagePriceChange, error
 	if s.draft.clear {
 		return change, nil
 	}
-	if s.draft.touched[0] {
-		original.Input = s.edits.Input
-	}
-	if s.draft.touched[1] {
-		original.Output = s.edits.Output
-	}
-	if s.draft.touched[2] {
-		original.CacheRead = s.edits.CacheRead
-	}
-	if s.draft.touched[3] {
-		original.CacheWrite = s.edits.CacheWrite
+	for i, field := range priceRates(&original) {
+		if s.draft.touched[i] {
+			*field = s.edits[i]
+		}
 	}
 	if original.Input == nil {
 		return change, errors.New("input needs a nonnegative price")
@@ -296,7 +292,7 @@ func priceLines(p priceFold, width int, wide bool) (lines []line, focus int) {
 				status = span{text: outcome, role: emberRole}
 			}
 			label := ansi.Truncate(displaytext.SingleLine(machine.Label), width-len(indent)-2-ansi.StringWidth(status.text), "…")
-			lines = append(lines, usageRowNote(line{{text: indent + label + "  "}, status}, width, wide, " · ", indent+"  ", span{text: reason, role: emberRole})...)
+			lines = append(lines, spendRowNote(line{{text: indent + label + "  "}, status}, width, wide, " · ", indent+"  ", span{text: reason, role: emberRole})...)
 		}
 		return lines, len(lines) - 1
 	}
@@ -325,7 +321,7 @@ func priceLines(p priceFold, width int, wide bool) (lines []line, focus int) {
 		if focused {
 			l, focus = append(l, span{text: "▏", role: quietRole}), len(lines)
 		}
-		lines = append(lines, usageRowNote(l, width, wide, "  ", indent+"  ", span{text: note, role: faintRole})...)
+		lines = append(lines, spendRowNote(l, width, wide, "  ", indent+"  ", span{text: note, role: faintRole})...)
 	}
 	return lines, focus
 }

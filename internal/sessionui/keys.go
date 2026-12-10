@@ -43,6 +43,7 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		draft := m.fold.lost
 		draft.text = change(draft.text)
 	case m.fold.usage.spendEntered:
+		// A switch case cannot bind pageSpend's result.
 		// A `mixed` or `unread` field holds no value, so the first character
 		// replaces it.
 		editing, ok := m.spend.price.(priceEditing)

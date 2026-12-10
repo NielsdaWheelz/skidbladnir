@@ -127,7 +127,8 @@ func (m *model) browserStatus() []statusCondition {
 			conditions = append(conditions, statusIssue{"read", r.owner.Machine, "child work", r.key.ref.Encode(), r.owner.Session.Name + " · child work unavailable"})
 		}
 	}
-	if v := m.spend; m.fold.usage.spend {
+	if m.fold.usage.spend {
+		v := m.spend
 		for _, machine := range v.counting() {
 			if failed, ok := v.sources[machine.Handle].(sourceFailed); ok {
 				conditions = append(conditions, statusIssue{"read", machine.Handle, "usage history", machine.Handle, machine.Label + " · usage history unavailable · " + reviewError(failed.err)})

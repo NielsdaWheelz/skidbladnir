@@ -32,6 +32,7 @@ func (offerReading) offer() {}
 func (offerReady) offer()   {}
 func (offerFailed) offer()  {}
 
+// The package imports review, so the reset question's union takes the quota prefix.
 type quotaReview interface{ quotaReview() }
 type reviewNone struct{}
 type reviewAsking struct{ quotaConfirmation }
@@ -312,7 +313,11 @@ func (m *model) quotaKeyTable() []key {
 	return keys
 }
 
+// quotaBlocks draws only selectable resets, so enter acts on what is shown.
 func (m *model) quotaBlocks(width int) []usageBlock {
+	if m.usage == nil {
+		return nil
+	}
 	o := m.quotaDetails.offer
 	if ready, ok := o.(offerReady); ok {
 		o = offerFailed{}
@@ -323,20 +328,12 @@ func (m *model) quotaBlocks(width int) []usageBlock {
 			o = ready
 		}
 	}
-	var rows []usageRow
-	if m.usage != nil {
-		rows = m.usageRows()
-	}
-	return quotaLines(rows, m.quotaDetails.key, o, width, m.ground.raise == nil, m.now)
+	return quotaLines(m.usageRows(), m.quotaDetails.key, o, width, m.ground.raise == nil, m.now)
 }
 
 // quotaLines paints the quota view: the legend, then a block per account,
-// fleet order. rows is nil before the first read. The cursor's block adds
-// what enter would act on.
+// fleet order. The cursor's block adds what enter would act on.
 func quotaLines(rows []usageRow, cursor string, o offer, width int, plain bool, now time.Time) []usageBlock {
-	if rows == nil {
-		return nil
-	}
 	if len(rows) == 0 {
 		return []usageBlock{{lines: []line{{{text: "no quota profiles", role: mutedRole, italic: true}}}}}
 	}
