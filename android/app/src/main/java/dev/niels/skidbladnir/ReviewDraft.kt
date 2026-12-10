@@ -868,7 +868,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             if (command != null && sideChatCommand(command.note) != command) {
                 throw ReviewCallFailure(null, "Side chat command changed")
             }
-            val authority = api.lifecycleAuthority(host)
+            val authority = api.lifecycleCapabilities(host).identity
             if (source.copy(throughTurn = null) != sideChatSource()) throw ReviewCallFailure(null, "Conversation changed · reopen side chat")
             val operation = LifecycleOperationKey(authority.storeIncarnation, reviewId())
             SideChatAttempt(operation.id, source, command = command, operation = operation).also { persist { copy(sideChat = it) } }

@@ -1,13 +1,9 @@
 package dev.niels.skidbladnir
 
-import kotlinx.serialization.json.decodeFromJsonElement
-
-import kotlinx.serialization.json.JsonPrimitive
-
-import kotlinx.serialization.json.jsonObject
-
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 
 @Serializable internal data class LifecycleParentEndpoint(val target: LifecycleLiveTarget, val incarnation: String, val sessionId: String? = null) {
     init { LifecycleOperationKey(incarnation, sessionId ?: incarnation) }
@@ -28,6 +24,7 @@ import kotlinx.serialization.json.Json
         require(members.map { it.target.address }.distinct().size == members.size)
     }
     fun members() = listOfNotNull(expected.child, expected.parent, next)
+    fun encode() = parentJson.encodeToString(serializer(), this)
 }
 
 @Serializable internal data class LifecycleParentAttempt(val operation: LifecycleOperationKey, val request: LifecycleParentRequest) {
@@ -49,12 +46,13 @@ import kotlinx.serialization.json.Json
 internal enum class ParentEditAction { Observe, Continue, Cancel }
 private val parentJson = Json(productJson) { explicitNulls = true }
 
-internal suspend fun GatewayClient.readParentAuthority(credential: MachineCredential): GatewayResult<LifecycleAuthority> =
-    call(credential, "GET", listOf("v2", "capabilities"), null, 200, { raw ->
-        val body = productJson.parseToJsonElement(raw).jsonObject
-        if (body["currentProtocol"] != JsonPrimitive(CURRENT_PROTOCOL)) throw LifecycleProtocolMismatch()
-        productJson.decodeFromJsonElement<LifecycleAuthority>(body).also { require(it.host == credential.machine.handle) }
-    })
+internal fun decodeSavedParentAttempt(raw: String): LifecycleParentAttempt? {
+    val attempt = productJson.parseToJsonElement(raw).jsonObject
+    val hub = attempt["request"]?.jsonObject?.get("hub")?.jsonObject
+    // The hub refused advertisements before recording a grant.
+    if (hub != null && hub.keys.any { it in setOf("checkout", "launchProfiles", "managedOrchestration", "currentProtocol") }) return null
+    return productJson.decodeFromJsonElement<LifecycleParentAttempt>(attempt)
+}
 
 internal suspend fun GatewayClient.readLifecycleParent(
     credential: MachineCredential, target: LifecycleLiveTarget,
@@ -77,8 +75,7 @@ internal suspend fun GatewayClient.parentEdit(
     val path = listOf("v2", "parent-edits", attempt?.operation?.toString() ?: "active")
     val body = when (action) {
         ParentEditAction.Observe -> null
-        ParentEditAction.Continue, ParentEditAction.Cancel ->
-            parentJson.encodeToString(LifecycleParentRequest.serializer(), requireNotNull(attempt).request)
+        ParentEditAction.Continue, ParentEditAction.Cancel -> requireNotNull(attempt).request.encode()
     }
     return call(credential, if (body == null) "GET" else "PUT",
         if (action == ParentEditAction.Cancel) path + "abort" else path, body, 200, { raw ->

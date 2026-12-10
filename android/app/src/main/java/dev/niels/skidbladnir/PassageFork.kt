@@ -20,13 +20,14 @@ import kotlinx.serialization.Serializable
     fun workspaceSelection(machine: MachineHandle) = WorkspaceTrustSelection(machine, profile, conversation.account, cwd, id)
 
     suspend fun claim(api: ReviewGateway, machine: MachineHandle, pin: (PassageFork) -> Unit): LifecycleLiveTarget {
-        val authority = api.lifecycleAuthority(machine)
+        val capabilities = api.lifecycleCapabilities(machine)
+        val authority = capabilities.identity
         val credential = api.paired(machine)
         if (operation != null && enrollment != authority.enrollment) throw ReviewCallFailure(null, "Fork host enrollment changed · select the conversation again")
         if (operation == null && predecessor) {
             val historical = LifecycleOperationKey.predecessor(machine, id)
                 ?: throw ReviewCallFailure(null, "Older fork has no verified launch receipt · select it from saved conversations")
-            when (val result = GatewayClient.passageForkLaunch(credential, authority, this, historical, null, observe = true, retryUnobserved = false)) {
+            when (val result = GatewayClient.passageForkLaunch(credential, capabilities, this, historical, null, observe = true, retryUnobserved = false)) {
                 is GatewayResult.Success -> return result.value
                 is GatewayResult.Failure -> {
                     val failure = result.failure as? GatewayFailure.Api
@@ -56,7 +57,7 @@ import kotlinx.serialization.Serializable
             api.requireManagedSession(machine)
             pin(copy(opening = true, operation = key, enrollment = authority.enrollment, launchDirectory = directory, predecessor = false))
         }
-        return when (val result = GatewayClient.passageForkLaunch(credential, authority, this, key, directory,
+        return when (val result = GatewayClient.passageForkLaunch(credential, capabilities, this, key, directory,
             observe = operation != null, retryUnobserved = !recoveringOldScope)) {
             is GatewayResult.Success -> result.value
             is GatewayResult.Failure -> throw result.failure.reviewCallFailure()

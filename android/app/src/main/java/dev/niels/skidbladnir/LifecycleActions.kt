@@ -65,9 +65,10 @@ internal sealed interface SourceShellRecovery {
 }
 
 internal suspend fun GatewayClient.passageForkLaunch(
-    credential: MachineCredential, authority: LifecycleAuthority, fork: PassageFork, key: LifecycleOperationKey,
+    credential: MachineCredential, capabilities: LifecycleCapabilities, fork: PassageFork, key: LifecycleOperationKey,
     directory: String?, observe: Boolean, retryUnobserved: Boolean,
 ): GatewayResult<LifecycleLiveTarget> {
+    val authority = capabilities.identity
     val route = listOf("v2", "launches", key.toString())
     suspend fun read(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, null, { raw ->
         productJson.decodeFromString<LifecycleLaunchReceipt>(raw).also {
@@ -81,7 +82,7 @@ internal suspend fun GatewayClient.passageForkLaunch(
         }
     }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
     val result = if (directory == null) read(null) else {
-        val enrollment = authority.launchProfiles[fork.profile]
+        val enrollment = capabilities.launchProfiles[fork.profile]
             ?: return GatewayResult.Failure(gatewayApiFailure("PassageForkUnavailable", "Choose an available enrolled profile."))
         val expected = fork.expectedConversation()
         val command = buildJsonObject {
@@ -150,9 +151,9 @@ internal suspend fun GatewayClient.observeLostSourceShell(
         return GatewayResult.Failure(gatewayApiFailure("MachineIdentityMismatch", "Original shell launch host changed"))
     }
     if (!launch.matchesEnrollment(authority)) return GatewayResult.Success(SourceShellRecovery.Historical(null))
-    val current = when (val result = readParentAuthority(credential)) {
+    val current = when (val result = readLifecycleCapabilities(credential)) {
         is GatewayResult.Failure -> return result
-        is GatewayResult.Success -> result.value
+        is GatewayResult.Success -> result.value.identity
     }
     if (!launch.matchesEnrollment(current)) return GatewayResult.Success(SourceShellRecovery.Historical(null))
     val historical = !launch.matchesAuthority(current)
@@ -184,9 +185,9 @@ internal suspend fun GatewayClient.observeLostSourceShell(
                     SourceShellRecovery.Ended(failure.message)
                 }
             }
-            when (val confirmed = readParentAuthority(credential)) {
+            when (val confirmed = readLifecycleCapabilities(credential)) {
                 is GatewayResult.Failure -> return confirmed
-                is GatewayResult.Success -> if (!launch.matchesAuthority(confirmed.value)) {
+                is GatewayResult.Success -> if (!launch.matchesAuthority(confirmed.value.identity)) {
                     return GatewayResult.Success(SourceShellRecovery.Historical(receipt.phase, receipt.reason))
                 }
             }

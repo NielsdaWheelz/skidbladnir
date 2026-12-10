@@ -421,8 +421,8 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         }
     }
 
-    suspend fun lifecycleAuthority(machine: MachineHandle): LifecycleAuthority =
-        when (val result = GatewayClient.readParentAuthority(paired(machine))) {
+    suspend fun lifecycleCapabilities(machine: MachineHandle): LifecycleCapabilities =
+        when (val result = GatewayClient.readLifecycleCapabilities(paired(machine))) {
             is GatewayResult.Success -> result.value
             is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
         }

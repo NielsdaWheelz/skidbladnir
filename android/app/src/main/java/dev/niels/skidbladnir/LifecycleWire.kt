@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Transient
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
@@ -16,8 +17,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 
 internal const val CURRENT_HEADER = "X-Skid-Current"
 internal const val CURRENT_PROTOCOL = "current/2"
@@ -231,14 +234,33 @@ internal class LifecycleProtocolMismatch : IllegalArgumentException()
 
 @Serializable internal data class LifecycleAuthority(
     val protocol: String, val host: MachineHandle, val enrollment: String, val storeIncarnation: String,
-    val launchProfiles: Map<String, String> = emptyMap(),
-    val checkout: String? = null,
 ) {
     init {
         if (protocol != LIFECYCLE_PROTOCOL) throw LifecycleProtocolMismatch()
         require(enrollmentID.matches(enrollment) && hostID.matches(host.encoded) && uuid.matches(storeIncarnation))
     }
 }
+
+@Serializable internal data class LifecycleCapabilities(
+    private val protocol: String, private val host: MachineHandle, private val enrollment: String, private val storeIncarnation: String,
+    val checkout: String? = null,
+    val launchProfiles: Map<String, String> = emptyMap(),
+    val managedOrchestration: String? = null,
+    val currentProtocol: String? = null,
+) {
+    @Transient val identity = LifecycleAuthority(protocol, host, enrollment, storeIncarnation)
+}
+
+internal fun decodeLifecycleCapabilities(raw: String): LifecycleCapabilities {
+    val body = productJson.parseToJsonElement(raw).jsonObject
+    if (body["currentProtocol"] != JsonPrimitive(CURRENT_PROTOCOL)) throw LifecycleProtocolMismatch()
+    return productJson.decodeFromJsonElement<LifecycleCapabilities>(body)
+}
+
+internal suspend fun GatewayClient.readLifecycleCapabilities(credential: MachineCredential): GatewayResult<LifecycleCapabilities> =
+    call(credential, "GET", listOf("v2", "capabilities"), null, 200, { raw ->
+        decodeLifecycleCapabilities(raw).also { require(it.identity.host == credential.machine.handle) }
+    })
 
 @Serializable internal data class RecoverySlot(val sessionId: String, val revision: Long) {
     init { require(uuid.matches(sessionId) && revision > 0) }

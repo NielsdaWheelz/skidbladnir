@@ -56,11 +56,11 @@ internal class ParentEdits(
         val paired = withContext(Dispatchers.IO) { store.association() }?.takeIf { it.joined && it.fleetId.matches(Regex("[a-f0-9]{64}")) }
             ?: throw ReviewCallFailure(null, "Fleet membership unavailable")
         val credential = paired.hubCredential() ?: throw ReviewCallFailure(null, "Parent hub unavailable")
-        return Hub(paired.fleetId, credential, GatewayClient.readParentAuthority(credential).value())
+        return Hub(paired.fleetId, credential, GatewayClient.readLifecycleCapabilities(credential).value().identity)
     }
 
     private fun saved(fleet: String): LifecycleParentAttempt? = keys.getString(fleet, null)?.let {
-        try { productJson.decodeFromString<LifecycleParentAttempt>(it) }
+        try { decodeSavedParentAttempt(it).also { attempt -> if (attempt == null) keys.edit().remove(fleet).apply() } }
         catch (_: IllegalArgumentException) { throw ReviewCallFailure(null, "Saved parent change unreadable") }
     }
 

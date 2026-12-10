@@ -206,8 +206,8 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
             throw ReviewCallFailure(null, "Child placement changed · start a new question")
         }
         val placement = existingPlacement ?: run {
-            val source = api.lifecycleAuthority(parent.lifetime.machine)
-            val destination = if (chosen.machine == source.host) source else api.lifecycleAuthority(chosen.machine)
+            val source = api.lifecycleCapabilities(parent.lifetime.machine).identity
+            val destination = if (chosen.machine == source.host) source else api.lifecycleCapabilities(chosen.machine).identity
             if (parentTarget.address.enrollment != source.enrollment) throw ReviewCallFailure(null, "Parent enrollment changed")
             LifecycleChildAdmission(reviewId(), parentTarget, source.storeIncarnation, destination.host, destination.enrollment,
                 LifecycleOperationKey(destination.storeIncarnation, aside)).also {
