@@ -425,12 +425,27 @@ step, a failure printing its seed:
   save changes nothing.
 - **totals.** every total is the sum over counted machines; every other
   machine in the filter is marked.
-- **never rebuilt.** a price request that was sent is resent as the same bytes.
-- **fit.** for every width from 23 to 200: no line is wider than the width, no
-  word is cut except a label ending in `…`, and the gauge starts in the same
-  column on every row of the page.
+- **never rebuilt.** a price request that was sent is resent as the same
+  bytes, and none goes to a machine that saved.
+- **request.** each read asks for the view's range, provider and account,
+  once per machine in the filter. each price save names the row's model,
+  trimmed, and goes only to the machines the filter held when its fold
+  opened; the fold closes with its receipt only when all of them have saved.
+- **fit.** no drawn line is wider than the body, and the body is as wide as
+  the pane gives.
 
-two table tests on the model:
+the walk's fleet is the test's own: every dial reaches it over an in-memory
+pipe, so the page's real commands run and no socket opens. its clock is the
+test's too, so a seed replays on any day. it ends by failing if a state it
+relies on was never reached (a retry, a stale reply of each kind, a filtered
+save, a narrow fold, a scrolled page), so a later change cannot blind it
+unseen.
+
+two fit tables, one per view, sweep every width from 23 to 200: no line is
+wider than the width, no word is cut except a label ending in `…`, and the
+gauge starts in the same column on every row of the page.
+
+two more table tests on the model:
 
 - **spends what was shown.** each of profile, account labels, count, order,
   machine, seat and grant, changed between `enter` and `y`, makes `y` refuse
