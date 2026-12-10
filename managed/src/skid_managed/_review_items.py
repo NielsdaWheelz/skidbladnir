@@ -135,24 +135,6 @@ def visible_text(text: str) -> str:
     )
 
 
-def command_approval_heading(command: object, heading: str) -> str:
-    if not isinstance(command, str) or not command.strip():
-        return heading
-    first, newline, _ = command.strip().partition("\n")
-    short = first[:160] + ("…" if newline or len(first) > 160 else "")
-    return f"command approval · {short}\n{heading}"
-
-
-def file_approval_heading(tool: str, path: object, heading: str, count: int = 1) -> str:
-    if not isinstance(path, str) or not path or not (name := os.path.basename(path)):
-        return heading
-    # The review form below this heading retains the exact paths and proposed contents.
-    target = ("…/" if name != path else "") + visible_text(name).replace("\n", "\\n")
-    if count > 1:
-        target += f" (+{count - 1} more)"
-    return f"{tool} approval · {target}\n{heading}"
-
-
 def display_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 

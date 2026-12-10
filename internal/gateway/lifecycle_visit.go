@@ -452,20 +452,22 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCurrentSample) error {
 	settings, cancelSettings := context.WithTimeout(parent, 200*time.Millisecond)
 	defer cancelSettings()
-	agents := make(map[api.SessionBinding]api.Agent)
-	maps.Copy(agents, sample.agents)
+	agents := make(map[api.SessionBinding]sessions.CurrentAgentSample, len(sample.agents))
+	for binding, agent := range sample.agents {
+		agents[binding] = sessions.CurrentAgentSample{Agent: agent}
+	}
 	var probes sync.WaitGroup
 	var mu sync.Mutex
-	publish := func(binding api.SessionBinding, agent api.Agent) {
+	publish := func(binding api.SessionBinding, sample sessions.CurrentAgentSample) {
 		mu.Lock()
-		agents[binding] = agent
+		agents[binding] = sample
 		mu.Unlock()
 	}
 	for _, row := range sample.existing {
 		if binding, managed := row.Target.Binding.(api.ManagedBinding); managed {
 			probes.Go(func() {
-				if agent := g.currentManagedAgent(settings, row.Target.Address.Instance, binding); agent != nil {
-					publish(binding, *agent)
+				if observed := g.currentManagedAgent(settings, row.Target.Address.Instance, binding); observed != nil {
+					publish(binding, *observed)
 				}
 			})
 		}
@@ -476,7 +478,7 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 			if selection != (sessionselection.Selection{}) {
 				agent := apiSession(session, session.Open()).Agent
 				agent.Selection = selection
-				publish(binding, *agent)
+				publish(binding, sessions.CurrentAgentSample{Agent: *agent})
 			}
 		})
 	}
@@ -500,7 +502,7 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 	return errors.Join(result, g.sessions.MaintainNativeNames(names, sample.native))
 }
 
-func (g *Gateway) currentManagedAgent(ctx context.Context, instance api.InstanceID, binding api.ManagedBinding) *api.Agent {
+func (g *Gateway) currentManagedAgent(ctx context.Context, instance api.InstanceID, binding api.ManagedBinding) *sessions.CurrentAgentSample {
 	conversation, err := g.lifecycle.Writer(ctx, instance)
 	if err != nil || conversation.Thread != binding.Conversation || conversation.Account != binding.Account.Scope() {
 		return nil
@@ -514,8 +516,11 @@ func (g *Gateway) currentManagedAgent(ctx context.Context, instance api.Instance
 		return nil
 	}
 	agent := observed.Agent
-	return &api.Agent{Provider: agent.Provider.String(), PID: int64(agent.PID), StartIdentity: string(agent.StartIdentity),
-		Profile: string(agent.Profile), Label: observed.AgentLabel, SessionProtocol: api.ManagedSessionProtocol, Selection: observed.Selection}
+	return &sessions.CurrentAgentSample{
+		Agent: api.Agent{Provider: agent.Provider.String(), PID: int64(agent.PID), StartIdentity: string(agent.StartIdentity),
+			Profile: string(agent.Profile), Label: observed.AgentLabel, SessionProtocol: api.ManagedSessionProtocol, Selection: observed.Selection},
+		Status: observed.TerminalStatus,
+	}
 }
 
 func (g *Gateway) watchLifecycleCurrent(w http.ResponseWriter, r *http.Request) {

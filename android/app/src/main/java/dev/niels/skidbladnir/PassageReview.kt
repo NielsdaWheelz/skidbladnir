@@ -42,14 +42,14 @@ internal class Reading(val blocks: List<ReviewBlock>) {
             windows += Window(block, length)
             append(block.visibleText)
             val question = block.messageQuestion
-            if (question?.isMessageQuestion == true && !block.moreInItem) {
+            if (question != null && !block.moreInItem) {
                 val start = length
-                append('\n').append(when (question.status) {
+                append('\n').append(when (val state = question.status) {
                     null -> "Optional question · pending"
-                    "claimed" -> "Answer claimed · awaiting delivery"
-                    else -> messageQuestionOutcome(question.status, !question.answerRoot.isNullOrBlank()) ?: "Answer outcome unknown"
+                    MessageQuestionState.Claimed -> "Answer claimed · awaiting delivery"
+                    else -> messageQuestionOutcome(state, !question.answerRoot.isNullOrBlank()) ?: "Answer outcome unknown"
                 })
-                if (question.status == "refused") question.answerUnavailableReason?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
+                if (question.status == MessageQuestionState.Refused) question.reason?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
                 for ((index, field) in question.fields.withIndex()) {
                     val answer = question.answers.firstOrNull { it.ordinal == field.ordinal } ?: continue
                     append("\n").append(index + 1).append(". ")
@@ -175,7 +175,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         }
     }
     private var refreshWindow = false
-    var notificationPrompt by mutableStateOf<ReviewInteraction?>(null)
+    var notificationPrompt by mutableStateOf<ReviewRequest?>(null)
     var messageQuestionOpen = false
     var workCurrent by mutableStateOf(false)
         private set
@@ -252,14 +252,14 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
 
     fun park() { workCurrent = false }
 
-    suspend fun noticeRequest(provider: AgentProvider?, decision: NotificationDecision): ReviewInteraction? {
+    suspend fun noticeRequest(provider: AgentProvider?, decision: NotificationDecision): ReviewRequest? {
         val scope = provider?.let { ReviewConversation(it.name, decision.account, decision.thread) }
         if (scope == null && lifecycleTarget == null) return null
         poll(expected = scope, fullPage = true)
         val page = latest ?: return null
-        if (!workCurrent || page.epoch != decision.epoch || page.target?.word("account") != decision.account ||
-            page.target.word("thread") != decision.thread || MANAGED_SESSION_PROTOCOL !in page.capabilities) return null
-        return page.interactions().singleOrNull { it.id == decision.id && it.requestId.orEmpty() == decision.requestId.orEmpty() }
+        if (!workCurrent || page.target?.word("account") != decision.account ||
+            page.target.word("thread") != decision.thread || REQUESTS_CAPABILITY !in page.capabilities) return null
+        return page.awaiting.requests.singleOrNull { it.handle == decision.handle }
     }
 
     suspend fun poll(expected: ReviewConversation? = if (pane.lifetime.conversationId == null) latest?.conversation else null,

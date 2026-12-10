@@ -55,7 +55,8 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	p.figureButton = passageFigureButton{}
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
-	rows, caret := p.paintRows(width, height, ownsKeys)
+	overlay := p.activeOverlay()
+	rows, caret := p.paintRows(width, height, ownsKeys, overlay)
 	if ownsKeys && caret == nil {
 		caret = p.ground.fieldCaret(p.panelFieldHits)
 	}
@@ -68,7 +69,7 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 		}
 	}
 	// The terminal may still show this frame while a later layout is pending.
-	panelHits, panelX, panelWidth := p.panelHits, p.startX, p.textW
+	panelHits, pendingHits, panelX, panelWidth := p.panelHits, p.pendingHits, p.startX, p.textW
 	composerHit, panelFieldHits := p.composerHit, p.panelFieldHits
 	panel := p.work
 	var workHits map[int]func() tea.Cmd
@@ -86,27 +87,29 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	pointer := func(msg tea.MouseMsg) tea.Cmd {
 		p.shellHit = shell
 		mouse := msg.Mouse()
-		p.fieldMouseHandled = p.composerPointer(msg, composerHit) ||
-			p.browser.fieldPointer(msg, hitField(panelFieldHits, mouse.X, mouse.Y), p.panelFieldHits)
+		currentOverlay := overlay == p.activeOverlay()
+		p.fieldMouseHandled = currentOverlay && (overlay == noOverlay && p.composerPointer(msg, composerHit) ||
+			p.browser.fieldPointer(msg, hitField(panelFieldHits, mouse.X, mouse.Y), p.panelFieldHits))
 		if p.fieldMouseHandled {
 			return nil
 		}
-		if _, wheel := msg.(tea.MouseWheelMsg); wheel {
-			cell := image.Pt(mouse.X, mouse.Y)
-			p.wheelTranscript = cell.In(transcript) && cell.In(p.transcriptRect()) && scope == p.readingScope()
-		}
+		cell := image.Pt(mouse.X, mouse.Y)
+		_, wheel := msg.(tea.MouseWheelMsg)
+		p.wheelTranscript = wheel && currentOverlay && cell.In(transcript) && cell.In(p.transcriptRect()) && scope == p.readingScope()
 		p.clickedRead = readingButtonAt(readButtons, mouse.X, mouse.Y)
 		p.pointerPainted = passageHitAt(hits, mouse.X, mouse.Y)
 		click, ok := msg.(tea.MouseClickMsg)
 		p.clickedAnswer = answerHit{}
+		p.clickedPending = pendingHit{}
 		p.clickedWork = nil
+		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth {
+			p.clickedPending = pendingHits[click.Y]
+		}
 		if ok && click.Button == tea.MouseLeft && panel != nil && panel == p.work && frameWidth == p.width && frameHeight == p.height && click.X >= panelX && click.X < panelX+panelWidth {
 			p.clickedWork = workHits[click.Y]
 		}
 		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && frameWidth == p.width && frameHeight == p.height && panelX == p.startX && panelWidth == p.textW && panelHits[click.Y].same(p.panelHits[click.Y]) {
 			p.clickedAnswer = panelHits[click.Y]
-		} else if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && panelHits[click.Y].activity.kind != "" {
-			p.clickedAnswer.activity.kind = "changed"
 		}
 		return nil
 	}
@@ -117,11 +120,12 @@ const readerRows, readerColumns = 6, 12
 
 func (p *passageView) fitsStage() bool { return p.width >= readerColumns && p.height >= readerRows }
 
-func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *tea.Cursor) {
+func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passageOverlay) ([]string, *tea.Cursor) {
 	transcriptHeight := 0
 	defer func() { p.setTranscriptHeight(transcriptHeight) }()
 	p.panelHits, p.panelFieldHits = nil, nil
 	p.composerHit = composerHit{}
+	p.painted, p.pendingHits = nil, nil
 	p.keysPaint = passageKeys{}
 	p.promptHit = promptHint{}
 	p.composerY = -1
@@ -154,13 +158,18 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 	}
 	if p.terminalDrawer != nil {
 		p.paintTerminal(place, p.width-rail, rail-1)
-		drawerKeys := p.keysPaint
-		defer func() { p.keysPaint = drawerKeys }()
+		if overlay == terminalOverlay {
+			drawerKeys := p.keysPaint
+			defer func() { p.keysPaint = drawerKeys }()
+		}
 	}
 	stage := func(y int, text string) { place(p.startX, y, p.textW, text) }
 	bold := func(text string) string { return p.ground.renderLine(line{{text: text, bold: true}}) }
 	p.paintHeading(place)
-	if v := p.linkedFile; v != nil {
+	side := 0
+	switch overlay {
+	case linkedFileOverlay:
+		v := p.linkedFile
 		stage(2, "linked file · "+displaytext.SingleLine(v.name))
 		for i, line := range v.rows(p.textW, max(1, p.height-4)) {
 			stage(4+i, line)
@@ -174,24 +183,22 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		}
 		p.paintModalFooter(stage, hint)
 		return lines, nil
-	}
-	if p.outputActions != nil {
+	case outputOverlay:
 		p.paintOutputActions(stage)
 		return lines, nil
-	}
-	if v := p.attachmentPreview; v != nil {
+	case attachmentPreviewOverlay:
+		v := p.attachmentPreview
 		stage(2, "preview · "+displaytext.SingleLine(v.name))
 		for i, line := range v.rows(p.textW, max(1, p.height-4)) {
 			stage(4+i, line)
 		}
 		p.paintModalFooter(stage, "↑↓ scroll · esc back")
 		return lines, nil
-	}
-	if p.attachmentPicker != nil {
+	case attachmentPickerOverlay:
 		p.paintAttachments(stage)
 		return lines, nil
-	}
-	if selected := p.promptEdit; selected != nil {
+	case promptEditOverlay:
+		selected := p.promptEdit
 		stage(2, bold("edit from here?"))
 		row := 4
 		choices := []string{"rewind chat to before this message. its prompt and attachments return to your draft.", "enter  rewind chat and keep files"}
@@ -207,20 +214,15 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		}
 		p.paintModalFooter(stage, "esc cancel")
 		return lines, nil
-	}
-	if p.lifecycle != nil {
+	case lifecycleOverlay:
 		content := p.lifecycle.lines(p.textW)
 		for i, row := range content[:min(len(content)-1, max(0, height-4))] {
 			p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, 2+i)
 			stage(2+i, p.ground.renderLine(row))
 		}
 		p.paintModalFooter(stage, content[len(content)-1][0].text)
-		if ownsKeys {
-			return lines, p.ground.fieldCaret(p.panelFieldHits)
-		}
 		return lines, nil
-	}
-	if len(p.switchChoices) != 0 {
+	case switchOverlay:
 		stage(2, bold("switch provider"))
 		stage(3, "keep this conversation and draft")
 		room := max(1, p.height-5)
@@ -234,40 +236,32 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		}
 		p.paintModalFooter(stage, "↑↓ profile · enter switch · esc cancel")
 		return lines, nil
-	}
-	side := p.ledgerSideWidth()
-	if p.detail != nil && side == 0 {
-		p.paintDetail(stage)
-		return lines, nil
-	}
-	if p.work != nil && p.threadPicker == nil && p.answer == nil {
-		p.paintWork(stage)
-		if ownsKeys {
-			return lines, p.ground.fieldCaret(p.panelFieldHits)
+	case detailOverlay:
+		side = p.ledgerSideWidth()
+		if side == 0 {
+			p.paintDetail(stage)
+			return lines, nil
 		}
+	case workOverlay:
+		p.paintWork(stage)
 		return lines, nil
-	}
-	if p.inputHistory != nil {
+	case inputHistoryOverlay:
 		p.paintInputHistory(stage)
 		return lines, nil
-	}
-	if p.threadPicker != nil {
+	case threadPickerOverlay:
 		p.paintThreadPicker(stage)
 		return lines, nil
-	}
-	if p.workspacePicker != nil {
+	case workspaceOverlay:
 		p.paintWorkspace(stage)
 		return lines, nil
-	}
-	if p.transcript != nil && p.transcript.mode != "" {
+	case transcriptOverlay:
 		p.paintTranscript(stage)
 		return lines, nil
-	}
-	if p.stashPicker != nil {
+	case stashOverlay:
 		p.paintStash(stage)
 		return lines, nil
 	}
-	if p.child != nil && p.focus == passageEditor && p.commandsMenu == nil && !p.modelOpen() {
+	if p.child != nil && p.focus == passageEditor && overlay == noOverlay {
 		stage(2, bold("new session"))
 		if p.child.preview || p.child.Trust != nil {
 			for i, text := range p.childLines() {
@@ -284,18 +278,19 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			stage(4+i, p.ground.renderLine(row))
 		}
 	}
-	panel := p.bottomPanel()
+	var panel *passagePanel
+	if overlay == commandsOverlay || overlay == messageQuestionOverlay {
+		panel = p.bottomPanel()
+	}
 	bottom := height
 	var caret *tea.Cursor
 	var footer, right string
-	typing := ownsKeys && p.focus == passageEditor && p.terminalDrawer == nil && !p.readerModal() && !p.editorTransferPending() &&
+	draftKeys := ownsKeys && p.focus == passageEditor && overlay == noOverlay && !p.editorTransferPending()
+	typing := draftKeys && p.local.Switch == nil &&
 		(p.child == nil || p.child.field == childQuestion && !p.child.busy() && !p.child.Confirmed)
 	if panel != nil {
 		bottom, footer = p.paintPanel(panel, bottom, stage)
-		if ownsKeys {
-			caret = p.ground.fieldCaret(p.panelFieldHits)
-		}
-		if p.commandsMenu == nil && p.waiting == nil && p.answer != nil {
+		if overlay == messageQuestionOverlay {
 			draft := p.composerDraft()
 			if len(draft.words)+len(draft.files)+len(draft.refs) != 0 {
 				n := 1
@@ -312,10 +307,23 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		}
 	} else {
 		bottom, caret = p.paintComposer(bottom, typing, stage)
-		bottom = p.paintActivity(bottom, stage)
+		bottom = p.paintPending(bottom, stage)
 		footer = p.footerHint()
-		if typing && p.child == nil {
-			footer = "shift+enter newline · ctrl+g commands · ctrl+f find · ctrl+↑ messages · ctrl+] d leave"
+		if draftKeys && p.child == nil && !typing {
+			footer = "shift+tab pending · ctrl+g switch to check · ctrl+] d leave"
+		} else if typing && p.child == nil {
+			destination := "messages"
+			if p.hasOpenRequest() {
+				destination = "answer"
+			} else if len(p.painted) > 0 {
+				destination = "pending"
+			}
+			footer = "shift+tab " + destination + " · "
+			footer += "shift+enter newline · ctrl+g commands · ctrl+f find · "
+			if p.previous != nil {
+				footer += "ctrl+] b back · "
+			}
+			footer += "ctrl+] d leave"
 			if p.note {
 				footer = "esc main draft · " + footer
 			}
@@ -323,9 +331,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 	}
 	if p.child != nil && p.composerY >= 0 {
 		p.panelFieldHits = slices.DeleteFunc(p.panelFieldHits, func(hit fieldHit) bool { return hit.y >= p.composerY })
-		if caret == nil && ownsKeys {
-			caret = p.ground.fieldCaret(p.panelFieldHits)
-		}
 	}
 	if p.canGoLive() && footer != "" {
 		verb := "live"
@@ -337,12 +342,12 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 				verb = fmt.Sprintf("%d new below", r.newBelow)
 			}
 		}
-		footer = "ctrl+end " + verb + " · " + footer
+		footer += " · ctrl+end " + verb
 	}
-	if undo := p.triage.caption(); undo != "" && p.terminalDrawer == nil {
+	if undo := p.triage.caption(); undo != "" && (overlay == noOverlay || overlay == messageQuestionOverlay) && p.terminalDrawer == nil && p.local.Switch == nil {
 		footer = strings.TrimSuffix("ctrl+z "+undo+" · "+footer, " · ")
 	}
-	p.keysPaint = passageKeys{words: footer, right: right, rank: typing && p.child == nil}
+	p.keysPaint = passageKeys{words: footer, right: right, rank: draftKeys && p.child == nil}
 	if p.latest.CurrentRoot != "" && bottom > 1 {
 		bottom--
 		live := line{{text: "  ▸ ", role: frostRole}, {text: p.liveStep()}}
@@ -356,7 +361,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		stage(bottom, p.ground.renderLine(frameLine(live, stop, p.textW)))
 	}
 	if p.child == nil || p.focus != passageEditor {
-		if p.answer == nil && p.commandsMenu == nil && !p.modelOpen() && p.window.WorkInspection == nil {
+		if overlay != commandsOverlay && overlay != modelOverlay && overlay != messageQuestionOverlay && p.window.WorkInspection == nil {
 			bottom = p.paintReadingActions(bottom, stage)
 		}
 		if p.window.OmittedBefore {
@@ -382,7 +387,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			}
 		} else if height > 0 {
 			transcriptHeight = height
-			p.paintRegion(height, ownsKeys && p.detail == nil, place)
+			p.paintRegion(height, ownsKeys && overlay != detailOverlay, place)
 		}
 	}
 	if side > 0 {
@@ -423,13 +428,7 @@ func (p *passageView) keysLine(width, count int) line {
 		if hintRoom == cells {
 			footer = key
 		}
-		for ansi.StringWidth(footer) > hintRoom {
-			cut := strings.LastIndex(footer, " · ")
-			if cut < 0 {
-				break
-			}
-			footer = footer[:cut]
-		}
+		footer = dropPhrases(footer, hintRoom)
 	}
 	footer = ansi.Truncate(footer, hintRoom, "…")
 	hints := keyWords(footer)
@@ -452,11 +451,38 @@ func (p *passageView) paintModalFooter(stage func(int, string), hints ...string)
 	return start
 }
 
+func dropPhrases(text string, room int) string {
+	for ansi.StringWidth(text) > room {
+		cut := strings.LastIndex(text, " · ")
+		if cut < 0 {
+			break
+		}
+		text = text[:cut]
+	}
+	return text
+}
+
 func (p *passageView) footerHint() string {
-	if p.focus == passageShelf && len(p.shelf) > 0 {
-		return "q quote  n note  a ask  j jump  x remove"
-	} else if p.focus == passageConversation && p.book.caret != p.book.anchor {
-		return "shift+arrows select · esc composer"
+	if p.focus == passagePending {
+		for _, r := range p.painted {
+			if r.id == p.item {
+				if r.choices > 0 {
+					return ""
+				}
+				return "↑↓ move · esc draft"
+			}
+		}
+		return "↑ move · ↓/esc draft"
+	} else if p.focus == passageConversation && p.local.Switch != nil {
+		return "↑↓ move · esc draft"
+	} else if p.focus == passageConversation && (p.book.caret != p.book.anchor || p.book.detached != nil) {
+		editor := "draft"
+		if p.child != nil {
+			editor = "question"
+		} else if p.note {
+			editor = "quick message"
+		}
+		return "q to " + editor + " · a to stash · c copy · esc draft"
 	} else if p.focus == passageConversation && p.window.WorkInspection != nil {
 		return "↑↓/pgup/pgdn read · r refresh inspection · esc back"
 	} else if p.focus == passageConversation && p.window.WorkID != "" {
@@ -467,7 +493,11 @@ func (p *passageView) footerHint() string {
 		if p.book.depth != 0 {
 			depth += fmt.Sprintf(" (%d)", p.book.depth)
 		}
-		return "↑↓ row · space fold · i inspect · " + depth + " · esc draft"
+		footer := "↑↓ row · space fold · i inspect · " + depth
+		if p.previous != nil {
+			footer += " · ctrl+] b back"
+		}
+		return footer + " · esc draft"
 	}
 	return ""
 }
@@ -617,9 +647,14 @@ func composerCellWidth(cluster string) int {
 // Reserve the reading on the right before fitting the variable text at the left.
 func frameLine(left line, right string, width int) line {
 	right = ansi.Truncate(displaytext.SingleLine(right), max(0, width/2), "…")
+	return fitFrameLine(left, line{{text: right, role: quietRole}}, width)
+}
+
+func fitFrameLine(left, right line, width int) line {
+	rightWidth := right.width()
 	room := width
-	if right != "" {
-		room -= ansi.StringWidth(right) + 1
+	if rightWidth != 0 {
+		room -= rightWidth + 1
 	}
 	var out line
 	for _, part := range left {
@@ -630,8 +665,9 @@ func frameLine(left line, right string, width int) line {
 		room -= ansi.StringWidth(part.text)
 		out = append(out, part)
 	}
-	if right != "" {
-		out = append(out, span{text: strings.Repeat(" ", max(1, width-out.width()-ansi.StringWidth(right)))}, span{text: right, role: quietRole})
+	if rightWidth != 0 {
+		out = append(out, span{text: strings.Repeat(" ", max(1, width-out.width()-rightWidth))})
+		out = append(out, right...)
 	}
 	return out
 }
@@ -670,9 +706,9 @@ func (p *passageView) paintHeading(place func(int, int, int, string)) {
 		status, words = api.SignUnknown, "offline · "
 	case p.latestFailure != "":
 		status = api.SignUnknown
-	case p.workCurrent && p.hasBlockingInteraction():
+	case p.hasOpenRequest():
 		status = api.SignRequest
-		if !p.showsPendingApproval() {
+		if p.pendingHidden() {
 			words = "needs an answer · "
 		}
 	case p.latest.CurrentRoot != "":
@@ -737,7 +773,6 @@ func (p *passageView) fitAddress(contract sendContract, typing bool, width int) 
 		phrases = append(phrases, phrase{row: line{{text: key, bold: true}, {text: " " + verb, role: quietRole}}, key: binding})
 	}
 	var delivery effect
-	var change toggle
 	var scope draftScope
 	switch c := contract.(type) {
 	case contractChild:
@@ -753,7 +788,6 @@ func (p *passageView) fitAddress(contract sendContract, typing bool, width int) 
 		scope = c.scope
 		say(c.reason)
 		if typing {
-			change = c.toggle
 			if key, verb, ok := strings.Cut(c.recover, " "); ok {
 				bind(0, key, verb)
 			}
@@ -761,16 +795,11 @@ func (p *passageView) fitAddress(contract sendContract, typing bool, width int) 
 	case contractEmpty:
 		scope = c.scope
 		if typing {
-			delivery, change = c.next, c.toggle
 			switch {
 			case c.suggestion != nil && width >= len(usePromptLabel):
 				key, verb, _ := strings.Cut(usePromptLabel, " ")
 				bind(composerTab, key, verb)
 				bind(0, "esc", "dismiss")
-			case change == toggleKeepFullHistory:
-				say("next send compacts first")
-			case change == toggleCancelFresh && delivery != effectNone:
-				say("next message starts fresh")
 			default:
 				if c.slash {
 					bind(0, "/", "commands")
@@ -783,7 +812,7 @@ func (p *passageView) fitAddress(contract sendContract, typing bool, width int) 
 	case contractReady:
 		scope = c.scope
 		if typing {
-			delivery, change = c.enter, c.toggle
+			delivery = c.enter
 			verb := [...]string{
 				effectSend: "send", effectSendFresh: "send fresh", effectSteer: "steer",
 				effectQueueFresh: "queue fresh turn", effectCompactSend: "compact and send",
@@ -804,11 +833,6 @@ func (p *passageView) fitAddress(contract sendContract, typing bool, width int) 
 				}
 			}
 		}
-	}
-	if change != toggleNone {
-		bind(0, compactChord, [...]string{
-			toggleKeepFullHistory: "keep full history", toggleCompactFirst: "compact first", toggleCancelFresh: "cancel fresh",
-		}[change])
 	}
 	ink := quietRole
 	switch delivery {
@@ -989,38 +1013,4 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 		gold = p.ground.pigments[goldRole]
 	}
 	return p.composerY, &tea.Cursor{Position: cell, Color: gold, Shape: tea.CursorBar}
-}
-
-func (p *passageView) recoveryNotice() string {
-	var message string
-	switch {
-	case p.answer != nil:
-		return ""
-	case p.latest.Editor != nil && p.latest.Editor.Pending != "":
-		message = "draft waiting to send · " + withdrawChord + " withdraw"
-		if p.latest.Editor.PendingClaimed {
-			message = "sending…"
-		}
-	default:
-		var recoveries []string
-		if !p.note && len(p.attachmentRecoveries(false)) != 0 {
-			recoveries = append(recoveries, "queued input kept · "+attachmentChord+" to restore")
-		}
-		if notes := p.attachmentRecoveries(true); len(notes) != 0 {
-			state := "recalled"
-			if slices.ContainsFunc(notes, func(e passageQueuedAttachments) bool { return e.Refused }) {
-				state = "refused"
-			}
-			where := "/quick then " + attachmentChord + " to restore"
-			if p.note {
-				where = "" + attachmentChord + " to restore"
-			}
-			recoveries = append(recoveries, state+" note · "+where)
-		}
-		if len(recoveries) == 0 {
-			return ""
-		}
-		message = strings.Join(recoveries, " · ")
-	}
-	return message
 }

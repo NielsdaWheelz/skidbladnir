@@ -1,8 +1,6 @@
 package sessionui
 
 import (
-	"time"
-
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
@@ -16,8 +14,6 @@ type passageHistory struct {
 	previous *passageHistory
 	position *passageReturn
 	reveal   *passageReturn
-	citation bool
-	row      int
 }
 
 func (p *passageView) back() tea.Cmd {
@@ -28,7 +24,7 @@ func (p *passageView) back() tea.Cmd {
 func (p *passageView) history() *passageHistory {
 	return &passageHistory{
 		reader: p, previous: p.previous, position: p.readerReturn(),
-		reveal: p.reveal, citation: p.jumpBack, row: p.row,
+		reveal: p.reveal,
 	}
 }
 
@@ -235,7 +231,6 @@ func (m *model) hideReader() {
 		if d := m.fold.branch; d != nil && d.reader == p {
 			m.leaveClose()
 		}
-		p.lastEscape = time.Time{}
 		p.sendAfterEdit, p.cancelStash, p.drag = nil, nil, false
 		p.cancelScroll()
 		m.tenant = nil
@@ -415,7 +410,7 @@ func (m *model) showReader(open *readerOpen) tea.Cmd {
 		m.hideReader()
 	}
 	if source := m.chat(); source != nil && source != p && !open.keepBack {
-		p.previous, p.jumpBack = source.history(), false
+		p.previous = source.history()
 	}
 	if m.rail.client != nil {
 		m.setTab(open.tab, p.tabTarget())
@@ -465,7 +460,7 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 		next.latest.Conversation = result.page.Conversation
 	}
 	p.sendAfterEdit = nil
-	next.focus, next.jumpBack, next.reveal = passageConversation, true, nil
+	next.focus, next.reveal = passageConversation, nil
 	return tea.Batch(m.resumeReader(next), next.readBindings())
 }
 
@@ -534,8 +529,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		if p == event.from && p.previous == event.history && event.history != nil {
 			h := p.previous
 			next, position := h.reader, h.position
-			next.previous, next.reveal, next.jumpBack = h.previous, h.reveal, h.citation
-			next.row = max(0, min(len(next.shelf)-1, h.row))
+			next.previous, next.reveal = h.previous, h.reveal
 			next.restoreReader(position)
 			return m.resumeReader(next), true
 		}
@@ -727,6 +721,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case passageWorkResult:
 		owner = event.view
 	case passageQuestionStaged:
+		owner = event.view
+	case requestResult:
 		owner = event.view
 	case passageAnswerResult:
 		owner = event.view

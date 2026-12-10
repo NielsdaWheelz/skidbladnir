@@ -464,7 +464,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		return tea.Quit
 	}
 	// A rail read can be followed by dispatch in the same input event.
-	defer m.reconcileShelfRoom()
+	defer m.reconcileSavedRows()
 	returned := state.Returns != m.rail.state.Returns
 	if old := m.rail.state; state.Columns != old.Columns || state.Rows != old.Rows ||
 		state.Live != old.Live || state.StageKeys != old.StageKeys || state.Visit != old.Visit || returned {

@@ -22,29 +22,7 @@ type sideSection struct {
 
 // lines spends room on the heading, a window of rows, and an overflow
 // count. A collapsed window never displaces its focused row.
-func (s sideSection) lines(room, focused int) []line {
-	if s.heading == nil || room < 1 {
-		return nil
-	}
-	n := min(5, len(s.rows), room-1)
-	if n > 1 && n < s.total && n+1 == room {
-		n--
-	}
-	if n == 0 {
-		return []line{s.heading}
-	}
-	first := max(0, focused-n+1)
-	rows := append([]line{s.heading}, s.rows[first:first+n]...)
-	if n < s.total && len(rows) < room {
-		rows = append(rows, sideWords(fmt.Sprintf("… %d more", s.total-n), quietRole))
-	}
-	return rows
-}
-
-// sideLines builds the top and the work independently. Empty rows between
-// them absorb changes in the checkout while the rule and button stay put.
-// A selections section is supplied only once the chat's seven side rows fit.
-func (m *model) sideLines(height int, selections sideSection, focused int) []line {
+func (m *model) sideLines(height int) []line {
 	const panelEdge = compositor.SideColumns - 1
 	if height < 3 {
 		return nil
@@ -196,13 +174,6 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 		}
 	}
 	parent, children, childSummary := m.familyLines(current)
-	floor := 0
-	if selections.heading != nil {
-		floor = 1
-		if focused >= 0 {
-			floor++
-		}
-	}
 	separateFamily := true
 	shown := [3]int{min(len(files), 12), len(sections[1].rows), len(sections[2].rows)}
 	separateTop, separateSections, folded := true, true, false
@@ -288,7 +259,7 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 				head = nil
 			}
 		}
-		if air := height - len(head) - len(pile) - len(notes) - 2; air >= floor {
+		if air := height - len(head) - len(pile) - len(notes) - 2; air >= 0 {
 			if sections[0].heading != nil {
 				visible := files[:shown[0]]
 				resolveVisible := slices.ContainsFunc(button, func(part span) bool { return part.text == "resolve " })
@@ -302,8 +273,7 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 					pile[i] = sideControl(append(line{{text: " "}}, row...), target)
 				}
 			}
-			selection := selections.lines(air, focused)
-			return slices.Concat(head, selection, make([]line, air-len(selection)), pile, notes, []line{base, button})
+			return slices.Concat(head, make([]line, air), pile, notes, []line{base, button})
 		}
 		switch {
 		case separateFamily && (parent != nil || childSummary != nil):

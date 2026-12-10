@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Sequence
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,6 +17,7 @@ from ._question_history import QuestionFiles
 from ._worker_review import ReviewInputs
 
 if TYPE_CHECKING:
+    from ._requests import RequestKind
     from .worker import Worker
 
 
@@ -310,13 +312,12 @@ def queued_work(db: sqlite3.Connection, ledger: ReviewInputs) -> None:
             _save(db, state)
 
 
-def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | None) -> None:
+def prompts(db: sqlite3.Connection, pending: Sequence[tuple[str, RequestKind, bool]]) -> None:
     """An existing root question can be snoozed. Any outstanding child request needs attention."""
     with db:
         db.execute("BEGIN IMMEDIATE")
         state = _state(db)
-        requests = sorted([[row.get("request_id") or row["id"], row["kind"],
-                            bool(row.get("work_id") and row["work_id"] != root)] for row in pending])
+        requests = [list(request) for request in sorted(pending)]
         if requests != state.get("triageRequests", []) or bool(pending) != bool(state.get("pendingInteraction")):
             state["triageRequests"] = requests
             state["pendingInteraction"] = bool(pending)
@@ -325,12 +326,7 @@ def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | N
             return
         acknowledged = state.get("questions", [])
         raised = sorted(
-            (row.get("request_id") or row["id"])
-            for row in pending
-            if row["kind"] != "question"
-            or row.get("work_id")
-            and row["work_id"] != root
-            or (row.get("request_id") or row["id"]) not in acknowledged
+            key for key, kind, child in pending if kind != "question" or child or key not in acknowledged
         )
         if raised == state.get("raised", []):
             return
@@ -566,13 +562,10 @@ def _blocker(worker: Worker, operation: str) -> str:
         return "the conversation is closing or disconnected"
     if operation not in ("settle", "snooze"):
         return ""
-    pending = worker.session.pending_interactions
-    if any(row["kind"] != "question" for row in pending):
+    pending = worker.open_requests()
+    if any(kind == "approval" for _, kind, _ in pending):
         return "answer the pending approval first"
-    if pending and (
-        operation == "settle"
-        or any(row.get("work_id") and row["work_id"] != worker.provider.root_id for row in pending)
-    ):
+    if pending and (operation == "settle" or any(child for _, _, child in pending)):
         return "answer the pending question first"
     limit = worker.provider.attention
     history = worker.conversation.history
@@ -929,11 +922,7 @@ def change(
             state.update(
                 snoozedAt=now,
                 snoozedUntil=until,
-                questions=[
-                    p.get("request_id") or p["id"] for p in worker.session.pending_interactions
-                ]
-                if worker
-                else [],
+                questions=[key for key, _, _ in worker.open_requests()] if worker else [],
             )
             state.pop("raised", None)
             state.pop("requestAt", None)

@@ -66,7 +66,7 @@ func (g *Gateway) lifecycleCapabilities(w http.ResponseWriter, _ *http.Request) 
 		return
 	}
 	caps := api.HostAdvertisement{HostIdentity: g.lifecycle.Identity(), CurrentProtocol: api.CurrentProtocol,
-		Checkout: api.CheckoutProtocol, ManagedOrchestration: api.ManagedOrchestrationProtocol,
+		Checkout: api.CheckoutProtocol, ManagedOrchestration: api.ManagedOrchestrationProtocol, Requests: api.RequestsCapability,
 		LaunchProfiles: make(map[string]api.EnrollmentScope),
 	}
 	for _, profile := range g.sessions.Profiles() {

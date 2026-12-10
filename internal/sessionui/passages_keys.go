@@ -6,7 +6,6 @@ const (
 	attachmentChord = "ctrl+o"
 	compactChord    = "ctrl+t"
 	withdrawChord   = "ctrl+x"
-	selectionsChord = "ctrl+p"
 	imagePasteChord = "ctrl+v"
 )
 
@@ -41,8 +40,11 @@ func (p *passageView) cancelComposer() tea.Cmd {
 		p.note = false
 		return nil
 	}
+	if offer, ok := p.stopOffer(); ok {
+		return p.stopCurrentOffer(offer)
+	}
 	if p.latest.CurrentRoot != "" {
-		return p.stopTurn()
+		return nil
 	}
 	if p.activeComposer().segments == &p.local.FollowUp {
 		if p.focus == passageEditor && len(p.local.FollowUp) != 0 {

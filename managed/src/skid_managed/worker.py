@@ -19,7 +19,7 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4, uuid5
@@ -57,6 +57,7 @@ from ._input_attachments import (
     attachment_sizes_fit,
     composed_digest,
     load_composed_input,
+    request_files,
     valid_attachment_request,
 )
 from ._input_history import CAPABILITY as _INPUT_HISTORY_PROTOCOL
@@ -75,7 +76,17 @@ from ._prompt_text import (
 from ._protocol import EXECUTION_BACKEND as _EXECUTION_BACKEND
 from ._protocol import PASSAGE_PROTOCOL as _PASSAGE_PROTOCOL
 from ._protocol import SESSION_PROTOCOL as _SESSION_PROTOCOL
-from ._question_files import attached_answer, prompt_files, retain_prompt_files
+from ._question_files import prompt_files, retain_prompt_files
+from ._requests import (
+    REQUESTS_CAPABILITY,
+    Answered,
+    Awaiting,
+    MessageQuestion,
+    RequestKind,
+    Requests,
+    encode,
+    request_name,
+)
 from ._review_items import bounded_page, visible_text
 from ._review_view import ReviewView, SeekBusy, WindowExpired
 from ._selection import Selection
@@ -96,7 +107,6 @@ from .errors import (
 )
 
 if TYPE_CHECKING:
-    from ._session_interaction import Interaction
     from ._worker_codex import CodexWorker
 
 _SCROLL_PROTOCOL = "review-scroll/1"
@@ -141,18 +151,11 @@ class Attention(TypedDict):
     resets_at: NotRequired[int]
 
 
-class _PendingStatus(TypedDict):
-    kind: Interaction
-    id: str
-    request_id: NotRequired[str]
-
-
 class _WorkerStatus(TypedDict):
     state: Literal["idle", "working", "needs-input", "unavailable"]
     draft: bool
-    interaction: NotRequired[Interaction]
     attention: NotRequired[Attention]
-    pending_interaction: NotRequired[_PendingStatus]
+    request: NotRequired[dict[str, str]]
     thread: NotRequired[str]
     epoch: NotRequired[str]
     session_protocol: NotRequired[str]
@@ -447,8 +450,9 @@ class Worker:
         qualified_operations: frozenset[str] = frozenset(),
         additional_directories: tuple[str, ...] = (),
         interactive_only: bool = False,
+        requests: Requests,
     ) -> None:
-        from ._session_interaction import SessionInteraction
+        from ._session_view import SessionView
 
         self.outputs: WorkflowOutput | None = None
         self.results = results
@@ -464,7 +468,7 @@ class Worker:
         self.claude_dialogs: ClaudeResumeDialogs | None = None
         self.input_history: Path | None = None
         self.input_account = ""
-        self.session = SessionInteraction()
+        self.session = SessionView()
         self.provider: Provider
         self.turn: asyncio.Task[None] | None = None
         self.steering: asyncio.Task[None] | None = None
@@ -479,7 +483,8 @@ class Worker:
         self.queue_held_for_restart = False
         self.restart_target = ""
         self.review_changed: dict[str, asyncio.Event] = {}
-        self.closed = asyncio.Event()
+        self.requests = requests
+        self.closed = requests.stopping
         self.retiring: str | None = None
         self.view = self.session.review_view
         self._composer_sequence = 0
@@ -644,15 +649,13 @@ class Worker:
                     op == "work.stop"
                     and self.inputs.entries.get(self.retiring, {}).get("operation") == "session.restart"
                 )
-                or op in ("session.retire", "request.answer")
-                or op.startswith("request.answer.")
+                or op == "session.retire"
             )
             and op in self.qualified_operations
             and (op != "thread.recap.automatic" or not self.closed.is_set())
         )
         if hasattr(provider, "check_input_owner"):
             provider.check_input_owner = self._check_input_owner
-        self.session.answers_enabled = provider.permits
         if self.claude_dialogs:
             self.claude_dialogs.ready.set()
 
@@ -698,14 +701,8 @@ class Worker:
             self.inputs.after_save = lambda: _app_lifecycle.queued_work(history.db, self.inputs)
             self.inputs.after_save()
             _app_lifecycle.restore(history.db, self)
-            def requests_changed() -> None:
-                _app_lifecycle.prompts(history.db, self.session.pending_interactions, self.provider.root_id)
-                self.compaction_changed.set()
-
-            self.session.requests_changed = requests_changed
-            self.session.requests_changed()
+        self._requests_changed()
         self._wake_queue()
-        self.session.bind_editor(self.editor)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(str(path))
             try:
@@ -726,6 +723,8 @@ class Worker:
                     finally:
                         self.closed.set()
                         server.close()
+                        # Settle as ended before cancelling tasks that may withdraw their requests.
+                        self.requests.end_binding()
                         all_tasks = [
                             *self.pending_work.values(),
                             *self.binding_reads.values(),
@@ -919,7 +918,9 @@ class Worker:
                 offers[op] = media_types
         return offers
 
-    async def _load_attachments(self, request: dict[str, Any]) -> ComposedInput:
+    async def _load_attachments(
+        self, request: dict[str, Any], *, from_journal: bool = False,
+    ) -> ComposedInput:
         # Upload manifests name the app thread. The current adapter receives its native id.
         if request["thread"] not in (self.conversation.public, self.provider.thread_id):
             raise ValueError("attachment conversation changed")
@@ -929,13 +930,14 @@ class Worker:
             {**request, "thread": self.conversation.public},
             self.socket_name,
             self.provider.attachment_provider,
+            migrate_private=replace_file if from_journal else None,
         )
 
     def _owns_message_question(self, group: str) -> bool:
         history = self.conversation.history
         return bool(
             history and history.native == self.provider.thread_id and history.thread == self.conversation.public
-            and history.pending_questions(group)
+            and history.pending_questions(group)[0]
         )
 
     def _dispatch_scope(self) -> dict[str, Any] | None:
@@ -1020,6 +1022,24 @@ class Worker:
             event.set()
         self._wake_queue()
 
+    def open_requests(self) -> list[tuple[str, RequestKind, bool]]:
+        return [(request.handle, request.kind, bool(request.requester.work)) for request in self.requests.pending()]
+
+    def _requests_changed(self) -> None:
+        self.compaction_changed.set()
+        # The first provider can raise before serve has bound it to the worker.
+        if self.socket_name and (history := self.conversation.history):
+            _app_lifecycle.prompts(history.db, self.open_requests())
+
+    def _request_sent(self, owner: tuple[str, str], answered: Answered) -> None:
+        native, turn = owner
+        files = (file.attachment.name for field in answered.files.values() for file in field)
+        self.session.question_files.submitted(
+            native, turn, self.conversation.public, answered.answer.action, answered.request.handle, enumerate(files),
+        )
+        if history := self.conversation.history:
+            history.sync_question_files()
+
     def _queue_waiting(self, entry: dict[str, Any]) -> bool:
         if (
             self.retiring or self.turn or self.steering or self.provider.busy()
@@ -1029,7 +1049,7 @@ class Worker:
         if not entry.get("fresh_context"):
             return False
         if (
-            self.session.interaction
+            self.open_requests()
             or self.pending_work
             or self.binding_reads
         ):
@@ -1093,7 +1113,7 @@ class Worker:
                     continue
                 if staged := entry.get("attachment_input"):
                     try:
-                        text = await self._load_attachments(staged)
+                        text = await self._load_attachments(staged, from_journal=True)
                         if composed_digest(text) != digest:
                             raise ValueError("queued input changed")
                         self.provider.validate_input(text, "queue")
@@ -1129,7 +1149,7 @@ class Worker:
             self.provider.busy()
             or self.turn
             or self.steering
-            or self.session.interaction
+            or self.open_requests()
             or self.pending_work
             or self.editor.editor.get("pending")
         ):
@@ -1351,6 +1371,11 @@ class Worker:
             self.inputs.save()
         return prompt
 
+    def _steer_refusal(self) -> str:
+        if not self.provider.can_steer:
+            return "dialog" if self.open_requests() else "busy"
+        return ""
+
     async def _review_steer(self, text: Input, action: str, expected_root: str) -> None:
         original_text = text
         try:
@@ -1370,8 +1395,7 @@ class Worker:
             if self.provider.root_id != expected_root:
                 self._record(action, "refused", reason="turn_changed")
                 return
-            if not self.provider.can_steer:
-                reason = "dialog" if self.session.interaction else "busy"
+            if reason := self._steer_refusal():
                 self._record(action, "refused", reason=reason)
                 return
             if not self.provider.connected:
@@ -1381,11 +1405,12 @@ class Worker:
                 return
             if not await _queue_edit.select_model(self, action):
                 return
-            if self.provider.root_id != expected_root:
+            reason = "turn_changed" if self.provider.root_id != expected_root else self._steer_refusal()
+            if reason:
                 if entry.get("message_question"):
                     self._queue_message_question(action, text)
-                    return
-                self._record(action, "refused", reason="turn_changed")
+                else:
+                    self._record(action, "refused", reason=reason)
                 return
             # Record the attempted boundary before the provider can take or move the input.
             if exact:
@@ -1492,7 +1517,7 @@ class Worker:
             revision = _queue_edit.revision(original)
             if staged := original.get("attachment_input"):
                 try:
-                    prompt = await self._load_attachments(staged)
+                    prompt = await self._load_attachments(staged, from_journal=True)
                     if composed_digest(prompt) != digest:
                         raise ValueError("queued input changed")
                     self.provider.validate_input(prompt, mode)
@@ -1507,6 +1532,7 @@ class Worker:
                 or (self.provider.root_id or "") != root
                 or self.steering
                 or self.provider.input_blocked()
+                or (root and not self.provider.can_steer)
                 or (not root and (self.turn or self.provider.busy()))
             ):
                 self.inputs.settle(action, "refused", reason="queue_changed")
@@ -1550,7 +1576,7 @@ class Worker:
         else:
             try:
                 staged = original.get("attachment_input")
-                expected = await self._load_attachments(staged) if staged else None
+                expected = await self._load_attachments(staged, from_journal=True) if staged else None
             except (OSError, ValueError):
                 self.inputs.settle(action, "refused", reason="sealed_attachments_invalid")
                 return
@@ -1595,20 +1621,30 @@ class Worker:
         self.inputs.recall(action, target, revision, witness, note=note)
 
     def _status_fields(self) -> _WorkerStatus:
+        requests = self.requests.pending()
         state: Literal["idle", "working", "needs-input", "unavailable"] = (
-            "unavailable"
+            "needs-input"
+            if requests
+            else "unavailable"
             if not self.can_receive
-            else "needs-input"
-            if self.session.interaction
             else "working"
             if self.turn is not None or self.steering or self.provider.busy()
             else "idle"
         )
-        return {
+        status: _WorkerStatus = {
             "state": state,
-            "draft": self.session.draft,
+            "draft": bool(self.editor.editor["segments"]),
             **({"attention": attention} if self.provider.connected and (attention := self.provider.attention) else {}),
         }
+        if requests:
+            oldest = requests[0]
+            status.update(thread=self.provider.thread_id, request={
+                "handle": oldest.handle,
+                "kind": oldest.kind,
+                "summary": request_name(oldest.display.summary),
+                "requester": oldest.requester.label,
+            })
+        return status
 
     async def _inventory_status(self, budget_ms: int) -> _WorkerStatus:
         provider, thread, epoch = self.provider, self.conversation.public, self.editor.epoch
@@ -1621,7 +1657,7 @@ class Worker:
         ):
             selection = {}
         return {
-            **self._status(),
+            **self._status_fields(),
             "thread": self.conversation.public,
             "epoch": self.editor.epoch,
             "session_protocol": _SESSION_PROTOCOL,
@@ -1629,20 +1665,10 @@ class Worker:
             "selection": selection,
         }
 
-    def _status(self) -> _WorkerStatus:
-        status = self._status_fields()
-        if prompt := self.session.pending_prompt:
-            pending: _PendingStatus = {"kind": prompt.kind, "id": prompt.id}
-            if prompt.request_id:
-                pending["request_id"] = prompt.request_id
-            status.update(interaction=prompt.kind, pending_interaction=pending)
-        return status
-
     def _review_controls(self) -> dict[str, Any]:
+        requests = self.requests.listed()
         status = self._status_fields()
         state = status["state"]
-        pending = self.session.pending_interactions
-        interaction = pending[0] if pending else None
         root = self.provider.root_id or ""
         verified = self.qualified_operations
         reasons: dict[str, str] = {}
@@ -1665,7 +1691,7 @@ class Worker:
             elif self.steering:
                 reasons["direct"] = "busy"
             elif state != "idle" and not (root and self.provider.can_steer):
-                reasons["direct"] = "dialog" if interaction else "busy"
+                reasons["direct"] = "dialog" if state == "needs-input" else "busy"
         modes = [mode for mode in ("queue", "direct") if mode not in reasons]
         work = self.provider.work().copy()
         native_ids = {row["id"] for row in work}
@@ -1777,23 +1803,22 @@ class Worker:
                     )
         history = self.conversation.history
         lifecycle = _app_lifecycle.status(history.db, self.conversation.row) if history else {}
+        message_questions: tuple[MessageQuestion, ...] = ()
+        unshown = 0
         if history and self.can_receive and not self.closed.is_set() and not self.retiring and history.native == self.provider.thread_id:
-            groups = history.pending_questions()
-            if groups:
+            message_questions, unshown = history.pending_questions()
+            if message_questions:
                 routes = self._attachment_types()
                 files = bool(
                     "queue" in modes and routes.get("queue")
                     or "direct" in modes and routes.get("steer" if root else "send")
                 )
-                for group in groups:
-                    pending.append({
-                        "id": group["id"], "kind": group["kind"], "message": group["message"],
-                        "work_id": group["workId"], "response_mode": "message",
-                        "fields": group["fields"] if files else [
-                            {k: v for k, v in field.items() if k != "allowsAttachments"} for field in group["fields"]
-                        ],
-                        **({"allows_attachments": True} if files else {}),
-                    })
+                if not files:
+                    message_questions = tuple(replace(
+                        group, allows_attachments=False, fields=tuple(
+                            replace(field, allows_attachments=False) for field in group.fields
+                        ),
+                    ) for group in message_questions)
         if self.view.history is not None and _workspace_write.workspace(self) is not None:
             offers.append({"operation": _plan_workspace.OPERATION, "label": "Save plan to workspace"})
         sample = self._context_sample
@@ -1820,8 +1845,8 @@ class Worker:
             and _prompt_suggestions.enabled(self.results, self.conversation.public)
         )
         return {
-            **status,
             "thread": self.provider.thread_id,
+            **status,
             "display_title": self.provider.session_title or self.conversation.row.get("initialTitle") or "",
             "additional_directories": self.additional_directories,
             "current_root": root,
@@ -1842,12 +1867,11 @@ class Worker:
             **(
                 {"lifecycle": lifecycle, "issues": history.issues(history.db)} if history else {}
             ),
-            "editor_revision": self.session.revision,
+            "editor_revision": self.editor.editor["revision"],
             "epoch": self.editor.epoch,
             "editor": self.editor.snapshot(),
-            "pending_interaction": interaction,
-            "pending_interactions": pending,
-            **({"interaction": interaction["kind"]} if interaction else {}),
+            **({"awaiting": encode(Awaiting(requests, message_questions, unshown)).decode()}
+               if requests or message_questions or unshown else {}),
         }
 
     def _page_controls(
@@ -2034,6 +2058,8 @@ class Worker:
         elif operation == "draft.restore" and not self.retiring and self.can_receive:
             if request.get("arguments"):
                 self.inputs.settle(action, "invalid", reason="invalid_arguments")
+            else:
+                self.inputs.restore_recalled(action, target)
         elif (
             self.retiring is not None
             or not self.provider.connected
@@ -2321,7 +2347,7 @@ class Worker:
                 return
             staged = entry.get("attachment_input")
             if staged:
-                expected = await self._load_attachments(staged)
+                expected = await self._load_attachments(staged, from_journal=True)
             elif isinstance(text := entry.get("payload"), str):
                 expected = ComposedInput(text, ())
             else:
@@ -3213,7 +3239,7 @@ class Worker:
                     if gaps:
                         page["gaps"] = sorted(gaps)
                     page["scroll_protocol"] = _SCROLL_PROTOCOL
-                    if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT - 256:
+                    if len(_response_json(page).encode()) > PROMPT_RESPONSE_LIMIT - 256:
                         return {"state": "oversize"}
                     return self._stamp_composer(view.snapshot(page, since, delta))
             if seek is not None:
@@ -3233,7 +3259,7 @@ class Worker:
             page.update(controls, activity=controls["state"], state="page", scroll_protocol=_SCROLL_PROTOCOL)
             page["model"] = self.provider.model
             view.stamp_page(page)
-            if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT:
+            if len(_response_json(page).encode()) > PROMPT_RESPONSE_LIMIT:
                 return {"state": "oversize"}
             return page
         except SessionMismatch:
@@ -3451,8 +3477,14 @@ class Worker:
     async def request(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             async with asyncio.timeout(5):
-                request = json.loads(await reader.readline())
+                line = await reader.readline()
+            request = json.loads(line)
             if not isinstance(request, dict):
+                return
+            if (op := request.get("op")) in ("request-answer", "request-observe"):
+                if not self.closed.is_set():
+                    writer.write(await self.requests.call(op, line) + b"\n")
+                    await writer.drain()
                 return
             response: dict[str, Any]
             # Only conversation scope is translated. Turn, item and request IDs
@@ -3598,8 +3630,11 @@ class Worker:
                         "editor_file_clear": True,
                         "session_protocol": _SESSION_PROTOCOL,
                         "execution_backend": _EXECUTION_BACKEND,
+                        "requests": REQUESTS_CAPABILITY,
+                        "thread": app,
+                        "epoch": self.editor.epoch,
+                        "review_thread_references": "review-thread-references/1",
                     }
-                    response["review_thread_references"] = "review-thread-references/1"
                     workspace = getattr(self.provider, "review_workspace", None)
                     if (
                         isinstance(workspace, str)
@@ -3615,8 +3650,6 @@ class Worker:
                             composer_pull_requests="review-pull-requests/2",
                             composer_code_quotes="review-code-quote/1",
                             composer_goal="review-composer-goal/1",
-                            thread=self.provider.thread_id,
-                            epoch=self.editor.epoch,
                         )
                         if self._composer_compaction_available():
                             response["composer_compaction"] = "review-composer-compaction/1"
@@ -3629,8 +3662,6 @@ class Worker:
                         response.update(
                             review_input_history=_INPUT_HISTORY_PROTOCOL,
                             linked_file="review-linked-file/1",
-                            thread=self.provider.thread_id,
-                            epoch=self.editor.epoch,
                         )
                     if types := self._attachment_types():
                         response.update(
@@ -3760,9 +3791,7 @@ class Worker:
                 ):
                     response = await self._inventory_status(budget_ms)
                 case {"op": "status"} if request.keys() == {"op"}:
-                    response = self._status()
-                    if "pending_interaction" in response:
-                        response.update(thread=app, epoch=self.editor.epoch)
+                    response = self._status_fields()
                 case {
                     "op": ("managed-editor" | "managed-editor-receipt") as operation,
                     "edit_id": str(edit_id),
@@ -3833,100 +3862,6 @@ class Worker:
                     else:
                         self.editor.abandon_pending(action)
                         response = {"state": "cancelled"}
-                case {
-                    "op": "interaction-receipt", "action_id": str(action), "interaction_id": str(interaction),
-                    "thread": str(thread), "epoch": str(epoch), "session_protocol": protocol
-                } if (
-                    protocol == _SESSION_PROTOCOL and _valid_uuid(action) and _valid_uuid(interaction)
-                    and _valid_uuid(epoch) and len(request) == 6
-                ):
-                    entry = self.inputs.entries.get(action)
-                    if not entry:
-                        response = {"state": "missing"}
-                    elif (
-                        thread != native or entry.get("interaction_id") != interaction
-                        or entry.get("epoch") != epoch or entry.get("thread") != app
-                    ):
-                        response = {"state": "changed"}
-                    else:
-                        response = self.inputs.receipt(entry)
-                case {
-                    "op": "interaction-answer" | "interaction-answer-observe",
-                    "action_id": str(answer_action),
-                    "interaction_id": str(interaction),
-                    "thread": str(thread),
-                    "epoch": str(epoch),
-                    "answer": str(answer),
-                } if (
-                    _valid_uuid(interaction)
-                    and _valid_uuid(answer_action)
-                    and request.get("session_protocol") == _SESSION_PROTOCOL
-                ):
-                    note = request.get("note", "")
-                    if (
-                        request.keys()
-                        - {
-                            "op",
-                            "session_protocol",
-                            "action_id",
-                            "interaction_id",
-                            "thread",
-                            "epoch",
-                            "answer",
-                            "note",
-                            "attachments",
-                            "interactive",
-                        }
-                        or not isinstance(note, str)
-                        or len(answer.encode()) + len(note.encode()) > BRIEF_BYTES
-                        or "\0" in answer
-                        or "\0" in note
-                    ):
-                        response = {"state": "invalid"}
-                    elif self.interactive_only and request["op"] == "interaction-answer" and request.get("interactive") is not True:
-                        response = {"state": "unavailable"}
-                    else:
-                        request.pop("interactive", None)
-                        if not note:
-                            request.pop("note", None)
-                        prompt = next(
-                            (
-                                item
-                                for item in self.session.pending_interactions
-                                if item["id"] == interaction
-                            ),
-                            None,
-                        )
-                        bound = self._journal_request(request)
-
-                        def deliver_answer() -> str:
-                            text = answer
-                            if "attachments" in bound:
-                                if (
-                                    prompt is None
-                                    or not prompt.get("allows_attachments")
-                                    or prompt.get("answer_unavailable_reason")
-                                    or note
-                                ):
-                                    return "invalid"
-                                try:
-                                    text = attached_answer(self.results, self.socket_name, bound)
-                                except (KeyError, OSError, TypeError, ValueError):
-                                    return "invalid"
-                            state = self.session.answer(interaction, text, note)
-                            if state != "recorded" and "attachments" in bound:
-                                shutil.rmtree(
-                                    self.results.parent / "review-passages" / "question-files"
-                                    / bound["thread"] / bound["action_id"]
-                                )
-                            return state
-
-                        response = self.inputs.answer(
-                            bound,
-                            prompt,
-                            deliver_answer,
-                            file_source=self.session.question_file_source(interaction),
-                        )
                 case {"op": "review-models", "thread": str(thread)} if request.keys() == {
                     "op",
                     "thread",
@@ -4127,9 +4062,7 @@ class Worker:
                 for anchor in match.get("parts", ()):
                     if anchor.get("source", {}).get("thread") == native:
                         anchor["source"] = {**anchor["source"], "thread": app}
-            encoded = json.dumps(
-                response, ensure_ascii=False, separators=(",", ":") if request["op"] == "status" else None
-            )
+            encoded = _response_json(response, compact=request["op"] == "status")
             writer.write(encoded.encode("utf-8") + b"\n")
             await writer.drain()
         except (ValueError, TimeoutError, OSError):
@@ -4140,6 +4073,19 @@ class Worker:
                 await writer.wait_closed()
             except OSError:
                 pass
+
+
+def _response_json(response: dict[str, Any], *, compact: bool = False) -> str:
+    separators = (",", ":") if compact else None
+    awaiting = response.get("awaiting")
+    if awaiting is None:
+        return json.dumps(response, ensure_ascii=False, separators=separators)
+    # Preserve the exact numeric tokens in operation input when embedding the canonical carrier.
+    encoded = json.dumps(
+        {key: value for key, value in response.items() if key != "awaiting"},
+        ensure_ascii=False, separators=separators,
+    )
+    return encoded[:-1] + ',"awaiting":' + awaiting + "}"
 
 
 def _valid_digest(value: Any) -> bool:
@@ -4203,6 +4149,11 @@ def _check_additional_directories(options: argparse.Namespace) -> str | None:
 
 
 async def _run(options: argparse.Namespace, owner_fd: int) -> None:
+    async with AsyncExitStack() as resources:
+        await _run_session(options, owner_fd, resources)
+
+
+async def _run_session(options: argparse.Namespace, owner_fd: int, resources: AsyncExitStack) -> None:
     from ._app_history import AppHistory
 
     state = options.results / f"managed-{options.socket.name}.json"
@@ -4271,13 +4222,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
 
         if not workspace_trusted(Path.cwd(), session_home=session_home):
             raise LaunchRefused("workspace_trust_required")
-    worker = Worker(
-        options.results,
-        requested_model=options.model or "",
-        qualified_operations=qualified,
-        additional_directories=tuple(map(str, options.add_dir)),
-        interactive_only=options.agy_active,
-    )
     from ._question_history import QuestionFiles
     from ._retained_conversations import scope
 
@@ -4286,18 +4230,14 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     try:
         if subscriber:
             profile_home = Path.home() / ".gemini"
-            worker.input_account = subscriber.account or scope("Antigravity", profile_home)
+            account = subscriber.account or scope("Antigravity", profile_home)
         else:
-            worker.input_account = scope(options.provider.title(), profile_home)
-        worker.session.question_files = QuestionFiles(
-            options.results, worker.input_account, options.socket.name
-        )
+            account = scope(options.provider.title(), profile_home)
+        question_files = QuestionFiles(options.results, account, options.socket.name)
     except (AgentRuntimeError, OSError):
         raise LaunchRefused("retained_selection_changed") from None
-    if options.birth_permit and os.environ.get("SKID_BIRTH_ACCOUNT") != worker.input_account:
+    if options.birth_permit and os.environ.get("SKID_BIRTH_ACCOUNT") != account:
         raise LaunchRefused("reserved_account_changed")
-    if not subscriber:
-        worker.input_history = profile_home.resolve() / "history.jsonl"
     cwd = Path.cwd()
     source_cwd = cwd
     generation = os.environ.get("SKID_LAUNCH_ID", "")
@@ -4306,7 +4246,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     retained = os.environ.get("SKID_RETAINED_ACCOUNT", "")
     fork_native = ""
     if retained and (
-        retained != worker.input_account or not _valid_uuid(requested or options.fork_from or "")
+        retained != account or not _valid_uuid(requested or options.fork_from or "")
     ):
         raise LaunchRefused("retained_selection_changed")
     if options.fork_from:
@@ -4318,7 +4258,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 environment,
                 options.fork_from,
                 provider=options.provider,
-                account=worker.input_account,
+                account=account,
             )
         except (ValueError, KeyError):
             raise LaunchRefused("retained_selection_changed") from None
@@ -4340,7 +4280,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             base_ref=options.worktree_base_ref,
             require_delegation=options.worktree == "delegated",
             provider=options.provider,
-            account=worker.input_account,
+            account=account,
         )
         try:
             mapped = _worktrees.external_roots(
@@ -4361,12 +4301,12 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     ):
         raise LaunchRefused("restore_unverified")
     try:
-        binding = worker.conversation = ConversationBinding(
+        binding = ConversationBinding(
             options.results,
             options.socket.name,
             environment,
             options.provider,
-            worker.input_account,
+            account,
             profile,
             str(cwd),
             generation,
@@ -4417,7 +4357,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         if options.provider != "antigravity" and (eligible or resume in replacements.values()):
             try:
                 replace_empty = await native_absent(
-                    executable, options.provider, profile_home, worker.input_account, resume
+                    executable, options.provider, profile_home, account, resume
                 )
             except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError):
                 raise LaunchRefused("retained_selection_changed") from None
@@ -4434,6 +4374,27 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 if not required.issubset(selection):
                     raise LaunchRefused("native_session_settings_unavailable")
             resume = ""
+    stopping = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGHUP, signal.SIGTERM):
+        loop.add_signal_handler(signum, stopping.set)
+    requests = await resources.enter_async_context(Requests.open(
+        options.results, binding.public, options.socket.name,
+        changed=lambda: worker._requests_changed(), sent=lambda owner, answer: worker._request_sent(owner, answer),
+        stop=stopping, replace_file=replace_file, request_files=request_files,
+    ))
+    worker = Worker(
+        options.results,
+        requested_model=options.model or "",
+        additional_directories=tuple(map(str, options.add_dir)),
+        interactive_only=options.agy_active,
+        requests=requests,
+    )
+    worker.input_account = account
+    worker.session.question_files = question_files
+    worker.conversation = binding
+    if not subscriber:
+        worker.input_history = profile_home.resolve() / "history.jsonl"
     worker.outputs = WorkflowOutput(options.socket, worker)
     worker.check_operations = check_operations
     def bind_native_view(native: str) -> None:
@@ -4445,9 +4406,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     worker.session.bind_native_view = bind_native_view
     if resume:
         bind_native_view(resume)
-    loop = asyncio.get_running_loop()
-    for signum in (signal.SIGHUP, signal.SIGTERM):
-        loop.add_signal_handler(signum, worker.closed.set)
     initial_delegation = False
     delegated_modes = {}
     if options.results and binding.public == binding.launch_id:
@@ -4535,7 +4493,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             if resume and not binding.row:
                 raise LaunchRefused("native_history_unavailable")
             async with open_antigravity(
-                executable, cwd, worker.session, home=profile_home.parent,
+                executable, cwd, worker.session, home=profile_home.parent, requests=requests,
                 expected_account=subscriber.account, executable_sha256=subscriber.executable_sha256,
                 tier=subscriber.tier, grant="interactive-profile", model=model, effort=effort, resume=resume,
             ) as agent:
@@ -4580,6 +4538,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     options.approval_policy,
                     options.sandbox,
                     resume,
+                    requests=requests,
                     additional_dirs=tuple(options.add_dir),
                     moving=bool((binding.worktree_source or binding.worktree_recovery) and resume and initial),
                     fork_from=initial_fork,
@@ -4635,6 +4594,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 effort,
                 permission,
                 "" if empty_claude else resume,
+                requests=requests,
                 empty_session_id=empty_claude,
                 output=worker.outputs,
                 stopping=worker.closed,
@@ -4666,8 +4626,17 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             binding.public,
         )
 
+    @asynccontextmanager
+    async def provider_binding(initial: bool) -> AsyncIterator[Provider]:
+        async with AsyncExitStack() as transport:
+            requests.begin_binding()
+            try:
+                yield await transport.enter_async_context(open_provider(initial, selection))
+            finally:
+                requests.end_binding()
+
     async with AsyncExitStack() as native:
-        provider = await native.enter_async_context(open_provider(not replace_empty, selection))
+        provider = await native.enter_async_context(provider_binding(not replace_empty))
         if replace_empty and selection and worker.reopen_settings(provider) != selection:
             raise LaunchRefused("native_session_settings_changed")
         await bind_initial(provider)
@@ -4684,7 +4653,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 finally:
                     request.cancel()
                     await asyncio.gather(request, return_exceptions=True)
-                if worker.retiring:
+                if worker.retiring and worker.retiring != action:
                     ready.set_exception(UnsupportedCapability("The session is closing", reason="session_closing"))
                     continue
                 worker.rebinding = True
@@ -4702,8 +4671,8 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                             if kind == "park" and (turn := worker.turn):
                                 async with asyncio.timeout(8):
                                     await asyncio.shield(turn)
-                            resume = provider.thread_id
-                            empty_claude = resume if getattr(provider, "restart_empty", False) else ""
+                        resume = provider.thread_id
+                        empty_claude = resume if getattr(provider, "restart_empty", False) else ""
                         await native.aclose()
                         if kind == "roots":
                             worker.parked = True
@@ -4719,7 +4688,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     if fresh:
                         worker.session.review_view = ReviewView()
                         resume = empty_claude = ""
-                    replacement = await native.enter_async_context(open_provider(False, selection))
+                    replacement = await native.enter_async_context(provider_binding(False))
                     if replacement.review_workspace != str(cwd):
                         raise SessionMismatch("Provider reopened in another working directory")
                     actual = worker.reopen_settings(replacement)

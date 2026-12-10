@@ -53,14 +53,6 @@ _NATIVE_MAGIC = {
 }
 _SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 _OPERATION = re.compile(r"[a-z][a-z0-9_.-]*\Z")
-# The application server owns each pending callback. Its actual request supplies
-# the form, permission choices and optional turn; unrelated approvals cannot use these grants.
-_CODEX_TOOL_ANSWERS = frozenset(
-    f"request.answer.{family}.{scope}{effect}"
-    for scope in ("root", "child", "root-thread", "child-thread")
-    for family in ("mcp-form", "mcp-confirm", "mcp-permission")
-    for effect in (("",) if family == "mcp-form" else ("", ".session", ".always"))
-)
 _PRECONTACT_OPERATIONS = {
     "session.start",
     "session.add_dirs",
@@ -120,7 +112,7 @@ class AntigravityQualification:
     def operations(self, effective: Profile | None = None) -> frozenset[str]:
         operations = frozenset({"session.start", "resume"})
         if effective and effective.get("model_provider") == "oauth-personal":
-            operations |= {"send", "request.answer"}
+            operations |= {"send"}
             if self.account is None:
                 if effective.get("image_input") is True:
                     operations |= {attachment_grant("send", ANTIGRAVITY_IMAGE)}
@@ -314,10 +306,6 @@ def claude_requires_inference_route(operation: str) -> bool:
             "workflow.start",
         }
         or operation.startswith(("input.", "workflow.start."))
-        or (
-            operation.startswith("request.answer.")
-            and (operation.endswith(".note") or operation.startswith("request.answer.question."))
-        )
     )
 
 
@@ -399,28 +387,15 @@ def qualification_checker(
             if settings.get("manual_compaction") is True:
                 operations |= {"thread.compact" if provider == "codex" else "compact"}
             if provider == "codex":
-                operations |= _CODEX_TOOL_ANSWERS
                 if settings.get("mcp_oauth") is True:
                     operations |= {"codex.mcp.oauth.start", "codex.mcp.oauth.complete"}
                 if settings.get("feedback_upload") is True:
                     operations |= {"feedback.upload"}
-                if settings.get("default_mode_request_user_input") == "true":
-                    operations |= {"request.answer.question-default.root", "request.answer.question-default.child"}
                 if settings.get("goals") == "true" and settings.get("goal_readable") is True:
                     operations |= {"goal.inspect", "goal.set", "goal.clear"}
                 operations |= {
                     "settings.update",
                     "thread.fork",
-                    "request.answer.worktree-handoff.root",
-                    "request.answer.pull-request-unlink.root",
-                    "request.answer.command.root",
-                    "request.answer.command.root.standing",
-                    "request.answer.file.root",
-                    "request.answer.file.root.standing",
-                    "request.answer.question.root",
-                    "request.answer.command.child",
-                    "request.answer.file.child",
-                    "request.answer.question.child",
                 }
             else:
                 if settings.get("goal_builtin") is True:
@@ -433,16 +408,6 @@ def qualification_checker(
                     "model.set",
                     "effort.set",
                     "fork_conversation",
-                    "request.answer.bash.root",
-                    "request.answer.bash.child",
-                    "request.answer.bash.root.session",
-                    "request.answer.bash.child.session",
-                    "request.answer.tool.root",
-                    "request.answer.tool.child",
-                    "request.answer.tool.root.session",
-                    "request.answer.tool.child.session",
-                    "request.answer.question.root",
-                    "request.answer.question.child",
                 }
         return operations | frozenset(
             operation

@@ -261,25 +261,23 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 }
 
 func (p *passageView) pasteAnswer(text string) {
-	if p.answerForm != nil {
-		p.answerForm.insert(p.answerFormOffer(), text)
+	if text == "" || !p.messageQuestionWritable() {
 		return
 	}
-	message := p.answer.ResponseMode == "message"
-	if message && !p.messageQuestionWritable() {
+	f := p.answerEditor()
+	if f == nil {
 		return
 	}
 	draft := p.questionDraft()
 	value := draft.value(p.answerField)
-	f := p.answerEditor()
 	from, to := min(f.at.Anchor, f.at.Caret), max(f.at.Anchor, f.at.Caret)
 	size := len(f.text()) - len(f.doc[from:to].String(nil))
-	if p.questionAllowsFiles() && (message || p.editingAnswerText() && !p.editingChoiceNote()) && text != "" &&
+	if p.questionAllowsFiles() &&
 		(len(text) >= 32<<10 || size+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
 		part := p.pastedTextFile(text, p.answer.ID, draft.allFiles())
 		if p.questionFilesFit([]passageAttachment{part}) {
 			if err := privatefile.WriteFile(p.attachmentPath(part), []byte(text)); err != nil {
-				p.fail("could not save pasted text · answer kept")
+				p.fail("could not save pasted attachment")
 				return
 			}
 			picker := passageAttachmentPicker{question: p.answer}
@@ -287,15 +285,9 @@ func (p *passageView) pasteAnswer(text string) {
 			return
 		}
 	}
-	before, focused := p.answerChoice, p.noteField
-	if message || p.focusCallbackText() {
-		input := p.editAnswerValue(func(f *field) fieldInput {
-			return fieldInput{handled: true, changed: f.paste(text)}
-		})
-		if input.changed {
-			p.browser.selectField(nil)
-			return
-		}
-		p.answerChoice, p.noteField = before, focused
+	if p.editAnswerValue(func(f *field) fieldInput {
+		return fieldInput{handled: true, changed: f.paste(text)}
+	}).changed {
+		p.browser.selectField(nil)
 	}
 }
