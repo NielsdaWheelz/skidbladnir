@@ -74,7 +74,7 @@ type stageOptions struct {
 	opening          bool
 	reservePrefix    bool
 	review           *ReviewInput
-	park             func([]byte) (compositor.NavKey, bool, error)
+	discard          func([]byte) (bool, error)
 	firstPaint       func(func() error) error
 	onReady          func() error
 	onPresent        func() error
@@ -280,16 +280,15 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 			return startReading()
 		}
 	}
-	// The browser moves physical focus before requesting a park. Its new
-	// reader must wait for this boundary before it can acquire a lease.
-	stage.park = func(tail []byte) (compositor.NavKey, bool, error) {
+	// The browser has already moved physical focus when it takes the bar.
+	// Drain the old pane's reader without replaying the chord's tail.
+	stage.discard = func(tail []byte) (bool, error) {
 		ignored := stage.review.discard(tail)
 		parked, err := stage.review.Park(ctx, input, join())
 		if err != nil {
-			return 0, false, err
+			return false, err
 		}
-		clear := !stage.review.keys.incomplete()
-		if !clear {
+		if stage.review.keys.incomplete() {
 			// Even after a refused handoff this discarded frame must finish
 			// in the input gate. Its suffix must never reach the guest.
 			gate.keys, stage.review.keys = stage.review.keys, visitKeys{}
@@ -297,11 +296,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 				gate.resume = gate.keys.resume()
 			}
 		}
-		ack := compositor.NavParked
-		if !clear {
-			ack = compositor.NavParkUncertain
-		}
-		return ack, ignored || parked.Ignored, startReading()
+		return ignored || parked.Ignored, startReading()
 	}
 	initial := terminal.Resize{Columns: columns, Rows: rows}
 	connection, failure := client.OpenTerminal(ctx, target, initial)
@@ -431,7 +426,7 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 		return nil
 	}
 	keys := &stage.review.keys
-	route := stageNavigation{wire: stage.navigation, park: stage.park}
+	route := stageNavigation{wire: stage.navigation, discard: stage.discard}
 	type verdict struct {
 		compositor.NavDecision
 		err error

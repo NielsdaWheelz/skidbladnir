@@ -32,7 +32,7 @@ type stageNavigation struct {
 	pending  *sentStroke
 	tail     []byte
 	held     map[string][]byte
-	park     func([]byte) (compositor.NavKey, bool, error)
+	discard  func([]byte) (bool, error)
 }
 
 func (s *stageNavigation) request(key compositor.NavKey, token inputToken) error {
@@ -191,22 +191,14 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 	return detach, err
 }
 
-func (s *stageNavigation) parkStroke(stroke *sentStroke, acknowledge bool) error {
-	key, ignored, err := s.park(s.tail)
+func (s *stageNavigation) discardTail(stroke *sentStroke) error {
+	ignored, err := s.discard(s.tail)
 	s.tail = nil
 	if err != nil {
 		return err
 	}
-	ack := compositor.NavStroke{Lifetime: s.lifetime, Stroke: stroke.sequence, Key: key}
 	if ignored && stroke.token.key != compositor.NavCloseKey {
-		notice := ack
-		notice.Key = compositor.NavIgnored
-		if err := s.wire.Send(notice); err != nil {
-			return err
-		}
-	}
-	if acknowledge {
-		return s.wire.Send(ack)
+		return s.ignored()
 	}
 	return nil
 }
@@ -235,7 +227,7 @@ func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecisio
 			// A refused modal request still owns the remainder of its read.
 			switch pending.token.key {
 			case compositor.NavCloseKey, compositor.NavFreshKey, compositor.NavCloneKey:
-				return false, s.parkStroke(pending, false)
+				return false, s.discardTail(pending)
 			}
 		}
 		if !decision.Final && (decision.Verdict == compositor.NavLiteral || pending.token.kind == mousePress) {
@@ -244,20 +236,19 @@ func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecisio
 				return false, err
 			}
 		}
-	case compositor.NavTakeClose, compositor.NavParkDraft:
+	case compositor.NavTakeBar:
 		if pending == nil {
 			return false, nil
 		}
 		key := pending.token.key
-		if decision.Verdict == compositor.NavTakeClose && key != compositor.NavCloseKey ||
-			decision.Verdict == compositor.NavParkDraft && key != compositor.NavFreshKey && key != compositor.NavCloneKey {
+		if key != compositor.NavCloseKey && key != compositor.NavFreshKey && key != compositor.NavCloneKey {
 			return false, nil
 		}
 		s.mode = stageWork
 		if err := forward(s.releaseHeld()); err != nil {
 			return false, err
 		}
-		return false, s.parkStroke(pending, decision.Verdict == compositor.NavParkDraft)
+		return false, s.discardTail(pending)
 	case compositor.NavYield, compositor.NavDetach:
 		if err := forward(s.releaseHeld()); err != nil {
 			return true, err
