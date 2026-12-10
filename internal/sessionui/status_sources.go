@@ -127,7 +127,7 @@ func (m *model) browserStatus() []statusCondition {
 			conditions = append(conditions, statusIssue{"read", r.owner.Machine, "child work", r.key.ref.Encode(), r.owner.Session.Name + " · child work unavailable"})
 		}
 	}
-	if v := m.fold.usageHistory; v != nil {
+	if v := m.fold.usageHistory; v != nil && m.fold.usage.spend {
 		for _, machine := range v.selected {
 			if v.picking == nil && (v.account.ID == "" || v.account.machine.Handle == machine.Handle) {
 				if failure := v.sources[machine.Handle].err; failure != nil {
@@ -143,11 +143,8 @@ func (m *model) browserStatus() []statusCondition {
 			}
 		}
 	}
-	if m.fold.kind == foldQuota {
-		d := &m.quotaDetails
-		if d.unavailable {
-			conditions = append(conditions, statusIssue{kind: "read", source: "quota", text: "reset details unavailable"})
-		}
+	if _, failed := m.quotaDetails.offer.(offerFailed); failed && m.fold.kind == foldUsage && !m.fold.usage.spend {
+		conditions = append(conditions, statusIssue{kind: "read", source: "quota", text: "reset details unavailable"})
 	}
 	left, _, _, _ := m.stage()
 	if m.nativeVisit() == nil || left > 0 || !m.rail.state.Live {

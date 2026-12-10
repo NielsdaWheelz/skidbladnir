@@ -83,7 +83,7 @@ func (m *model) openUsageHistory() tea.Cmd {
 	} else {
 		v.account.machine = accountMachine
 	}
-	m.fold = fold{kind: foldUsageHistory, usageHistory: m.usageHistory}
+	m.fold.usageHistory = m.usageHistory
 	return m.loadUsageHistory()
 }
 

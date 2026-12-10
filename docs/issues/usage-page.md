@@ -214,7 +214,7 @@ unchanged).
 
 | offer | drawn |
 |---|---|
-| reading | `› reading reset details…` quiet |
+| reading (none held yet) | `› reading reset details…` quiet |
 | ready | one entry per selectable grant (`selectableQuotaGrants`, unchanged). chosen: `› title · description · expires dec 30 15:10`, ink. others: `  title · expires …`, quiet. missing words read `banked reset`, `coverage unavailable`, `no expiry`, as now. the year joins a date outside this year |
 | none selectable, or failed | `reset details unavailable` quiet; the status issue as now |
 
@@ -393,7 +393,7 @@ func counted(sources map[string]source, filter filter) (page api.UsageHistory, m
 | machine | states | leaves by |
 |---|---|---|
 | review | none → asking → sending → none | `enter` on the marked reset · `y` passes the check → sending, fails → none with `reset offer changed` · `n` `esc` → none · a contradicting usage read → none · the reply → none with its receipt |
-| offer | none → reading → ready or failed | cursor on a codex account with a count · the reply for the current generation · a cursor move → none · once a minute, or at a grant's expiry, → reading · frozen while asking or sending |
+| offer | none → reading → ready or failed | cursor on a codex account with a count · the reply for the current generation · a cursor move → none · once a minute, or at a grant's expiry, it is read again in place: a held offer stays shown and spendable until the reply replaces it, so nothing blinks · frozen while asking or sending: a reply that lands then is dropped |
 | source | reading → ready or failed | the reply for the current generation. a filter, range or refresh → reading for every machine |
 | price fold | closed → editing → writing → closed | `enter` on a model row · `enter` with valid fields · `x` → writing · every target saved → closed · `esc` from either → closed · `enter` with failures → retry |
 

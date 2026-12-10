@@ -67,12 +67,13 @@ func (m *model) acceptUsage(message usageMsg) {
 	}
 	m.usage, m.usageFailed = message.profiles, false
 	d := &m.quotaDetails
-	if route := d.preparation.Route; route != nil {
+	if ready, ok := d.offer.(offerReady); ok && ready.preparation.Route != nil {
+		route := ready.preparation.Route
 		view := m.quotaProfile(d.key)
 		if view == nil || view.State != api.QuotaReady ||
 			view.CountAt.After(route.Order.At) && (view.BankedCount == nil || *view.BankedCount != route.Count) ||
-			!sameQuotaAccountLabels(*view, d.preparation.View) {
-			d.preparation, d.grant, d.confirmation = api.QuotaPreparation{}, nil, nil
+			!sameQuotaAccountLabels(*view, ready.preparation.View) {
+			d.offer, d.review = offerNone{}, reviewNone{}
 			d.next = time.Time{}
 		}
 	}

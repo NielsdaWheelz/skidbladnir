@@ -380,7 +380,7 @@ func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow)
 			text = append(text, "no models listed")
 		}
 	}
-	return usageWindowLines(title, text, capacity, width, v)
+	return usageWindowLines(line{{text: title, bold: true}}, text, capacity, width, v)
 }
 
 func (m *model) usagePriceKeys() []key {

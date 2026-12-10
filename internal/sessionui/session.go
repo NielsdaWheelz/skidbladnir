@@ -298,7 +298,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if m.height < minimumHeight {
 		switch input := message.(type) {
 		case tea.KeyPressMsg:
-			if key := input.String(); !m.busy && m.quotaDetails.pending == nil && (key == "ctrl+c" || key == "q") {
+			_, sending := m.quotaDetails.review.(reviewSending)
+			if key := input.String(); !m.busy && !sending && (key == "ctrl+c" || key == "q") {
 				return m, tea.Quit
 			}
 			return m, nil
@@ -337,10 +338,15 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 		m.reconcileShelfRoom()
 		if placeBrowser {
-			m.reconcileQuotaProfile()
+			m.reconcileQuotaDetails()
 			frame := m.viewport()
 			m.top = frame.top
-			next = tea.Batch(next, m.followSide(), m.refreshUsage(frame.bankedReads), m.prepareQuotaDetails())
+			// The band is not drawn under the page, so the page asks for expiry detail itself.
+			demand := frame.bankedReads
+			if m.fold.kind == foldUsage {
+				demand = quotaDemands(m.usageRows(), m.now)
+			}
+			next = tea.Batch(next, m.followSide(), m.refreshUsage(demand), m.prepareQuotaDetails())
 		}
 		if m.chat() != nil && previousFold != m.fold.kind && previousFold != foldBranch && m.fold.kind != foldBranch {
 			m.listKeys = m.fold.kind != foldNone
@@ -663,8 +669,8 @@ func (m *model) onFleet() tea.Cmd {
 	if quotaChanged {
 		m.usageFleet, m.usageRevision = fleetID, revision
 		m.usage, m.usageFailed = nil, false
-		if d := &m.quotaDetails; d.pending == nil {
-			*d = quotaDetails{key: d.key, generation: d.generation + 1}
+		if _, sending := m.quotaDetails.review.(reviewSending); !sending {
+			m.quotaDetails = m.quotaDetails.at(m.quotaDetails.key)
 		}
 	}
 	if quotaChanged || rosterChanged {

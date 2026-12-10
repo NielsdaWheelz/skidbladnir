@@ -102,7 +102,7 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 			}
 			text = append(text, cursor+mark+" "+displaytext.SingleLine(machine.Label))
 		}
-		return usageWindowLines("select machines", text, capacity, width, v)
+		return usageWindowLines(line{{text: "select machines", bold: true}}, text, capacity, width, v)
 	}
 	account := "all accounts"
 	if v.account.ID != "" {
@@ -112,15 +112,10 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 	if v.days == 1 {
 		period = "24h"
 	}
-	names := make([]string, 0, len(v.selected))
-	for _, machine := range v.selected {
-		names = append(names, displaytext.SingleLine(machine.Label))
-	}
-	title := "usage history · " + cmp.Or(strings.Join(names, ", "), "no machines selected")
 	filters := period + " · " + cmp.Or(v.provider, "all providers") + " · " + account
 	text := []string{filters, "m machines · c custom prices"}
 	if v.showKeys {
-		text = append(text, "1–4 range · tab model/time · p provider · a account", "↑↓ scroll · pgup/pgdown page · ctrl-r refresh · esc back")
+		text = append(text, "1–4 range · tab model/time · p provider · a account", "↑↓ scroll · pgup/pgdown page · ctrl-r refresh · esc close")
 	}
 	var coverage usageCoverage
 	for _, machine := range v.selected {
@@ -246,14 +241,15 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 			}
 		}
 	}
-	return usageWindowLines(title, text, capacity, width, v)
+	asOf := ""
+	if width >= 68 {
+		asOf = "as of " + v.asOf.Format("15:04")
+	}
+	return usageWindowLines(usageTitle(true, asOf, width), text, capacity, width, v)
 }
 
-func usageWindowLines(title string, text []string, capacity, width int, v *usageHistoryView) ([]line, textWindow) {
-	header := []line{{{text: title, bold: true}}}
-	if strings.HasPrefix(title, "usage history · ") {
-		header[0] = append(usageTabs("history"), span{text: strings.TrimPrefix(title, "usage history · "), role: quietRole})
-	}
+func usageWindowLines(title line, text []string, capacity, width int, v *usageHistoryView) ([]line, textWindow) {
+	header := []line{title}
 	window := textWindow{rows: wrappedParagraphs(text, width), room: max(0, capacity-len(header))}
 	if window.last() > 0 && window.room > 0 {
 		start := min(v.offset, window.last())
@@ -277,15 +273,10 @@ func (m *model) usageHistoryKeys() []key {
 		return nil
 	}
 	keys := []key{
-		{keys: []string{"n"}, show: "n", label: "now", rank: 1, act: func(m *model) tea.Cmd { return m.openUsageTab("now") }},
 		{keys: []string{"?"}, show: "?", label: "keys", keep: true, act: func(*model) tea.Cmd { v.showKeys = !v.showKeys; v.offset = 0; return nil }},
-		{keys: []string{"esc", "q"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
-			if v.cancel != nil {
-				v.cancel()
-			}
-			m.fold = fold{}
-			return nil
-		}},
+		{keys: []string{"esc", "q", "U"}, show: "esc", label: "close", keep: true, act: func(m *model) tea.Cmd { m.closeUsage(); return nil }},
+		{keys: []string{"left"}, keepsResult: true, show: "←→", label: "step view", rank: 4, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
+		{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }},
 		{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "model/time", rank: 1, act: func(*model) tea.Cmd { v.byTime = !v.byTime; v.offset = 0; return nil }},
 		{keys: []string{"p"}, show: "p", label: "provider", rank: 2, act: func(m *model) tea.Cmd {
 			providers := []string{"", "Codex", "Claude"}

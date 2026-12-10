@@ -99,7 +99,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		return action
 	}
 	pressed := message.String()
-	if m.quotaDetails.pending != nil {
+	if _, sending := m.quotaDetails.review.(reviewSending); sending {
 		return nil
 	}
 	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter") {
@@ -214,10 +214,8 @@ func (m *model) keys() []key {
 		entries = m.lostKeys()
 	case m.fold.kind == foldDetails:
 		entries = m.detailKeys()
-	case m.fold.kind == foldUsageHistory:
-		entries = m.usageHistoryKeys()
-	case m.fold.kind == foldQuota:
-		entries = m.quotaDetailKeys()
+	case m.fold.kind == foldUsage:
+		entries = m.usageKeys()
 	case m.fold.kind == foldBranch:
 		return nil
 	case m.fold.kind == foldConfirm:
@@ -417,7 +415,7 @@ func (m *model) tableKeys() []key {
 			can: (*model).liveActionGuard, act: (*model).openLiveActions},
 		m.usageKey(11),
 		{keys: []string{"R"}, show: "shift-r", label: "agent history", group: "browser", rank: 2, act: func(m *model) tea.Cmd { return m.openAgentHistory("recent", false) }},
-		{keys: []string{"U"}, show: "shift-u", label: "usage", group: "browser", rank: 12, act: (*model).openQuotaDetails},
+		{keys: []string{"U"}, show: "shift-u", label: "usage", group: "browser", rank: 12, act: (*model).openUsage},
 		{keys: []string{"?"}, show: "?", label: "keys", group: "browser", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},
 		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.nativeVisit() == nil,
@@ -595,7 +593,8 @@ func (m *model) newTabKey() key {
 // Both parts of a tab follow the numbered shortcut's modal rules. Closing a
 // background tab needs no connection to its session.
 func (m *model) tabKey(target pointerTarget) (key, bool) {
-	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.browser || m.quotaDetails.pending != nil {
+	_, sending := m.quotaDetails.review.(reviewSending)
+	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.browser || sending {
 		return key{}, false
 	}
 	shortcut := "alt+" + strconv.Itoa(target.tab)

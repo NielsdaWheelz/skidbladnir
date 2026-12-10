@@ -73,9 +73,8 @@ func (m *model) leaveStatusQuestion() {
 	if m.fold.kind == foldConfirm {
 		m.fold = fold{}
 	}
-	if q := &m.quotaDetails; q.confirmation != nil {
-		q.confirmation = nil
-		q.offset = 0
+	if _, asking := m.quotaDetails.review.(reviewAsking); asking {
+		m.quotaDetails.review = reviewNone{}
 	}
 	if p := m.fold.conversations; p != nil {
 		if p.lifecycle != nil {
@@ -136,12 +135,14 @@ func (m *model) actionStatus() statusForeground {
 	if a, p := m.worktreeRemoval, m.fold.conversations; a != nil && a.running && p != nil && p.worktrees != nil && p.scope == a.scope {
 		return statusWorking{"removing " + a.input.Root + "…"}
 	}
-	if m.fold.kind == foldQuota {
-		if q := m.quotaDetails.confirmation; q != nil {
-			f := m.chrome()
-			return statusQuestion{text: "use this reset for " + q.account + "?", yes: "y", bodyFits: m.fold.capacity(f.body) >= 2}
-		}
-		if q := m.quotaDetails.pending; q != nil {
+	if m.fold.kind == foldUsage {
+		switch q := m.quotaDetails.review.(type) {
+		case reviewAsking:
+			capacity, width := m.usageSize()
+			content, start, top, end := m.quotaView(capacity, width)
+			_, shown := usageShownRange(start, len(content), capacity-1)
+			return statusQuestion{text: "use this reset for " + q.account + "?", yes: "y", bodyFits: start <= top && shown >= end}
+		case reviewSending:
 			return statusWorking{"using reset for " + q.account + "…"}
 		}
 	}
