@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -49,9 +48,9 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 			if m.inStage(mouse.X, mouse.Y) {
 				switch mouse.Button {
 				case tea.MouseWheelUp:
-					p.move(m, -1)
+					return m.onKey(tea.KeyPressMsg{Code: tea.KeyUp})
 				case tea.MouseWheelDown:
-					p.move(m, 1)
+					return m.onKey(tea.KeyPressMsg{Code: tea.KeyDown})
 				}
 			}
 			return nil
@@ -161,8 +160,6 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 // An open browser menu accepts only its own drawn controls.
 func (m *model) foldClick(t pointerTarget) bool {
 	switch m.fold.kind {
-	case foldUsage:
-		return t.kind == pointerUsageTab
 	case foldLiveActions:
 		return t.kind == pointerLiveAction
 	case foldConversations:
@@ -235,18 +232,6 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		return m.openCheckoutReader(target.ref, target.folder, target.section, target.value)
 	case pointerCheckoutSteps:
 		return m.startSideAction(target)
-	case pointerUsageTab:
-		// A view name acts as its step key, refused where the key is.
-		step := "right"
-		if target.value == "quota" {
-			step = "left"
-		}
-		for _, entry := range m.keys() {
-			if slices.Contains(entry.keys, step) {
-				return m.press(entry)
-			}
-		}
-		return nil
 	case pointerLiveAction:
 		if target.section == "saved" {
 			return m.clickSavedOption(target)

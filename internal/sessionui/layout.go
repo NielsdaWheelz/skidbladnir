@@ -58,18 +58,6 @@ func statusHintRoom(width, count int) int {
 	return width
 }
 
-func (m *model) inspectionSize() (int, int) {
-	left, _, width, height := m.stage()
-	switch {
-	case m.chat() != nil || m.page() != nil:
-		return width, height
-	case m.hasStage():
-		return max(0, left-1), m.footer().body()
-	default:
-		return m.width, m.footer().body()
-	}
-}
-
 type frame struct {
 	width, rowWidth, body, top int
 	live, shelf                int
@@ -119,7 +107,7 @@ func (m *model) chromeFor(dialog fold) frame {
 	f.body -= f.shelf
 	pinned := f.shelf > 0
 	picker := dialog.savedConversationPicker()
-	showUsage := dialog.kind != foldUsage &&
+	showUsage := m.usagePlace() == nil &&
 		!(pinned && picker && dialog.conversations.screen == "preview")
 	if m.band && showUsage {
 		f.band, f.bankedReads = m.usageBand(f.bandLimit(), f.width)
@@ -168,15 +156,6 @@ func (m *model) frame() frame {
 	f.columns = m.fitColumns(max(0, nameRoom))
 	if m.fold.foot() {
 		capacity := m.fold.capacity(f.body)
-		if m.fold.kind == foldKeys {
-			// The map cannot scroll, so it also takes the lines below the list's
-			// last row. Keep its ordinary page size when the shelf takes a line.
-			drawn := 1
-			if len(f.rows) > 0 {
-				drawn = f.rows[len(f.rows)-1].line + 1
-			}
-			capacity = max(min(f.body, m.fold.capacity(f.body+f.shelf)), f.body-drawn)
-		}
 		f.composeFoot(m.foldLines(m.fold, capacity, f.rowWidth))
 	}
 	for i := range f.shelf {
@@ -214,7 +193,7 @@ func (m *model) caption() line {
 			label += " on " + displaytext.SingleLine(machine)
 		}
 		caption = line{{text: ansi.Truncate(label, room, "…")}}
-	case m.cursor >= 0 && m.fold.kind != foldUsage:
+	case m.cursor >= 0:
 		entry := m.selectedEntry()
 		var f frame
 		if entry != nil && entry.key.kind == browserSession {
@@ -485,7 +464,7 @@ func (m *model) tableLines(f frame) []line {
 		row := *entry.owner
 		ref := row.Session.Ref.SessionRef()
 		node := m.tree[ref]
-		selected := index == m.cursor && !m.fold.savedConversationPicker() && m.fold.kind != foldUsage
+		selected := index == m.cursor && !m.fold.savedConversationPicker()
 		sign := m.rowSign(row)
 		if entry.attention.id != "" {
 			sign = signSpan(api.SignRequest)

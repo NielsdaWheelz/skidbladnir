@@ -8,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -27,7 +26,8 @@ func (m *model) backspace() tea.Cmd {
 // editText changes the active field. Erasing is a key action, so an empty
 // insertion leaves even an accepted parent and its candidate alone.
 func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
-	if m.page() != nil {
+	u := m.usagePlace()
+	if m.page() != nil && (u == nil || !u.spend) {
 		return nil
 	}
 	erase := edit == eraseLast
@@ -42,7 +42,7 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		return previous + text
 	}
 	switch {
-	case m.fold.usage.spendEntered:
+	case u != nil && u.spend:
 		// A switch case cannot bind pageSpend's result.
 		// A `mixed` or `unread` field holds no value, so the first character
 		// replaces it.
@@ -81,7 +81,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 			return cmd
 		}
 	}
-	if p := m.fold.conversations; p != nil && p.lifecycle != nil {
+	if p := m.fold.conversations; m.page() == nil && p != nil && p.lifecycle != nil {
 		action, back := p.lifecycle.key(message, m.statusCanConfirm())
 		if back {
 			p.lifecycle = nil
@@ -168,25 +168,10 @@ func (m *model) keys() []key {
 	case m.chat() != nil && m.fold.kind == foldNone:
 		// The chat yields the browser's window-level option keys.
 		entries = m.tableKeys()
-	case m.fold.kind == foldUsage:
-		entries = m.usageKeys()
 	case m.fold.kind == foldConversations:
 		entries = m.conversationKeys()
 	case m.fold.kind == foldLiveActions:
 		entries = m.liveActionKeys()
-	case m.fold.kind == foldKeys:
-		entries = []key{{keys: []string{"esc", "q", "?"}, show: "esc", label: "close", keep: true,
-			act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }}}
-		// Any other table key closes the map before it acts; a detach keeps it,
-		// as it keeps any fold.
-		for _, entry := range m.tableKeys() {
-			if entry.keys[0] != "q" && entry.keys[0] != "?" && entry.keys[0] != "esc" {
-
-				act := entry.act
-				entry.rank, entry.act = 0, func(m *model) tea.Cmd { m.fold = fold{}; return act(m) }
-				entries = append(entries, entry)
-			}
-		}
 	case m.sessionSearch.typing:
 		// Leaving the box keeps a search; an empty box has none to keep.
 		entries = []key{
@@ -330,7 +315,7 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"R"}, show: "shift-r", label: "agent history", group: "browser", rank: 2, act: func(m *model) tea.Cmd { return m.openAgentHistory("recent", false) }},
 		{keys: []string{"U"}, show: "shift-u", label: "usage", group: "browser", rank: 12, act: (*model).openUsage},
 		{keys: []string{"?"}, show: "?", label: "keys", group: "browser", keep: true,
-			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},
+			act: (*model).openHelp},
 		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.nativeVisit() == nil,
 			act: func(*model) tea.Cmd { return tea.Quit }},
 	}...)
@@ -526,9 +511,6 @@ func (m *model) tabKey(target pointerTarget) (key, bool) {
 					return key{}, false
 				}
 				return key{act: func(m *model) tea.Cmd {
-					if m.chat() == nil && m.fold.kind == foldKeys {
-						m.fold = fold{}
-					}
 					return m.closeTab(target.tab)
 				}}, true
 			}
@@ -724,102 +706,6 @@ func appendHint(hints line, entry key) line {
 		hints = append(hints, span{text: "  "})
 	}
 	return append(hints, span{text: entry.show, bold: true}, span{text: " " + entry.label, role: quietRole})
-}
-
-func (m *model) keyMap(width, capacity int) []line {
-	entries := visibleBindings(append(m.tableKeys(), m.visitKeys()...))
-	entrySpan := func(entry key) span {
-		role := inkRole
-		if entry.refusal(m) != "" {
-			role = quietRole
-		}
-		return span{text: entry.show + " " + entry.label, role: role}
-	}
-	var legend []line
-	var signs line
-	used := 0
-	for _, entry := range []struct {
-		sign  api.StatusSign
-		label string
-	}{
-		{api.SignRequest, " request"}, {api.SignError, " error"}, {api.SignReady, " ready"},
-		{api.SignWorking, " working"}, {api.SignIdle, " idle"}, {api.SignUnknown, " unknown"},
-		{api.SignTerminal, " terminal"}, {"", ": work continues"},
-	} {
-		sign := span{text: "underlined", role: quietRole, under: ansi.UnderlineDouble, underRole: frostRole}
-		if entry.sign != "" {
-			sign = signSpan(entry.sign)
-		}
-		cells := ansi.StringWidth(sign.text + entry.label)
-		if used > 0 && used+2+cells > width {
-			legend = append(legend, signs)
-			signs, used = nil, 0
-		}
-		if used > 0 {
-			signs = append(signs, span{text: "  "})
-			used += 2
-		}
-		signs = append(signs, sign, span{text: entry.label, role: quietRole})
-		used += cells
-	}
-	legend = append(legend, signs)
-	note := m.ground.note
-	if note == "" {
-		note = "colours: reading the terminal's own."
-	}
-	lines := []line{{{text: "keys", bold: true}}}
-	// counts[i] is how many keys keyLines[i] lists.
-	var keyLines []line
-	var counts []int
-	if width < 72 {
-		for _, entry := range entries {
-			keyLines, counts = append(keyLines, line{entrySpan(entry)}), append(counts, 1)
-		}
-	} else {
-		groups := []string{"session", "create", "browser"}
-		columns := make([][]span, len(groups))
-		columnWidth := width / len(groups)
-		for index, group := range groups {
-			columns[index] = append(columns[index], span{text: group, bold: true})
-		}
-		rows := 0
-		for _, entry := range entries {
-			col := slices.Index(groups, entry.group)
-			columns[col] = append(columns[col], entrySpan(entry))
-			rows = max(rows, len(columns[col]))
-		}
-		for row := 0; row < rows; row++ {
-			var keyRow line
-			count := 0
-			for _, col := range columns {
-				if row >= len(col) {
-					keyRow = append(keyRow, span{text: strings.Repeat(" ", columnWidth)})
-					continue
-				}
-				part := col[row]
-				part.text = cell(part.text, columnWidth)
-				keyRow = append(keyRow, part)
-				if row > 0 {
-					count++
-				}
-			}
-			keyLines, counts = append(keyLines, keyRow), append(counts, count)
-		}
-	}
-	// The legend and note give way first; the cut line counts only keys.
-	if len(keyLines) >= capacity {
-		shown := max(0, capacity-2)
-		hidden := 0
-		for _, count := range counts[shown:] {
-			hidden += count
-		}
-		return append(append(lines, keyLines[:shown]...), line{{text: "… " + strconv.Itoa(hidden) + " more keys", role: quietRole}})
-	}
-	if width >= 72 {
-		// In three columns the legend leaves one line for the note.
-		legend = legend[:min(len(legend), max(0, capacity-len(lines)-len(keyLines)-1))]
-	}
-	return slices.Concat(lines, keyLines, legend, []line{{{text: note, role: quietRole}}})
 }
 
 func (m *model) rowAttachable(row fleetclient.Row) bool { return row.Available || m.hostChecking(row) }

@@ -41,7 +41,6 @@ const (
 	pointerRowActions
 	pointerNeedsInput
 	pointerLiveAction
-	pointerUsageTab
 	pointerDisclose
 	pointerChoose
 	pointerEditor
@@ -298,10 +297,6 @@ func (m *model) paintBody() paintedBrowser {
 		lines[f.footer.body()-len(f.band)+i] = margin(item)
 	}
 
-	if m.status.inspection != nil && m.chat() == nil && m.page() == nil {
-		clear(lines[:f.footer.body()])
-		copy(lines[:f.footer.body()], m.screen.status.inspector)
-	}
 	painted.rowWidth = f.rowWidth
 	if m.hasStage() {
 		m.window(&painted)
@@ -313,7 +308,7 @@ func (m *model) settleBar() {
 	width, height := m.windowSize()
 	p := m.chat()
 	if q := m.bar; q != nil && (q.place != m.fold.kind || q.page != m.page() || !m.rail.moving && (m.keysOwner() != keysList || q.origin != nil && !m.closeOriginCurrent(q.origin)) || !m.outerFocused() ||
-		m.rail.err != nil || m.status.inspection != nil || m.side.popup != popupNone ||
+		m.rail.err != nil || m.side.popup != popupNone ||
 		m.navOpening != nil || m.rail.waitingReader != nil || p != nil && p.diff != nil) {
 		m.bar = nil
 	}
@@ -339,13 +334,22 @@ func (m *model) settleBar() {
 	case height < minimumHeight:
 		screen.kind = screenEnlarge
 		m.updatePaneFrame(navFrame{})
-	case p != nil && p.diff != nil && m.status.inspection == nil:
+	case p != nil && p.diff != nil:
 		screen.kind = screenDiff
-		screen.status = m.statusFrame(width, width, max(0, height-2))
+		screen.status = m.statusFrame(width)
 		next.lines[0] = screen.status.row
 	default:
 		screen.kind = screenBrowser
+		if u := m.usagePlace(); u != nil {
+			u.focus(m.page())
+		}
 		screen.status = m.statusPresentation()
+		if page := m.page(); page != nil {
+			if issues, ok := page.place.(issuesPlace); ok {
+				screen.status.key = issues.grant(page, screen.status)
+			}
+		}
+		m.screen.status = screen.status
 		if q := m.bar; q != nil {
 			next.lines, next.fits = q.paint(next.facts, width, &m.ground)
 			// A displayed moving frame is not the frame that grants the keys.
@@ -356,8 +360,6 @@ func (m *model) settleBar() {
 			switch {
 			case m.side.popup == popupShown:
 				next.lines[2] = statusLine("esc back", quietRole, width)
-			case m.status.inspection != nil:
-				next.lines[2] = screen.status.inspectionHints
 			case p == nil || m.keysOwner() != keysTenant:
 				count := 0
 				if m.ownsStatusKeys() {
@@ -375,7 +377,7 @@ func (m *model) settleBar() {
 func (m *model) View() tea.View {
 	p := m.chat()
 	width, height := m.windowSize()
-	if p != nil && (m.screen.kind != screenBrowser || m.status.inspection != nil) {
+	if p != nil && m.screen.kind != screenBrowser {
 		p.setTranscriptHeight(0)
 		p.rootPainted, p.readPainted, p.appPainted = false, "", ""
 		m.chatPaint = stagePaint{}
@@ -406,7 +408,7 @@ func (m *model) View() tea.View {
 		view.MouseMode = tea.MouseModeAllMotion
 		pointer, diff, owner := view.OnMouse, p.diff, m.shown()
 		view.OnMouse = func(message tea.MouseMsg) tea.Cmd {
-			if m.height < minimumHeight || owner != m.shown() || p != m.chat() || diff != p.diff || m.status.inspection != nil {
+			if m.height < minimumHeight || owner != m.shown() || p != m.chat() || diff != p.diff {
 				m.discardMouse = true
 				return nil
 			}
@@ -416,7 +418,7 @@ func (m *model) View() tea.View {
 	}
 	left, top, stageWidth, stageHeight := m.stage()
 	if p != nil {
-		if m.status.inspection == nil && m.chatPaint.rows == nil {
+		if m.chatPaint.rows == nil {
 			owns := m.keysOwner() == keysTenant && !m.rail.moving &&
 				m.fold.kind == foldNone && m.side.popup == popupNone
 			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
@@ -426,7 +428,7 @@ func (m *model) View() tea.View {
 		}
 	}
 	painted := m.paintBody()
-	if p != nil && m.keysOwner() == keysTenant && m.status.inspection == nil && m.side.popup != popupShown {
+	if p != nil && m.keysOwner() == keysTenant && m.side.popup != popupShown {
 		count := 0
 		if m.ownsStatusKeys() {
 			count = m.screen.status.issueCount
@@ -470,19 +472,12 @@ func (m *model) View() tea.View {
 	}
 	chat := m.chatPaint
 	page := m.page()
-	if page != nil && m.status.inspection == nil {
+	if page != nil {
 		chat = stagePaint{}
-		for _, row := range pageFrame(page.content(), page.cursor, page.top, stageWidth, stageHeight) {
+		c := page.content()
+		cursor, top := page.position(c, stageHeight)
+		for _, row := range pageFrame(c, cursor, top, stageWidth, stageHeight) {
 			chat.rows = append(chat.rows, m.renderLine(row))
-		}
-	}
-	if (p != nil || page != nil) && m.status.inspection != nil {
-		chat = stagePaint{rows: make([]string, max(0, stageHeight))}
-		for i, row := range m.screen.status.inspector {
-			if i >= len(chat.rows) {
-				break
-			}
-			chat.rows[i] = m.renderLine(row)
 		}
 	}
 	var content string
@@ -525,7 +520,7 @@ func (m *model) render(lines []line) string {
 // bar, when drawn, is the first line of the session's columns.
 func (m *model) window(list *paintedBrowser) {
 	left, top, width, _ := m.stage()
-	list.width = m.rail.state.Columns
+	list.width = max(m.width, m.rail.state.Columns)
 	lines := list.lines[:list.footer.body()]
 	region, _, navigating := m.paneFocus()
 	var bar line

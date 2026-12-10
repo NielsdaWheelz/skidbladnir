@@ -12,7 +12,7 @@ type paneStageNavigation struct {
 }
 
 func (m *model) paneModal() bool {
-	if m.bar != nil || m.page() != nil || m.status.inspection != nil || m.side.popup != popupNone || m.fold.kind != foldNone {
+	if m.bar != nil || m.page() != nil || m.side.popup != popupNone || m.fold.kind != foldNone {
 		return true
 	}
 	if p := m.chat(); p != nil {
@@ -133,7 +133,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		}
 		if origin, ok := m.shortcutOrigin.(navManaged); ok {
 			m.shortcutOrigin = nil
-			if !m.samePaneReader(origin) || m.listKeys || m.rail.moving || m.fold.kind != foldNone || m.side.popup != popupNone || m.status.inspection != nil || input.IsRepeat {
+			if !m.samePaneReader(origin) || m.listKeys || m.rail.moving || m.fold.kind != foldNone || m.side.popup != popupNone || input.IsRepeat {
 				return nil, true
 			}
 			if m.nav == nil || m.nav.gesture(input.String()) == paneIdle {
@@ -143,7 +143,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		if m.navOpening != nil || m.rail.moving {
 			return nil, false
 		}
-		if m.nav == nil && m.chat() != nil && m.keysOwner() == keysTenant && m.fold.kind == foldNone && m.side.popup == popupNone && m.status.inspection == nil && input.String() == "ctrl+]" {
+		if m.nav == nil && m.chat() != nil && m.keysOwner() == keysTenant && m.fold.kind == foldNone && m.side.popup == popupNone && input.String() == "ctrl+]" {
 			if !input.IsRepeat {
 				m.shortcutOrigin = m.currentPaneBinding()
 				m.beginPaneNavigation(m.shortcutOrigin)

@@ -1,7 +1,6 @@
 package sessionui
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -14,27 +13,36 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-type usagePage struct {
-	spend, showKeys bool
-	spendEntered    bool
-	offset          int
-	// The body size [capacity, width] at the last pgup or pgdown. At that
-	// size the page stays put. It follows the cursor after a resize, a view
-	// step, or a key that acts on the cursor's block.
-	scrolled [2]int
+type usagePlace struct {
+	m                             *model
+	spend, spendEntered, showKeys bool
 }
 
-func (m *model) openUsage() tea.Cmd {
-	m.fold = fold{kind: foldUsage}
-	m.quotaDetails = m.quotaDetails.at(m.selectedUsageKey())
-	m.usageLane.trailing = true
-	m.reconcileQuotaDetails()
+func (m *model) usagePlace() *usagePlace {
+	if p := m.page(); p != nil {
+		u, _ := p.place.(*usagePlace)
+		return u
+	}
 	return nil
 }
 
-// Replies still belong to this page while it shows quota after a spend visit.
+func (m *model) openUsage() tea.Cmd {
+	u := &usagePlace{m: m}
+	p := &page{place: u}
+	key := m.selectedUsageKey()
+	cmd := m.openPage(p)
+	if m.page() == p {
+		m.quotaDetails = m.quotaDetails.at(key)
+		m.usageLane.trailing = true
+		m.reconcileQuotaDetails()
+		u.focus(p)
+	}
+	return cmd
+}
+
+// A read may finish while the other tab is shown.
 func (m *model) pageSpend() *spendView {
-	if m.fold.usage.spendEntered {
+	if u := m.usagePlace(); u != nil && u.spendEntered {
 		return m.spend
 	}
 	return nil
@@ -45,242 +53,139 @@ func (m *model) closeUsage() {
 		v.cancel()
 	}
 	m.quotaDetails = m.quotaDetails.at("")
-	m.fold = fold{}
 }
 
-// stepUsageView reads spend on its first visit after shift-u. Later steps keep that read.
 func (m *model) stepUsageView(spend bool) tea.Cmd {
-	if m.fold.usage.spend == spend {
+	u := m.usagePlace()
+	if u == nil || u.spend == spend {
 		return nil
 	}
-	entered := m.fold.usage.spendEntered
-	m.fold.usage = usagePage{spend: spend, spendEntered: entered || spend}
-	if spend && !entered {
+	u.spend, u.showKeys = spend, false
+	p := m.page()
+	p.top, p.cursor, p.scrolled = 0, 0, false
+	if spend && !u.spendEntered {
+		u.spendEntered = true
 		if m.spend == nil {
 			m.spend = &spendView{days: 30}
 		}
-		// A price fold whose page was closed under it does not return.
 		m.spend.price = priceClosed{}
 		return m.loadSpend()
 	}
+	u.focus(p)
 	return nil
 }
 
-func (m *model) moveUsageCursor(delta int) {
-	capacity, width := m.usageSize()
-	_, start, _, _ := m.usageView(capacity, width)
-	if m.fold.usage.spend {
-		rows, at := m.spendRows()
-		next := rows[max(0, min(len(rows)-1, at+delta))].row
-		if next == rows[at].row {
-			return
-		}
-		m.spend.cursor = next
-	} else {
-		at := slices.IndexFunc(m.usage, func(profile api.QuotaProfileView) bool { return profile.Key == m.quotaDetails.key })
-		next := m.usage[max(0, min(len(m.usage)-1, at+delta))].Key
-		if next == m.quotaDetails.key {
-			return
-		}
-		m.quotaDetails = m.quotaDetails.at(next)
+func (u *usagePlace) blocks() []usageBlock {
+	_, width := u.m.usageSize()
+	if u.spend {
+		return spendLines(*u.m.spend, width)
 	}
-	_, _, top, _ := m.usageView(capacity, width)
-	// Kept no lower than the block's top, the page shows its name line however
-	// far the block grows once its offer is read.
-	m.fold.usage.offset, m.fold.usage.scrolled = min(start, top), [2]int{}
+	return u.m.quotaBlocks(width)
 }
 
-func (m *model) scrollUsage(direction int) {
-	capacity, width := m.usageSize()
-	_, start, _, _ := m.usageView(capacity, width)
-	m.fold.usage.offset, m.fold.usage.scrolled = start+direction*max(1, (capacity-1)/2), [2]int{capacity, width}
+func (u *usagePlace) content() pageContent {
+	c := pageContent{title: "usage · quota", empty: "reading quota…"}
+	if u.spend {
+		c.title, c.empty = "usage · spend", "reading spend…"
+		if _, width := u.m.usageSize(); width >= 68 {
+			c.title += " · as of " + u.m.spend.asOf.Format("15:04")
+		}
+	}
+	if u.showKeys {
+		for _, entry := range visibleBindings(u.m.usageKeyTable()) {
+			c.rows = append(c.rows, appendHint(nil, entry))
+		}
+		return c
+	}
+	c.more = make(map[int][]line)
+	for _, b := range u.blocks() {
+		if len(b.lines) == 0 {
+			c.rows = append(c.rows, nil)
+			continue
+		}
+		c.more[len(c.rows)] = b.lines[1:]
+		if b.focus > 0 {
+			if c.focus == nil {
+				c.focus = make(map[int]int)
+			}
+			c.focus[len(c.rows)] = b.focus
+		}
+		c.rows = append(c.rows, b.lines[0])
+	}
+	return c
 }
 
-func (m *model) usageKeys() []key {
-	if m.fold.usage.spend {
+func (u *usagePlace) focus(p *page) {
+	if u.showKeys {
+		return
+	}
+	if i := slices.IndexFunc(u.blocks(), func(b usageBlock) bool { return b.cursor }); i >= 0 {
+		p.cursor = i
+	}
+}
+
+func (m *model) moveUsageCursor(delta int) {
+	u := m.usagePlace()
+	if u.spend {
+		rows, at := m.spendRows()
+		if len(rows) == 0 {
+			return
+		}
+		m.spend.cursor = rows[max(0, min(len(rows)-1, at+delta))].row
+	} else {
+		if len(m.usage) == 0 {
+			return
+		}
+		at := slices.IndexFunc(m.usage, func(profile api.QuotaProfileView) bool { return profile.Key == m.quotaDetails.key })
+		key := m.usage[max(0, min(len(m.usage)-1, at+delta))].Key
+		if key != m.quotaDetails.key {
+			m.quotaDetails = m.quotaDetails.at(key)
+		}
+	}
+	u.focus(m.page())
+	m.page().top, m.page().scrolled = u.content().lineAt(m.page().cursor), false
+}
+
+func (u *usagePlace) keys(m *model, p *page) []key {
+	if u.spend {
 		if _, closed := m.spend.price.(priceClosed); !closed {
 			return m.priceKeys()
 		}
-	} else if m.quotaDetails.pending != nil {
+	}
+	toggle := func(*model) tea.Cmd {
+		u.showKeys = !u.showKeys
+		p.top, p.cursor, p.scrolled = 0, 0, false
+		u.focus(p)
 		return nil
 	}
-	toggle := func(m *model) tea.Cmd { m.fold.usage.showKeys = !m.fold.usage.showKeys; return nil }
-	closing := func(m *model) tea.Cmd { m.closeUsage(); return nil }
-	if m.fold.usage.showKeys {
-		return []key{
-			{keys: []string{"esc", "?"}, show: "esc", label: "back", keep: true, act: toggle},
-			{keys: []string{"left"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
-			{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }},
-			{keys: []string{"U", "q"}, act: closing},
-		}
+	keyList := key{keys: []string{"?"}, show: "?", label: "keys", rank: 9, act: toggle}
+	if u.showKeys {
+		return []key{keyList}
 	}
-	return append(m.usageKeyTable(),
-		key{keys: []string{"?"}, show: "?", label: "keys", keep: true, act: toggle},
-		key{keys: []string{"esc", "U", "q"}, show: "esc", label: "close", keep: true, act: closing})
+	return append(m.usageKeyTable(), keyList,
+		key{keys: []string{"U", "q"}, act: func(m *model) tea.Cmd { return m.leavePage(p, true) }})
 }
 
-// Keep table order for the ? list. The footer sorts separately by rank.
 func (m *model) usageKeyTable() []key {
-	var (
-		keys    []key
-		canMove bool
-		label   string
-		rank    int
-		refresh func(*model) tea.Cmd
-	)
-	if m.fold.usage.spend {
-		keys, canMove = m.spendKeyTable()
-		label, rank, refresh = "row", 7, (*model).loadSpend
+	var keys []key
+	refresh := (*model).refreshManually
+	if m.usagePlace().spend {
+		keys, _ = m.spendKeyTable()
+		refresh = (*model).loadSpend
 	} else {
-		keys, canMove = m.quotaKeyTable(), len(m.usage) > 1
-		label, rank, refresh = "account", 3, (*model).refreshManually
-	}
-	keys = append(keys,
-		key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "step view", rank: rank, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
-		key{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }})
-	if canMove {
-		keys = append(keys,
-			key{keys: []string{"up", "k"}, keepsResult: true, show: "↑↓ jk", label: label, rank: rank + 1, act: func(m *model) tea.Cmd { m.moveUsageCursor(-1); return nil }},
-			key{keys: []string{"down", "j"}, keepsResult: true, act: func(m *model) tea.Cmd { m.moveUsageCursor(1); return nil }})
+		keys = m.quotaKeyTable()
 	}
 	return append(keys,
-		key{keys: []string{"pgup"}, keepsResult: true, show: "pgup pgdown", label: "scroll", act: func(m *model) tea.Cmd { m.scrollUsage(-1); return nil }},
-		key{keys: []string{"pgdown"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollUsage(1); return nil }},
-		key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: rank + 2, act: refresh})
+		key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "quota/spend", rank: 3, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
+		key{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }},
+		key{keys: []string{"up", "k"}, keepsResult: true, act: func(m *model) tea.Cmd { m.moveUsageCursor(-1); return nil }},
+		key{keys: []string{"down", "j"}, keepsResult: true, act: func(m *model) tea.Cmd { m.moveUsageCursor(1); return nil }},
+		key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 8, act: refresh})
 }
 
 func (m *model) usageSize() (capacity, width int) {
-	f := m.chrome()
-	return m.fold.capacity(f.body), max(0, f.rowWidth-rowNameStart)
-}
-
-func (m *model) usageLines(capacity, width int) (lines []line, raised []bool) {
-	spend := m.fold.usage.spend
-	var content []line
-	var start, top, end int
-	if m.fold.usage.showKeys {
-		content = []line{nil}
-		for _, entry := range visibleBindings(m.usageKeyTable()) {
-			indent := ansi.StringWidth(entry.show) + 1
-			for i, text := range wrapped(entry.label, max(1, width-indent)) {
-				if i == 0 {
-					content = append(content, appendHint(nil, key{show: entry.show, label: text}))
-				} else {
-					content = append(content, line{{text: strings.Repeat(" ", indent) + text, role: quietRole}})
-				}
-			}
-		}
-	} else {
-		content, start, top, end = m.usageView(capacity, width)
-	}
-	asOf := ""
-	if spend && width >= 68 {
-		asOf = "as of " + m.spend.asOf.Format("15:04")
-	}
-	lines = []line{usageTitle(spend, asOf, width)}
-	from, to := usageShownRange(start, len(content), capacity-1)
-	raised = make([]bool, 1, capacity)
-	if from > 0 {
-		lines, raised = append(lines, line{{text: fmt.Sprintf("↑ %d more", from), role: quietRole}}), append(raised, false)
-	}
-	for i := from; i < to; i++ {
-		lines, raised = append(lines, content[i]), append(raised, i >= top && i < end)
-	}
-	if to < len(content) {
-		lines, raised = append(lines, line{{text: fmt.Sprintf("↓ %d more", len(content)-to), role: quietRole}}), append(raised, false)
-	}
-	return lines, raised
-}
-
-// usageView is the shown view under its title, its blocks a blank line apart
-// and a spend row under its section, the line it starts at in a fold of
-// capacity lines, and the cursor's block as the lines [top, end).
-func (m *model) usageView(capacity, width int) (content []line, start, top, end int) {
-	var blocks []usageBlock
-	if m.fold.usage.spend {
-		blocks = spendLines(*m.spend, width)
-	} else {
-		blocks = m.quotaBlocks(width)
-	}
-	var focus int
-	for _, b := range blocks {
-		if len(content) > 0 && b.row == "" {
-			content = append(content, nil)
-		}
-		if b.cursor {
-			top, focus = len(content), len(content)+b.focus
-		}
-		content = append(content, b.lines...)
-		if b.cursor {
-			end = len(content)
-		}
-	}
-	if m.fold.usage.scrolled == [2]int{capacity, width} {
-		return content, usagePageStart(m.fold.usage.offset, len(content), capacity-1, 0, 0), top, end
-	}
-	start = usagePageStart(m.fold.usage.offset, len(content), capacity-1, top, end)
-	// A key into the price fold shows its effect however short the body (rule 7).
-	if focus > top {
-		start = usagePageStart(start, len(content), capacity-1, focus, focus+1)
-	}
-	return content, start, top, end
-}
-
-// usagePageStart is the first content line a page of total lines shows in room
-// lines, near offset, keeping the block [top, end) in view: whole when it
-// fits, else from its top down.
-func usagePageStart(offset, total, room, top, end int) int {
-	if total <= room {
-		return 0
-	}
-	last := total - room + 1
-	start := min(max(offset, 0), last)
-	if top == end {
-		return start
-	}
-	// The first start that shows the block's last line: from the top the `↓ n
-	// more` mark takes a line, below it the `↑ n more` mark too.
-	lowest := 0
-	if end > room-1 {
-		lowest = min(last, end-room+2)
-	}
-	return min(max(start, min(lowest, top)), max(lowest, top))
-}
-
-func usageShownRange(start, total, room int) (from, to int) {
-	if total <= room {
-		return 0, total
-	}
-	to = start + room
-	if start > 0 {
-		to--
-	}
-	if to < total {
-		to--
-	} else {
-		to = total
-	}
-	return start, max(start, to)
-}
-
-// usageTitle names the page's views, the shown one marked and the other a
-// pointer target; right ends at the right edge of min(width, 78).
-func usageTitle(spend bool, right string, width int) line {
-	title := line{{text: "usage", bold: true}}
-	for _, name := range []string{"quota", "spend"} {
-		title = append(title, span{text: "   "})
-		if (name == "spend") == spend {
-			title = append(title, span{text: "‹", role: goldRole}, span{text: name, bold: true}, span{text: "›", role: goldRole})
-			continue
-		}
-		other := line{{text: name, role: quietRole}}
-		other.mark(pointerTarget{kind: pointerUsageTab, value: name})
-		title = append(title, other...)
-	}
-	if right != "" {
-		title = append(title, span{text: strings.Repeat(" ", max(2, min(width, 78)-title.width()-ansi.StringWidth(right)))}, span{text: right, role: quietRole})
-	}
-	return title
+	_, _, w, h := m.stage()
+	return max(0, h-pageBody), max(1, w-2)
 }
 
 type usageBlock struct {

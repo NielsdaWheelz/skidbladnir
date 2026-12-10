@@ -12,6 +12,8 @@ const pageTitle, pageBody = 1, 3 // stage rows 2 and 4
 type pageContent struct {
 	title, empty string
 	rows         []line
+	more         map[int][]line // continuation lines, not additional cursor stops
+	focus        map[int]int    // focused field within a row's continuation
 }
 
 type place interface {
@@ -24,6 +26,7 @@ type page struct {
 	previous    tenant
 	stageKeys   bool
 	cursor, top int
+	scrolled    bool
 }
 
 func (*page) tenantKey() shownKey { return shownKey{} }
@@ -40,6 +43,9 @@ func (m *model) openPage(p *page) tea.Cmd {
 	p.previous, p.stageKeys = m.tenant, m.keysOwner() == keysTenant
 	if old := m.page(); old != nil {
 		p.previous, p.stageKeys = old.previous, old.stageKeys
+		if m.usagePlace() != nil {
+			m.closeUsage()
+		}
 	}
 	var retired tea.Cmd
 	if v := m.nativeVisit(); v != nil {
@@ -63,21 +69,30 @@ func (m *model) openPage(p *page) tea.Cmd {
 	m.hideReader()
 	m.cancelPointer()
 	m.bar, m.home, m.tenant = nil, nil, p
-	m.status.inspection = nil
 	if m.rail.client != nil {
 		m.width = compositor.RailColumns
 	}
 	return retired
 }
 
-func (m *model) leavePage(p *page, returnKeys bool) tea.Cmd {
+func (m *model) clearPage(p *page) bool {
 	if m.page() != p {
-		return nil
+		return false
+	}
+	if m.usagePlace() != nil {
+		m.closeUsage()
 	}
 	m.cancelPointer()
 	m.bar, m.tenant = nil, nil
 	if m.rail.client != nil {
 		m.width = m.rail.state.Columns
+	}
+	return true
+}
+
+func (m *model) leavePage(p *page, returnKeys bool) tea.Cmd {
+	if !m.clearPage(p) {
+		return nil
 	}
 	cmd := m.restoreTenant(p.previous, returnKeys && p.stageKeys)
 	if m.chat() != nil && (!returnKeys || !p.stageKeys) {
@@ -86,16 +101,27 @@ func (m *model) leavePage(p *page, returnKeys bool) tea.Cmd {
 	return cmd
 }
 
-func pagePosition(cursor, top, count, room int) (int, int) {
-	room = max(1, room)
-	cursor = min(max(0, cursor), max(0, count-1))
-	top = min(max(0, top), max(0, count-room))
-	return cursor, min(cursor, max(top, cursor-room+1))
+func (c pageContent) lineAt(row int) int {
+	at := row
+	for i, lines := range c.more {
+		if i < row {
+			at += len(lines)
+		}
+	}
+	return at
 }
 
+func pagePosition(c pageContent, cursor, top, room int) (int, int) {
+	room = max(1, room)
+	cursor = min(max(0, cursor), max(0, len(c.rows)-1))
+	first := c.lineAt(cursor) + c.focus[cursor]
+	top = min(max(0, top), max(0, c.lineAt(len(c.rows))-room))
+	return cursor, min(first, max(top, first-room+1))
+}
+
+// pageFrame paints clamped coordinates into a stage or reading column.
 func pageFrame(content pageContent, cursor, top, width, height int) []line {
 	rows := make([]line, max(0, height))
-	cursor, top = pagePosition(cursor, top, len(content.rows), height-pageBody)
 	if height > pageTitle {
 		count := fmt.Sprintf("%d of %d", min(cursor+1, len(content.rows)), len(content.rows))
 		rows[pageTitle] = barClip(line{{text: " " + content.title, bold: true}, {text: "  " + count, role: quietRole}}, width)
@@ -103,28 +129,68 @@ func pageFrame(content pageContent, cursor, top, width, height int) []line {
 	if height > pageBody && len(content.rows) == 0 {
 		rows[pageBody] = barClip(line{{text: " " + content.empty, role: quietRole}}, width)
 	}
-	for i := top; i < min(len(content.rows), top+max(0, height-pageBody)); i++ {
-		mark := span{text: "  "}
-		if i == cursor {
-			mark = span{text: "› ", role: goldRole, bold: true}
+	y := pageBody - top
+	put := func(mark span, row line) {
+		if y >= pageBody && y < height {
+			rows[y] = barClip(append(line{mark}, row...), width)
 		}
-		rows[pageBody+i-top] = barClip(append(line{mark}, content.rows[i]...), width)
+		y++
+	}
+	for i, row := range content.rows {
+		if y >= height {
+			break
+		}
+		mark := func(offset int) span {
+			if i == cursor && content.focus[i] == offset {
+				return span{text: "› ", role: goldRole, bold: true}
+			}
+			return span{text: "  "}
+		}
+		put(mark(0), row)
+		for j, part := range content.more[i] {
+			put(mark(j+1), part)
+		}
 	}
 	return rows
 }
 
 func (p *page) move(m *model, delta int) {
 	_, _, _, height := m.stage()
-	p.cursor, p.top = pagePosition(p.cursor+delta, p.top, len(p.content().rows), height-pageBody)
+	p.scrolled = false
+	p.cursor, p.top = pagePosition(p.content(), p.cursor+delta, p.top, height-pageBody)
+}
+
+func (p *page) position(c pageContent, height int) (int, int) {
+	room := max(1, height-pageBody)
+	if p.scrolled {
+		return min(max(0, p.cursor), max(0, len(c.rows)-1)), min(max(0, p.top), max(0, c.lineAt(len(c.rows))-room))
+	}
+	return pagePosition(c, p.cursor, p.top, room)
 }
 
 func (p *page) bindings(m *model) []key {
 	move := func(delta int) func(*model) tea.Cmd {
 		return func(m *model) tea.Cmd { p.move(m, delta); return nil }
 	}
+	scroll := func(dir int) func(*model) tea.Cmd {
+		return func(m *model) tea.Cmd {
+			_, _, _, height := m.stage()
+			c := p.content()
+			if len(c.more) == 0 {
+				p.move(m, dir*max(1, height-pageBody-1))
+				return nil
+			}
+			_, top := p.position(c, height)
+			p.top, p.scrolled = top+dir*max(1, height-pageBody-1), true
+			_, p.top = p.position(c, height)
+			return nil
+		}
+	}
 	return append(p.keys(m, p),
 		key{keys: []string{"up"}, show: "↑↓", label: "move", keepsResult: true, act: move(-1)},
 		key{keys: []string{"down"}, keepsResult: true, act: move(1)},
+		key{keys: []string{"pgup"}, keepsResult: true, act: scroll(-1)},
+		key{keys: []string{"pgdown"}, keepsResult: true, act: scroll(1)},
 		key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
 			if _, parkedCreate := p.place.(*worktreesPlace); parkedCreate {
 				return m.returnWorktreePage(p, "")

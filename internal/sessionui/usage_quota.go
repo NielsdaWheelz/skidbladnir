@@ -78,7 +78,7 @@ func (m *model) quotaProfile(key string) *api.QuotaProfileView {
 
 func (m *model) reconcileQuotaDetails() {
 	d := &m.quotaDetails
-	if m.usage == nil || m.fold.kind != foldUsage || d.pending != nil {
+	if m.usage == nil || m.usagePlace() == nil || d.pending != nil {
 		return
 	}
 	if m.quotaProfile(d.key) == nil {
@@ -106,7 +106,7 @@ func (m *model) reconcileQuotaDetails() {
 func (m *model) prepareQuotaDetails() tea.Cmd {
 	d := &m.quotaDetails
 	_, reading := d.offer.(offerReading)
-	if m.fold.kind != foldUsage || m.fold.usage.spend || !m.observing() || d.pending != nil || m.bar != nil || reading || m.now.Before(d.next) {
+	if m.usagePlace() == nil || m.usagePlace().spend || !m.observing() || d.pending != nil || m.bar != nil || reading || m.now.Before(d.next) {
 		return nil
 	}
 	profile := m.quotaProfile(d.key)
@@ -128,7 +128,7 @@ func (m *model) prepareQuotaDetails() tea.Cmd {
 func (m *model) acceptQuotaPreparation(message quotaPrepareMsg) {
 	d := &m.quotaDetails
 	// A question keeps the offer it asked about.
-	if m.fold.kind != foldUsage || d.generation != message.generation || d.pending != nil || m.bar != nil {
+	if m.usagePlace() == nil || d.generation != message.generation || d.pending != nil || m.bar != nil {
 		return
 	}
 	if message.failure != nil {
@@ -293,14 +293,13 @@ func (m *model) quotaKeyTable() []key {
 		marked := slices.IndexFunc(grants, ready.marked.Equal)
 		if marked >= 0 {
 			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "use a banked reset…", rank: 1, act: func(m *model) tea.Cmd {
-				m.fold.usage.scrolled = [2]int{}
 				return m.activateQuotaDetail()
 			}})
 		}
 		if len(grants) > 1 {
 			keys = append(keys, key{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "next banked reset", rank: 2, act: func(m *model) tea.Cmd {
 				ready.marked = &grants[(marked+1)%len(grants)]
-				d.offer, m.fold.usage.scrolled = ready, [2]int{}
+				d.offer = ready
 				return nil
 			}})
 		}

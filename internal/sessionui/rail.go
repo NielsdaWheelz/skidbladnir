@@ -406,7 +406,7 @@ func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
 func (m *model) tabbed() bool { return m.rail.tabs != ([9]browserRowKey{}) }
 
 func (m *model) stage() (left, top, width, height int) {
-	if m.standalone {
+	if m.standalone || m.rail.client == nil && m.rail.state.Stage == (compositor.Stage{}) {
 		return 0, 0, m.width, m.footer().body()
 	}
 	r := m.rail.state.Stage
@@ -447,7 +447,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.blurCloseBar()
 	}
 	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
-		m.status.inspection = nil
 		m.leaveStatusQuestion()
 		if p := m.chat(); p != nil {
 			p.leaveStatusQuestion()

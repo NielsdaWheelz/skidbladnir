@@ -99,7 +99,7 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 		}
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.status.inspection != nil || m.fold.kind != foldConversations {
+	if m.page() != nil || m.fold.kind != foldConversations {
 		t.Fatal("issues view did not restore browser fold")
 	}
 }
@@ -170,7 +170,7 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 		m.height = minimumHeight
 		m.rebuild()
 		m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
-		if m.fold.kind != foldKeys {
+		if p := m.page(); p == nil || p.content().title != "keys" {
 			t.Fatal("key map did not open at minimum height")
 		}
 	})

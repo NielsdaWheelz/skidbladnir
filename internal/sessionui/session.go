@@ -344,7 +344,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			m.top = frame.top
 			// The band is not drawn under the page, so the page asks for expiry detail itself.
 			demand := frame.bankedReads
-			if m.fold.kind == foldUsage {
+			if m.usagePlace() != nil {
 				demand = quotaDemands(m.usageRows(), m.now)
 			}
 			next = tea.Batch(next, m.followSide(), m.refreshUsage(demand), m.prepareQuotaDetails())
@@ -352,9 +352,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if m.chat() != nil && previousFold != m.fold.kind {
 			m.listKeys = m.fold.kind != foldNone || m.bar != nil
 		}
-		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
-			m.status.inspection = nil
-		}
+
 	}()
 	if copied, ok := message.(passageClipboardResult); ok {
 		m.status.completeClipboard(copied)
@@ -393,37 +391,17 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 		m.leaveStatusQuestion()
 	}
-	if m.ownsStatusKeys() {
-		switch input := message.(type) {
-		case tea.KeyPressMsg:
-			if input.String() == "f2" || m.status.inspection != nil {
-				alreadyOpen := m.status.inspection != nil
-				if !m.outerFocused() ||
-					(input.String() == "enter" || input.String() == "d") && (!m.statusPainted() || m.rail.moving) {
-					return m, nil
-				}
-				if handled, action := m.status.inspectKey(input, m.statusPresentation()); handled {
-					if action != nil {
-						m.activationDisarmed = true
-						return m, m.applySavedStatusAction(*action)
-					}
-					if !alreadyOpen {
-						m.leaveStatusQuestion()
-						if p := m.chat(); p != nil {
-							p.leaveStatusQuestion()
-						}
-						m.status.inspection.origin = m.statusSurface()
-					}
-					return m, nil
-				}
+	if press, ok := message.(tea.KeyPressMsg); ok && m.ownsStatusKeys() {
+		if press.String() == "f2" {
+			var observed tea.Cmd
+			if m.rail.client != nil && !m.rail.moving {
+				observed = m.readRail(nil)
 			}
-		case tea.MouseMsg, tea.PasteMsg:
-			if m.status.inspection != nil {
-				return m, nil
+			if !m.outerFocused() || m.rail.err != nil || m.rail.moving || !m.ownsStatusKeys() {
+				return m, observed
 			}
+			return m, tea.Batch(observed, m.openIssues())
 		}
-	}
-	if press, ok := message.(tea.KeyPressMsg); ok && m.ownsStatusKeys() && m.status.inspection == nil {
 		switch press.String() {
 		case "f3":
 			if len(m.unresolvedCloses) != 0 {
@@ -484,7 +462,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if command, handled := m.updateReader(message); handled {
 		return m, tea.Batch(command, m.followSide())
 	}
-	if m.standalone && m.bar == nil {
+	if m.standalone && m.bar == nil && m.page() == nil {
 		switch message.(type) {
 		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg, exactCloseMsg,
 			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:

@@ -86,7 +86,7 @@ func TestQuotaResetSpendsWhatWasShown(t *testing.T) {
 					{ID: "five-hour", Type: "five_hour_limit_reset", Title: "5-hour limit reset"},
 				}}
 			shown := *route
-			m.fold = fold{kind: foldUsage}
+			m.tenant = &page{place: &usagePlace{m: m}}
 			m.quotaDetails = m.quotaDetails.at("personal")
 			m.quotaDetails.offer = offerReady{preparation: api.QuotaPreparation{View: view, Route: route, FleetID: m.usageFleet, ConfigRevision: m.usageRevision}, marked: &route.Grants[1]}
 
@@ -753,9 +753,9 @@ func (w *usageWalk) world(ctx context.Context) {
 	client := fleetclient.New(w.t.TempDir(), w.local)
 	http.DefaultTransport = previous
 	w.width = 95
-	w.m = &model{ctx: ctx, client: client, now: now, zone: time.UTC, cursor: -1, width: 100, height: 50,
+	w.m = &model{ctx: ctx, client: client, now: now, zone: time.UTC, cursor: -1, width: 97, height: 50,
 		ground: ground{noColor: true}, navOutput: &paneOutput{},
-		rail: rail{client: &compositor.Client{}, state: compositor.State{Columns: 100, Rows: 50, Focused: true}}}
+		rail: rail{client: &compositor.Client{}, state: compositor.State{Columns: 97, Rows: 50, Focused: true, Stage: compositor.Stage{Width: 97, Height: 47}}}}
 	w.m.usageFleet, w.m.usageRevision = client.QuotaConfigRevision()
 	w.m.initRoster()
 	for i, p := range w.m.peers {
@@ -887,13 +887,16 @@ func (w *usageWalk) machines() []string {
 func (w *usageWalk) snapshot() []string {
 	m := w.m
 	lines := []string{"status: " + usageLineText(m.statusPresentation().row)}
-	if m.fold.kind == foldUsage {
-		page, _ := m.usageLines(m.usageSize())
-		for _, l := range page {
+	if m.usagePlace() != nil {
+		p := m.page()
+		_, _, width, height := m.stage()
+		c := p.content()
+		cursor, top := p.position(c, height)
+		for _, l := range pageFrame(c, cursor, top, width, height) {
 			lines = append(lines, "page: "+usageLineText(l))
 		}
 	}
-	lines = append(lines, fmt.Sprintf("page state: %v %+v", m.fold.kind, m.fold.usage),
+	lines = append(lines, fmt.Sprintf("page state: %T", m.tenant),
 		fmt.Sprintf("quota: %s, generation %d, %T, %T, %#v", m.quotaDetails.key, m.quotaDetails.generation,
 			m.quotaDetails.offer, m.quotaDetails.pending, m.quotaDetails))
 	if v := m.spend; v != nil {
@@ -909,6 +912,7 @@ func (w *usageWalk) step(label string, msg tea.Msg) {
 	w.steps = append(w.steps, label)
 	time.Sleep(time.Millisecond)
 	m := w.m
+	clear := m.bar != nil && m.bar.verb == "clear price" && label == "enter"
 	var generation uint64
 	var price priceFold
 	if m.spend != nil {
@@ -930,7 +934,7 @@ func (w *usageWalk) step(label string, msg tea.Msg) {
 			w.saves[p.save].saved[p.machine.Handle] = true
 		}
 	case quotaPrepareMsg:
-		if m.fold.kind != foldUsage || m.quotaDetails.generation != p.generation {
+		if m.usagePlace() == nil || m.quotaDetails.generation != p.generation {
 			stale = "offer"
 		}
 	case quotaRedeemMsg:
@@ -980,14 +984,14 @@ func (w *usageWalk) step(label string, msg tea.Msg) {
 		}
 		if next, ok := v.price.(priceWriting); ok && w.saves[next.save] == nil {
 			row, targets := w.editRow, w.targets
-			if label == "x" {
+			if clear {
 				row, targets = v.cursor, w.machines()
 			}
 			parts := strings.SplitN(row, " ", 3)
 			if len(parts) != 3 || parts[0] != "model" {
 				w.fail("request: price save has no model row: %q", row)
 			}
-			w.saves[next.save] = &walkSave{model: strings.TrimSpace(parts[2]), clear: label == "x", targets: targets,
+			w.saves[next.save] = &walkSave{model: strings.TrimSpace(parts[2]), clear: clear, targets: targets,
 				bodies: map[string][]byte{}, saved: map[string]bool{}}
 			actual := make([]string, 0, len(next.save.draft.targets))
 			for _, host := range next.save.draft.targets {
@@ -1129,46 +1133,40 @@ func (w *usageWalk) checkPrice(p priceMsg, reqs []walkRequest) {
 
 func (w *usageWalk) check() {
 	m := w.m
-	if m.fold.kind != foldUsage {
+	if m.usagePlace() == nil {
 		return
 	}
-	capacity, width := m.usageSize()
+	_, width := m.usageSize()
 	if width != w.width {
 		w.fail("fit: body width %d, pane gives %d", width, w.width)
 	}
-	lines, raised := m.usageLines(capacity, width)
+	p := m.page()
+	c := p.content()
+	_, _, stageWidth, height := m.stage()
+	cursor, top := p.position(c, height)
+	lines := pageFrame(c, cursor, top, stageWidth, height)
 	for _, l := range lines {
-		if l.width() > w.width {
-			w.fail("fit: %d cells at %d: %q", l.width(), w.width, usageLineText(l))
-		}
-		if text := usageLineText(l); strings.HasPrefix(text, "↑ ") || strings.HasPrefix(text, "↓ ") {
-			w.hits["scroll"]++
+		if l.width() > stageWidth {
+			w.fail("fit: %d cells at %d: %q", l.width(), stageWidth, usageLineText(l))
 		}
 	}
-	if m.fold.usage.showKeys {
+	if p.scrolled && top > 0 {
+		w.hits["scroll"]++
+	}
+	if m.usagePlace().showKeys {
 		w.hits["key list"]++
-		i := 2
-		for _, entry := range visibleBindings(m.usageKeyTable()) {
-			indent := len([]rune(entry.show)) + 1
-			for j, text := range wrapped(entry.label, max(1, width-indent)) {
-				if i >= len(lines) || strings.HasPrefix(usageLineText(lines[i]), "↓ ") {
-					return
-				}
-				want := entry.show + " " + text
-				if j > 0 {
-					want = strings.Repeat(" ", indent) + text
-				}
-				if got := usageLineText(lines[i]); got != want {
-					w.fail("fit: key list line %q, want %q", got, want)
-				}
-				i++
+		for i, entry := range visibleBindings(m.usageKeyTable()) {
+			if got, want := usageLineText(c.rows[i]), entry.show+" "+entry.label; got != want {
+				w.fail("key list line %q, want %q", got, want)
 			}
 		}
 		return
 	}
-	// The key list replaces the body. Manual page scrolling can leave the
-	// cursor's block offscreen until a resize or a cursor action.
-	if m.fold.usage.spend {
+	if len(c.rows) > 0 && !p.scrolled && height > pageBody &&
+		!strings.Contains(walkText(lines[pageBody:]), "›") {
+		w.fail("cursor is not visible in the page")
+	}
+	if m.usagePlace().spend {
 		v := m.spend
 		blocks := spendLines(*v, width)
 		at := slices.IndexFunc(blocks, func(b usageBlock) bool { return b.row != "" && b.row == v.cursor })
@@ -1179,7 +1177,7 @@ func (w *usageWalk) check() {
 			!slices.ContainsFunc(w.machines(), func(id string) bool { return w.read[id] == nil }) {
 			w.fail("cursor: settled cursor %q, drawn on %q", v.cursor, blocks[at].row)
 		}
-		w.checkCursor(blocks, raised, at, capacity)
+		w.checkCursor(blocks, at)
 		if _, closed := v.price.(priceClosed); !closed {
 			if width < 68 {
 				w.hits["narrow price"]++
@@ -1198,11 +1196,11 @@ func (w *usageWalk) check() {
 		if at >= 0 {
 			at++
 		}
-		w.checkCursor(m.quotaBlocks(width), raised, at, capacity)
+		w.checkCursor(m.quotaBlocks(width), at)
 	}
 }
 
-func (w *usageWalk) checkCursor(blocks []usageBlock, raised []bool, at, capacity int) {
+func (w *usageWalk) checkCursor(blocks []usageBlock, at int) {
 	for i, b := range blocks {
 		if b.cursor != (at == i) {
 			w.fail("cursor: block %d (%q) selected=%t, want block %d", i, b.row, b.cursor, at)
@@ -1212,9 +1210,6 @@ func (w *usageWalk) checkCursor(blocks []usageBlock, raised []bool, at, capacity
 				w.fail("fit: block %q has %d cells at %d: %q", b.row, l.width(), w.width, usageLineText(l))
 			}
 		}
-	}
-	if at >= 0 && w.m.fold.usage.scrolled != [2]int{capacity, w.width} && !slices.Contains(raised, true) {
-		w.fail("cursor: block %d (%q) scrolled off the drawn page", at, blocks[at].row)
 	}
 }
 
@@ -1430,9 +1425,10 @@ func (w *usageWalk) press(keys string) {
 			}
 		}
 		// A bar-owned key can be driven without the walk's inert compositor.
-		client := w.m.rail.client
+		client, width := w.m.rail.client, w.m.width
 		if w.m.bar != nil && k.Code == tea.KeyEnter {
 			w.m.rail.client = nil
+			w.m.width = w.m.rail.state.Columns
 		}
 		w.m.navOutput.statusFrame.Store(w.m.status.version)
 		var msg tea.Msg = k
@@ -1440,15 +1436,16 @@ func (w *usageWalk) press(keys string) {
 			msg = paintedEnter{k, w.m.status.version}
 		}
 		w.step(k.String(), msg)
-		w.m.rail.client = client
+		w.m.rail.client, w.m.width = client, width
 	}
 }
 
 func (w *usageWalk) resize(width, height int) {
 	w.width = width
-	columns := width + rowNameStart + 1
+	columns := width + 2
 	w.m.width, w.m.rail.state.Columns = columns, columns
 	w.m.height, w.m.rail.state.Rows = height, height
+	w.m.rail.state.Stage = compositor.Stage{Width: columns, Height: height - 3}
 	w.step(fmt.Sprintf("resize %dx%d", width, height), struct{}{})
 }
 
@@ -1541,6 +1538,9 @@ func (w *usageWalk) run() {
 		w.resize(23, 16)
 		w.press("ctrl+u")
 		w.step("type a long input price", tea.PasteMsg{Content: strings.Repeat("7", 32)})
+		w.press("enter")
+		w.resize(115, 28)
+		w.press("z")
 		w.failWrite = "machine-1"
 		w.press("enter")
 		stalePrice := w.reply("price machine-0/")
@@ -1556,11 +1556,11 @@ func (w *usageWalk) run() {
 		w.press("m")
 		w.drain()
 		w.modelRow("model Codex   shared  ")
-		w.press("x")
+		w.press("x enter")
 		w.step("old price reply during clear", stalePrice)
 		w.drain()
 		w.modelRow("model Codex   shared  ")
-		w.press("enter 8 tab 7 enter")
+		w.press("enter 8 tab 7 enter z enter")
 		w.drain()
 		w.press("m m m p")
 		w.drain()
@@ -1573,8 +1573,10 @@ func (w *usageWalk) run() {
 	for range 36 {
 		m := w.m
 		switch {
-		case m.fold.kind != foldUsage:
+		case m.usagePlace() == nil:
 			w.press("U")
+		case m.bar != nil && (m.bar.verb == "set price" || m.bar.verb == "clear price") && w.r.IntN(2) == 0:
+			w.press("z enter")
 		case len(w.pending) > 0 && w.r.IntN(3) == 0:
 			w.land(w.r.IntN(len(w.pending)))
 		case w.r.IntN(8) == 0:
@@ -1583,7 +1585,7 @@ func (w *usageWalk) run() {
 			w.press(strings.Repeat([]string{"down ", "up "}[w.r.IntN(2)], 12))
 		default:
 			key := keys[w.r.IntN(len(keys))]
-			if m.fold.usage.spend && !m.fold.usage.showKeys {
+			if m.usagePlace().spend && !m.usagePlace().showKeys {
 				switch price := m.spend.price.(type) {
 				case priceWriting:
 					if w.seed > 12 && w.r.IntN(6) == 0 {

@@ -191,7 +191,7 @@ func (m *model) stageContent(chrome paintedBrowser, stage stagePaint) string {
 
 func (m *model) narrowSelections(p *passageView) selectionPanel {
 	if p.focus != passageShelf || p.terminalDrawer != nil || m.sideDrawn() || m.keysOwner() != keysTenant ||
-		m.status.inspection != nil || m.paneModal() {
+		m.paneModal() {
 		return selectionPanel{}
 	}
 	left, top, width, height := m.stage()

@@ -15,13 +15,10 @@ const (
 	foldNone foldKind = iota
 	foldConversations
 	foldLiveActions
-	foldKeys
-	foldUsage
 )
 
 type fold struct {
 	kind          foldKind
-	usage         usagePage
 	conversations *conversationPicker
 	browser       browserRowKey
 	actionIndex   int
@@ -32,9 +29,6 @@ func (f fold) savedConversationPicker() bool {
 }
 
 func (f fold) capacity(body int) int {
-	if f.kind == foldUsage {
-		return body
-	}
 	if f.foot() {
 		return body * 11 / 20
 	}
@@ -65,7 +59,7 @@ func (m *model) foldRoom(f fold) string {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldUsage || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations
+	return f.kind == foldLiveActions || f.kind == foldConversations
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -118,11 +112,7 @@ func (m *model) formCondition() statusCondition {
 			return problem(savedChangeLabel(r.change) + " · " + r.status)
 		}
 		return problem(p.problem)
-	case foldUsage:
-		if v := m.pageSpend(); v != nil {
-			editing, _ := v.price.(priceEditing)
-			return problem(editing.draft.error)
-		}
+
 	}
 	return nil
 }
@@ -133,23 +123,13 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 	}
 	width := max(0, columns-rowNameStart)
 	var lines []line
-	var raised []bool
 	background := m.ground.raise
 	switch {
-	case dialog.kind == foldUsage:
-		// The page draws on the ground; only the cursor's block is raised.
-		background = nil
-		lines, raised = m.usageLines(capacity, width)
-		for len(lines) < capacity {
-			lines = append(lines, nil)
-		}
 	case dialog.kind == foldConversations:
 		background = m.ground.forge
 		lines = m.conversationLines(capacity, width)
 	case dialog.kind == foldLiveActions:
 		lines = m.liveActionLines(capacity)
-	case dialog.kind == foldKeys:
-		lines = m.keyMap(width, capacity)
 	}
 	lines = lines[:min(capacity, len(lines))]
 	for index := range lines {
@@ -164,14 +144,10 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 			continue
 		}
 		spine := line{{text: "▌", role: goldRole}, {text: strings.Repeat(" ", min(rowNameStart-1, columns-1))}}
-		fill := background
-		switch {
-		case index < len(raised) && raised[index]:
-			fill = m.ground.raise
-		case dialog.savedConversationPicker() || dialog.kind == foldUsage:
+		if dialog.savedConversationPicker() {
 			spine[0] = span{text: " "}
 		}
-		lines[index] = append(spine, lines[index]...).filled(fill, columns)
+		lines[index] = append(spine, lines[index]...).filled(background, columns)
 	}
 	return lines
 }

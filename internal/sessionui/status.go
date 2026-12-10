@@ -205,7 +205,6 @@ type statusInspectionKey struct {
 type statusInspection struct {
 	selected statusIssueIdentity
 	armed    statusInspectionKey
-	origin   statusSurface
 	offset   *int
 }
 
@@ -213,6 +212,7 @@ type statusPresentation struct {
 	row, inspectionHints   line
 	inspector              []line
 	entries                []statusEntry
+	failure                string
 	selected, scroll, body int
 	top                    int
 	key                    statusInspectionKey
@@ -251,6 +251,7 @@ func (s *windowStatus) frame(foreground statusForeground, conditions []statusCon
 	unknown, _ := result.(statusUnconfirmed)
 	receipt, _ := result.(statusReceipt)
 	failure := cmp.Or(failed.text, unknown.text)
+	shown.failure = failure
 	if failure != "" {
 		shown.issueCount++
 	}
