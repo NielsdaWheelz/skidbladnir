@@ -36,10 +36,10 @@ func TestRecoveryIdentifiesPreUpgradeNativeWithoutLaunchSettings(t *testing.T) {
 	account := strings.Repeat("c", 64)
 	must(closeTx(ctx, db, func(tx *sql.Tx) error {
 		oldSchema := strings.Replace(recoverySessionSchema, "CONSTRAINT recovery_identity_independent", "CHECK(reason='' OR app_thread='' AND native_thread='' AND evidence=''),", 1)
-		if _, err := tx.ExecContext(ctx, hostSchema+closeSchema+reparentSchema+cutoverSchema+oldSchema+sealCloseCutover); err != nil {
+		if _, err := tx.ExecContext(ctx, strings.Replace(hostSchema, "CHECK(format=5)", "CHECK(format=4)", 1)+closeSchema+reparentSchema+cutoverSchema+oldSchema+sealCloseCutover); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO meta(singleton,format,host,generation,incarnation,gated) VALUES(1,?,?,?,?,0)", Format, host, generation, api.NewUUID()); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO meta(singleton,format,host,generation,incarnation,gated) VALUES(1,?,?,?,?,0)", 4, host, generation, api.NewUUID()); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO instance(id,phase) VALUES(?,'reserved')", instance); err != nil {
@@ -57,6 +57,11 @@ func TestRecoveryIdentifiesPreUpgradeNativeWithoutLaunchSettings(t *testing.T) {
 	must(err)
 	defer store.Close()
 	must(store.Verify(ctx))
+	var format int
+	must(store.db.QueryRowContext(ctx, "SELECT format FROM meta").Scan(&format))
+	if format != Format {
+		t.Fatalf("old gateway could still open upgraded format %d", format)
+	}
 	var edge string
 	must(store.db.QueryRowContext(ctx, "SELECT edge FROM predecessor_family_unresolved WHERE slot=?", slot).Scan(&edge))
 	if edge != "original" {

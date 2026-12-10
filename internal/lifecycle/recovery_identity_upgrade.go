@@ -11,11 +11,6 @@ import (
 // keys and receipts verbatim on one connection, then verify all references
 // before committing. Nothing in this migration infers a conversation.
 func upgradeRecoveryIdentity(ctx context.Context, db *sql.DB) (result error) {
-	const upgraded = "SELECT instr(sql,'CONSTRAINT recovery_identity_independent')>0 FROM sqlite_schema WHERE type='table' AND name='recovery_session'"
-	var current bool
-	if err := db.QueryRowContext(ctx, upgraded).Scan(&current); err != nil || current {
-		return err
-	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -35,8 +30,15 @@ func upgradeRecoveryIdentity(ctx context.Context, db *sql.DB) (result error) {
 		return err
 	}
 	defer tx.Rollback()
-	if err := tx.QueryRowContext(ctx, upgraded).Scan(&current); err != nil || current {
+	var format int
+	if err := tx.QueryRowContext(ctx, "SELECT format FROM meta WHERE singleton=1").Scan(&format); err != nil {
 		return err
+	}
+	if format == Format {
+		return nil // another opener completed the upgrade
+	}
+	if format != 4 {
+		return errors.New("unexpected lifecycle format during recovery upgrade")
 	}
 	var columns string
 	// table_info omits generated columns, which SQLite rebuilds from their inputs.
@@ -46,6 +48,13 @@ func upgradeRecoveryIdentity(ctx context.Context, db *sql.DB) (result error) {
 	schema := strings.Replace(recoveryTableSchema, "CREATE TABLE recovery_session (", "CREATE TABLE new_recovery_session (", 1)
 	if _, err := tx.ExecContext(ctx, schema+"INSERT INTO new_recovery_session("+columns+") SELECT "+columns+" FROM recovery_session;"+
 		"DROP TABLE recovery_session; ALTER TABLE new_recovery_session RENAME TO recovery_session;"+recoveryTableIndexes); err != nil {
+		return err
+	}
+	// Previous gateways must refuse the new row shape even after a binary rollback.
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE meta RENAME TO previous_meta;`+hostMetaSchema+`
+		INSERT INTO meta(singleton,format,host,generation,incarnation,gated,restore_pending,view_revision)
+		SELECT singleton,?,host,generation,incarnation,gated,restore_pending,view_revision FROM previous_meta;
+		DROP TABLE previous_meta`, Format); err != nil {
 		return err
 	}
 	var broken bool

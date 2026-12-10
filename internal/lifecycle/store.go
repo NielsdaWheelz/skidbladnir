@@ -23,7 +23,7 @@ import (
 	sqlitelib "modernc.org/sqlite/lib"
 )
 
-const Format = 4
+const Format = 5
 
 var (
 	ErrIncarnation    = errors.New("store incarnation changed; check the original operation or select the session again")
@@ -127,14 +127,16 @@ func Open(ctx context.Context, directory, host, enrollment, generation string) (
 	if err != nil {
 		return nil, err
 	}
-	if format != Format || storedHost != host || storedGeneration != generation || !api.ValidUUID(string(store.incarnation)) {
+	if (format != 4 && format != Format) || storedHost != host || storedGeneration != generation || !api.ValidUUID(string(store.incarnation)) {
 		return nil, errors.New("published lifecycle database does not match installed authority")
 	}
 	if !recoverySchema {
 		return nil, errors.New("published lifecycle database lacks the current recovery schema")
 	}
-	if err := upgradeRecoveryIdentity(ctx, db); err != nil {
-		return nil, err
+	if format == 4 {
+		if err := upgradeRecoveryIdentity(ctx, db); err != nil {
+			return nil, err
+		}
 	}
 	if err := closeTx(ctx, db, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, reparentSchema+reviewedShellSchema+nativeFirstInputSchema); err != nil {

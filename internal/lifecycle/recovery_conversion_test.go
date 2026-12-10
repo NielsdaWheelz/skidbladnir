@@ -30,7 +30,7 @@ func TestRecoveryUpgradePreservesWALHistory(t *testing.T) {
 	must(err)
 	defer db.Close()
 	exec := func(q string, args ...any) { t.Helper(); _, err := db.ExecContext(ctx, q, args...); must(err) }
-	exec(strings.Replace(hostSchema, "CHECK(format=4)", "CHECK(format=3)", 1) + closeSchema + reparentSchema + cutoverSchema)
+	exec(strings.Replace(hostSchema, "CHECK(format=5)", "CHECK(format=3)", 1) + closeSchema + reparentSchema + cutoverSchema)
 	exec("INSERT INTO meta(singleton,format,host,generation,incarnation,gated) VALUES(1,3,?,?,?,0)", host, from, inc)
 	exec("PRAGMA wal_checkpoint(TRUNCATE)")
 	exec("INSERT INTO instance(id,phase) VALUES(?,'unresolved')", id)
