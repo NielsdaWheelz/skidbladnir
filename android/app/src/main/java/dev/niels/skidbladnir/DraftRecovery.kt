@@ -168,7 +168,6 @@ internal fun DraftRecoveryEntry(recovery: DraftRecovery, priorVisit: Boolean = f
                     }
                     journal.fork?.let { fork ->
                         Text(AgentIdentity.provider(fork.conversation.provider).mark(), style = MaterialTheme.typography.bodySmall)
-                        RecoveryWords("fork profile key", fork.profile, copy)
                         RecoveryWords("fork conversation id", fork.conversation.thread, copy)
                         RecoveryWords("fork directory", fork.cwd, copy)
                     }
