@@ -165,10 +165,14 @@ func (m *model) onConversationSearch(msg conversationSearchMsg) {
 	p.worktrees = &page
 }
 
-func (m *model) closeConversations(field formField) tea.Cmd {
+func (m *model) leaveWorktrees() {
 	p := m.fold.conversations
 	p.stop()
 	m.fold = p.draft
+}
+
+func (m *model) closeConversations(field formField) tea.Cmd {
+	m.leaveWorktrees()
 	return m.focusForm(field)
 }
 

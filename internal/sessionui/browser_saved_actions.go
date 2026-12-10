@@ -29,11 +29,7 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		case "esc":
 			return m.leaveSavedBrowser(), true
 		case "enter":
-			b.typing = false
-			m.selectField(nil)
-			b.landAfter = &browserRowKey{}
-			m.rebuild()
-			m.landSavedRows(false)
+			m.finishSavedSearch()
 			return nil, true
 		}
 		return nil, true
@@ -56,6 +52,15 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return m.moreSaved(), true
 	}
 	return nil, false
+}
+
+func (m *model) finishSavedSearch() {
+	b := &m.savedBrowser
+	b.typing = false
+	m.selectField(nil)
+	b.landAfter = &browserRowKey{}
+	m.rebuild()
+	m.landSavedRows(false)
 }
 
 func (m *model) savedSearchChanged() tea.Cmd {

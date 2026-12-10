@@ -34,6 +34,24 @@ type directoryDraftList struct {
 	kept    []string
 }
 
+// The foremost launch surface may return without dropping the parent draft.
+func (d *createDraft) cancelWouldDropInput() bool {
+	if d.submission != nil || d.trust != nil {
+		return false // their close actions park the launch or return to it
+	}
+	if defaults := d.defaults; defaults != nil {
+		if editor := defaults.editor; editor != nil {
+			if window := editor.window; window != nil && window.open {
+				return len(window.text.doc) != 0
+			}
+			return len(editor.model.doc)+len(editor.effort.doc) != 0
+		}
+		return false
+	}
+	return len(d.filter.doc)+len(d.name.doc)+len(d.extraDirs.pending.doc)+len(d.worktreeRepos.pending.doc)+
+		len(d.extraDirs.kept)+len(d.worktreeRepos.kept) != 0
+}
+
 func (paths directoryDraftList) canKeep() bool {
 	return strings.HasPrefix(paths.pending.text(), "/") && !slices.Contains(paths.kept, paths.pending.text())
 }
