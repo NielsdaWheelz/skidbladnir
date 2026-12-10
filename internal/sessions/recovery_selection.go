@@ -421,8 +421,15 @@ func (m *Manager) ResolveRecoverySelection(parent context.Context, s RecoverySel
 			out.Reason = "original_launch_settings_unverified"
 		}
 	}
-	last, err := m.observeRecoverySelections(ctx, s.Pane)
-	if err != nil || len(last.Selections) != 1 || !reflect.DeepEqual(s, last.Selections[0]) {
+	// A slow catalog or grant probe cannot consume the time needed to fence
+	// its result. Even an unavailable reason needs a current pane observation.
+	recheck, done := context.WithTimeout(parent, 5*time.Second)
+	defer done()
+	last, err := m.observeRecoverySelections(recheck, s.Pane)
+	if err != nil {
+		return out, err
+	}
+	if len(last.Selections) != 1 || !reflect.DeepEqual(s, last.Selections[0]) {
 		return out, ErrTerminalTargetChanged
 	}
 	return out, nil
