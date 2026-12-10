@@ -253,7 +253,11 @@ func (l *lifecycleMenu) deleteQuestion() statusQuestion {
 }
 func (l *lifecycleMenu) key(k tea.KeyPressMsg, browser *model) (tea.Cmd, bool) {
 	key := k.String()
-	if l.custom && !l.busy && (l.undo == nil || !l.undo.busy) {
+	editing := l.custom && !l.busy && (l.undo == nil || !l.undo.busy)
+	if l.custom && !editing && key == "ctrl+c" {
+		return nil, false
+	}
+	if editing {
 		if key == "ctrl+c" && l.date.clear() {
 			browser.selectField(nil)
 			browser.status.publish(statusReceipt{"cleared · cmd+z restores"})
