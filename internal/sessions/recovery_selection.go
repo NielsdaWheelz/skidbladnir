@@ -396,9 +396,14 @@ func (m *Manager) ResolveRecoverySelection(parent context.Context, s RecoverySel
 		}
 		switch s.Provider {
 		case agentruntime.ProviderCodex:
-			if image := m.codexWriterDigest(ctx, s.Foreground.Executable, s.Foreground.PID, ""); image != "" {
-				settings.NativeCodexImage = image
-				settings.NativeCodexExplicitBypass = true // recoveryNativeSettings verified the original argv
+			// The installed foreground and its argv establish the original grant.
+			// Writer exclusion is a property of the successor binary. The launch
+			// path qualifies that binary before dispatch and verifies it afterward.
+			fg := s.Foreground
+			image, err := os.Stat(fg.Executable)
+			if err == nil && process.SameMappedImage(fg.PID, image) &&
+				(installedCodexImage(fg.Executable, image) == fg.Executable || m.codexWriterDigest(ctx, fg.Executable, fg.PID, "") != "") {
+				settings.NativeCodexExplicitBypass = true
 				out.Settings = &settings
 			}
 		case agentruntime.ProviderClaude:
