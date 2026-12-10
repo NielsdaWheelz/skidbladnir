@@ -92,9 +92,11 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		}
 	}
 	inspected.TerminalStatus = workerStatus(value, predates)
-	// Keep the old decision carrier until attention and the observer migrate together.
-	if p := value.PendingInteraction; predates && target != nil && p != nil && p.ResponseMode != "message" && inspected.TerminalStatus.Interaction.Request() {
-		decision := api.PendingDecision{Account: target.Account, Thread: value.Thread, Epoch: value.Epoch, ID: p.ID, RequestID: p.RequestID}
+	if request := value.Request; serves && target != nil && request != nil && inspected.TerminalStatus.Interaction.Request() {
+		decision := api.RequestDecision{
+			Account: target.Account, Thread: value.Thread, Handle: request.Handle,
+			Summary: request.Summary, Requester: request.Requester,
+		}
 		if decision.Valid() {
 			inspected.TerminalStatus.Decision = decision
 		}

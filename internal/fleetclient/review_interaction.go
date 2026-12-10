@@ -28,7 +28,7 @@ func (c *Client) OpenAnswerSession(ctx context.Context, saved api.SavedAddress) 
 	if !ok {
 		return AnswerSession{}, Failed("machine_unknown", "not_sent").Error
 	}
-	caps, err := c.LifecycleCapabilities(ctx, saved.Host)
+	caps, err := c.HostAdvertisement(ctx, saved.Host, saved.Enrollment)
 	if err != nil {
 		var failure *Failure
 		if errors.As(err, &failure) {

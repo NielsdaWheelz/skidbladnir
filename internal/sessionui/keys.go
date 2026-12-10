@@ -721,7 +721,7 @@ func queuedMove(direction int) func(*model) tea.Cmd {
 		}
 		if d := node.row.Session.TerminalStatus.Decision; d.Valid() {
 			key := sessionBrowserRow(&node.row).key
-			key.kind, key.epoch, key.id = browserDecision, d.Epoch, d.ID
+			key.kind, key.id = browserDecision, d.Handle
 			return m.followBrowserDecision(key)
 		}
 		m.activationDisarmed = false

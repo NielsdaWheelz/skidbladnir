@@ -239,6 +239,10 @@ func (gateway *Gateway) supplementReviewControls(ctx context.Context, controls *
 	if err != nil {
 		return err
 	}
+	controls.Awaiting, err = gateway.currentAwaiting(ctx, controls.Target, controls.Awaiting)
+	if err != nil {
+		return err
+	}
 	controls.PendingInteractions = offers
 	work, actions := scheduleOffers(controls.Target, tasks)
 	menu := gateway.workflowOffers(ctx, controls.Target)

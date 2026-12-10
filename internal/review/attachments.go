@@ -103,10 +103,32 @@ func (s *Store) StageMessageQuestionAttachment(ctx context.Context, action strin
 	return s.stageAttachment(ctx, filepath.Join(s.attachmentRoot(), messageQuestionSpool), "", action, index, offset, stage)
 }
 
+func sameAttachmentManifest(a, b api.ReviewAttachmentManifest) bool {
+	left, right := a.Question, b.Question
+	a.Question, b.Question = nil, nil
+	if a != b {
+		return false
+	}
+	if left == nil || right == nil {
+		return left == right
+	}
+	if left.Kind != right.Kind {
+		return false
+	}
+	switch left.Kind {
+	case api.AttachmentRequest:
+		return left.Request != nil && right.Request != nil && *left.Request == *right.Request
+	case api.AttachmentMessageQuestion:
+		return left.MessageQuestion != nil && right.MessageQuestion != nil && *left.MessageQuestion == *right.MessageQuestion
+	default:
+		return false
+	}
+}
+
 // A socket identifies worker custody. Message-question uploads remain in the
 // private action spool until the gateway resolves their actual destination.
 func (s *Store) stageAttachment(ctx context.Context, dir, socket, action string, index, offset int, stage api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
-	m := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment, InteractionID: stage.InteractionID}
+	m := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment, InteractionID: stage.InteractionID, Question: stage.Question}
 	a := m.Attachment
 	if !api.ValidUUID(action) || !api.ValidUUID(m.Epoch) || !validTarget(m.Target) ||
 		m.Target.Thread == "" || m.Target.Session.Machine != s.machine ||
@@ -152,7 +174,7 @@ func (s *Store) stageAttachment(ctx context.Context, dir, socket, action string,
 		}
 	} else if err != nil {
 		return api.ReviewContextProgress{}, err
-	} else if record.Manifest != m {
+	} else if !sameAttachmentManifest(record.Manifest, m) {
 		return api.ReviewContextProgress{}, ErrStale
 	}
 	progress, err := stageSealedPage(path+".input", offset, a.Length, a.SHA256, data, record.Sealed)
@@ -169,7 +191,7 @@ func (s *Store) stageAttachment(ctx context.Context, dir, socket, action string,
 			return api.ReviewContextProgress{}, err
 		}
 		detected := http.DetectContentType(header)
-		callback := socket != "" && stage.InteractionID != ""
+		callback := socket != "" && (m.InteractionID != "" || m.Question != nil)
 		generic := a.Kind == "file" && a.MediaType == "application/octet-stream" &&
 			(!callback || !strings.HasPrefix(detected, "image/"))
 		if !generic && detected != a.MediaType {

@@ -37,7 +37,7 @@ type record struct {
 
 type cause struct {
 	Kind     string              `json:"kind"` // ready | action
-	Decision api.PendingDecision `json:"decision,omitzero"`
+	Decision api.RequestDecision `json:"decision,omitzero"`
 	Request  api.Interaction     `json:"request,omitempty"`
 	Notice   api.Notice          `json:"notice,omitempty"`
 }
@@ -48,7 +48,7 @@ func (r record) valid() bool {
 		return false
 	}
 	c := r.Cause
-	if c != nil && c.Decision != (api.PendingDecision{}) {
+	if c != nil && c.Decision != (api.RequestDecision{}) {
 		if c.Kind != "action" || !c.Decision.Valid() || c.Notice != "" || c.Request != api.InteractionPermission && c.Request != api.InteractionQuestion {
 			return false
 		}
