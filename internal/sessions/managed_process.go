@@ -6,11 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -20,33 +17,16 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workload"
 )
 
-func (manager *Manager) startManagedProcess(cwd string, profile agentruntime.ProfileKey, launch *workerLaunch) error {
+func (manager *Manager) startManagedProcess(ctx context.Context, cwd string, profile agentruntime.ProfileKey, launch *workerLaunch, automatic bool) error {
 	command, err := launch.command(filepath.Dir(manager.recovery.path), manager.recovery.machine.String(), profile, launch.ProfileCommand)
 	if err != nil {
 		return err
 	}
 
-	// The gateway owns admission. The worker belongs to a separate OS session
-	// on macOS and a separate user scope on systemd hosts.
-	shell := "/bin/sh"
-	args := []string{"-c", command}
-	if runtime.GOOS == "linux" {
-		args = append([]string{"--user", "--scope", "--quiet", "--unit=skid-managed-" + launch.LaunchID + ".scope", shell}, args...)
-		shell = "systemd-run"
-	}
-	child := exec.Command(shell, args...)
-	child.Dir = cwd
-	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	child.Env = append(os.Environ(), "TMUX=", "TMUX_PANE=")
-	if err := child.Start(); err != nil {
-		return err
-	}
-	// Wait releases the child process resources if this gateway outlives it.
-	// Cancelling an HTTP request or stopping the gateway cannot cancel the worker.
-	go func() { _ = child.Wait() }()
-	return nil
+	return workload.StartManaged(ctx, cwd, launch.LaunchID, automatic, command)
 }
 
 func (manager *Manager) detachedWriter(ctx context.Context, held agentWriter, id string) (agentWriter, error) {

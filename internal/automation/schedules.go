@@ -426,9 +426,9 @@ func (t Task) dueAt() time.Time {
 	return t.NextAt
 }
 
-// A provider switch is a proven pre-contact hold. The same occurrence, launch and
-// input are retried after the current app generation commits. No other error retries.
-func (s *Store) Hold(task Task, now time.Time) error {
+// Retry the same occurrence, launch and input while the destination is pending.
+// No scheduled prompt has been submitted.
+func (s *Store) Hold(task Task, reason string, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, err := s.read()
@@ -439,7 +439,7 @@ func (s *Store) Hold(task Task, now time.Time) error {
 	if !known || t.LastState != "running" || t.InputID != task.InputID {
 		return ErrChanged
 	}
-	t.LastState, t.LastError, t.RetryAt = "held", "waiting for the conversation to finish switching providers", now.Add(3*time.Second)
+	t.LastState, t.LastError, t.RetryAt = "held", reason, now.Add(3*time.Second)
 	d.Tasks[t.ID] = t
 	return s.write(d)
 }

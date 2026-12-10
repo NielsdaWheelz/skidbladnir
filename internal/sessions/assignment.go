@@ -25,6 +25,7 @@ import (
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workload"
 )
 
 // An assignment gives one fresh stock agy conversation one brief. Its custody:
@@ -561,9 +562,15 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 			stop = &assignmentClose{AssignmentEvent: e}
 		}
 	}
-	if a.InputStage == "waiting" && time.Since(a.OpenedAt) > 2*time.Minute {
-		a.InputStage, a.Unresolved = "refused", "account_unverified"
-		return nil
+	if a.InputStage == "waiting" && !a.LoginObserved && time.Since(a.OpenedAt) > 2*time.Minute {
+		start, err := workload.AutomaticStart(ctx, workload.Shell, api.AssignmentLaunchID(a.InputID))
+		if err != nil || start.Queued {
+			return err
+		}
+		if start.Entered.IsZero() || time.Since(start.Entered) > 2*time.Minute {
+			a.InputStage, a.Unresolved = "refused", "account_unverified"
+			return nil
+		}
 	}
 	if a.PID == 0 {
 		target, err := manager.rawGenerationTarget(ctx, api.AssignmentLaunchID(a.InputID))

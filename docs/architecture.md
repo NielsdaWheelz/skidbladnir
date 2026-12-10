@@ -519,11 +519,23 @@ including an empty server, before any epoch/metadata write or terminal effect.
 
 on mac the signed `skid terminals` host starts and waits for package-manager
 `tmux -D -c 'exit 78'`; launchd supervises it in its ordinary process group. linux
-systemd supervises that tmux command directly. unexpected completion restarts; a
+systemd supervises that tmux command directly. skid installs an
+`OOMPolicy=continue` drop-in and reloads the user manager. if the kernel kills
+a child, the server and surviving panes keep running. unexpected tmux completion restarts; a
 collision exits without a restart loop. `-c` bypasses the default client command,
 which could otherwise create unintended sessions during concurrent startup. a
 collision can still run the existing default shell's initialization. skid preserves
 normal user configuration; incompatible exit settings fail readiness with an action.
+
+on linux, a host can install `skid-work.slice` in its user systemd configuration.
+each new pane shell then gets its own scope under that slice. its children
+inherit the scope. systemd starts each managed worker as a transient service,
+so a queued start survives a gateway restart. the gateway, tmux servers and
+existing panes keep their current placement. automatic launches
+use `skid-work-auto.slice`; the host can limit how many run concurrently. a
+queued launch stays pending until a slot opens. the host owns the memory limits
+and slot count. direct launches use the parent slice. if the whole slice hits
+its ceiling, linux can kill a process in any of its workloads.
 
 this is a process-lifecycle and consent-identity boundary, not containment. providers
 remain shell children and retain their own accounts, execution and history. native

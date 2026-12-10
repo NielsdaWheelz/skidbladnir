@@ -110,6 +110,9 @@ func (g *Gateway) startLifecycleDelegation(ctx context.Context, task *api.AgentD
 		}
 	}
 	switch launch.Phase {
+	case api.LaunchReserved, api.LaunchDispatching:
+		task.Reason = receiptReason(launch.Reason, "waiting for the delegated launch")
+		return nil
 	case api.LaunchRefused, api.LaunchCanceled:
 		if _, err := g.closes.FinishChild(ctx, a); err != nil {
 			return err

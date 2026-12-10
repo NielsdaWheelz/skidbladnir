@@ -135,7 +135,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, con
 		if !d.Valid() || d.Server != server || permit.Source != nil || input.Parent != nil || permit.Conversation == nil || native == "" || input.nativeGeneration != permit.Generation {
 			return ObservedSession{}, tmuxclient.WorkspaceProtocolInvalid
 		}
-		terminal, err := manager.tmux.WithShell(manager.settings.Load().shellPath).RawTerminalCommand(cwd, permit.Generation, native, input.holdInput)
+		terminal, err := manager.tmux.WithShell(manager.settings.Load().shellPath).RawTerminalCommand(cwd, permit.Generation, native, input.holdInput, permit.AutomaticWorkload())
 		if err != nil {
 			return ObservedSession{}, err
 		}
@@ -183,7 +183,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, con
 	if generation == "" {
 		generation = api.NewUUID()
 	}
-	terminal, err := client.RawTerminalCommand(cwd, generation, native, input.holdInput)
+	terminal, err := client.RawTerminalCommand(cwd, generation, native, input.holdInput, input.launchPermit.AutomaticWorkload())
 	if err != nil {
 		return ObservedSession{}, err
 	}

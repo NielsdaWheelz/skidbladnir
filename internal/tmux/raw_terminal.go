@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workload"
 )
 
 // DisableLegacyRawDetachHook retires the exact embedded old hook on an
@@ -63,7 +64,7 @@ func (c Client) ResolveRawTerminal(ctx context.Context, outerPane, generation st
 
 func (c Client) readRawTerminals(ctx context.Context, generation string) ([]RawTerminal, error) {
 	fields := inventoryFields("session_id", "session_name", "pane_id", "pane_pid", "pane_tty", "pane_spawn_serial", "SKID_RAW_PANE", "SKID_RAW_ANCHOR",
-		"session_windows", "window_panes", "pane_dead", "window_linked", "session_grouped", "pane_current_path", "pane_current_command", "pane_title")
+		"session_windows", "window_panes", "pane_dead", "window_linked", "session_grouped", "pane_current_path", "pane_current_command", "pane_title", "SKID_RAW_WORKLOAD")
 	args := []string{"-a", "-F", fields}
 	if generation != "" {
 		args = append(args, "-f", "#{==:#{session_name},"+generation+"}")
@@ -75,7 +76,7 @@ func (c Client) readRawTerminals(ctx context.Context, generation string) ([]RawT
 	var rows []RawTerminal
 	seen := map[string]bool{}
 	for len(data) != 0 {
-		f, next, err := parseInventoryFields(data, 16, "raw_terminal")
+		f, next, err := parseInventoryFields(data, 17, "raw_terminal")
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +90,7 @@ func (c Client) readRawTerminals(ctx context.Context, generation string) ([]RawT
 		seen[f[1]] = true
 		rows = append(rows, RawTerminal{TTY: f[4], RawOwner: RawOwner{
 			RawPane:  api.RawPane{Generation: f[1], PaneID: f[6], CWD: f[13], Command: f[14]},
-			ShellPID: pid, InnerServer: server, InnerSession: f[0], InnerPane: f[2], serial: f[5], Title: f[15],
+			ShellPID: pid, InnerServer: server, InnerSession: f[0], InnerPane: f[2], serial: f[5], Title: f[15], AutomaticWorkload: f[16] == workload.Shell.Unit(f[1]),
 		}})
 	}
 	return rows, nil
