@@ -98,8 +98,8 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 while asking:
 
 ```
-▌new ‹claude-work› · native  on desktop  in ~/src/skidbladnir  group skid
-     ‹claude-work›  codex-work  terminal  claude-home                        1/4
+▌new ‹✻ work› · native  on desktop  in ~/src/skidbladnir  group skid
+     ‹✻ work›  ⬡ work  terminal  ✦ personal                                  1/4
  enter new  tab next  ←→ choose  esc cancel
 ```
 
@@ -237,7 +237,7 @@ copy is illustrative. each feature's designer finalises it (§8).
 
 | trigger | becomes | example |
 |---|---|---|
-| `N`, `ctrl+] n` | question `new` | `new ‹claude-work› · native  on desktop  in ~/src/x  group skid` |
+| `N`, `ctrl+] n` | question `new` | `new ‹✻ work› · native  on desktop  in ~/src/x  group skid` |
 | `n` | `new`, profile terminal, directory `~` | `new ‹terminal›  on desktop  in ~` |
 | `c`, `ctrl+] c` | `new`, seeded from the exact row (its setup, not its lineage) | |
 | enter on a saved row | `resume` or `restore` | `resume 'fix sync' · ‹native›  on desktop` |
@@ -418,7 +418,7 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 - `ctrl+t` on the directory slot parks the draft and opens the worktrees place. enter there sets the directory and restores the draft. `x` there asks `remove worktree ‹x›?`.
 - **launch receipt**. one flat `launch-receipts/<key.ID>.json` holds the key, host, enrollment, sealed request bytes, optional child placement and display echo (name, cwd, group, machine label). its existence means the desktop holds custody.
   - mint the admission id and bind both host incarnations before sealing a parented shell or agent command. sync the receipt directory's entry in its parent. each `privatefile.WriteFile` syncs the file, renames it, then syncs the directory. only then may the first put proceed.
-  - on startup and every refresh tick, scan for receipts and recover every outstanding key. `N` opens a new draft or recalls the user's parked draft. enter checks that draft's submission. background receipts report by session and machine name. read capabilities for the pinned enrollment **before** getting the key. a row under an older incarnation is still readable.
+  - on startup and every refresh tick, scan for receipts and recover every outstanding key. `N` opens a new draft. enter on a pending launch checks its original key. background receipts report by session and machine name. read capabilities for the pinned enrollment **before** getting the key. a row under an older incarnation is still readable.
   - scans use the directory lock to clean abandoned temporary files and to see each published receipt only after its writer has locked it. a receipt is driven only by the process holding its file lock, which a crash releases. a failed save returns the draft for editing and reports any cleanup failure. scans retry unreadable or malformed receipts. they report a path once, again if it turns out to be malformed, and forget the report when the file is claimed or gone.
   - adopt an opened target, or the existing target of a writer-in-use refusal. settle ended, refused and canceled rows. try to settle an applicable parent reservation against the destination's final disposition. definitive parent rejection leaves that disposition intact. an unconfirmed parent reply keeps custody. only the foreground submission has an attach grant.
   - if the key is unobserved after observing a store rotation, report `host was restored`. otherwise re-put an unobserved or reserved key. before every placed put, reserve the same admission on the parent. a canceled or retired reservation refuses the launch. a definitive reservation error checks the destination key before settling. if the parent left the roster or changed enrollment, recheck the destination. preserve a final decision and keep custody on an inconclusive error. an unobserved key on the first submission returns the editable draft to the parent field. a successful non-final read or definitive destination error otherwise ends custody with `outcome unknown`. send the sealed bytes exactly.

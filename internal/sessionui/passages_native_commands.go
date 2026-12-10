@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 )
 
 // Discovered names provide labels. The corresponding capability or native
@@ -14,7 +15,7 @@ import (
 func (p *passageView) providerCommands() []passageCommand {
 	provider := "provider"
 	if p.latest.Conversation != nil {
-		provider = strings.ToLower(p.latest.Conversation.Provider)
+		provider = identity.Provider(p.latest.Conversation.Provider).Mark()
 	}
 	var commands []passageCommand
 	known := make(map[string]bool)

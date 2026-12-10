@@ -108,7 +108,7 @@ type model struct {
 	revealGeneration      int
 	form                  createDraft
 	createRecall          createRecall
-	parkedLaunch          *createDraft
+	parkedCreates         []parkedCreate
 	worktreeRemoval       *worktreeRemoval
 	view                  selectedView
 	parentEditor          *parentEditor

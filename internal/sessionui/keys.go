@@ -376,9 +376,6 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
 			can: func(m *model) string {
-				if m.parkedLaunch != nil && m.parkedLaunch.submission != nil {
-					return "a launch is parked · N checks its receipt"
-				}
 				if refusal := localRowGuard("create")(m); refusal != "" {
 					return refusal
 				}
@@ -441,7 +438,7 @@ func (m *model) tableKeys() []key {
 		for _, k := range entries {
 			switch k.keys[0] {
 			case "enter":
-				if row := m.selectedEntry(); row != nil && row.key.kind == browserDraft {
+				if row := m.selectedEntry(); row != nil && (row.key.kind == browserDraft || row.key.kind == browserLaunch || row.key.kind == browserCreateDraft) {
 					navigation = append(navigation, k)
 				}
 			case "up", "down", "ctrl+r", "?", "q", "U", "u", "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9":
@@ -578,6 +575,21 @@ func (m *model) attach() tea.Cmd {
 	switch row.key.kind {
 	case browserSession, browserRaw, browserTask, browserDecision:
 		return m.openBrowserEntry(*row)
+	case browserLaunch:
+		for _, f := range m.launches {
+			if f.receipt.Key.String() == row.key.id && f.receipt.Host == row.key.scope.machine && !f.settled {
+				m.receipt("checking the original launch")
+				return m.checkLaunch(f, nil)
+			}
+		}
+	case browserCreateDraft:
+		for i, saved := range m.parkedCreates {
+			if saved.id == row.key.id {
+				m.parkedCreates = slices.Delete(m.parkedCreates, i, i+1)
+				m.rebuild()
+				return m.openDraft(saved.form, false)
+			}
+		}
 	case browserDraft:
 		return m.openBrowserDraft(*row)
 	case browserRecovery:

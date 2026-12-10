@@ -7,6 +7,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 )
@@ -86,6 +87,7 @@ func (scratchValue) formValue()  {}
 type formCandidate struct {
 	key           formValue
 	label, reason string
+	words         string // what typing matches when the label is a profile's mark
 }
 
 type createForm struct {
@@ -310,10 +312,8 @@ func (w createWorld) machineChoice(machine fleetclient.Machine, peer *fleetclien
 }
 
 func profileChoice(p api.Profile) formCandidate {
-	c := formCandidate{key: textValue(p.Key), label: p.Key}
-	if p.Key == "terminal" {
-		c.label += " · agent"
-	}
+	id := identity.Configured(p.Provider, p.Label)
+	c := formCandidate{key: textValue(p.Key), label: id.Mark(), words: id.Words()}
 	if len(p.Interfaces) == 0 {
 		c.reason = cmp.Or(profileUnavailable(p), "unavailable")
 	}
@@ -343,7 +343,7 @@ func (f createForm) current(w createWorld, field formField) formCandidate {
 				}
 				return choice
 			}
-			return formCandidate{textValue(a.profile), a.profile, "unavailable"}
+			return formCandidate{key: textValue(a.profile), label: "profile unavailable", reason: "choose a profile"}
 		}
 		return formCandidate{key: terminalValue{}, label: "terminal"}
 	case formInterface:
@@ -371,7 +371,7 @@ func (f createForm) current(w createWorld, field formField) formCandidate {
 				}
 			}
 		}
-		return formCandidate{key, f.parent.Handle(), "unavailable"}
+		return formCandidate{key: key, label: f.parent.Handle(), reason: "unavailable"}
 
 	default:
 		panic("written field has no choices")
@@ -444,7 +444,7 @@ func (f createForm) candidates(w createWorld) []formCandidate {
 	}
 	if f.filter.text() != "" {
 		if f.focus <= formInterface {
-			return rankChoices(f.filter.text(), out, func(c formCandidate) string { return c.label })
+			return rankChoices(f.filter.text(), out, func(c formCandidate) string { return cmp.Or(c.words, c.label) })
 		}
 		return out
 	}
@@ -624,6 +624,9 @@ func (f createForm) choiceProblem() string {
 func (f createForm) request(w createWorld) (fleetclient.Request, formField, string) {
 	for _, field := range []formField{formMachine, formProfile, formInterface, formParent} {
 		if c := f.current(w, field); f.fieldPresent(w, field) && c.reason != "" {
+			if field == formProfile && f.profile(w).Key == "" {
+				return fleetclient.Request{}, field, c.reason
+			}
 			return fleetclient.Request{}, field, c.label + " · " + c.reason
 		}
 	}

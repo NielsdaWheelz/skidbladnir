@@ -31,7 +31,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun ForgeWorktreeScreen(picker: ForgeSurface.Conversations, enabled: Boolean, controller: SkidbladnirController) {
+internal fun ForgeWorktreeScreen(picker: ForgeSurface.Conversations, profileMark: String, enabled: Boolean, controller: SkidbladnirController) {
     val request = picker.request
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -53,7 +53,7 @@ internal fun ForgeWorktreeScreen(picker: ForgeSurface.Conversations, enabled: Bo
                     if (input.ownerThread == null) {
                         Text("Owner · No attached conversation")
                     } else {
-                        Text("Owner · ${selected?.owner?.title ?: input.profile}")
+                        Text("Owner · ${selected?.owner?.title ?: profileMark}")
                         Text(input.ownerThread)
                     }
                     Text("Permanently deletes this checkout and its files.")

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -273,11 +275,16 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 					m.form.name.replace("keep me")
 					m.form.focus, m.form.submission = formName, f
 					if parked {
-						m.parkCreateDraft("parked")
+						m.parkCreateDraft()
 					}
 					m.settleLaunch(launchSettled{flight: f, launchDecision: got})
 					if parked {
-						m.openNewDraft()
+						index := slices.IndexFunc(m.rows, func(r browserRow) bool { return r.key.kind == browserCreateDraft })
+						if index < 0 {
+							t.Fatal("parked refusal lost its editable draft")
+						}
+						m.selectRow(index)
+						m.attach()
 					}
 					if m.fold.kind != foldDraft || m.form.name.text() != "keep me" || m.form.submission != nil ||
 						m.form.focus != formParent || m.form.refusal != "parent left the fleet · choose it again" {
@@ -323,6 +330,84 @@ func TestSealedLaunchBytesSurviveReceiptEncoding(t *testing.T) {
 	}
 	if p := saved.Placement; p == nil || p.Parent != parent || p.ID != api.WorkflowID("attached launch admission", r.Key.String()) {
 		t.Fatalf("reopened placement %+v", p)
+	}
+}
+
+func TestNewSessionWhileOriginalLaunchIsPending(t *testing.T) {
+	host, err := machine.Parse("mh-0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := api.HostIdentity{Host: host.String(), Protocol: api.LifecycleProtocol,
+		Enrollment: "d-0123456789abcdef0123456789abcdef", StoreIncarnation: api.StoreIncarnation(api.NewUUID())}
+	m := &model{ctx: t.Context(), launchLocks: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{}),
+		inputTTY: &readerTerminal{}, navOutput: &paneOutput{}, width: 100, height: 40,
+		peers: []fleetclient.Peer{{Machine: caps.Host, OK: true, LifecycleAuthority: &api.HostAdvertisement{HostIdentity: caps}}}}
+	m.updateLaunch(m.loadLaunches()())
+	submit := func() *launchFlight {
+		m.form.name.replace("same name")
+		m.form.machine.Handle, m.form.reviewed = caps.Host, &caps
+		if m.submitLaunch(fleetclient.Request{Kind: fleetclient.LaunchTerminal, MachineID: host, Name: m.form.name.text(), CWD: "~"}) == nil {
+			t.Fatal(m.form.refusal)
+		}
+		return m.form.submission
+	}
+	m.openNewDraft()
+	first := submit()
+	m.settleLaunch(launchSettled{flight: first, launchDecision: launchDecision{action: launchUnknown, reason: "outcome unknown"}})
+	m.onKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	row := slices.IndexFunc(m.rows, func(r browserRow) bool { return r.key.kind == browserLaunch && r.key.id == first.receipt.Key.String() })
+	if m.fold.kind != foldNone || row < 0 {
+		t.Fatal("escape lost the pending launch")
+	}
+	m.selectRow(row)
+	check := m.onKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if check == nil || !first.busy || len(m.launches) != 1 {
+		t.Fatal("enter must check the selected launch")
+	}
+	m.onKey(tea.KeyPressMsg{Code: 'N', Text: "N"})
+	if m.fold.kind != foldDraft || m.form.submission != nil || m.form.name.text() != "" || m.form.refusal != "" {
+		t.Fatalf("new session inherited the pending form: %+v", m.form)
+	}
+	defer m.launchVisit.cancelPaint()
+	second := submit()
+	if first.receipt.Key == second.receipt.Key || len(m.launches) != 2 {
+		t.Fatal("an explicit second submission needs its own key")
+	}
+	result := check().(launchSettled)
+	if result.flight != first || result.action != launchAbandon {
+		t.Fatalf("expected the old host lookup to settle only the first launch: %+v", result)
+	}
+	m.updateLaunch(result)
+	if m.form.submission != second || m.fold.kind != foldDraft || len(m.launches) != 1 || m.launches[0] != second {
+		t.Fatal("the original launch's late reply displaced the new one")
+	}
+}
+
+func TestParkedWorkspaceApprovalsKeepTheirOwnDecisions(t *testing.T) {
+	m := &model{client: fleetclient.New(t.TempDir(), fleet.Local{}), width: 100, height: 40}
+	var approvals []*createTrust
+	for _, name := range []string{"first", "second"} {
+		m.openNewDraft()
+		if m.form.trust != nil {
+			t.Fatal("new form inherited a parked approval")
+		}
+		m.form.name.replace(name)
+		m.form.trust = &createTrust{view: &workspaceApproval{State: "unknown", ID: api.NewUUID()}}
+		approvals = append(approvals, m.form.trust)
+		m.onKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	}
+	for _, approval := range approvals {
+		row := slices.IndexFunc(m.rows, func(r browserRow) bool { return r.key.kind == browserCreateDraft })
+		if row < 0 {
+			t.Fatal("missing parked approval")
+		}
+		m.selectRow(row)
+		m.attach()
+		if m.form.trust != approval {
+			t.Fatal("resumed a different workspace decision")
+		}
+		m.onKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 	}
 }
 

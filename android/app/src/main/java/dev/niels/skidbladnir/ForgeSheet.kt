@@ -66,7 +66,7 @@ internal fun ForgeSheet(
 
     ModalBottomSheet(
         onDismissRequest = when (forge.surface) {
-            ForgeSurface.Quota -> controller::closeForgeQuota
+            is ForgeSurface.Quota -> controller::closeForgeQuota
             ForgeSurface.UsageHistory -> { { if (!savingUsagePrice.value) controller.closeUsageHistory() } }
             is ForgeSurface.Conversations -> controller::closeForgeConversations
             else -> controller::dismissForge
@@ -89,15 +89,18 @@ internal fun ForgeSheet(
                 onReturnToField = { focusDirectoryOnReturn = true },
             )
             is ForgeSurface.Conversations -> {
-                val machine = machines.singleOrNull { it.machine.handle == surface.request.scope.machine }
-                val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == surface.request.scope.profile }
-                ForgeConversationScreen(surface, profile?.label.orEmpty(), forge.form.conversationDirectoryFilter() != null,
-                    forge.form.conversationScope(machine) == surface.request.scope, controller,
-                    forge.form.conversationScope(machine, allowCached = true) == surface.request.scope)
+                val scope = surface.request.scope
+                val machine = machines.singleOrNull { it.machine.handle == scope.machine }
+                ForgeConversationScreen(surface, controller.profileIdentity(scope.machine, scope.profile.encoded, scope.provider.name).mark(),
+                    forge.form.conversationDirectoryFilter() != null, forge.form.conversationScope(machine) == scope, controller,
+                    forge.form.conversationScope(machine, allowCached = true) == scope)
             }
-            ForgeSurface.Quota -> {
+            is ForgeSurface.Quota -> {
                 val quota = checkNotNull(forge.quota)
-                ForgeQuotaScreen(quota, machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
+                ForgeQuotaScreen(quota, (quota.view?.identity ?: controller.profileIdentity(
+                    checkNotNull(forge.form.machineHandle), quota.target.encoded, surface.provider.name,
+                )).mark(),
+                    machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
             }
             ForgeSurface.UsageHistory -> UsageHistoryScreen(machines.map { it.machine }.distinctBy { it.handle }, controller, savingUsagePrice)
         }
@@ -201,7 +204,7 @@ private fun ForgeFormContent(
     } == true
 
     SheetForm(actions = {
-        WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), trust) {
+        WorkspaceTrustFormActions(controller, trust) {
             if (staleEnrollment && forge.failure == ForgeFailure.None) {
                 Text(FORGE_ENROLLMENT_CHANGED, color = noticeToneColor(NoticeTone.Failure))
             }
@@ -280,10 +283,10 @@ private fun ForgeFormContent(
             }
         }
         val quota = forge.quota
+        val quotaProvider = quota?.view?.provider ?: profile?.provider
         if (forge.launchId == null && quota != null && quota.declared != false &&
-            forge.form.launch is LaunchChoice.Agent &&
-            (quota.view != null || profile?.provider != null)) {
-            ForgeQuotaDisclosure(quota, controller::openForgeQuota)
+            forge.form.launch is LaunchChoice.Agent && quotaProvider != null) {
+            ForgeQuotaDisclosure(quota) { controller.openForgeQuota(quotaProvider) }
         }
         if (selected == null) {
             Text(
@@ -298,7 +301,7 @@ private fun ForgeFormContent(
                         val choices = LaunchMode.entries.mapNotNull { mode ->
                             if (shareId != null && mode != LaunchMode.Managed) return@mapNotNull null
                             val launch = choice.launch(mode)
-                            val label = "${choice.label} · ${mode.wire}"
+                            val label = "${choice.identity.mark()} · ${mode.wire}"
                             val ready = launch in choice.launches
                             when {
                                 ready && launch.enrollmentScope != null -> SessionFormChoice<LaunchChoice?>(launch,
@@ -312,7 +315,7 @@ private fun ForgeFormContent(
                         }
                         addAll(choices)
                         if (choices.isEmpty() && choice.launches.isEmpty()) add(SessionFormChoice(
-                            choice.launch(LaunchMode.Native), "${choice.label} · unavailable", false,
+                            choice.launch(LaunchMode.Native), "${choice.identity.mark()} · unavailable", false,
                         ))
                     }
                     if (shareId == null) add(SessionFormChoice(LaunchChoice.Terminal(), "Terminal", fieldsEnabled))

@@ -34,7 +34,7 @@ func (r *capacityRuntime) CreateLifecycleAgent(ctx context.Context, p sessions.L
 func (r *capacityRuntime) ObserveLifecycleAgent(_ context.Context, p sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error) {
 	result := sessions.LifecycleAgentResult{Receipt: api.AgentLaunchReceipt{LaunchID: p.Generation, Interface: api.LaunchManaged, State: "unknown"}}
 	if r.binding.Epoch != "" {
-		result.Receipt.State, result.Binding = "created", r.binding
+		result.Receipt.State, result.Binding, result.CWD = "created", r.binding, "/host/work"
 	}
 	return result, nil
 }
@@ -78,7 +78,7 @@ func TestQueuedBackgroundLaunchSurvivesGatewayRestart(t *testing.T) {
 	runtime := &capacityRuntime{start: workload.Start{Queued: true}}
 	launch := LaunchService{Store: store, Runtime: runtime}
 	key := api.OperationKey{Incarnation: store.Incarnation(), ID: api.NewUUID()}
-	command := api.AgentCreate{Options: api.AgentLaunchRequest{CWD: "/work", LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol}}
+	command := api.AgentCreate{Options: api.AgentLaunchRequest{CWD: "~", LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol}}
 	check := func(want api.LaunchPhase, reason string) api.LifecycleLaunchReceipt {
 		t.Helper()
 		r, err := launch.Put(ctx, backgroundLaunchOwner, "", key, command, nil)
@@ -106,5 +106,9 @@ func TestQueuedBackgroundLaunchSurvivesGatewayRestart(t *testing.T) {
 	runtime.binding = api.ManagedBinding{Conversation: api.NewUUID(), Account: api.BoundSubscriber(strings.Repeat("a", 64)), Epoch: api.NewUUID()}
 	if r := check(api.LaunchOpened, ""); r.Target == nil || r.Target.Binding != runtime.binding {
 		t.Fatalf("lost admitted worker on %s: %+v", key, r)
+	}
+	_, rows, err := store.ReadCurrent(ctx)
+	if err != nil || len(rows) != 1 || rows[0].Workspace != "/host/work" {
+		t.Fatalf("workspace after restart: %+v, %v", rows, err)
 	}
 }

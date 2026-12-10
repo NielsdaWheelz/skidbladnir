@@ -14,6 +14,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
@@ -443,13 +444,14 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	destination := child.Manifest.Destination
 	ref := fleetclient.ReferenceFromTarget(destination.Machine, *turn.Child)
+	name := identity.Configured(destination.Provider, child.Profile.Profile.Label).Words()
 	if turn.Result == nil {
 		p.local.LastChild = child.passageChildDraft
 	}
 	p.local.Child, p.child = nil, nil
 	p.persist()
 	return func() tea.Msg {
-		return passageOpened{from: p, profile: destination.Profile, ref: ref, name: destination.Profile, cwd: destination.CWD}
+		return passageOpened{from: p, profile: destination.Profile, ref: ref, name: name, cwd: destination.CWD}
 	}
 }
 
@@ -720,12 +722,13 @@ func (c *passageChild) busy() bool { return c.pending }
 
 func (p *passageView) childLines() []string {
 	c := p.child
+	profile := identity.Configured(c.Profile.Profile.Provider, c.Profile.Profile.Label)
 	if trust := c.Trust; trust != nil && (!trust.ready() || !c.preview) {
 		action := "enter previews the question"
 		if c.Manifest != nil {
 			action = "enter opens the child"
 		}
-		return trust.lines(c.Profile.Host, action, p.textW, p.height-6, &c.trustOffset)
+		return trust.lines(c.Profile.Host, profile, action, p.textW, p.height-6, &c.trustOffset)
 	}
 	if c.preview && c.Manifest != nil {
 		rangeLabel := "excerpts and question"
@@ -760,7 +763,7 @@ func (p *passageView) childLines() []string {
 			}
 		}
 		c.previewTop = min(c.previewTop, max(0, len(rows)-1))
-		return append([]string{header, "to " + c.Profile.Profile.Label + " on " + c.Profile.Host +
+		return append([]string{header, "to " + profile.Mark() + " on " + c.Profile.Host +
 			" · " + defaultLabel(c.Model, "profile default") + " · account " + shortID(c.Profile.Profile.AccountScope),
 			"↑↓ scroll · ←→ change page"}, rows[c.previewTop:]...)
 	}
@@ -779,7 +782,7 @@ func (p *passageView) childFormRows() []line {
 	var rows []line
 	for index, pair := range [...][2]string{
 		{"machine", c.Profile.Host},
-		{"launch", c.Profile.Profile.Label},
+		{"launch", identity.Configured(c.Profile.Profile.Provider, c.Profile.Profile.Label).Mark()},
 		{"model", c.Model},
 		{"directory", c.CWD},
 		{"include chat through this reply", mode},

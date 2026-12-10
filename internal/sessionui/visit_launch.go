@@ -111,9 +111,6 @@ func (m *model) requestLaunch(origin navBinding, target api.LiveTarget, clone, d
 func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
 	if v.seed == nil {
 		m.openNewDraft()
-		if flight := m.form.submission; flight != nil {
-			v.key = flight.receipt.Key
-		}
 		return m.paintLaunchKeys(v)
 	}
 	if _, native := fleetclient.RawTerminalForLive(v.target); !native {
@@ -288,7 +285,7 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 		}
 		if msg.String() == "esc" && v.key.Valid() && m.fold.kind == foldDraft {
 			v.revoked = true
-			return tea.Batch(m.parkCreateDraft("launch parked · N checks the same launch"), m.leaveVisitLaunch("", true)), true
+			return tea.Batch(m.parkCreateDraft(), m.leaveVisitLaunch("", true)), true
 		}
 		if v.status != "" {
 			return nil, true

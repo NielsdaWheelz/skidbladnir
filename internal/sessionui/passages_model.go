@@ -399,7 +399,7 @@ func (p *passageView) modelFoot(width int) [3]line {
 	case k.receipt != nil:
 		status := defaultLabel(k.status, "checking result…")
 		if k.stale {
-			status += " · original writer " + k.scope.target.Profile
+			status += " · original writer " + p.browser.profileIdentity(p.ref.Machine, k.scope.target.Foreground.Provider, k.scope.target.Profile).Mark()
 		}
 		effort = append(effort, span{text: displaytext.SingleLine(status), role: quietRole})
 		if k.receipt == p.local.WorkReceipt {

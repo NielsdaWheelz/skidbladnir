@@ -33,7 +33,7 @@ import kotlinx.serialization.json.JsonObject
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Keep this conversation and draft. Choose the next profile.")
                 for (profile in choices) TextButton(onClick = { choose(profile) }) {
-                    Text(profile.label + " · " + profile.key.encoded)
+                    Text(profile.identity.mark())
                 }
             }
         },
