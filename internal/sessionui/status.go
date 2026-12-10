@@ -65,6 +65,7 @@ type statusPending struct {
 type statusSettled struct {
 	outcome statusResult
 	expires time.Time
+	cancel  *statusSurface
 }
 
 func (statusPending) statusSlot() {}
@@ -133,6 +134,22 @@ func (s *windowStatus) result() statusResult {
 
 func (s *windowStatus) publish(outcome statusResult) {
 	s.finish(s.begin(), outcome)
+}
+
+func (s *windowStatus) pressCancel(surface statusSurface, text string) bool {
+	if slot, ok := s.slot.(statusSettled); ok && slot.cancel != nil && *slot.cancel == surface && s.now.Before(slot.expires) {
+		s.slot = nil
+		return true
+	}
+	s.begin()
+	s.slot = statusSettled{outcome: statusReceipt{text}, expires: s.now.Add(time.Second), cancel: &surface}
+	return false
+}
+
+func (s *windowStatus) disarmCancel() {
+	if slot, ok := s.slot.(statusSettled); ok && slot.cancel != nil {
+		s.slot = nil
+	}
 }
 
 func (s *windowStatus) fail(text string) {

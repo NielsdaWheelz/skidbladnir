@@ -278,6 +278,14 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case closeReviewFinished:
 		return m, m.finishCloseReview(review)
 	}
+	switch input := message.(type) {
+	case tea.KeyPressMsg:
+		if input.String() != "ctrl+c" {
+			m.status.disarmCancel()
+		}
+	case tea.MouseClickMsg, tea.PasteMsg, tea.BlurMsg:
+		m.status.disarmCancel()
+	}
 	if m.closeInput != nil {
 		switch message.(type) {
 		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
@@ -293,12 +301,23 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		m.discardMouse = false
 		return m, nil
 	}
+	if m.status.updateClock(message, time.Now()) {
+		return m, m.status.wake(m.statusForeground())
+	}
 	if m.height < minimumHeight {
 		switch input := message.(type) {
 		case tea.KeyPressMsg:
 			_, sending := m.quotaDetails.review.(reviewSending)
-			if key := input.String(); !m.busy && !sending && (key == "ctrl+c" || key == "q") {
-				return m, tea.Quit
+			if !m.busy && !sending {
+				switch input.String() {
+				case "q":
+					return m, tea.Quit
+				case "ctrl+c":
+					if m.chat() == nil && m.fold.kind == foldNone && !m.sessionSearch.typing {
+						cmd := m.quitOnCancel()
+						return m, tea.Batch(cmd, m.status.wake(nil))
+					}
+				}
 			}
 			return m, nil
 		case tea.PasteMsg:
@@ -307,9 +326,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}
 	if motion, ok := message.(tea.MouseMotionMsg); !ok || motion.Button != tea.MouseNone || m.chatPress != nil {
 		m.chatPaint = stagePaint{}
-	}
-	if m.status.updateClock(message, time.Now()) {
-		return m, m.status.wake(m.statusForeground())
 	}
 	previousFold := m.fold.kind
 	previousLaunch := m.launchVisit

@@ -111,8 +111,15 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter") {
 		return nil
 	}
-	if !m.busy && pressed == "ctrl+c" {
-		return tea.Quit
+	if pressed == "ctrl+c" {
+		if m.busy || m.fold.kind != foldNone {
+			return nil
+		}
+		if m.sessionSearch.typing {
+			m.editSearch("")
+			return nil
+		}
+		return m.quitOnCancel()
 	}
 
 	for _, entry := range m.keys() {
@@ -141,6 +148,13 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	return m.editText(message.Text, insertRunes)
+}
+
+func (m *model) quitOnCancel() tea.Cmd {
+	if m.status.pressCancel(m.statusSurface(), "ctrl+c again quits") {
+		return tea.Quit
+	}
+	return nil
 }
 
 // press is an admitted key's entry pressed, by its key or by a click on a
