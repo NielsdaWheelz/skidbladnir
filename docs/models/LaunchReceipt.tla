@@ -26,11 +26,12 @@ VARIABLES
     tomb,     \* host: cancellation tombstone for k1's child admission (the parent closed)
     stale,    \* host store incarnation rotated by a restore
     replaced, \* the pinned destination enrollment can no longer be reached
+    parentLost, \* the pinned parent enrollment can no longer be reached
     invalid,  \* a definite pre-reservation rejection of the immutable request
     me,       \* this desktop's device identity, as the host sees it
     losses, crashes,
     sent, births, everCanceled, reput   \* ghosts
-env == <<tomb, stale, me, replaced, invalid>>
+env == <<tomb, stale, me, replaced, invalid, parentLost>>
 faults == <<losses, crashes>>
 ghosts == <<sent, births, everCanceled, reput>>
 vars == <<disk, mark, pc, key, view, net, rec, driving, env, faults, ghosts>>
@@ -38,7 +39,7 @@ vars == <<disk, mark, pc, key, view, net, rec, driving, env, faults, ghosts>>
 Init ==
     /\ disk = "none" /\ mark = "prepared" /\ pc = "editing" /\ key = "k1" /\ view = None
     /\ net = {} /\ rec = [k \in Keys |-> Absent] /\ driving = {}
-    /\ invalid \in BOOLEAN /\ replaced = FALSE
+    /\ invalid \in BOOLEAN /\ replaced = FALSE /\ parentLost = FALSE
     /\ tomb = FALSE /\ stale = FALSE /\ me = "old"
     /\ losses = 0 /\ crashes = 0
     /\ sent = {} /\ births = [k \in Keys |-> 0] /\ everCanceled = FALSE /\ reput = FALSE
@@ -64,6 +65,7 @@ Send(k, b) ==
 FirstPut ==
     /\ pc = "sealed"
     /\ disk = "durable" \/ (Weak = "putBeforeSync" /\ disk = "volatile")
+    /\ ~parentLost
     /\ Send(key, Sealed)
     /\ pc' = "await"
     /\ UNCHANGED <<disk, mark, key, rec, driving, env, faults, births, everCanceled, reput>>
@@ -84,6 +86,7 @@ RePutViews ==
 \* under the same key. The host fingerprints and deduplicates.
 RePut ==
     /\ pc = "await" /\ view \in RePutViews
+    /\ ~parentLost
     /\ LET k == IF Weak = "freshKey" THEN "k2" ELSE key
            b == IF Weak = "reseal" THEN "b2" ELSE Sealed
        IN Send(k, b) /\ key' = k
@@ -98,6 +101,17 @@ HostView(k) ==
     ELSE IF rec[k].ph = "absent" THEN (IF stale /\ Weak # "capsAfterGet" THEN "gone" ELSE "unobserved")
     ELSE IF rec[k].own # me THEN "notOwned"
     ELSE rec[k].ph
+
+\* The failed parent reservation forbids a PUT. Recheck the destination
+\* and preserve any final disposition it can still establish.
+CheckLostParent ==
+    /\ parentLost
+    /\ \/ pc = "sealed" /\ disk = "durable"
+       \/ pc = "await" /\ view \in RePutViews
+    /\ pc' = "await"
+    /\ LET read == HostView(key) IN
+       view' = IF read \in {"opened", "refused", "canceled"} THEN read ELSE "parentLost"
+    /\ UNCHANGED <<disk, mark, key, net, rec, driving, env, faults, ghosts>>
 
 \* GET never fingerprints. A conflicting PUT reply is resolved by GET.
 GetViews == {None, "conflict", "unresolved"} \cup ({"unobserved", "reserved"} \ RePutViews)
@@ -128,7 +142,7 @@ Settle ==
 \* ErrLaunchOwner: the record exists under the old device. The outcome is
 \* unknowable from here, not refused.
 Abandon ==
-    /\ pc = "await" /\ view = "notOwned"
+    /\ pc = "await" /\ view \in {"notOwned", "parentLost"}
     /\ pc' = "abandoned" /\ disk' = "retired"
     /\ UNCHANGED <<mark, key, view, net, rec, driving, env, faults, ghosts>>
 
@@ -214,20 +228,20 @@ Cancel ==
     /\ ~everCanceled /\ ~stale /\ rec["k1"].ph \in {"absent", "reserved"}
     /\ tomb' = TRUE /\ everCanceled' = TRUE
     /\ rec' = IF rec["k1"].ph = "reserved" THEN [rec EXCEPT !["k1"].ph = "canceled"] ELSE rec
-    /\ UNCHANGED <<disk, mark, pc, key, view, net, driving, stale, me, replaced, invalid, faults, sent, births, reput>>
+    /\ UNCHANGED <<disk, mark, pc, key, view, net, driving, stale, me, replaced, invalid, parentLost, faults, sent, births, reput>>
 
 \* Negative control: a retention sweep deletes the tombstone.
 Forget ==
     /\ Weak = "forgetTombstone" /\ tomb
     /\ tomb' = FALSE
-    /\ UNCHANGED <<disk, mark, pc, key, view, net, rec, driving, stale, me, replaced, invalid, faults, ghosts>>
+    /\ UNCHANGED <<disk, mark, pc, key, view, net, rec, driving, stale, me, replaced, invalid, parentLost, faults, ghosts>>
 
 \* RotateRestored (lifecycle/restore.go): reserved launch rows become unresolved.
 Restore ==
     /\ ~stale
     /\ stale' = TRUE /\ driving' = {}
     /\ rec' = [k \in Keys |-> IF rec[k].ph = "reserved" THEN [rec[k] EXCEPT !.ph = "unresolved"] ELSE rec[k]]
-    /\ UNCHANGED <<disk, mark, pc, key, view, net, tomb, me, replaced, invalid, faults, ghosts>>
+    /\ UNCHANGED <<disk, mark, pc, key, view, net, tomb, me, replaced, invalid, parentLost, faults, ghosts>>
 
 \* Assumption A-restore: an unresolved row that was never armed settles as refused.
 Resolve(k) ==
@@ -238,16 +252,20 @@ Resolve(k) ==
 \* The desktop re-pairs: its device id, the launch owner, changes.
 Reenroll ==
     /\ me = "old" /\ me' = "new"
-    /\ UNCHANGED <<disk, mark, pc, key, view, net, rec, driving, tomb, stale, replaced, invalid, faults, ghosts>>
+    /\ UNCHANGED <<disk, mark, pc, key, view, net, rec, driving, tomb, stale, replaced, invalid, parentLost, faults, ghosts>>
 
 \* Replacement severs access to the original host, even before its first row.
 ReplaceHost ==
     /\ ~replaced /\ replaced' = TRUE
-    /\ UNCHANGED <<disk, mark, pc, key, view, net, rec, driving, tomb, stale, me, invalid, faults, ghosts>>
+    /\ UNCHANGED <<disk, mark, pc, key, view, net, rec, driving, tomb, stale, me, invalid, parentLost, faults, ghosts>>
 
-Client == Seal \/ Sync \/ FirstPut \/ Mark \/ RePut \/ Get \/ Adopt \/ Settle \/ Abandon \/ Restart
+LoseParent ==
+    /\ ~parentLost /\ parentLost' = TRUE
+    /\ UNCHANGED <<disk, mark, pc, key, view, net, rec, driving, tomb, stale, me, invalid, replaced, faults, ghosts>>
+
+Client == Seal \/ Sync \/ FirstPut \/ Mark \/ RePut \/ Get \/ CheckLostParent \/ Adopt \/ Settle \/ Abandon \/ Restart
 Host == (\E m \in net : Process(m)) \/ (\E k \in Keys : Drive(k) \/ Resolve(k))
-Next == Client \/ Host \/ Crash \/ HostCrash \/ Cancel \/ Forget \/ Restore \/ Reenroll \/ ReplaceHost
+Next == Client \/ Host \/ Crash \/ HostCrash \/ Cancel \/ Forget \/ Restore \/ Reenroll \/ ReplaceHost \/ LoseParent
     \/ (\E m \in net : Drop(m))
 
 Spec == Init /\ [][Next]_vars
@@ -271,9 +289,9 @@ Once == births["k1"] + births["k2"] <= 1
 \* A host record exists only for a receipt that survives a crash.
 Custody == \A k \in Keys : rec[k].ph # "absent" => disk \in {"durable", "retired"}
 \* The file is deleted only once the outcome is final and a birth was adopted,
-\* or the host disowns this device (outcome unknowable).
+\* or custody ends because an enrolled host or the device identity is lost.
 RetiredSettled == disk = "retired" =>
-    \/ pc = "abandoned" /\ (replaced \/ \E k \in Used : rec[k].ph # "absent" /\ rec[k].own # me)
+    \/ pc = "abandoned" /\ (parentLost \/ replaced \/ \E k \in Used : rec[k].ph # "absent" /\ rec[k].own # me)
     \/ \A k \in Used : (rec[k].ph = "opened" /\ pc = "adopted") \/ NeverBorn(k)
 \* SessionLaunch.tla's CanceledNeverBorn, seen from the receipt.
 CanceledHonoured == everCanceled => births["k1"] = 0

@@ -419,12 +419,12 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 - **launch receipt**. one flat `launch-receipts/<key.ID>.json` holds the key, host, enrollment, sealed request bytes, optional child placement and display echo (name, cwd, group, machine label). its existence means the desktop holds custody.
   - mint the admission id and bind both host incarnations before sealing a parented shell or agent command. sync the receipt directory's entry in its parent. each `privatefile.WriteFile` syncs the file, renames it, then syncs the directory. only then may the first put proceed.
   - on startup and every refresh tick, scan for receipts and recover every outstanding key. `N` opens a new draft or recalls the user's parked draft. enter checks that draft's submission. background receipts report by session and machine name. read capabilities for the pinned enrollment **before** getting the key. a row under an older incarnation is still readable.
-  - scans and writes share a directory lock so a scan can remove abandoned temporary files safely. a failed save returns the draft for editing and removes any visible receipt. scans retry unreadable files and report malformed receipts for manual reconciliation.
+  - scans use the directory lock to clean abandoned temporary files and to see each published receipt only after its writer has locked it. a receipt is driven only by the process holding its file lock, which a crash releases. a failed save returns the draft for editing. scans report each unreadable path once and retry it on later scans. malformed receipts require manual reconciliation or repair and restart.
   - adopt an opened target, or the existing target of a writer-in-use refusal. settle ended, refused and canceled rows. try to settle an applicable parent reservation against the destination's final disposition. definitive parent rejection leaves that disposition intact. an unconfirmed parent reply keeps custody. only the foreground submission has an attach grant.
-  - if the key is unobserved after observing a store rotation, report `host was restored`. otherwise re-put an unobserved or reserved key. before every placed put, reserve the same admission on the parent. a canceled or retired reservation refuses the launch. a definitive reservation error checks the destination key before settling. send the sealed bytes exactly.
+  - if the key is unobserved after observing a store rotation, report `host was restored`. otherwise re-put an unobserved or reserved key. before every placed put, reserve the same admission on the parent. a canceled or retired reservation refuses the launch. a definitive reservation error checks the destination key before settling. if the parent left the roster or changed enrollment, recheck the destination, preserve a final decision, and otherwise abandon with `outcome unknown`. send the sealed bytes exactly.
   - a put's `LifecycleConflict` or `InvalidRequest` requires one further capabilities read and get. settle a final row, reject an absent key, and keep a reserved row for a later check. a dispatching, unresolved or partial row, or a transport failure, keeps custody.
   - `ErrLaunchOwner` is the host's `OperationNotOwned` on either a put or a get. abandon with `outcome unknown` if the destination returns it, changes enrollment, or leaves the roster. parent errors confer no evidence about the owner of the destination key.
-  - retire the file on adoption, refusal or abandonment. this clears refused agent drafts, eliminates accumulated completed draft directories and recovers both missing shell puts and agent puts formerly polled forever as pending.
+  - retire the file on adoption, refusal or abandonment. a failed removal keeps the file locked and retries cleanup on the next scan without driving the launch again.
   - the host fingerprints its normalized re-encoding of the decoded command. client sealing prevents client-side drift. a host encoder change can still strand a reservation. [host fingerprint issue](issues/launch-fingerprint-reencoding.md)
   - the upgrade requires each desktop owner to settle old journal entries before switching binaries. [upgrade procedure](install.md#update)
 
@@ -453,25 +453,25 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 
 **`LaunchReceipt.tla`**, checked with tlc on 2026-12-10, `MaxLoss = MaxCrash = 1`. progress assumes fair recovery attempts and eventual host resolution of an unresolved row. an absent row after a definite put rejection assumes the rejection also excludes delayed copies of those bytes. the witness violation reaches an adopted birth by re-put.
 
-the model abstracts the parent edge. every placed put requires the same admission to be reserved or already linked on the parent. the client treats `BranchChanged` from a canceled, retired or historical reservation as terminal without reading the destination again. after a final destination row, parent settlement may succeed or definitively reject the update, including `LifecyclePending` for an ended child. either preserves the destination decision. progress assumes retries eventually receive one of these outcomes when parent settlement is required. the host owns any remaining edge custody.
+the model abstracts the parent edge. every placed put requires the same admission to be reserved or already linked on the parent. the client treats `BranchChanged` from a canceled, retired or historical reservation as terminal without reading the destination again. successful settlement and definitive parent rejection preserve a final destination decision. a gateway `LifecyclePending` preserves a placed `opened` row with a target because the destination host reconciles opened and ended births, while the client keeps custody for other rows. progress assumes retries eventually receive an answer that permits settlement when parent registration is required.
 
 the model assumes the client can present a valid result. the client keeps the receipt if the returned placement differs from the seal, if the target fails `acceptsTarget` (including the exact native open witness for codex resume), or if adoption needs a host inventory row that has yet to appear.
 
 | config | result | distinct states |
 |---|---|---:|
-| `LaunchReceipt.cfg` | no error | 6,090 |
-| `LaunchReceiptCapsAfterGet.cfg` | `RetiredSettled` violated, trace 8 | 1,326 |
-| `LaunchReceiptForgetTombstone.cfg` | `CanceledHonoured` violated, trace 8 | 1,241 |
-| `LaunchReceiptFreshKey.cfg` | `Once` violated, trace 10 | 2,803 |
-| `LaunchReceiptKeepRefused.cfg` | `Settles` violated, trace 13 | 6,090 |
-| `LaunchReceiptNoRePut.cfg` | `Settles` violated, trace 11 | 2,292 |
-| `LaunchReceiptOnlyUnobserved.cfg` | `Settles` violated, trace 12 | 6,090 |
-| `LaunchReceiptPutBeforeSync.cfg` | `Custody` violated, trace 4 | 184 |
-| `LaunchReceiptReseal.cfg` | `KeyBound` violated, trace 7 | 495 |
-| `LaunchReceiptResealBytes.cfg` | `SealedRePut` violated, trace 6 | 314 |
-| `LaunchReceiptSettleUnobserved.cfg` | `RetiredSettled` violated, trace 6 | 423 |
-| `LaunchReceiptTrustPrepared.cfg` | `RetiredSettled` violated, trace 6 | 518 |
-| `LaunchReceiptWitness.cfg` | `NoRecoveredBirth` violated, trace 9 | 1,694 |
+| `LaunchReceipt.cfg` | no error | 14,234 |
+| `LaunchReceiptCapsAfterGet.cfg` | `RetiredSettled` violated, trace 8 | 1,836 |
+| `LaunchReceiptForgetTombstone.cfg` | `CanceledHonoured` violated, trace 8 | 1,716 |
+| `LaunchReceiptFreshKey.cfg` | `Once` violated, trace 10 | 4,680 |
+| `LaunchReceiptKeepRefused.cfg` | `Settles` violated, trace 12 | 10,204 |
+| `LaunchReceiptNoRePut.cfg` | `Settles` violated, trace 12 | 4,648 |
+| `LaunchReceiptOnlyUnobserved.cfg` | `Settles` violated, trace 10 | 12,709 |
+| `LaunchReceiptPutBeforeSync.cfg` | `Custody` violated, trace 4 | 229 |
+| `LaunchReceiptReseal.cfg` | `KeyBound` violated, trace 7 | 1,154 |
+| `LaunchReceiptResealBytes.cfg` | `SealedRePut` violated, trace 6 | 480 |
+| `LaunchReceiptSettleUnobserved.cfg` | `RetiredSettled` violated, trace 6 | 465 |
+| `LaunchReceiptTrustPrepared.cfg` | `RetiredSettled` violated, trace 6 | 497 |
+| `LaunchReceiptWitness.cfg` | `NoRecoveredBirth` violated, trace 9 | 2,872 |
 
 **`Bar.tla`**, checked on 2026-12-10 with TLC 2026.12.06 (docker `eclipse-temurin:21-jre`, `-deadlock` because the counters are bounded), `MaxQ = 2`, `MaxVer = 5`, `MaxEdits = 2`.
 

@@ -63,7 +63,8 @@ type model struct {
 	triage                triageNotice
 	launches              []*launchFlight
 	readingLaunches       bool
-	invalidLaunchReceipts map[string]bool
+	launchReadReports     map[string]bool // true for invalid receipts that require repair and restart
+	launchLocks           context.Context
 	launchVisit           *visitLaunch
 	directNext            api.LiveTarget
 	directNotice          string
@@ -197,8 +198,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()
 	m.navOutput = &paneOutput{File: output}
-	tty.program = m.newReaderProgram()
-	_, err = tty.program.Run()
+	err = m.runReaderProgram()
 	m.recapFocus.close()
 	cancel()
 	<-watchDone

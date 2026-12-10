@@ -28,7 +28,7 @@ func TestLaunchDecision(t *testing.T) {
 	conflict := fleetclient.Failed("LifecycleConflict", "unknown").Error
 	invalid := fleetclient.Failed("InvalidRequest", "not_sent").Error
 	dropped := fleetclient.Failed("machine_unknown", "not_sent").Error
-	pending := fleetclient.Failed("LifecyclePending", "unknown").Error
+	pending := &fleetclient.Failure{Code: "LifecyclePending", Dispatch: "unknown", HTTPStatus: http.StatusServiceUnavailable}
 	offline := errors.New("offline")
 	for _, tc := range []struct {
 		name    string
@@ -47,12 +47,16 @@ func TestLaunchDecision(t *testing.T) {
 		{"parent ended", reserveLaunchParent, false, "", "", nil, fleetclient.Failed("BranchChanged", "not_sent").Error, launchRefuse, "parent reservation ended"},
 		{"parent missing", reserveLaunchParent, false, "", "", nil, missing, launchRead, ""},
 		{"parent offline", reserveLaunchParent, false, "", "", nil, offline, launchUnknown, ""},
-		{"parent re-enrolled before send", reserveLaunchParent, false, "", "", nil, replaced, launchUnknown, ""},
-		{"parent removed before send", reserveLaunchParent, false, "", "", nil, dropped, launchUnknown, ""},
+		{"parent re-enrolled before send", reserveLaunchParent, false, "", "", nil, replaced, launchRecheckWithoutParent, ""},
+		{"parent removed before send", reserveLaunchParent, false, "", "", nil, dropped, launchRecheckWithoutParent, ""},
 		{"parent settlement lost", finishLaunchParent, false, api.LaunchOpened, "", target, offline, launchUnknown, ""},
 		{"parent settlement conflict", finishLaunchParent, false, api.LaunchEnded, "", nil, conflict, launchRefuse, "ended"},
-		{"parent settlement pending after end", finishLaunchParent, false, api.LaunchEnded, "", nil, pending, launchRefuse, "ended"},
-		{"parent settlement pending after open", finishLaunchParent, false, api.LaunchOpened, "", target, pending, launchUnknown, ""},
+		{"parent settlement pending after open", finishLaunchParent, false, api.LaunchOpened, "", target, pending, launchAdopt, ""},
+		{"parent settlement pending after refusal", finishLaunchParent, false, api.LaunchRefused, "", nil, pending, launchUnknown, "parent registration unconfirmed"},
+		{"parent settlement pending after cancellation", finishLaunchParent, false, api.LaunchCanceled, "", nil, pending, launchUnknown, "parent registration unconfirmed"},
+		{"parent settlement pending after incumbent", finishLaunchParent, false, api.LaunchRefused, api.LaunchWriterInUse, target, pending, launchUnknown, "parent registration unconfirmed"},
+		{"parent settlement pending for historical end", finishLaunchParent, false, api.LaunchEnded, "", nil, pending, launchUnknown, "parent registration unconfirmed"},
+		{"parent settlement pending without gateway reply", finishLaunchParent, false, api.LaunchOpened, "", target, fleetclient.Failed("LifecyclePending", "unknown").Error, launchUnknown, "parent registration unconfirmed"},
 		{"parent re-enrolled after open", finishLaunchParent, false, api.LaunchOpened, "", target, replaced, launchAdopt, ""},
 		{"parent removed after open", finishLaunchParent, false, api.LaunchOpened, "", target, dropped, launchAdopt, ""},
 		{"missing", readLaunch, false, "", "", nil, missing, launchSend, ""},
@@ -106,8 +110,13 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 	serverID := "v1-0123456789abcdef0123456789abcdef.1.1"
 	parent := api.LiveTarget{Address: api.LiveAddress{Host: host, Enrollment: enrollment, Instance: api.InstanceID(api.NewUUID())},
 		Binding: api.OwnedBinding{Server: serverID, Session: serverID + ".1", Pane: "%1", Generation: api.NewUUID()}}
+	child := parent
+	child.Address.Instance = api.InstanceID(api.NewUUID())
+	child.Binding = api.OwnedBinding{Server: serverID, Session: serverID + ".1", Pane: "%2", Generation: api.NewUUID()}
 	placement := &api.ChildAdmission{ID: api.NewUUID(), Parent: parent, ParentIncarnation: key.Incarnation,
 		Launch: key, DestinationHost: host, DestinationEnrollment: enrollment}
+	lostParent := *placement
+	lostParent.Parent.Address.Host = "mh-fedcba9876543210fedcba9876543210"
 	launchPath := "/v2/launches/" + key.String()
 	parentPath := "/v2/instances/" + string(parent.Address.Instance) + "/admissions/" + placement.ID
 	type exchange struct {
@@ -117,32 +126,50 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 	}
 	getCaps := exchange{"GET /v2/capabilities", 200, caps}
 	getMissing := exchange{"GET " + launchPath, 404, api.Error{Code: "OperationUnobserved"}}
+	parentPending := exchange{"PUT " + parentPath + " settle", 503, api.Error{Code: "LifecyclePending"}}
 	cases := []struct {
-		name          string
-		first, placed bool
-		exchanges     []exchange
-		want          launchAction
+		name      string
+		first     bool
+		placement *api.ChildAdmission
+		exchanges []exchange
+		want      launchAction
 	}{
-		{"recover and settle", false, true, []exchange{
+		{"recover and settle", false, placement, []exchange{
 			getCaps, getMissing,
 			{"PUT " + parentPath + " reserve", 200, api.ChildDisposition{Admission: *placement, Phase: "reserved"}},
-			{"PUT " + launchPath, 200, api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchEnded, Placement: placement}},
-			{"PUT " + parentPath + " settle", 503, api.Error{Code: "LifecyclePending"}},
+			{"PUT " + launchPath, 200, api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchRefused, Placement: placement}},
+			{"PUT " + parentPath + " settle", 200, api.ChildDisposition{Admission: *placement, Phase: "canceled"}},
 		}, launchRefuse},
-		{"conflict checks once", true, false, []exchange{
+		{"opened row after child exit", false, placement, []exchange{
+			getCaps, {"GET " + launchPath, 200, api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchOpened, Target: &child, Placement: placement}}, parentPending,
+		}, launchAdopt},
+		{"refused row with pending parent", false, placement, []exchange{
+			getCaps, {"GET " + launchPath, 200, api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchRefused, Placement: placement}}, parentPending,
+		}, launchUnknown},
+		{"canceled row with pending parent", false, placement, []exchange{
+			getCaps, {"GET " + launchPath, 200, api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchCanceled, Placement: placement}}, parentPending,
+		}, launchUnknown},
+		{"missing parent leaves outcome unknown for an absent row", true, &lostParent, []exchange{
+			getCaps, getCaps, getMissing,
+		}, launchAbandon},
+		{"missing parent leaves outcome unknown for a reserved row", false, &lostParent, []exchange{
+			getCaps, getMissing, getCaps,
+			{"GET " + launchPath, 202, api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchReserved, Placement: &lostParent}},
+		}, launchAbandon},
+		{"missing parent preserves a final row", true, &lostParent, []exchange{
+			getCaps, getCaps, {"GET " + launchPath, 200, api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchOpened, Target: &child, Placement: &lostParent}},
+		}, launchAdopt},
+		{"conflict checks once", true, nil, []exchange{
 			{"PUT " + launchPath, 409, api.Error{Code: "LifecycleConflict"}}, getCaps,
 			{"GET " + launchPath, 202, api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchReserved}},
 		}, launchUnknown},
-		{"rotation fences replay", false, true, []exchange{
+		{"rotation fences replay", false, placement, []exchange{
 			{"GET /v2/capabilities", 200, rotated}, getMissing,
 		}, launchRefuse},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := launchReceipt{Key: key, Host: host, Enrollment: enrollment}
-			if tc.placed {
-				r.Placement = placement
-			}
+			r := launchReceipt{Key: key, Host: host, Enrollment: enrollment, Placement: tc.placement}
 			var err error
 			r.Request, err = api.EncodeCreateCommand(api.ShellCreate{CWD: "/a<&b>", Placement: r.Placement})
 			if err != nil {
@@ -160,7 +187,7 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 						Admission api.ChildAdmission
 						Action    string
 					}
-					if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Admission != *placement {
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil || tc.placement == nil || body.Admission != *tc.placement {
 						t.Errorf("parent command: %+v, %v", body, err)
 					}
 					call += " " + body.Action
@@ -210,7 +237,7 @@ func TestSealedLaunchBytesSurviveReceiptEncoding(t *testing.T) {
 	}
 	caps := api.HostCapabilities{Host: host.String(), Protocol: api.LifecycleProtocol,
 		Enrollment: "d-0123456789abcdef0123456789abcdef", StoreIncarnation: api.StoreIncarnation(api.NewUUID())}
-	m := &model{ctx: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{}),
+	m := &model{ctx: t.Context(), launchLocks: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{}),
 		peers: []fleetclient.Peer{{Machine: caps.Host, OK: true, LifecycleAuthority: &caps}}}
 	m.updateLaunch(m.loadLaunches()())
 	m.form.machine.Handle, m.form.reviewed = caps.Host, &caps
@@ -226,7 +253,12 @@ func TestSealedLaunchBytesSurviveReceiptEncoding(t *testing.T) {
 		t.Fatalf("launch with missing roster entry: %+v", result)
 	}
 	r := m.form.submission.receipt
-	saved, err := readLaunchReceipt(r.path(m.client), r.Key.ID)
+	file, err := privatefile.Open(r.path(m.client))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	saved, err := readLaunchReceipt(file, r.Key.ID)
 	if err != nil || !bytes.Equal(saved.Request, r.Request) {
 		t.Fatalf("reopened %q, sealed %q: %v", saved.Request, r.Request, err)
 	}
@@ -235,8 +267,8 @@ func TestSealedLaunchBytesSurviveReceiptEncoding(t *testing.T) {
 	}
 }
 
-func TestLaunchSaveFailureReturnsToDraft(t *testing.T) {
-	m := &model{ctx: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{}), fold: fold{kind: foldDraft}}
+func TestLaunchSaveFailureRestoresEditableDraft(t *testing.T) {
+	m := &model{ctx: t.Context(), launchLocks: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{}), fold: fold{kind: foldDraft}}
 	f := &launchFlight{receipt: launchReceipt{Key: api.OperationKey{ID: api.NewUUID()}}}
 	m.form.focus, m.form.submission = formName, f
 	m.launches = []*launchFlight{f}
@@ -248,13 +280,10 @@ func TestLaunchSaveFailureReturnsToDraft(t *testing.T) {
 	if m.form.submission != nil || len(m.launches) != 0 || m.form.focus != formName || !strings.HasPrefix(m.form.refusal, "could not save launch receipt") {
 		t.Fatalf("draft after save failure: %+v with %d flights", m.form, len(m.launches))
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed save remains: %v", err)
-	}
 }
 
 func TestLaunchRescanKeepsBackgroundReceiptOffDraft(t *testing.T) {
-	m := &model{ctx: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{})}
+	m := &model{ctx: t.Context(), launchLocks: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{})}
 	m.updateLaunch(m.loadLaunches()())
 	r := launchReceipt{
 		Key:        api.OperationKey{Incarnation: api.StoreIncarnation(api.NewUUID()), ID: api.NewUUID()},
@@ -265,10 +294,8 @@ func TestLaunchRescanKeepsBackgroundReceiptOffDraft(t *testing.T) {
 	path := r.path(m.client)
 	temp := filepath.Join(filepath.Dir(path), ".skid-orphan")
 	bad := filepath.Join(filepath.Dir(path), api.NewUUID()+".json")
-	for _, artifact := range []string{temp, bad} {
-		if err := os.WriteFile(artifact, []byte("{"), 0600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(temp, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	data, err := api.EncodeJSON(r)
 	if err != nil {
@@ -281,34 +308,120 @@ func TestLaunchRescanKeepsBackgroundReceiptOffDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := m.loadLaunches()().(loadedLaunches)
-	if first.err == nil || first.invalid != filepath.Base(bad) || len(first.flights) != 0 {
+	if first.err != nil || first.badPath != filepath.Base(path) || len(first.flights) != 0 {
 		t.Fatalf("first scan: %+v", first)
 	}
 	m.updateLaunch(first)
 	if _, err := os.Stat(temp); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("orphaned temporary file remains: %v", err)
 	}
-	if err := os.Chmod(path, 0600); err != nil {
+	notice, ok := m.status.result().(statusFailure)
+	if !ok || !strings.Contains(notice.text, path) || !strings.Contains(notice.text, "restore a valid copy") {
+		t.Fatalf("missing read notice with remedy: %+v", notice)
+	}
+	if err := os.WriteFile(bad, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	second := m.loadLaunches()().(loadedLaunches)
-	if second.err != nil || second.invalid != "" || len(second.flights) != 1 {
-		t.Fatalf("second scan: %+v", second)
+	if second.err != nil || second.badPath != filepath.Base(bad) || len(second.flights) != 0 {
+		t.Fatalf("second scan should report only the invalid receipt: %+v", second)
 	}
-	cmd, _ := m.updateLaunch(second)
+	m.updateLaunch(second)
+	third := m.loadLaunches()().(loadedLaunches)
+	if third.err != nil || third.badRead != nil || len(third.flights) != 0 {
+		t.Fatalf("third scan repeated a notice: %+v", third)
+	}
+	m.updateLaunch(third)
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fourth := m.loadLaunches()().(loadedLaunches)
+	if fourth.err != nil || fourth.badRead != nil || len(fourth.flights) != 1 {
+		t.Fatalf("fourth scan should recover without another notice: %+v", fourth)
+	}
+	cmd, _ := m.updateLaunch(fourth)
 	m.openNewDraft()
 	if cmd == nil || m.form.submission != nil || m.fold.kind != foldDraft || len(m.launches) != 1 {
 		t.Fatal("rescan must schedule recovery and leave the new draft editable")
 	}
 }
 
+func TestLaunchReceiptLockSurvivesFailedRemoval(t *testing.T) {
+	c := fleetclient.New(t.TempDir(), fleet.Local{})
+	owner := &model{ctx: t.Context(), launchLocks: t.Context(), client: c}
+	other := &model{ctx: t.Context(), launchLocks: t.Context(), client: c}
+	owner.updateLaunch(owner.loadLaunches()())
+	r := launchReceipt{
+		Key:        api.OperationKey{Incarnation: api.StoreIncarnation(api.NewUUID()), ID: api.NewUUID()},
+		Host:       "mh-0123456789abcdef0123456789abcdef",
+		Enrollment: "d-0123456789abcdef0123456789abcdef",
+		Request:    json.RawMessage(`{"kind":"shell","value":{"cwd":"~"}}`),
+	}
+	data, err := api.EncodeJSON(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := r.path(c)
+	f := &launchFlight{receipt: r}
+	if err := f.save(owner.launchLocks, path, data); err != nil {
+		t.Fatal(err)
+	}
+	if got := other.loadLaunches()().(loadedLaunches); got.err != nil || got.badRead != nil || len(got.flights) != 0 {
+		t.Fatalf("other process claimed a locked receipt: %+v", got)
+	} else {
+		other.updateLaunch(got)
+	}
+	f.stopLock()
+	if err := f.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := other.loadLaunches()().(loadedLaunches)
+	if got.err != nil || got.badRead != nil || len(got.flights) != 1 {
+		t.Fatalf("other process did not claim the receipt after lock release: %+v", got)
+	}
+	other.updateLaunch(got)
+	f = got.flights[0]
+	dir := filepath.Dir(path)
+	if os.Geteuid() == 0 {
+		t.Skip("removal fixture requires ordinary directory permissions")
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	other.settleLaunch(launchSettled{flight: f, launchDecision: launchDecision{action: launchRefuse, reason: "refused"}})
+	if !f.settled || len(other.launches) != 1 || other.checkLaunch(f, nil) != nil {
+		t.Fatalf("failed removal lost or re-drove the settled flight: %+v", f)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []*model{other, owner} {
+		if got := m.loadLaunches()().(loadedLaunches); got.err != nil || got.badRead != nil || len(got.flights) != 0 {
+			t.Fatalf("scan re-adopted a settled receipt: %+v", got)
+		} else if cmd, _ := m.updateLaunch(got); cmd != nil {
+			t.Fatal("scan scheduled recovery for a settled receipt")
+		}
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	other.updateLaunch(other.loadLaunches()())
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || len(other.launches) != 0 {
+		t.Fatalf("cleanup retry left the receipt or flight: %v, %v", err, other.launches)
+	}
+	if _, err := f.lock.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("cleanup retry left the receipt open: %v", err)
+	}
+}
+
 func TestLayoutUnapprovedRefusal(t *testing.T) {
-	m := &model{ctx: t.Context(), cursor: -1, client: fleetclient.New(t.TempDir(), fleet.Local{})}
+	m := &model{ctx: t.Context(), launchLocks: t.Context(), cursor: -1, client: fleetclient.New(t.TempDir(), fleet.Local{})}
 	m.fold = fold{kind: foldDraft}
 	m.form.machine.Handle = "desktop"
 	f := &launchFlight{receipt: launchReceipt{Key: api.OperationKey{ID: api.NewUUID()}}}
 	path := f.receipt.path(m.client)
-	if err := privatefile.WriteFile(path, []byte("{}")); err != nil {
+	if err := f.save(m.launchLocks, path, []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 	m.form.submission, m.launches = f, []*launchFlight{f}
