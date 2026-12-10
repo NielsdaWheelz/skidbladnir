@@ -123,6 +123,7 @@ internal fun SessionCard(
                         }
                     }
                 }
+                if (session.detached) CardFact("detached · terminal still running", Muted)
                 session.openNotice?.let { CardFact(it, Muted) }
                 parentNotice?.let { CardFact(it, Muted) }
                 if (contextOnly) CardFact("parent of a session in this view", Muted)

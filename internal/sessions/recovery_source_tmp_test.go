@@ -50,6 +50,10 @@ func TestOfflineRecoveryCensusRejectsDifferentSource(t *testing.T) {
 		t.Run(trial.name, func(t *testing.T) {
 			a := trial.actual
 			script := "#!/bin/sh\n" + fmt.Sprintf(`
+if [ "$3" = "-L" ]; then
+  printf 'error connecting to /fixture-raw (No such file or directory)\n' >&2
+  exit 1
+fi
 case "$3" in
   display-message) printf '%%s|%%s|%%s|0\n' %q %q %q ;;
   source-file) printf 'B%%s|%%s|%%s|\nE%%s|%%s|%%s|\n' %q %q %q %q %q %q ;;

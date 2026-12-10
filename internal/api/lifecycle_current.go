@@ -24,6 +24,7 @@ type CurrentRow struct {
 	Slot             RecoverySlotRef      `json:"slot" required:"true"`
 	State            RecoveryCurrentState `json:"state" required:"true"`
 	Scope            *RecoveryScope       `json:"scope,omitempty"`
+	Detached         bool                 `json:"detached,omitempty"`
 	Name             string               `json:"name" required:"true"`
 	Group            string               `json:"group,omitempty"`
 	Workspace        string               `json:"workspace,omitempty"`
@@ -50,6 +51,9 @@ func (r CurrentRow) Valid() bool {
 		return false
 	}
 	if r.State.Kind == "open" {
+		if _, owned := r.State.Target.Binding.(OwnedBinding); r.Detached && !owned {
+			return false
+		}
 		if r.Family != nil {
 			self := SessionAddress{Host: r.State.Target.Address.Host, Enrollment: r.State.Target.Address.Enrollment, SessionID: r.Slot.SessionID}
 			check := func(link FamilyLink) bool { return link.Session != self && link.Session.Valid() && link.Revision != "" }
@@ -64,7 +68,7 @@ func (r CurrentRow) Valid() bool {
 		}
 		return true
 	}
-	return r.Display == nil && r.ManagedAgent == nil && r.Parent == nil && r.ParentRevision == "" && !r.ParentUnresolved && r.Status == nil && r.Family == nil
+	return !r.Detached && r.Display == nil && r.ManagedAgent == nil && r.Parent == nil && r.ParentRevision == "" && !r.ParentUnresolved && r.Status == nil && r.Family == nil
 }
 
 func (r CurrentRow) MarshalJSON() ([]byte, error) {

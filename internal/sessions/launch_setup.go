@@ -13,7 +13,7 @@ import (
 // NativeLaunchSetup pairs the admitted pane's cwd and current foreground
 // with its launch profile, if proved.
 func (m *Manager) NativeLaunchSetup(ctx context.Context, target api.LiveTarget) (api.NativeLaunchSetup, error) {
-	visit, err := m.AdmitTerminal(ctx, target)
+	visit, _, err := m.observeTerminalVisit(ctx, target)
 	if err != nil {
 		return api.NativeLaunchSetup{}, err
 	}

@@ -42,6 +42,7 @@ type CurrentService struct {
 	pages             map[string]currentSnapshot
 	durable, revision uint64
 	agents            map[api.SessionBinding]api.Agent
+	detached          map[api.SessionBinding]bool
 	workspace         WorkspaceCoverage
 	changed           chan struct{}
 }
@@ -69,6 +70,16 @@ func (s *CurrentService) PublishAgents(agents map[api.SessionBinding]api.Agent) 
 	}
 	s.agents = agents
 	s.publish()
+}
+
+// PublishDetached annotates existing open slots; it cannot admit a target.
+func (s *CurrentService) PublishDetached(detached map[api.SessionBinding]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !maps.Equal(s.detached, detached) {
+		s.detached = detached
+		s.publish()
+	}
 }
 
 func (s *CurrentService) PublishWorkspaceCoverage(coverage WorkspaceCoverage) {
@@ -138,7 +149,7 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 		s.mu.Unlock()
 		return api.CurrentPage{}, ErrCurrentCursorExpired
 	}
-	agents, workspace := s.agents, s.workspace
+	agents, workspace, detached := s.agents, s.workspace, s.detached
 	s.mu.Unlock()
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b api.CurrentRow) int {
@@ -155,6 +166,7 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 		if target.Address.Enrollment != enrollment {
 			return api.CurrentPage{}, errors.New("invalid projected current authority")
 		}
+		rows[i].Detached = detached[target.Binding]
 		switch target.Binding.(type) {
 		case api.OwnedBinding, api.ImportedBinding:
 			if row.State.Readiness == api.RecoveryReady && !workspace.Contains(target.Binding) {

@@ -33,6 +33,8 @@ var (
 type Attachment struct {
 	workspace           Client
 	target              PaneTarget
+	private             PaneTarget
+	anchored            bool
 	generation          string
 	clipboardForwarding bool
 
@@ -54,7 +56,7 @@ func (client Client) AttachPane(lifetime, startup context.Context, workspace Pan
 		renderer, target = client.rawServer(), owner.shellTarget()
 		target.ProcessID = owner.ShellPID
 	}
-	args, clipboard, err := renderer.paneAttachArguments(startup, target, touch)
+	args, clipboard, spawnSerial, err := renderer.paneAttachArguments(startup, target, touch)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +81,11 @@ func (client Client) AttachPane(lifetime, startup context.Context, workspace Pan
 		workspace: client, target: workspace, generation: target.Generation, clipboardForwarding: clipboard,
 		pty: terminalPTY, controls: control, control: bufio.NewReaderSize(control, maximumControlBytes),
 		command: command, processDone: make(chan struct{}),
+	}
+	if owner != nil {
+		attachment.private = target
+		attachment.private.spawnSerial = spawnSerial
+		attachment.anchored = owner.OuterPID > 0
 	}
 	go func() {
 		_ = command.Wait() // The private control stream decides readiness; Wait reaps the owned child.
@@ -153,7 +160,7 @@ func (client Client) paneSpawn(ctx context.Context, target PaneTarget) (paneSpaw
 	if len(rest) != 0 || !ValidID(f[0], '@') || f[1] != target.PaneID || pidErr != nil || pid < 1 {
 		return paneSpawnInfo{}, ErrTargetChanged
 	}
-	if target.Generation != "" && f[4] != target.Generation || target.ProcessID != 0 && pid != target.ProcessID {
+	if target.Generation != "" && f[4] != target.Generation || target.ProcessID != 0 && pid != target.ProcessID || target.spawnSerial != "" && f[3] != target.spawnSerial {
 		return paneSpawnInfo{}, ErrTargetChanged
 	}
 	if !target.originalProcess() {
@@ -165,13 +172,13 @@ func (client Client) paneSpawn(ctx context.Context, target PaneTarget) (paneSpaw
 	return paneSpawnInfo{window: f[0], serial: f[3], version: f[5]}, nil
 }
 
-func (client Client) paneAttachArguments(ctx context.Context, target PaneTarget, touch bool) ([]string, bool, error) {
+func (client Client) paneAttachArguments(ctx context.Context, target PaneTarget, touch bool) ([]string, bool, string, error) {
 	spawn, err := client.paneSpawn(ctx, target)
 	if err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
 	if spawn.serial == "" {
-		return nil, false, ErrAttachmentCapabilityMissing
+		return nil, false, "", ErrAttachmentCapabilityMissing
 	}
 	// Both callers already admit the workspace service and exact renderer.
 	// The renderer's version was observed in that pane's guarded server batch.
@@ -182,7 +189,7 @@ func (client Client) paneAttachArguments(ctx context.Context, target PaneTarget,
 		clipboard = !touch
 	case RetainedBasePaneVersion:
 	default:
-		return nil, false, ErrAttachmentCapabilityMissing
+		return nil, false, "", ErrAttachmentCapabilityMissing
 	}
 	binding := target.SessionID + ":" + spawn.window + "." + target.PaneID
 	epoch := strings.Join([]string{target.Server.PID, target.Server.StartTime, target.Server.Epoch}, "|")
@@ -196,7 +203,7 @@ func (client Client) paneAttachArguments(ctx context.Context, target PaneTarget,
 	} else if clipboard {
 		args = append(args, "-W")
 	}
-	return args, clipboard, nil
+	return args, clipboard, spawn.serial, nil
 }
 
 func (attachment *Attachment) readControl() (terminal.PaneControl, error) {
@@ -237,8 +244,8 @@ func (attachment *Attachment) Resize(columns, rows int) error {
 	return pty.Setsize(attachment.pty, &pty.Winsize{Cols: uint16(columns), Rows: uint16(rows)})
 }
 
-// AttachedClients counts people attached to the original workspace, with the
-// private anchors deducted. The native control stream owns binding lifetime.
+// AttachedClients counts workspace viewers while an anchor still exists and
+// private pane viewers otherwise. The native control stream owns binding lifetime.
 func (attachment *Attachment) AttachedClients(ctx context.Context) (int, error) {
 	target := attachment.target
 	if attachment.generation == "" {
@@ -250,22 +257,39 @@ func (attachment *Attachment) AttachedClients(ctx context.Context) (int, error) 
 		}
 		return strconv.Atoi(count)
 	}
-	owners, err := attachment.workspace.ReadRawPanes(ctx, target.Server)
+	if attachment.anchored {
+		owners, err := attachment.workspace.ReadRawPanes(ctx, target.Server)
+		if err == nil {
+			total, admitted := 0, false
+			for _, owner := range owners[target.SessionID] {
+				total += owner.Viewers
+				if owner.PaneID == target.PaneID && owner.Generation == attachment.generation {
+					admitted = true
+					total += owner.workspaceClients
+				}
+			}
+			if admitted {
+				return total, nil
+			}
+		}
+	}
+	private := attachment.private
+	list := commandText("list-clients", "-t", private.SessionID, "-f", "#{!=:#{client_tty},#{SKID_RAW_ANCHOR}}", "-F", "#{client_pid}")
+	server, data, err := attachment.workspace.rawServer().batch(ctx, commandText("if-shell", "-F", "-t", private.SessionID,
+		private.condition(), list, commandText("display-message", "-p", "-l", identityMismatchMarker)))
 	if err != nil {
 		return 0, err
 	}
-	total, admitted := 0, false
-	for _, owner := range owners[target.SessionID] {
-		total += owner.Viewers
-		if owner.PaneID == target.PaneID && owner.Generation == attachment.generation {
-			admitted = true
-			total += owner.workspaceClients
-		}
-	}
-	if !admitted {
+	if server != private.Server || strings.TrimSpace(string(data)) == identityMismatchMarker {
 		return 0, ErrTargetChanged
 	}
-	return total, nil
+	clients := strings.Fields(string(data))
+	for _, pid := range clients {
+		if !positivePattern.MatchString(pid) {
+			return 0, WorkspaceProtocolInvalid
+		}
+	}
+	return len(clients), nil
 }
 
 func (attachment *Attachment) Close() error {

@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -38,10 +39,17 @@ func (s *Store) ReadCurrent(ctx context.Context) (uint64, []api.CurrentRow, erro
 	rows := make([]api.CurrentRow, 0, len(slots))
 	familyRows := make(map[api.RecoverySessionID]int)
 	for _, slot := range slots {
+		active, ok := byInstance[slot.Instance]
 		if slot.Close.Valid() {
+			if ok {
+				rows = append(rows, api.CurrentRow{
+					Slot: slot.RecoverySlotRef, Name: cmp.Or(active.Name, "terminal"), Workspace: active.Workspace, Group: active.Group,
+					ObservedAt: time.UnixMilli(slot.ObservedAt).UTC(),
+					State:      api.RecoveryCurrentState{Kind: "unverified", Operation: &slot.Close, Reason: "close_unverified"},
+				})
+			}
 			continue
 		}
-		active, ok := byInstance[slot.Instance]
 		row := active.CurrentRow
 		intent := slot.Intent
 		if !ok || active.Phase != "active" || slot.LiveExecutor != s.executor {

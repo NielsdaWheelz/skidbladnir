@@ -78,7 +78,7 @@ func (manager *Manager) ResolveTerminal(ctx context.Context, target TerminalTarg
 // ReadTerminal captures plain text between two resolutions of the same foreground.
 // The opening observation owns the labels and capabilities of the captured bytes.
 func (manager *Manager) ReadTerminal(ctx context.Context, target TerminalTarget, maxBytes int) (Session, api.ReadResult, error) {
-	observe := func() (Session, tmuxclient.PaneTarget, error) {
+	return manager.readTerminal(ctx, maxBytes, func() (Session, tmuxclient.PaneTarget, error) {
 		if target.Root == "" {
 			session, err := manager.ResolveTerminal(ctx, target)
 			return session, target.paneTarget(), err
@@ -88,7 +88,22 @@ func (manager *Manager) ReadTerminal(ctx context.Context, target TerminalTarget,
 			return Session{}, tmuxclient.PaneTarget{}, err
 		}
 		return manager.observeImportedView(ctx, server, row, target)
-	}
+	})
+}
+
+func (manager *Manager) ReadOwnedTerminal(ctx context.Context, binding api.OwnedBinding, maxBytes int) (Session, api.ReadResult, error) {
+	var first *tmuxclient.RawTerminal
+	return manager.readTerminal(ctx, maxBytes, func() (Session, tmuxclient.PaneTarget, error) {
+		session, raw, err := manager.observeBoundRawTerminal(ctx, binding)
+		if err == nil && first != nil && !first.SameBinding(*raw) {
+			err = ErrTerminalTargetChanged
+		}
+		first = raw
+		return session, tmuxclient.PaneTarget{}, err
+	})
+}
+
+func (manager *Manager) readTerminal(ctx context.Context, maxBytes int, observe func() (Session, tmuxclient.PaneTarget, error)) (Session, api.ReadResult, error) {
 	before, pane, err := observe()
 	if err == nil && before.ForegroundFailed() {
 		err = ErrTerminalUnavailable

@@ -36,6 +36,7 @@ type WorkspacePaneSource struct {
 	Origin                     RecoverySource
 	Window, EmptySerial, Nonce string
 	Sessions                   []string
+	RawGenerations             []string
 	Owned                      bool
 }
 

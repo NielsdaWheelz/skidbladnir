@@ -222,7 +222,7 @@ func currentSession(row api.CurrentRow, target api.LiveTarget) (Session, bool) {
 		session.Selection, session.LaunchProfile = a.Selection, a.Profile
 	}
 	session.Parent, session.Revision, session.ParentUnresolved = nil, row.ParentRevision, row.ParentUnresolved
-	session.Family = row.Family
+	session.Family, session.Detached = row.Family, row.Detached
 	if parent := row.Parent; parent != nil {
 		if !parent.Valid() {
 			return Session{}, false

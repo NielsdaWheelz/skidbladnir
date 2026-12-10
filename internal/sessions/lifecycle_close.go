@@ -42,36 +42,41 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		if err != nil {
 			return api.CloseEffect{Phase: "refused", Reason: "target_changed"}
 		}
-		if err := m.requireManagedLifetime(ctx, server); err != nil {
-			return api.CloseEffect{Phase: "refused", Reason: "server_changed"}
-		}
-		owner, err := m.tmux.ReadRawPane(ctx, server, target.TmuxID, b.Pane, b.Generation)
-		if err != nil {
+		raw, err := m.tmux.ResolveRawTerminal(ctx, b.Pane, b.Generation)
+		if err != nil || raw == nil {
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified"}
 		}
+		anchor, _ := m.tmux.ReadRawPane(ctx, server, target.TmuxID, b.Pane, b.Generation)
 		birth, err := m.readBirth(b.Generation)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
 		}
-		pin := m.nativeClosePin(birth, target, owner.ShellPID, provider)
+		root, err := processinfo.Observe(processinfo.PID(raw.ShellPID))
+		if err != nil || root.StartIdentity == "" {
+			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
+		}
+		pin := m.nativeClosePin(birth, target, raw.ShellPID, provider)
+		pin.Raw = &rawClosePin{raw.InnerServer, root.PID, root.StartIdentity}
 		if err := m.saveNativeClosePin(effectID, pin); err != nil {
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
 		}
-		armed, err := m.tmux.ArmOwnedClose(ctx, server, target.TmuxID, b.Pane, b.Generation, owner.OuterPID, effectKey, string(t.Address.Instance))
+		instance := string(t.Address.Instance)
+		armed, err := m.tmux.ArmRawClose(ctx, *raw, effectKey, instance)
 		if err != nil || !armed {
 			return api.CloseEffect{Phase: "refused", Reason: "close_unarmed", Terminal: "not_sent"}
 		}
 		interrupt := ""
 		if mode == "interrupt" {
-			if err := m.tmux.InterruptLifecycleShell(ctx, *owner, key.Incarnation); err != nil {
-				if errors.Is(err, tmux.ErrWriteUnknown) {
-					return api.CloseEffect{Phase: "unresolved", Reason: "interrupt_reply_lost", Interrupt: "unknown", Terminal: "not_sent"}
-				}
+			written, err := m.tmux.InterruptRawTerminal(ctx, *raw, effectKey, instance)
+			if errors.Is(err, tmux.ErrDispatchUnknown) {
+				return api.CloseEffect{Phase: "unresolved", Reason: "interrupt_reply_lost", Interrupt: "unknown", Terminal: "not_sent"}
+			}
+			if err != nil || !written {
 				return api.CloseEffect{Phase: "refused", Reason: "interrupt_refused", Interrupt: "not_sent", Terminal: "not_sent"}
 			}
 			interrupt = "written"
 		}
-		killed, err := m.tmux.CloseOwnedSession(ctx, server, target.TmuxID, b.Pane, b.Generation, owner.OuterPID, effectKey, string(t.Address.Instance))
+		killed, err := m.tmux.CloseRawTerminal(ctx, *raw, effectKey, instance, interrupt != "")
 		if errors.Is(err, tmux.ErrDispatchUnknown) {
 			return api.CloseEffect{Phase: "unresolved", Reason: "terminal_reply_lost", Interrupt: interrupt, Terminal: "unknown"}
 		}
@@ -81,10 +86,14 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 			}
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_changed", Terminal: "not_sent"}
 		}
-		if !m.waitRawExit(ctx, b.Generation) {
-			return api.CloseEffect{Phase: "unresolved", Reason: "raw_exit_unconfirmed", Interrupt: interrupt, Terminal: "outer_closed"}
+		if !m.waitRawExit(ctx, b) {
+			return api.CloseEffect{Phase: "unresolved", Reason: "raw_exit_unconfirmed", Interrupt: interrupt, Terminal: "unknown"}
 		}
-		return nativeCloseEffect(ctx, pin, interrupt, server.SessionToken(target.TmuxID)+"/"+b.Pane+"/"+b.Generation)
+		if anchor != nil && anchor.InnerServer == raw.InnerServer && anchor.InnerSession == raw.InnerSession &&
+			anchor.InnerPane == raw.InnerPane && anchor.ShellPID == raw.ShellPID {
+			_, _ = m.tmux.CleanupRawAnchor(ctx, server, target.TmuxID, *anchor, effectKey)
+		}
+		return nativeCloseEffect(ctx, pin, interrupt, ownedRawExitProof(b, raw.InnerServer))
 	case api.ImportedBinding:
 		bound, err := m.importedClose(ctx, t, mode)
 		if err != nil {
@@ -138,37 +147,50 @@ func (m *Manager) ObserveCloseTarget(ctx context.Context, key api.OperationKey, 
 	effectID := api.WorkflowID("lifecycle-close", key.String()+"/"+string(t.Address.Instance))
 	switch b := t.Binding.(type) {
 	case api.OwnedBinding:
-		target, ok := t.BindingTarget()
-		if !ok {
-			return api.CloseEffect{}, false
-		}
-		server, err := parseLifetime(target.TmuxID, target.IdentityToken)
+		raw, err := m.tmux.ResolveRawTerminal(ctx, b.Pane, b.Generation)
 		if err != nil {
 			return api.CloseEffect{}, false
 		}
-		applied := m.tmux.ObserveOwnedClose(ctx, server, b.Generation, effectID, string(t.Address.Instance))
-		if !applied && m.tmux.RevokeUnarmedClose(ctx, server, effectID, string(t.Address.Instance)) {
-			return api.CloseEffect{Phase: "refused", Reason: "close_revoked_before_effect", Terminal: "not_sent"}, true
+		pin := m.readNativeClosePin(effectID)
+		var server tmux.ServerIdentity
+		if pin.Raw != nil {
+			server = pin.Raw.Server
+		} else if raw != nil {
+			server = raw.InnerServer
 		}
-		present, rawErr := m.tmux.RawGenerationPresent(ctx, b.Generation)
-		if rawErr != nil || present {
+		if server == (tmux.ServerIdentity{}) {
 			return api.CloseEffect{}, false
 		}
-		if !applied {
-			pid, err := strconv.Atoi(server.PID)
-			if err != nil {
-				return api.CloseEffect{}, false
-			}
-			if _, err := processinfo.Observe(processinfo.PID(pid)); !errors.Is(err, processinfo.ErrProcessAbsent) {
-				return api.CloseEffect{}, false
-			}
-			e := api.CloseEffect{Phase: "unresolved", Reason: "close_attribution_unknown", Terminal: "observed_ended", ExitProof: "server_exited/" + b.Session + "/" + b.Generation}
-			if mode == "interrupt" {
-				e.Interrupt = "unknown"
-			}
-			return e, true
+		instance := string(t.Address.Instance)
+		marker, markerErr := m.tmux.ObserveRawClose(ctx, server, effectID, instance)
+		if markerErr != nil {
+			marker = ""
 		}
-		return nativeCloseEffect(ctx, m.readNativeClosePin(effectID), closeInterrupt(mode), b.Session+"/"+b.Pane+"/"+b.Generation), true
+		if raw != nil && raw.InnerServer == server && markerErr == nil && (marker == "" || marker == "revoked") &&
+			m.tmux.RevokeUnarmedRawClose(ctx, server, effectID, instance) {
+			return api.CloseEffect{Phase: "refused", Reason: "close_revoked_before_effect", Terminal: "not_sent"}, true
+		}
+		if raw != nil {
+			return api.CloseEffect{}, false
+		}
+		proof := ownedRawExitProof(b, server)
+		if marker == b.Generation {
+			return nativeCloseEffect(ctx, pin, closeInterrupt(mode), proof), true
+		}
+		// A missing socket or an armed marker says nothing about whether the
+		// original private shell is still running. Its kernel birth can prove
+		// an exit, but not which effect caused it.
+		if pin.Raw == nil || !processBirthExited(pin.Raw.PID, pin.Raw.Start) {
+			return api.CloseEffect{}, false
+		}
+		proof += "/" + strconv.Itoa(int(pin.Raw.PID)) + "/" + string(pin.Raw.Start)
+		e := api.CloseEffect{Phase: "unresolved", Reason: "close_attribution_unknown", Terminal: "observed_ended", ExitProof: proof}
+		if marker == "interrupted" {
+			e.Interrupt = "written"
+		} else if mode == "interrupt" {
+			e.Interrupt = "unknown"
+		}
+		return e, true
 	case api.ImportedBinding:
 		native, ok := t.BindingTarget()
 		if !ok {
@@ -278,15 +300,15 @@ func (m *Manager) selectedWorkerClose(ctx context.Context, w agentWriter, b api.
 	return unresolved
 }
 
-func (m *Manager) waitRawExit(ctx context.Context, generation string) bool {
+func (m *Manager) waitRawExit(ctx context.Context, b api.OwnedBinding) bool {
 	deadline, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	for {
-		present, err := m.tmux.RawGenerationPresent(deadline, generation)
+		raw, err := m.tmux.ResolveRawTerminal(deadline, b.Pane, b.Generation)
 		if err != nil {
 			return false
 		}
-		if !present {
+		if raw == nil {
 			return true
 		}
 		select {
@@ -301,6 +323,17 @@ type nativeClosePin struct {
 	Provider bool
 	PID      processinfo.PID
 	Start    processinfo.StartIdentity
+	Raw      *rawClosePin `json:"raw,omitempty"`
+}
+
+type rawClosePin struct {
+	Server tmux.ServerIdentity
+	PID    processinfo.PID
+	Start  processinfo.StartIdentity
+}
+
+func ownedRawExitProof(b api.OwnedBinding, server tmux.ServerIdentity) string {
+	return "raw_terminal_exited/" + server.PID + "/" + server.StartTime + "/" + server.Epoch + "/" + b.Generation
 }
 
 // The terminal guard authorizes the effect. This pin can only improve what
@@ -392,8 +425,7 @@ func nativeCloseEffect(ctx context.Context, pin nativeClosePin, interrupt, proof
 		tick := time.NewTicker(5 * time.Millisecond)
 		defer tick.Stop()
 		for {
-			live, err := processinfo.Observe(pin.PID)
-			if errors.Is(err, processinfo.ErrProcessAbsent) || err == nil && live.StartIdentity != pin.Start {
+			if processBirthExited(pin.PID, pin.Start) {
 				closed.ExitProof += "/" + strconv.Itoa(int(pin.PID)) + "/" + string(pin.Start)
 				if pin.Provider {
 					closed.Writer = "provider_released"
@@ -408,6 +440,14 @@ func nativeCloseEffect(ctx context.Context, pin nativeClosePin, interrupt, proof
 		}
 	}
 	return partial
+}
+
+func processBirthExited(pid processinfo.PID, start processinfo.StartIdentity) bool {
+	if pid <= 0 || start == "" {
+		return false
+	}
+	live, err := processinfo.Observe(pid)
+	return errors.Is(err, processinfo.ErrProcessAbsent) || err == nil && live.StartIdentity != start
 }
 
 func (m *Manager) importedClose(ctx context.Context, t api.LiveTarget, mode string) (tmux.ImportedCloseTarget, error) {

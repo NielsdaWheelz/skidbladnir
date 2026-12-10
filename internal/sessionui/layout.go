@@ -537,6 +537,10 @@ func (m *model) tableLines(f frame) []line {
 		if showNames {
 			room := f.columns.name - indent
 			title := cutName(displaytext.SingleLine(node.name()), row.Session.NameMode, room)
+			const detached = " · detached"
+			if row.Session.Detached && room >= ansi.StringWidth(detached)+3 {
+				title = cutName(displaytext.SingleLine(row.Session.Name), row.Session.NameMode, room-ansi.StringWidth(detached)) + detached
+			}
 			const pending = " · child needs input"
 			if entry.attention.id != "" && room >= ansi.StringWidth(pending)+3 {
 				title = cutName(displaytext.SingleLine(row.Session.Name), row.Session.NameMode, room-ansi.StringWidth(pending)) + pending

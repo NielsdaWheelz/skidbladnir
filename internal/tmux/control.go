@@ -30,6 +30,7 @@ const soleSessionPane = "#{&&:#{==:#{session_windows},1},#{==:#{window_panes},1}
 
 type PaneTarget struct {
 	releaseInput     bool   // exact idempotent release may start from either input state
+	spawnSerial      string // exact pane birth already observed independently
 	StoreIncarnation string // exact host authority required by a lifecycle effect
 	ScreenStamp      string // exact screen generation and input state observed before guarded send
 	Root             string // selected ordinary process, including its start time
@@ -69,6 +70,9 @@ func (target PaneTarget) condition() string {
 	}
 	if target.ProcessID > 0 {
 		conditions = append(conditions, "#{==:#{pane_pid},"+strconv.Itoa(target.ProcessID)+"}")
+	}
+	if target.spawnSerial != "" {
+		conditions = append(conditions, "#{==:#{pane_spawn_serial},"+target.spawnSerial+"}")
 	}
 	if target.Directory != "" {
 		conditions = append(conditions, "#{==:#{pane_current_path},"+formatLiteral(target.Directory)+"}")

@@ -84,12 +84,17 @@ func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sou
 					}
 				}
 			}
-			var original string
-			if err := tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(CAST(binding AS TEXT),'$.value.session'),'') FROM instance WHERE id=?`, slot.Instance).Scan(&original); err != nil {
+			var original, phase, generation string
+			if err := tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(CAST(binding AS TEXT),'$.value.session'),''),phase,
+				CASE WHEN kind='owned' THEN coalesce(json_extract(CAST(binding AS TEXT),'$.value.generation'),'') ELSE '' END FROM instance WHERE id=?`, slot.Instance).Scan(&original, &phase, &generation); err != nil {
 				return err
 			}
 			if slices.Contains(source.Sessions, original) {
 				token = original
+				if phase == "active" && generation != "" && slices.Contains(source.RawGenerations, generation) {
+					plan[token+"/"+pane] = sessions.WorkspacePanePlan{}
+					continue
+				}
 			}
 			entry := sessions.WorkspacePanePlan{Instance: slot.Instance}
 			if slot.Intent.Kind != "shell" {

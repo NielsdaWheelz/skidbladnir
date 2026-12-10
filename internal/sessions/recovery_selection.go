@@ -53,7 +53,19 @@ type NativeLaunchReturn struct {
 type RecoverySelectionBatch struct {
 	Source     RecoverySource
 	Selections []RecoverySelection
+	raw        []tmux.RawTerminal
 	files      map[string]os.FileInfo
+}
+
+// OwnsRaw reports survival of a previously bound terminal. The raw census
+// alone is not a registration or authority to select a conversation.
+func (b RecoverySelectionBatch) OwnsRaw(binding api.OwnedBinding) bool {
+	for _, row := range b.raw {
+		if row.Generation == binding.Generation && row.PaneID == binding.Pane {
+			return true
+		}
+	}
+	return false
 }
 
 // Changed checks local metadata only. The scheduler can run it between full
@@ -98,14 +110,24 @@ func (m *Manager) observeRecoverySelections(ctx context.Context, wantPane string
 
 func (m *Manager) collectRecoverySelections(ctx context.Context, wantPane string, expected *terminalservice.Source) (RecoverySelectionBatch, error) {
 	server, panes, err := m.writerPanesFrom(ctx, expected)
-	if err != nil || len(panes) == 0 {
+	if err != nil {
 		return RecoverySelectionBatch{}, err
+	}
+	batch := RecoverySelectionBatch{files: make(map[string]os.FileInfo)}
+	if wantPane == "" {
+		batch.raw, err = m.tmux.ListRawTerminals(ctx)
+		if err != nil {
+			return RecoverySelectionBatch{}, err
+		}
+	}
+	if server.Epoch == "" {
+		return batch, nil
 	}
 	source, err := observeRecoverySource(server)
 	if err != nil {
 		return RecoverySelectionBatch{}, err
 	}
-	batch := RecoverySelectionBatch{Source: source, files: make(map[string]os.FileInfo)}
+	batch.Source = source
 	byPane := make(map[string]int)
 	settings := m.settings.Load()
 	for _, p := range panes {

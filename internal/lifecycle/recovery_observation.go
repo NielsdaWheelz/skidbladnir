@@ -146,9 +146,13 @@ func (s *Store) observeRecovery(ctx context.Context, collect func(context.Contex
 			return err
 		}
 		seen := make([]string, 0, len(batch.Selections))
+		anchored := make(map[api.SessionBinding]bool)
 		for _, sample := range batch.Selections {
 			server := strings.TrimSuffix(sample.Server.SessionToken("$0"), ".0")
 			seen = append(seen, sample.Pane)
+			for _, binding := range sample.Bindings {
+				anchored[binding] = true
+			}
 			id, err := recoveryPaneInstance(ctx, tx, server, sample)
 			if !staged && (errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrBinding)) {
 				continue
@@ -254,6 +258,26 @@ func (s *Store) observeRecovery(ctx context.Context, collect func(context.Contex
 				work = append(work, RecoveryObservation{slot, sample})
 			}
 		}
+		// Losing the outer pane does not invalidate the exact private runtime.
+		// Keep the saved intent untouched and offer the same terminal.
+		retained := make(map[api.RecoverySessionID]bool)
+		rows, err := s.readLiveRows(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			binding, owned := row.Target.Binding.(api.OwnedBinding)
+			if !owned || row.Phase != "active" || anchored[binding] || !batch.OwnsRaw(binding) || !row.SessionID.Valid() {
+				continue
+			}
+			retained[row.SessionID] = true
+			if _, err := tx.ExecContext(ctx, `UPDATE recovery_session SET live_executor=?,live_surface='terminal',pane_missing=0,revision=revision+1
+				WHERE id=? AND revision=? AND destination='' AND close_id IS NULL
+				  AND (live_executor!=? OR live_surface!='terminal' OR pane_missing=1)`,
+				s.executor, row.SessionID, before[row.SessionID], s.executor); err != nil {
+				return err
+			}
+		}
 		if batch.Source.Valid() {
 			panes, err := api.EncodeJSON(seen)
 			if err != nil {
@@ -267,6 +291,9 @@ func (s *Store) observeRecovery(ctx context.Context, collect func(context.Contex
 				return err
 			}
 			for id, revision := range missing {
+				if retained[id] {
+					continue
+				}
 				if before[id] != revision {
 					resample = true
 					continue

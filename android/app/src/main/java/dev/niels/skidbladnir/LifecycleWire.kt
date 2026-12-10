@@ -271,10 +271,11 @@ internal sealed interface RecoveryState {
     @SerialName("observed_at") @Serializable(with = InstantSerializer::class) val observedAt: Instant,
     val name: String, val display: TmuxSession? = null, val group: String? = null, val workspace: String? = null,
     val parent: LifecycleLiveTarget? = null, val parentRevision: String? = null, val parentUnresolved: Boolean = false,
-    val family: LifecycleCurrentFamily? = null,
+    val family: LifecycleCurrentFamily? = null, val detached: Boolean = false,
 ) {
     init {
         val live = (state as? RecoveryState.Open)?.value?.target
+        require(!detached || live?.binding is LifecycleBinding.Owned)
         require(live != null || display == null && parent == null && parentRevision == null && !parentUnresolved && family == null)
         require(parentRevision == null || parentRevision.isNotBlank())
         require(parent == null || parentRevision != null && parent.address != live?.address)

@@ -316,6 +316,16 @@ func (s *Store) Target(ctx context.Context, id api.InstanceID) (api.LiveTarget, 
 	}
 }
 
+func (s *Store) OwnsTerminal(ctx context.Context, binding api.OwnedBinding) (bool, error) {
+	raw, err := api.EncodeSessionBinding(binding)
+	if err != nil {
+		return false, err
+	}
+	var active bool
+	err = s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM instance WHERE binding=? AND phase='active')", raw).Scan(&active)
+	return active, err
+}
+
 func (s *Store) WatchCurrent() (uint64, <-chan struct{}) {
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()

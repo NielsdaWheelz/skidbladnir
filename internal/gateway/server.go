@@ -29,6 +29,9 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if err := gateway.sessions.DisableLegacyRawDetachHook(ctx); err != nil {
+		return fmt.Errorf("retire private tmux detach hook: %w", err)
+	}
 	stopRecovery, err := gateway.sessions.StartRecovery(ctx, func(change sessions.RecoveryChange) {
 		attrs := []any{"skidbladnir.recovery.at", change.At.UTC().Format(time.RFC3339Nano), "skidbladnir.recovery.state", string(change.Recovery.State)}
 		if savedAt := change.Recovery.SavedAt; savedAt != nil {
