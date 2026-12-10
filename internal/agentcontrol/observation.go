@@ -69,7 +69,8 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		inspected.TerminalStatus = workerObservationFailure(ctx, err)
 		return inspected
 	}
-	if epoch != "" && (value.SessionProtocol != api.ManagedSessionProtocol || value.ExecutionBackend != managedworker.ExecutionBackend || value.Epoch != epoch || value.Thread != session.ConversationID) {
+	if value.SessionProtocol != api.ManagedSessionProtocol || value.ExecutionBackend != managedworker.ExecutionBackend ||
+		value.Epoch != epoch || value.Thread != session.ConversationID {
 		inspected.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
 		return inspected
 	}

@@ -830,7 +830,7 @@ func parse(args []string) (command, error) {
 				return result, fmt.Errorf("terminal %s does not take %s", result.request.Operation, key)
 			}
 		}
-		if result.screenStatus || len(result.attachments) != 0 || len(result.request.AdditionalDirectories) != 0 ||
+		if result.screenStatus && result.request.Operation != "wait" || len(result.attachments) != 0 || len(result.request.AdditionalDirectories) != 0 ||
 			result.request.WorktreeRepositories != nil || len(result.request.PullRequests) != 0 || len(result.request.ThreadReferences) != 0 {
 			return result, errors.New("use only the documented terminal options")
 		}
