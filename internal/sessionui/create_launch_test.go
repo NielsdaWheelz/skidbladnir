@@ -19,7 +19,32 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 )
+
+func TestVisitLaunchBlurKeepsBusyDraft(t *testing.T) {
+	input, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer writer.Close()
+	v := &visitLaunch{paint: 1}
+	m := &model{launchVisit: v, fold: fold{kind: foldDraft}, inputTTY: &readerTerminal{
+		ctx: t.Context(), input: input, reviewInput: &terminalclient.ReviewInput{},
+	}}
+	defer m.releaseInput()
+	m.inspectCreateWorkspace(fleetclient.Request{})
+	attempt := m.form.trust
+
+	_, handled := m.updateVisitLaunch(launchKeys{visit: v, paint: v.paint, input: terminalclient.ParkedInput{Blurred: true}})
+	if !handled || m.launchVisit != nil || m.inputTTY.err != nil {
+		t.Fatalf("blur did not retire the visit and resume input: %v", m.inputTTY.err)
+	}
+	if m.fold.kind != foldDraft || !m.busy || m.form.trust != attempt {
+		t.Fatal("blur discarded the draft or its pending workspace inspection")
+	}
+}
 
 func TestLaunchDecision(t *testing.T) {
 	target := &api.LiveTarget{}

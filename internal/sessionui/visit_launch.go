@@ -199,13 +199,11 @@ func (m *model) leaveVisitLaunch(reason string, escaped bool) tea.Cmd {
 		t.err = err
 		return tea.Quit
 	}
-	if reason != "" {
-		m.fail(reason)
-	}
 	if !m.launchOriginCurrent(v) {
 		m.fail("session changed")
 		return nil
 	}
+	m.fail(reason)
 	switch origin := v.origin.(type) {
 	case navNative:
 		return m.returnStageKeys(origin.visit.id)
@@ -249,12 +247,10 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 			t.err = msg.err
 			return tea.Quit, true
 		}
-		if !m.launchOriginCurrent(v) && !v.key.Valid() {
-			m.closeFold()
-			return m.leaveVisitLaunch("session changed", false), true
-		}
-		if msg.input.Blurred && !v.key.Valid() {
-			m.closeFold()
+		if !v.key.Valid() && (msg.input.Blurred || !m.launchOriginCurrent(v)) {
+			if !m.busy {
+				m.closeFold()
+			}
 			return m.leaveVisitLaunch("window lost focus", false), true
 		}
 		v.ignored = v.ignored || msg.input.Ignored
