@@ -282,9 +282,8 @@ func (m *model) paint() paintedBrowser {
 		lines[f.footer.body()-len(f.band)+i] = margin(item)
 	}
 
-	statusWidth := m.statusWidth()
 	bodyWidth, bodyHeight := m.inspectionSize()
-	shown := m.statusFrame(statusWidth, bodyWidth, bodyHeight)
+	shown := m.statusFrame(m.statusWidth(), bodyWidth, bodyHeight)
 	if m.status.inspection != nil && m.chat() == nil {
 		clear(lines[:f.footer.body()])
 		copy(lines[:f.footer.body()], shown.inspector)
@@ -305,8 +304,8 @@ func (m *model) paintFooter(painted *paintedBrowser, caption line) {
 	}
 	var hints line
 	switch p := m.chat(); {
-	case m.side.popup:
-		// The popup is opening or has the keys, and paints its own hints.
+	case m.side.popup == popupShown:
+		hints = statusLine("esc back", quietRole, painted.width)
 	case m.status.inspection != nil:
 		hints = shown.inspectionHints
 	case shown.question.consequence != "":
@@ -333,7 +332,15 @@ func (m *model) View() tea.View {
 		p.rootPainted, p.readPainted, p.appPainted = false, "", ""
 		m.chatPaint = stagePaint{}
 	}
+	var scope reviewFocusTarget
+	if r := m.recapFocus; r != nil {
+		if m.rail.client != nil {
+			r.event, r.focused = m.rail.state.FocusEvents, m.rail.state.Focused
+		}
+		defer func() { r.show(scope) }()
+	}
 	if small {
+		m.updatePaneFrame(navFrame{})
 		lines := append(make([]line, max(0, height-1)), statusLine("enlarge", quietRole, width))
 		view := tea.NewView(m.render(lines))
 		view.AltScreen, view.ReportFocus, view.MouseMode = true, true, tea.MouseModeAllMotion
@@ -341,13 +348,6 @@ func (m *model) View() tea.View {
 	}
 	if launch {
 		return m.visitLaunchView()
-	}
-	var scope reviewFocusTarget
-	if r := m.recapFocus; r != nil {
-		if m.rail.client != nil {
-			r.event, r.focused = m.rail.state.FocusEvents, m.rail.state.Focused
-		}
-		defer func() { r.show(scope) }()
 	}
 	left, top, stageWidth, stageHeight := m.stage()
 	if p != nil {
@@ -373,7 +373,7 @@ func (m *model) View() tea.View {
 		}
 		if m.status.inspection == nil && m.chatPaint.rows == nil {
 			owns := m.keysOwner() == keysTenant && !m.rail.moving && m.closeInput == nil && m.parkClose == nil &&
-				m.fold.kind == foldNone && !m.side.popup && m.status.inspection == nil
+				m.fold.kind == foldNone && m.side.popup != popupShown
 			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
 		}
 		if m.keysOwner() == keysTenant {
@@ -394,7 +394,7 @@ func (m *model) View() tea.View {
 	m.status.record(painted.status)
 	frame := m.paintPaneFrame(painted)
 	m.updatePaneFrame(frame)
-	paneHints := painted.status.question.consequence == "" && !m.side.popup
+	paneHints := painted.status.question.consequence == "" && m.side.popup != popupShown
 	if region, choice, active := m.paneFocus(); active {
 		m.markPaneFrame(painted, region, choice)
 		if paneHints {
@@ -402,9 +402,8 @@ func (m *model) View() tea.View {
 			if m.ownsStatusKeys() {
 				count = painted.status.issueCount
 			}
-			if hint, ok := m.paneHint(statusHintRoom(painted.width, count)); ok {
-				painted.lines[painted.footer.hints] = statusHints(hint, count, painted.width)
-			}
+			hint := m.paneHint(region, statusHintRoom(painted.width, count))
+			painted.lines[painted.footer.hints] = statusHints(hint, count, painted.width)
 		}
 	} else if p == nil && m.keysOwner() == keysTenant && paneHints && frame.canBegin(m.currentPaneBinding()) {
 		hint := appendHint(nil, key{show: "ctrl+]", label: "panes"})
@@ -468,21 +467,18 @@ func (m *model) render(lines []line) string {
 // sidebar's line. Under SplitColumns the session covers the body. The tab
 // bar, when drawn, is the first line of the session's columns.
 func (m *model) window(list paintedBrowser) paintedBrowser {
-	s := m.rail.state
 	left, top, width, _ := m.stage()
-	lines := make([]line, len(list.lines))
-	framed := list
-	framed.lines, framed.width = lines, s.Columns
+	list.width = m.rail.state.Columns
+	lines := list.lines[:list.footer.body()]
 	region, _, navigating := m.paneFocus()
 	var bar line
 	if top > 0 {
 		bar = m.tabBar(width, m.keysOwner() == keysTenant && !navigating)
 	}
 	if left == 0 {
-		if len(bar) > 0 {
-			lines[0] = bar
-		}
-		return framed
+		clear(lines)
+		lines[0] = bar
+		return list
 	}
 	// Once the colours are read the dividers say the session has the keys.
 	divider := span{text: "│"}
@@ -505,14 +501,11 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	// Where the terminal's colours are known, the session's keys quiet the
 	// list's default ink as tmux quiets the session's.
 	quiet := m.keysOwner() == keysTenant && m.ground.raise != nil && (!navigating || region != navBrowser)
-	for y := range lines[:list.footer.body()] {
-		var l line
-		if y < len(list.lines) {
-			for _, part := range list.lines[y] {
-				if quiet && part.role == inkRole {
-					part.role = quietRole
-				}
-				l = append(l, part)
+	for y, row := range lines {
+		l := slices.Clone(row)
+		for i := range l {
+			if quiet && l[i].role == inkRole {
+				l[i].role = quietRole
 			}
 		}
 		l = append(l, span{text: strings.Repeat(" ", max(0, left-1-l.width()))}, divider)
@@ -528,7 +521,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 		}
 		lines[y] = l
 	}
-	return framed
+	return list
 }
 
 // header draws the strip, or the search box in its place: its / over the signs

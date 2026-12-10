@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
@@ -90,5 +91,32 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if m.status.inspection != nil || m.fold.kind != foldConversations {
 		t.Fatal("issues view did not restore browser fold")
+	}
+}
+
+func TestEnlargeWithdrawsPaneControlsAndReviewFocus(t *testing.T) {
+	m := model{width: 120, height: minimumHeight - 1, cursor: -1}
+	m.rail.client = &compositor.Client{}
+	m.rail.state = compositor.State{Columns: m.width, Rows: m.height, FocusEvents: 2}
+	p := &passageView{rootPainted: true}
+	m.tenant = p
+	binding := m.currentPaneBinding()
+	m.navFrame[navWork] = []navItem{{target: binding, verb: "type"}}
+	m.navFrame[navSidebar] = []navItem{{target: navPointer{target: pointerTarget{kind: pointerEditor}}, verb: "open editor"}}
+	if !m.beginPaneNavigation(binding) {
+		t.Fatal("fixture cannot enter pane navigation")
+	}
+	*m.nav = m.nav.enter(navSidebar, m.navFrame)
+	r := &desktopReviewFocus{event: 1, focused: true, changed: make(chan struct{}, 1)}
+	r.show(reviewFocusTarget{epoch: "previously shown"})
+	<-r.changed
+	m.recapFocus = r
+
+	m.View()
+	if m.navFrame.canBegin(binding) || m.nav.items[navSidebar].target != nil {
+		t.Fatal("enlarge retained pane controls")
+	}
+	if p.rootPainted || r.display.epoch != "" || r.display.focused || r.display.event != 2 {
+		t.Fatalf("enlarge retained the review display: %+v", r.display)
 	}
 }

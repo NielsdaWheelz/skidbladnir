@@ -1,6 +1,6 @@
 # the bar
 
-status: spec, 2026-12-10, desktop only; phone follows. none of it is implemented. code references are to `main` at `2b141af9`. when the last cut lands, delete §10 and §11. the rest becomes the contract and supersedes the conflicting clauses in `desktop-status-bar.md`, `desktop-window-notices.md`, `session-shortcuts.md`, `session-launch-shortcuts.md`, `desktop-frame.md` and `design-language.md` §17.
+status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is implemented. code references are to `main` at `2b141af9`. when the last cut lands, delete §10 and §11. the rest becomes the contract and supersedes the conflicting clauses in `desktop-status-bar.md`, `desktop-window-notices.md`, `session-shortcuts.md`, `session-launch-shortcuts.md`, `desktop-frame.md` and `design-language.md` §17.
 
 ## 1. problem
 

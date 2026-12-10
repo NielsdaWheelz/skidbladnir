@@ -21,6 +21,19 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+type popupPhase uint8
+
+const (
+	popupNone popupPhase = iota
+	popupFetching
+	popupShown // the browser has dispatched display-popup
+)
+
+type diffFetched struct {
+	operation statusOperation
+	data      []byte
+}
+
 type diffClosed struct {
 	operation statusOperation
 	err       error
@@ -69,11 +82,11 @@ func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) t
 			scope: &checkoutDiffScope{target: *p.latest.Target, epoch: p.latest.Epoch}}
 		return p.diff.fetch("")
 	}
-	if m.side.popup {
+	if m.side.popup != popupNone {
 		return nil
 	}
-	m.side.popup = true
-	ctx, client, comp, operation := m.ctx, m.client, m.rail.client, m.status.operation
+	m.side.popup = popupFetching
+	ctx, client, operation := m.ctx, m.client, m.status.operation
 	return func() tea.Msg {
 		var page api.ReviewPage
 		if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", req, &page); err != nil {
@@ -83,7 +96,7 @@ func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) t
 		if err != nil {
 			return diffClosed{operation, err}
 		}
-		return diffClosed{operation, comp.CheckoutDiff(ctx, data)}
+		return diffFetched{operation, data}
 	}
 }
 

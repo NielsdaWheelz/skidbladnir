@@ -1538,7 +1538,7 @@ checkout. the browser presents facts from those observations.
 | `internal/agentcli` | `skid` argument parsing (the only request validator), help text, human and `--json` rendering, exit codes, browser launch, and the private `rail` and `stage` commands including the stage's private typed visit outcome |
 | `internal/sessionui` | peers, selection, folds and tabs. the shared desktop frame owns one shown stage tenant, one checkout read fenced by that binding, and paint and input routing |
 | `internal/terminalclient` | Bridging a TTY to one exact session over the terminal WebSocket and acknowledging the visit |
-| `internal/compositor` | The private browser tmux server: launch, the stage's floating pane and its rectangle (`StageSize`), pane focus and pointer routing, stage lifetime, popups and every control call |
+| `internal/compositor` | The private browser tmux server: launch, the stage's floating pane and its rectangle (`State().Stage`), pane focus and pointer routing, stage lifetime, popups and every control call |
 
 ### managed conversation screen
 
@@ -1814,26 +1814,21 @@ conversation, and its history owns the saved reading position and focus.
   pane over them. The first visit makes it, empty, as the server's first pane
   after the browser's, so nothing may make a pane, window or session before
   then; a popup makes no pane. It keeps that id for the server's life and is
-  hidden, never destroyed, between visits. Its rectangle is the window under
-  110 columns, from 110 the part right of the rail and a divider, and from 162
-  also left of a divider and the 32-column sidebar. Its first row is 1, under
-  the tab bar's line, while a tab exists and the window has 6 rows or more,
-  else 0. `StageSize` states the rectangle for the browser and `skid-place`
-  for the server, both given the row the bar asks, `@skid_top`, which only the
-  browser sets, for a visit, to 1 while a tab exists, and both granting it
-  only where the stage keeps 5 rows under it. A visit sets the row and places the pane before
-  spawning its program in the same command list, so the session starts at its
-  final size, and a resize places it again, across 6 rows too. When the first
-  tab is made or the last one goes during a visit, one call, guarded by the
-  visit's id, sets the row and places the pane again.
+  hidden, never destroyed, between visits. Its rectangle spans the window's
+  width under 110 columns, starts right of the rail and divider from 110,
+  and ends left of the second divider and sidebar from 162. The bottom
+  three rows belong to the bar. When the remaining height exceeds five rows,
+  the tab bar takes row 0, so a visit has room for a tab from nine window rows.
+  The browser reads the rectangle from compositor state. `skid-place` places
+  the pane before its program starts and places it again on resize.
   tmux unzooms a window to resize a floating pane, so the pane is placed only
   while a visit is live; otherwise the browser's pane is zoomed over it. A
   primary press gives the stage the keys, or beside a visit from 110 columns
   gives them to the rail on its 28 columns; on a divider, the tab bar or the
   sidebar it moves none. The server wakes the browser when the keys move. The
-  passage reader keeps the attached pane at its current dimensions beneath the
-  popup. The checkout host supplies the captured git
-  text. A failed paint or popup control call ends the browser with its error.
+  checkout popup covers the stage rectangle and keeps the attached pane at
+  its current dimensions. The checkout host supplies the captured git text.
+  A failed popup shows a notice. A failed compositor paint ends the browser.
 - **Editor**: the folder control and `e` run `/bin/sh -c <editor> sh <folder>` once on
   this computer. The report's folder, the checkout's top or the pane's own
   outside git, is `$1`, never part of the shell text. The child has its own
@@ -1988,8 +1983,8 @@ divider. below 110 the stage fills the body. tmux resolves the stage rectangle,
 and the browser uses the same geometry for paint and hit-testing. the stage
 ends above the bar. it keeps its tab at nine rows and drops it at eight.
 below eight rows or twenty usable shell columns tmux returns the keys to the
-browser and status asks for a larger window. the host keeps the session running. attach again explicitly after
-enlarging.
+browser and status asks for a larger window. the host keeps the session
+running. attach again explicitly after enlarging.
 the rail is the table at 28 columns: the same keys, pastes, hints, folds, key
 map and size refusals. while a visit exists every key set, a disabled fold's
 included, ends with `ctrl-]`, which returns the keys to the stage, and
@@ -2047,14 +2042,12 @@ first row.
 **bar.** while a tab exists the browser draws the tab bar, one line. beside a
 visit from 110 columns it is the first line of the stage's columns and as
 wide as the stage, so from 162 the right sidebar keeps its own first line;
-under 110 it is the window's first line. it is drawn over a visit only in
-windows of 6 rows or more, a stage needing 5, and the stage then starts on
-line 2, one row shorter. in the table with no visit it is line 2, under the
-strip, or the search box in its place, from five rows wherever the strip is drawn; its margin is the table's and, as
-every table line, it leaves the last column blank. the rail beside a visit
-has none. over a managed reader it is the window's first line at every width
-in windows of 9 rows or more, a reader needing 8, and the reader below it is
-one row shorter; a reader run alone has none. tabs appear in number order.
+under 110 it is the window's first line. over a visit it needs nine window
+rows, leaving three for the bar and five for the stage. in the table with no
+visit it is line 2, under the strip or the search box in its place, from six
+rows wherever the strip is drawn. it uses the table's margin and leaves the
+last column blank. the rail beside a visit and a standalone reader have no
+tab bar. tabs appear in number order.
 each has a number, a name of up to 20 cells and a padded `×`. agent status
 signs and stale indicators appear when space permits. shell tabs omit the
 shell prompt sign. rounded upper corners enclose each tab, and the active

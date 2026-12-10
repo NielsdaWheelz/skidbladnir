@@ -213,6 +213,7 @@ func (m *model) caption(f frame) line {
 	switch left, _, _, _ := m.stage(); {
 	case m.hasStage() && left == 0:
 		if i := m.rowIndex(m.shown().ref); i >= 0 {
+			// With no list columns, the caption includes every fact that fits.
 			caption = m.tableCaption(&m.rows[i], frame{}, room)
 		}
 	case m.fold.kind == foldDraft && !m.fold.seeded:
