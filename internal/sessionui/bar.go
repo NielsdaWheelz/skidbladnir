@@ -60,7 +60,8 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	}
 	k := key.String()
 	var observed tea.Cmd
-	if m.rail.client != nil && !m.rail.moving {
+	// Synchronous custody matters at dispatch, not for each pure edit.
+	if m.rail.client != nil && !m.rail.moving && (clicked || enterKey(k) || k == "f2" || k == "esc" || k == "ctrl+c") {
 		observed = m.readRail(nil)
 	}
 	m.settleBar()
