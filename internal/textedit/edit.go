@@ -202,6 +202,13 @@ func (m Memory) Insert(mode Mode, d Doc, at Cursor, text Doc) (Memory, Result) {
 	return m.insert(mode, d, at, text, false)
 }
 
+// Replace applies an explicit range as one undoable change. Owners use it
+// for edits that name a position independently of the current selection.
+func (m Memory) Replace(d Doc, at Cursor, start, end int, insert Doc) (Memory, Edited) {
+	m, at = m.begin(d, at)
+	return m.edit(d, at, start, end, insert, false, noRun)
+}
+
 // Clear empties d as one undoable edit. Undo restores it with the caret at
 // its end.
 func (m Memory) Clear(d Doc) (Memory, Result) {

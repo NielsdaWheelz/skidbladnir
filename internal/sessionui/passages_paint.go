@@ -11,8 +11,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 // A painted stage retains its input map until the replacement is flushed.
@@ -65,6 +65,7 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	}
 	// The terminal may still show this frame while a later layout is pending.
 	panelHits, panelX, panelWidth := p.panelHits, p.startX, p.textW
+	composerHit, panelFieldHits := p.composerHit, p.panelFieldHits
 	panel := p.work
 	var workHits map[int]func() tea.Cmd
 	if panel != nil {
@@ -81,6 +82,11 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	pointer := func(msg tea.MouseMsg) tea.Cmd {
 		p.shellHit = shell
 		mouse := msg.Mouse()
+		p.fieldMouseHandled = p.composerPointer(msg, composerHit) ||
+			p.browser.fieldPointer(msg, hitField(panelFieldHits, mouse.X, mouse.Y), p.panelFieldHits)
+		if p.fieldMouseHandled {
+			return nil
+		}
 		if _, wheel := msg.(tea.MouseWheelMsg); wheel {
 			cell := image.Pt(mouse.X, mouse.Y)
 			p.wheelTranscript = cell.In(transcript) && cell.In(p.transcriptRect()) && scope == p.readingScope()
@@ -110,7 +116,8 @@ func (p *passageView) fitsStage() bool { return p.width >= readerColumns && p.he
 func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *tea.Cursor) {
 	transcriptHeight := 0
 	defer func() { p.setTranscriptHeight(transcriptHeight) }()
-	p.panelHits = nil
+	p.panelHits, p.panelFieldHits = nil, nil
+	p.composerHit = composerHit{}
 	p.keysPaint = passageKeys{}
 	p.promptHit = promptHint{}
 	p.composerY = -1
@@ -273,7 +280,10 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 	typing := ownsKeys && p.focus == passageEditor && p.terminalDrawer == nil && !p.readerModal() && !p.editorTransferPending() &&
 		(p.child == nil || p.child.field == childQuestion && !p.child.busy() && !p.child.Confirmed)
 	if panel != nil {
-		bottom, footer = p.paintPanel(panel, bottom, stage)
+		bottom, footer, caret = p.paintPanel(panel, bottom, stage)
+		if !ownsKeys {
+			caret = nil
+		}
 		if p.commandsMenu == nil && p.waiting == nil && p.answer != nil {
 			draft := p.composerDraft()
 			if len(draft.words)+len(draft.files)+len(draft.refs) != 0 {
@@ -436,107 +446,112 @@ func (p *passageView) footerHint() string {
 	return ""
 }
 
-func (p *passageView) layoutComposer(width, height int, stop func(int, int)) ([]line, tea.Position) {
-	current, caret := p.editorText()
-	start, end := p.editorRange()
+func (p *passageView) composerMotionLayout() textedit.Layout {
+	doc, _ := p.activeComposer().state()
+	cells := make(textedit.Layout, 0, len(doc)+1)
+	p.layoutComposer(max(1, p.textW-2), 0, func(cell textedit.Cell) { cells = append(cells, cell) })
+	return cells
+}
+
+func (p *passageView) layoutComposer(width, height int, stop func(textedit.Cell)) ([]line, tea.Position, int) {
+	editor := p.activeComposer()
+	doc, caret := editor.state()
+	start, end := min(caret.Anchor, caret.Caret), max(caret.Anchor, caret.Caret)
 	var row line
 	var rows []line
 	var chips []passageChip
-	at, column, number := 0, 0, 0
-	var cell tea.Position
+	column, rowIndex, number, wordEnd := 0, 0, 0, 0
+	var cell, previousEnd tea.Position
 	newLine := func() {
-		rows = append(rows, row)
-		row, column = nil, 0
+		if stop == nil {
+			rows = append(rows, row)
+		}
+		rowIndex, row, column = rowIndex+1, nil, 0
 	}
-	record := func() {
-		// A full row has no insertion cell. Start the next row before
-		// recording, even when the next grapheme is a hard line break.
+	record := func(i int) {
+		// A full row has no insertion cell, even before a hard break.
 		if column >= width {
 			newLine()
 		}
 		if stop != nil {
-			stop(len(rows), column)
+			stop(textedit.Cell{Row: rowIndex, Col: column})
 		}
-		if at == *caret {
-			cell = tea.Position{X: column, Y: len(rows)}
+		if i == caret.Caret {
+			cell = tea.Position{X: column, Y: rowIndex}
+			if caret.End && previousEnd.Y < rowIndex {
+				cell = previousEnd
+			}
 		}
 	}
-	write := func(value string, cells int, cite *api.ReviewCitation, quote *api.ReviewComment) {
+	for i, atom := range doc {
+		value, text := atom.Text()
+		var cells int
+		var segment api.ReviewSegment
+		if text {
+			kind := clusterCell(value, composerCellWidth(value))
+			switch {
+			case kind == lineBreak:
+				record(i)
+				newLine()
+				previousEnd = tea.Position{Y: rowIndex}
+				continue
+			case value == " " && column == width:
+				// This separator consumes an offset, with no painted cell.
+				record(i)
+				previousEnd = tea.Position{Y: rowIndex}
+				continue
+			case kind == tabCell:
+				wordEnd = i + 1
+				if column+cellWidth(kind, column) > width {
+					newLine()
+				}
+			case value != " " && i >= wordEnd:
+				var wordCells int
+				wordEnd = i
+				for ; wordEnd < len(doc); wordEnd++ {
+					word, ok := doc[wordEnd].Text()
+					if !ok || word == " " || word == "\t" || word == "\n" || word == "\r\n" {
+						break
+					}
+					wordCells += cellWidth(clusterCell(word, composerCellWidth(word)), 0)
+				}
+				if wordCells <= width && column+wordCells > width {
+					newLine()
+				}
+			}
+			value, cells = displayCell(value, kind, column)
+		} else {
+			segment, _ = atom.Segment()
+			value = composerChipLabel(segment, width, &number)
+			cells = ansi.StringWidth(value)
+		}
 		if column+cells > width && column > 0 {
 			newLine()
 		}
-		record()
-		part := span{text: value, inverse: p.focus == passageEditor && at >= start && at < end}
-		if cite != nil || quote != nil {
-			part.under = ansi.UnderlineSingle
-			chip := passageChip{x: p.startX + 2 + column, y: len(rows), width: cells, quote: quote}
-			if cite != nil {
-				chip.citation = *cite
-			}
-			chips = append(chips, chip)
-		}
-		row = append(row, part)
-		column += cells
-		at++
-	}
-	for _, seg := range *current {
-		switch {
-		case seg.PullRequest != nil:
-			label := fmt.Sprintf("[#%d]", seg.PullRequest.Number)
-			label = ansi.Truncate(label, width, "…")
-			write(label, ansi.StringWidth(label), nil, nil)
-		case seg.Citation != nil:
-			number++
-			label := fmt.Sprintf("[%d]", number)
-			write(label, len(label), seg.Citation, nil)
-		case seg.ReviewComment != nil:
-			label := ansi.Truncate("["+displaytext.SingleLine(seg.ReviewComment.Label())+"]", width, "…")
-			write(label, ansi.StringWidth(label), nil, seg.ReviewComment)
-		case seg.Text != nil:
-			text, wordEnd := *seg.Text, 0
-			for g := graphemes.FromString(text); g.Next(); {
-				value := g.Value()
-				kind := clusterCell(value, ansi.StringWidth(value))
-				switch {
-				case kind == lineBreak:
-					record()
-					at++
-					newLine()
-					continue
-				case value == " " && column == width:
-					// The soft separator occupies a draft offset, not a painted cell.
-					record()
-					at++
-					continue
-				case kind == tabCell:
-					if column+cellWidth(kind, column) > width {
-						newLine()
-					}
-				case value != " " && g.Start() >= wordEnd:
-					cells := 0
-					for word := graphemes.FromString(text[g.Start():]); word.Next(); {
-						next := word.Value()
-						if next == " " || next == "\t" || next == "\n" || next == "\r\n" {
-							break
-						}
-						cells += cellWidth(clusterCell(next, ansi.StringWidth(next)), 0)
-						wordEnd = g.Start() + word.End()
-					}
-					if cells <= width && column+cells > width {
-						newLine()
-					}
+		record(i)
+		if stop == nil {
+			part := span{text: value, inverse: p.focus == passageEditor && i >= start && i < end}
+			if segment.Citation != nil || segment.ReviewComment != nil {
+				part.under = ansi.UnderlineSingle
+				chip := passageChip{x: p.startX + 2 + column, y: rowIndex, width: cells, quote: segment.ReviewComment}
+				if segment.Citation != nil {
+					chip.citation = *segment.Citation
 				}
-				shown, cells := displayCell(value, kind, column)
-				write(shown, cells, nil, nil)
+				chips = append(chips, chip)
 			}
+			row = append(row, part)
 		}
+		column += cells
+		previousEnd = tea.Position{X: min(column, width-1), Y: rowIndex}
 	}
-	record()
-	newLine()
+	record(len(doc))
 	if stop != nil {
-		return nil, cell
+		return nil, cell, 0
 	}
-	top := max(0, cell.Y-height+1)
+	newLine()
+	top := min(editor.field.scroll, max(0, len(rows)-height), cell.Y)
+	top = max(top, cell.Y-height+1)
+	editor.field.scroll = top
 	for _, mark := range chips {
 		if mark.y >= top && mark.y < top+height {
 			mark.y -= top
@@ -544,7 +559,14 @@ func (p *passageView) layoutComposer(width, height int, stop func(int, int)) ([]
 		}
 	}
 	cell.Y -= top
-	return rows[top:min(len(rows), top+height)], cell
+	return rows[top:min(len(rows), top+height)], cell, top
+}
+
+func composerCellWidth(cluster string) int {
+	if len(cluster) == 1 && cluster[0] >= ' ' && cluster[0] <= '~' {
+		return 1
+	}
+	return ansi.StringWidth(cluster)
 }
 
 // Reserve the reading on the right before fitting the variable text at the left.
@@ -867,7 +889,7 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 	}
 	width := p.textW - 2
 	limit := max(1, p.height/3-lip-1-attachments)
-	rows, cell := p.layoutComposer(width, limit, nil)
+	rows, cell, top := p.layoutComposer(width, limit, nil)
 	if suggestion != nil {
 		p.promptHit = promptHint{
 			text: *suggestion, epoch: p.latest.Epoch,
@@ -880,6 +902,9 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 		rows = []line{{{text: ansi.Truncate(text, width, "…"), role: faintRole, italic: true}}}
 	}
 	y := footY - len(rows)
+	if !p.modelOpen() && (p.child == nil || p.child.field == childQuestion && !p.child.preview && !p.child.busy()) {
+		p.composerHit = composerHit{image.Rect(p.startX+2, y, p.startX+2+width, footY), top, p.activeComposer().segments}
+	}
 	p.composerY = y - attachments - lip
 	if lip != 0 {
 		pigment := p.ground.pigments[ink]

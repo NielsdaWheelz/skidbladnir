@@ -474,27 +474,12 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		return
 	}
 	p.local.ID, p.local.Revision = editor.ID, editor.Revision
-	p.local.Draft = slices.Clone(editor.Segments)
+	if !reflect.DeepEqual(p.local.Draft, editor.Segments) {
+		p.local.Draft = slices.Clone(editor.Segments)
+	}
 	p.local.MainThreads = slices.Clone(editor.ThreadReferences)
 	p.local.Base = slices.Clone(editor.Segments)
-	p.local.Caret = min(p.local.Caret, passageDraftSize(editor.Segments))
-}
-
-func (p *passageView) editorText() (*[]api.ReviewSegment, *int) {
-	if p.child != nil {
-		return &p.child.Segments, &p.child.Caret
-	}
-	if p.note {
-		return &p.local.Note, &p.local.NoteCaret
-	}
-	if editor := p.latest.Editor; editor != nil && editor.PendingClaimed ||
-		p.local.Delivery != nil && p.local.Delivery.Scope == "main" || p.local.WaitRevision != 0 {
-		return &p.local.FollowUp, &p.local.FollowCaret
-	}
-	if h := p.historyCycle; h != nil && h.draft != nil {
-		return &h.draft, &h.caret
-	}
-	return &p.local.Draft, &p.local.Caret
+	p.local.Caret = min(p.local.Caret, len(p.mainField.document(p.local.Draft)))
 }
 
 func (p *passageView) canOpenNote() bool {
@@ -505,66 +490,6 @@ func (p *passageView) canOpenNote() bool {
 func (p *passageView) changeEditor(start, end int, insert []api.ReviewSegment) tea.Cmd {
 	cmd, _ := p.replaceEditor(start, end, insert)
 	return cmd
-}
-
-func (p *passageView) replaceEditor(start, end int, insert []api.ReviewSegment) (tea.Cmd, bool) {
-	if p.child != nil && p.child.busy() {
-		return nil, false
-	}
-	current, caret := p.editorText()
-	left, _ := passageSplit(*current, start)
-	_, right := passageSplit(*current, end)
-	left = passageJoin(append(left, insert...))
-	next := passageJoin(append(slices.Clone(left), right...))
-	if p.child == nil && len(insert) != 0 {
-		if problem := composerProblem(next); problem != "" {
-			p.fail(problem)
-			return nil, false
-		}
-	}
-	if h := p.historyCycle; h != nil && current == &h.draft {
-		if !p.adoptPromptHistory(next, passageDraftSize(left)) {
-			return nil, false
-		}
-		p.selection = nil
-		return p.flushEditor(), true
-	}
-	saved, oldCaret, oldDirty := *current, *caret, p.local.Dirty
-	*caret = passageDraftSize(left)
-	*current = next
-	if p.child != nil {
-		p.child.Manifest = nil
-		return nil, p.persist()
-	}
-	if !p.note && current == &p.local.Draft {
-		p.local.Dirty = true
-		if p.sendAfterEdit != nil {
-			p.sendAfterEdit = nil
-			p.fail("draft changed before sending · send again")
-		}
-	}
-	if !p.persist() {
-		*current, *caret, p.local.Dirty = saved, oldCaret, oldDirty
-		return nil, false
-	}
-	p.selection = nil
-	if p.note || current == &p.local.FollowUp {
-		return nil, true
-	}
-	p.editGeneration++
-	generation := p.editGeneration
-	return tea.Tick(140*time.Millisecond, func(time.Time) tea.Msg { return passageFlush{p, generation} }), true
-}
-
-func (p *passageView) insertText(text string) tea.Cmd { cmd, _ := p.tryInsertText(text); return cmd }
-
-func (p *passageView) tryInsertText(text string) (tea.Cmd, bool) {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	if text == "" {
-		return nil, false
-	}
-	start, end := p.editorRange()
-	return p.replaceEditor(start, end, []api.ReviewSegment{{Text: &text}})
 }
 
 func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
@@ -1141,93 +1066,6 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	for _, file := range released {
 		p.releaseAttachment(file)
 	}
-}
-
-func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
-	segments, caret := p.editorText()
-	size := passageDraftSize(*segments)
-	start, end := p.editorRange()
-	switch key.String() {
-	case "ctrl+v":
-		p.plainPaste = true
-		p.receipt("next paste stays inline")
-		return nil
-	case "shift+left", "shift+right", "shift+home", "shift+end":
-		if p.selection == nil {
-			p.selection = &composerSelection{owner: segments, segments: *segments, anchor: *caret}
-		}
-		switch key.String() {
-		case "shift+left":
-			*caret = max(0, *caret-1)
-		case "shift+right":
-			*caret = min(size, *caret+1)
-		case "shift+home":
-			*caret = 0
-		case "shift+end":
-			*caret = size
-		}
-		p.selection.head = *caret
-		return nil
-	case "left":
-		p.selection = nil
-		*caret = max(0, *caret-1)
-		if start != end {
-			*caret = start
-		}
-	case "right":
-		p.selection = nil
-		*caret = min(size, *caret+1)
-		if start != end {
-			*caret = end
-		}
-	case "home":
-		p.selection = nil
-		*caret = 0
-	case "end":
-		p.selection = nil
-		*caret = size
-	case "backspace":
-		if start != end {
-			return p.changeEditor(start, end, nil)
-		}
-		if *caret > 0 {
-			return p.changeEditor(*caret-1, *caret, nil)
-		}
-	case "delete":
-		if start != end {
-			return p.changeEditor(start, end, nil)
-		}
-		if *caret < size {
-			return p.changeEditor(*caret, *caret+1, nil)
-		}
-	case "shift+enter":
-		return p.insertText("\n")
-	case "enter":
-		return p.submit(composerEnter)
-	case "tab":
-		return p.submit(composerTab)
-	case "up", "down":
-		if p.child == nil && !p.note {
-			if key.String() == "up" {
-				return p.movePrompt(-1)
-			}
-			return p.movePrompt(1)
-		}
-	case "ctrl+r":
-		return p.openInputHistory()
-	default:
-		if text := key.Text; text != "" && !strings.ContainsRune(text, 0) {
-			if text == "/" && !p.note && p.child == nil && size == 0 && len(p.local.MainThreads) == 0 {
-				return p.openCommands()
-			}
-			if text == "#" && p.canPickPull() && start == end && pullTriggerStart(*segments, start) {
-				cmd := p.insertText(text)
-				return tea.Batch(cmd, p.openPullPicker(true, ""))
-			}
-			return p.insertText(text)
-		}
-	}
-	return nil
 }
 
 func (p *passageView) canStartFreshDraft() bool {

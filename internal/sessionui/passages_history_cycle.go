@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // A history entry is a private view over the parked main editor. Polling and
@@ -24,7 +25,7 @@ type passageHistoryCycle struct {
 	parkedAt   int
 	files      []passageAttachment
 	refs       []api.ReviewThreadReference
-	selection  *composerSelection
+	field      composerField
 
 	list  api.ReviewInputHistory
 	row   int
@@ -66,10 +67,6 @@ func (p *passageView) endPromptHistory() {
 	if h != nil && h.cancel != nil {
 		h.cancel()
 	}
-	if h != nil && h.draft != nil {
-		p.selection = h.selection
-		p.editorRange() // An edit by another client can have expired the old selection.
-	}
 }
 
 // Receipts advance the pin only for our own parked edit. Transcript polls,
@@ -101,28 +98,13 @@ func (p *passageView) preparePromptHistory(msg tea.Msg) bool {
 	switch key := msg.(type) {
 	case tea.KeyPressMsg:
 		k := key.String()
-		switch k {
-		case "up", "down":
-			if k == "down" && h.draft == nil {
-				p.endPromptHistory()
-			}
-			return true
-		case "left", "right", "home", "end", "shift+left", "shift+right", "shift+home", "shift+end":
-			if h.draft == nil {
-				p.endPromptHistory()
-			}
-			return true
-		}
-		if h.draft != nil {
-			switch k {
-			case "enter", "tab":
-				return true // Dispatch adopts only a key with an effect.
-			case "delete", "backspace", "shift+enter":
-				return true // replaceEditor adopts only a successful replacement.
-			}
-			if key.Text != "" && key.Mod & ^(tea.ModShift|tea.ModCapsLock|tea.ModNumLock) == 0 {
+		if textedit.Claims(textedit.Lines, tea.Key(key)) {
+			if h.draft != nil || k == "up" {
 				return true
 			}
+		}
+		if h.draft != nil && (k == "enter" || k == "tab") {
+			return true // Dispatch adopts only a key with an effect.
 		}
 		p.endPromptHistory()
 	case tea.PasteMsg:
@@ -178,53 +160,31 @@ func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) b
 	for _, file := range h.files {
 		p.releaseAttachment(file)
 	}
-	if s := p.selection; s != nil && s.owner == &h.draft {
-		s.owner = &p.local.Draft
-	}
-	p.editorRange()
+	p.mainField = composerField{}
 	p.editGeneration++
 	return true
 }
 
-func (p *passageView) movePrompt(vertical int) tea.Cmd {
-	_, caret := p.editorText()
-	type position struct{ row, column int }
-	var stops []position
-	p.layoutComposer(p.textW-2, 0, func(row, column int) {
-		stops = append(stops, position{row, column})
-	})
-	if *caret < 0 || *caret >= len(stops) {
-		return nil
-	}
-	at := stops[*caret]
-	targetRow := at.row + vertical
-	if targetRow >= 0 && targetRow <= stops[len(stops)-1].row {
-		// Land on the closest grapheme or chip boundary in the adjacent row.
-		best := -1
-		for i, pos := range stops {
-			if pos.row == targetRow && (best < 0 || max(pos.column-at.column, at.column-pos.column) <
-				max(stops[best].column-at.column, at.column-stops[best].column)) {
-				best = i
-			}
-		}
-		*caret, p.selection = best, nil
-		return nil
-	}
+func (p *passageView) cyclePromptEdge(down bool) tea.Cmd {
 	if h := p.historyCycle; h != nil {
 		if !h.current(p) {
 			p.endPromptHistory()
 		} else if h.draft != nil {
-			p.stepPromptHistory(-vertical)
+			step := 1
+			if down {
+				step = -1
+			}
+			p.stepPromptHistory(step)
 		}
 		return nil
 	}
-	if vertical > 0 || !p.canCycleHistory() || p.latest.Editor.Revision != p.local.Revision {
+	if down || !p.canCycleHistory() || p.latest.Editor.Revision != p.local.Revision {
 		return nil
 	}
 	h := &passageHistoryCycle{
 		target: *p.latest.Target, epoch: p.latest.Epoch, editor: p.local.ID, revision: p.local.Revision,
 		generation: p.editGeneration, parked: slices.Clone(p.local.Draft), parkedAt: p.local.Caret,
-		selection: p.selection, files: slices.Clone(p.local.MainAttachments), refs: slices.Clone(p.local.MainThreads), row: -1,
+		files: slices.Clone(p.local.MainAttachments), refs: slices.Clone(p.local.MainThreads), row: -1,
 	}
 	p.historyCycle = h
 	return p.queryInputHistory(api.ReviewInputHistoryQuery{Target: h.target, Epoch: h.epoch}, passageHistoryRead{view: p, cycle: h})
@@ -240,7 +200,7 @@ func (p *passageView) stepPromptHistory(step int) {
 		h.row = i
 		h.draft = []api.ReviewSegment{{Text: &entry.Text}}
 		h.caret = passageDraftSize(h.draft)
-		p.selection = nil
+		h.field = composerField{}
 		return
 	}
 	if step < 0 {

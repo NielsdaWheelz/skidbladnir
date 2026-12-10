@@ -14,13 +14,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
-// The anchor belongs to one particular draft. A remote edit expires a local selection.
-type composerSelection struct {
-	owner        *[]api.ReviewSegment
-	segments     []api.ReviewSegment
-	anchor, head int
-}
-
 // A path offered as an attachment still belongs to the literal draft. Only
 // replace it after every local file is prepared for that same draft and writer.
 type pastedFileOffer struct {
@@ -123,15 +116,6 @@ func pastedPaths(text string) (paths []string, kept string) {
 	return paths, rest.String()
 }
 
-func (p *passageView) editorRange() (int, int) {
-	current, caret := p.editorText()
-	if s := p.selection; s != nil && s.owner == current && s.head == *caret && slices.EqualFunc(s.segments, *current, passageSameSegment) {
-		return min(s.anchor, *caret), max(s.anchor, *caret)
-	}
-	p.selection = nil
-	return *caret, *caret
-}
-
 func nextPasteName(sequence *int, used func(string) bool) string {
 	for {
 		*sequence++
@@ -158,11 +142,11 @@ func (p *passageView) pastedTextFile(text, target string, existing []passageAtta
 	}}
 }
 
-func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
+func (p *passageView) pasteComposer(text string) tea.Cmd {
 	p.pastedFiles = nil
 	current, _ := p.editorText()
 	start, end := p.editorRange()
-	if plain || text == "" || p.child != nil {
+	if text == "" || p.child != nil {
 		return p.insertText(text)
 	}
 	left, _ := passageSplit(*current, start)
@@ -231,7 +215,7 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 		// The next journal open prunes files it does not reference.
 		return nil
 	}
-	p.selection = nil
+	p.collapseComposerSelection()
 	if awaitingSend {
 		p.sendAfterEdit = nil
 		p.fail("attached " + part.Descriptor.Name + " · draft changed before sending · send again")
@@ -239,7 +223,7 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 	return cmd
 }
 
-func (p *passageView) pasteAnswer(text string, plain bool) {
+func (p *passageView) pasteAnswer(text string) {
 	if p.answerForm != nil {
 		p.answerForm.insert(p.answerFormOffer(), text)
 		return
@@ -251,7 +235,7 @@ func (p *passageView) pasteAnswer(text string, plain bool) {
 	if message {
 		size = len(value.Text)
 	}
-	if !plain && p.questionAllowsFiles() && (message || p.editingAnswerText() && !p.editingChoiceNote()) && text != "" &&
+	if p.questionAllowsFiles() && (message || p.editingAnswerText() && !p.editingChoiceNote()) && text != "" &&
 		(len(text) >= 32<<10 || size+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
 		part := p.pastedTextFile(text, p.answer.ID, draft.allFiles())
 		if p.questionFilesFit([]passageAttachment{part}) {
