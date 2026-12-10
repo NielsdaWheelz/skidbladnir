@@ -86,9 +86,9 @@ func (current *host) stop() {
 }
 
 type seen struct {
-	slot, ref, name string
-	status          api.TerminalStatus
-	qualified       bool
+	slot, ref, name, host string
+	status                api.TerminalStatus
+	qualified             bool
 }
 
 // New resumes this fleet's file, or starts a new one when it is missing or
@@ -302,7 +302,7 @@ func (observer *Observer) commit(current *host, result fleetclient.Result) {
 		changed = changed || !present || !reflect.DeepEqual(previous, next)
 		allocated = allocated || next.Cause != nil && next.AttentionEpisode == file.Revision
 		records = append(records, next)
-		observed = append(observed, seen{slot, session.Ref.Encode(), session.Name, session.TerminalStatus, qualified})
+		observed = append(observed, seen{slot: slot, ref: session.Ref.Encode(), name: session.Name, host: peer.Label, status: session.TerminalStatus, qualified: qualified})
 	}
 	file.Records = records
 	// An unchanged inventory needs no write: every value a record or client

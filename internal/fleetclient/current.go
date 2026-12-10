@@ -215,10 +215,25 @@ func currentSession(row api.CurrentRow, target api.LiveTarget) (Session, bool) {
 	if !ok {
 		return Session{}, false
 	}
-	if a := row.ManagedAgent; a != nil && session.Open.Kind == "managed" &&
-		a.PaneID == "" && a.Profile != "" && a.SessionProtocol == api.ManagedSessionProtocol &&
-		api.ValidPeerForeground(api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}) {
-		session.Selection, session.LaunchProfile = a.Selection, a.Profile
+	if binding, managed := target.Binding.(api.ManagedBinding); managed {
+		// Cached display metadata cannot qualify a managed writer or its
+		// decision. Both observations must come from this binding's sample.
+		session.Agent = nil
+		session.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
+		if a := row.ManagedAgent; a != nil && session.Open.Kind == "managed" &&
+			a.PaneID == "" && a.Profile != "" && a.SessionProtocol == api.ManagedSessionProtocol &&
+			api.ValidPeerForeground(api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}) {
+			session.Selection, session.LaunchProfile = a.Selection, a.Profile
+			if status := row.Status; status != nil && status.Valid() && (status.Source == api.SourceTerminal || status.Source == api.SourceUnavailable) {
+				decision := status.Decision
+				if decision == (api.RequestDecision{}) || decision.Account == binding.Account.Scope() && decision.Thread == binding.Conversation {
+					session.Agent = &Agent{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity, Profile: a.Profile, Label: a.Label}
+					session.TerminalStatus = *status
+				}
+			}
+		}
+	} else if session.TerminalStatus.Decision != (api.RequestDecision{}) {
+		session.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
 	}
 	session.Parent, session.Revision, session.ParentUnresolved = nil, row.ParentRevision, row.ParentUnresolved
 	session.Family, session.Detached = row.Family, row.Detached
