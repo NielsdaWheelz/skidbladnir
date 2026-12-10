@@ -475,13 +475,13 @@ profiles:                    # ordered; [] is valid and the installed default
    a label names the profile's account; skid shows the provider beside it as a
    mark or a word ([identity](design-language.md#4-voice)). two profiles may not
    share a provider and case-folded label, so clients never add a key to tell
-   them apart. a provider-less label renders bare, so it may not be `terminal`,
-   the plain terminal choice. no label may be `unknown` or `unverified`, which
-   would read as an unmatched profile (`⬡ unknown`) or an unverified agy account
-   (`✦ unverified`). an error names `label`, or `name` when the label defaulted.
-   the guide: name the account, never the provider;
-   lowercase; at most 9 cells, so the mark form fits the usage band's 11-cell
-   name; digits spaced (`work 2`).
+   them apart. a provider-less label renders bare, so its case-folded form may
+   not be `terminal`, the plain terminal choice. no label may fold to `unknown`
+   or `unverified`, which would read as an unmatched profile (`⬡ unknown`) or
+   an unverified agy account (`✦ unverified`). an error names `label`, or
+   `name` when the label defaulted. the guide: name the account, never the
+   provider; lowercase; at most 9 cells, so the mark form fits the usage band's
+   11-cell name; digits spaced (`work 2`).
 4. `default_machine` is checked against the fleet's machine names
    case-insensitively at acceptance. A removed machine still named there makes the
    next apply `ConfigInvalid`; until then a default naming no member resolves to
@@ -2084,8 +2084,8 @@ backspace deletes one character and `ctrl-u` empties the box. from the first
 character the body is a view of its own, outside the strip's order: every
 retained session on every machine for which each typed word, ignoring case,
 is inside its name, its group heading, its listing machine's label, its
-profile cell or its working directory. status does not match. rows are flat
-in `all`'s order under their own group's headings. the box shows `/`, the words and `m of n`, listed of retained.
+agent's words form (`claude · work 2`) or its working directory. status does
+not match. rows are flat in `all`'s order under their own group's headings. the box shows `/`, the words and `m of n`, listed of retained.
 the count gives way before the words' head. results follow inventory. a
 highlighted row that stops matching stays as a guest, uncounted, with `no
 longer matches` in its caption. an edit keeps the highlight on its row while
@@ -2148,7 +2148,7 @@ keeps the cursor in place.
 
 the caption names the session and listing host, then the status label and
 its stale or guest markers as applicable, then the host's detail, then the
-agent's words form in quiet.
+agent's words form in quiet, ahead of `subscriber unverified`.
 a nested row names its own group when it differs from the visible root heading.
 `children in all` means a known direct child is visible there and hidden here.
 these hints precede optional place, which yields before the words form.
@@ -3164,10 +3164,9 @@ The wrapping footer has one profile/host cluster and the directory:
 | Resolved remote | `[profile · ]running on <execution machine> · terminal on <machine>` | The remote cwd, else `directory unavailable` |
 | Unresolved remote | `remote context unknown · terminal on <machine>` | None |
 
-The profile is the agent's mark form: `✻ work 2` for a matched profile,
-`⬡ unknown` for an unmatched codex or claude profile and `✦ unverified` for an
-agy agent without a verified account. A plain pane reads `$` and has no
-profile. The row gets its profile from the observed agent. The directory moves whole to a second line and
+The profile is the agent's mark form ([identity](design-language.md#4-voice)).
+A plain pane reads `$` and has no profile. The row gets its profile from the
+observed agent. The directory moves whole to a second line and
 start-ellipsizes only when wider than a line. In needs input a last line names
 the group (`group: <label>` or `unassigned`) and the status words wrap in full.
 The terminal's session sheet shows the sign, label, detail and evidence, and

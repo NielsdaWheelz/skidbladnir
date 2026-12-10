@@ -108,7 +108,8 @@ sources the provenance ledger (§2) cites, and uses the canonical copy in the
 
 An agent's identity has two forms. Attribute lanes, chips and headings take the
 mark form: the provider's mark (§5), one space, then the account label.
-Sentences, human CLI output and the browser caption take the words form; a
+Sentences, human CLI output and the browser caption take the words form, whose
+provider word is the command the owner types (`codex`, `claude`, `agy`); a
 provider named in a sentence stays a word. Every identity names its provider,
 by mark or by word, unless its profile has none; only the provider kind names
 it twice. Only one owner per runtime composes a provider with a label, model or
@@ -126,9 +127,9 @@ word; every surface takes its forms from that owner.
 The label slot names an account, so the two exceptional kinds say what is wrong
 with the account, noun first, as `directory unavailable` does. A profile key is
 not a label: keys stay in `--json` and `skid info`, and the create fold carries
-no `(key)` suffix. The words form teaches the marks: the browser caption
-speaks it for the cursor row and the phone's session sheet for every agent
-session, and `⬡ codex` and its kin label provider filters.
+no `(key)` suffix. The words form teaches the marks: the phone's session sheet
+speaks it for every agent session, and `⬡ codex` and its kin label provider
+filters.
 
 Public prose (README, docs, AGENTS.md, the site, release notes) uses correct
 capitalization, with product names as their owners spell them: Tailscale, macOS,
@@ -206,7 +207,7 @@ JetBrains Mono has none of them.
 | --- | --- | --- | --- |
 | `codex` | `⬡` U+2B21 | `codex` | The OpenAI blossom's sixfold symmetry, cut to one facet (§6) |
 | `claude` | `✻` U+273B | `claude` | Claude Code's own: a spinner frame and its `✻ worked for …` turn line |
-| `antigravity` | `✦` U+2726 | `agy` | Gemini's four-point sparkle; Antigravity is the only Google provider |
+| `antigravity` | `✦` U+2726 | `agy` | Gemini's four-point sparkle; Antigravity is Google's agent |
 
 Pressure history and detail rows keep Normal Moss · Warm Gold ·
 Hot Ember · Unknown/missing Muted · Informational Frost. The collapsed pressure
@@ -708,8 +709,6 @@ work line, the Fable underline, the pointer's underline and usage readings'
 staleness are style-only.
 The caption can repeat `work continues` for the cursor row, and the
 Fable column keeps Fable's number. The signs and provider marks are text glyphs.
-The caption speaks the cursor row's identity in its words form, in quiet,
-after the status and before `subscriber unverified`, so place yields first.
 The browser has no boxes, fret or runes. Its one motion is the usage
 band's reveal, a gold chomper that crosses each weekly gauge's spent part once
 when `u` shows the band. This exception applies to §1.4, §1.6, §12, §14, §15

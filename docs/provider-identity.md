@@ -193,7 +193,7 @@ the prs split by runtime, so no file belongs to two of them.
 3. **android**: `AgentIdentity.kt`, android row validation of profile⇔label, and every android row above. net negative loc.
 4. **dev-server** (other repo, after the release): `assets/skidbladnir/config.yaml` labels per the guide.
 
-1–3 ship in one release. ship order is clients then config. an old client with new labels would show `work` without its provider, which breaks i1. a new client with old labels shows `✻ Claude · Work`, which is ugly but correct. codex and claude labels come from the yaml, so they change only when the config does. the agy row's label comes from `render.go`, so it changes when dev-server pins the release and its `skid apply` re-renders: install the apk and every desktop before that pin.
+1–3 ship in one release, so main is not released between the first of them to merge and the last. ship order is clients then config. an old client with new labels would show `work` without its provider, which breaks i1. a new client with old labels shows `✻ Claude · Work`, which is ugly but correct. codex and claude labels come from the yaml, so they change only when the config does. the agy row's label comes from `render.go`, so it changes when dev-server pins the release and its `skid apply` re-renders: install the apk and every desktop before that pin.
 
 ## acceptance
 
