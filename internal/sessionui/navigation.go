@@ -317,6 +317,7 @@ type treeNode struct {
 func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Reference) {
 	m.sessionLineage = projectLineage(m.peers)
 	m.firstQueued = ""
+	m.rail.queued = 0
 	firstRank := math.MaxInt
 	if m.expanded == nil {
 		m.expanded = make(map[api.SessionRef]bool)
@@ -343,8 +344,11 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		if session.Parent == nil && !session.ParentUnresolved || session.TerminalStatus.Interaction.Request() {
 			sign := m.statusView(node.row).Sign
 			node.queueRank = fleetview.QueueRank(sign)
-			if node.queueRank >= 0 && node.queueRank < firstRank {
-				m.firstQueued, firstRank = sign, node.queueRank
+			if node.queueRank >= 0 {
+				m.rail.queued++
+				if node.queueRank < firstRank {
+					m.firstQueued, firstRank = sign, node.queueRank
+				}
 			}
 			if sign == api.SignRequest && session.TerminalStatus.Decision.Valid() {
 				for p := node.relatedParent; p != nil; p = p.relatedParent {

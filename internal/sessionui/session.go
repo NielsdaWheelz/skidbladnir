@@ -182,7 +182,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m := &model{
 		ground: terminalGround(output),
 		ctx:    browserContext, client: client, inputTTY: tty,
-		rail:   rail{client: compositorClient, state: state},
+		rail:   rail{client: compositorClient, state: state, title: "skid"},
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(), zone: viewerZone(),
 	}
 	m.relaunch = browserRelaunch{current: release}
@@ -274,6 +274,15 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	if result, ok := message.(titleSet); ok {
+		m.rail.titleBusy = false
+		if result.err != nil {
+			m.rail.title = ""
+			return m, nil
+		}
+		m.rail.title = result.title
+		return m, m.updateTitle()
+	}
 	switch review := message.(type) {
 	case closeReviewAccepted:
 		m.acceptCloseReview(review)
@@ -374,7 +383,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
 			m.status.inspection = nil
 		}
-		next = tea.Batch(next, m.status.wake(m.statusForeground()))
+		next = tea.Batch(next, m.status.wake(m.statusForeground()), m.updateTitle())
 	}()
 	if copied, ok := message.(passageClipboardResult); ok {
 		m.status.completeClipboard(copied)
