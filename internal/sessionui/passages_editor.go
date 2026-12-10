@@ -426,6 +426,14 @@ func (p *passageView) persist() bool {
 	return true
 }
 
+// Draft segments are immutable after admission. Keep the parsed field
+// document usable across an acknowledgement of those exact same values.
+func (s *passageEditorState) adoptDraft(segments []api.ReviewSegment) {
+	if !reflect.DeepEqual(s.Draft, segments) {
+		s.Draft = slices.Clone(segments)
+	}
+}
+
 func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 	if editor == nil || p.local.Edit != nil || p.local.Delivery != nil {
 		return
@@ -470,9 +478,7 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		return
 	}
 	p.local.ID, p.local.Revision = editor.ID, editor.Revision
-	if !reflect.DeepEqual(p.local.Draft, editor.Segments) {
-		p.local.Draft = slices.Clone(editor.Segments)
-	}
+	p.local.adoptDraft(editor.Segments)
 	p.local.MainThreads = slices.Clone(editor.ThreadReferences)
 	p.local.Base = slices.Clone(editor.Segments)
 	p.local.Caret = min(p.local.Caret, len(p.mainField.document(p.local.Draft)))
@@ -742,7 +748,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		p.local.Base = slices.Clone(editor.Segments)
 
 		if !p.local.Dirty {
-			p.local.Draft = slices.Clone(editor.Segments)
+			p.local.adoptDraft(editor.Segments)
 			p.local.MainThreads = slices.Clone(editor.ThreadReferences)
 		} else if editor.ID != result.Editor.ID || editor.Observation.Epoch != result.Editor.Observation.Epoch ||
 			result.AppliedRevision != 0 && editor.Revision != result.AppliedRevision {
