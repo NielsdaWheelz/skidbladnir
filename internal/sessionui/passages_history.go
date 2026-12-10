@@ -210,42 +210,37 @@ func (p *passageView) restoreInputHistory(h *passageInputHistory) tea.Cmd {
 	}
 }
 
-func (p *passageView) paintInputHistory(line func(int, string)) {
+func (p *passageView) inputHistoryPage() (pageContent, string) {
 	h := p.inputHistory
-	title := "Find previous input"
+	page := pageContent{title: "find previous input"}
+	keys := "↑↓ choose · enter restore · esc back"
 	if h.target.Foreground.Provider == "Claude" {
+		keys += " · ctrl+s scope"
 		switch h.scope {
 		case "session":
-			title += " · this session"
+			page.title += " · this session"
 		case "project":
-			title += " · this project"
+			page.title += " · this project"
 		default:
-			title += " · everywhere"
+			page.title += " · everywhere"
 		}
 	}
-	line(0, title)
-	p.paintReaderField(line, 1, "search  ", &h.query, 1, !h.saving)
+	const prefix = "search  "
+	page.lead = line{{text: prefix}}
+	if rows := h.query.paint(p.textW-1-len(prefix), 1, !h.saving, nil); len(rows) != 0 {
+		page.lead = append(page.lead, rows[0]...)
+	}
 	if h.loading {
-		line(3, "Searching…")
+		page.empty = "searching…"
 	} else if len(h.list.Entries) == 0 && p.browser.status.result() == nil {
-		line(3, "No matching inputs")
+		page.empty = "no matching inputs"
 	} else {
-		count := max(1, p.height-5)
-		first := max(0, h.row-count+1)
-		for i, entry := range h.list.Entries[first:min(len(h.list.Entries), first+count)] {
-			cursor := "  "
-			if first+i == h.row {
-				cursor = "> "
-			}
-			line(3+i, cursor+displaytext.SingleLine(entry.Text))
+		for _, entry := range h.list.Entries {
+			page.rows = append(page.rows, line{{text: displaytext.SingleLine(entry.Text)}})
 		}
-	}
-	hint := "↑/↓ choose · enter restore to draft · esc cancel"
-	if h.target.Foreground.Provider == "Claude" {
-		hint += " · ctrl+s scope"
 	}
 	if h.list.More {
-		hint += " · results limited"
+		keys += " · results limited"
 	}
-	p.paintModalFooter(line, hint)
+	return page, keys
 }

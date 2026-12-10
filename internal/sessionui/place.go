@@ -11,6 +11,7 @@ const pageTitle, pageBody = 1, 3 // stage rows 2 and 4
 
 type pageContent struct {
 	title, empty string
+	lead         line
 	rows         []line
 	more         map[int][]line // continuation lines, not additional cursor stops
 	focus        map[int]int    // focused field within a row's continuation
@@ -112,6 +113,9 @@ func (c pageContent) lineAt(row int) int {
 }
 
 func pagePosition(c pageContent, cursor, top, room int) (int, int) {
+	if c.lead != nil {
+		room--
+	}
 	room = max(1, room)
 	cursor = min(max(0, cursor), max(0, len(c.rows)-1))
 	first := c.lineAt(cursor) + c.focus[cursor]
@@ -126,12 +130,17 @@ func pageFrame(content pageContent, cursor, top, width, height int) []line {
 		count := fmt.Sprintf("%d of %d", min(cursor+1, len(content.rows)), len(content.rows))
 		rows[pageTitle] = barClip(line{{text: " " + content.title, bold: true}, {text: "  " + count, role: quietRole}}, width)
 	}
-	if height > pageBody && len(content.rows) == 0 {
-		rows[pageBody] = barClip(line{{text: " " + content.empty, role: quietRole}}, width)
+	body := pageBody
+	if height > body && content.lead != nil {
+		rows[body] = barClip(append(line{{text: " "}}, content.lead...), width)
+		body++
 	}
-	y := pageBody - top
+	if height > body && len(content.rows) == 0 && content.empty != "" {
+		rows[body] = barClip(line{{text: " " + content.empty, role: quietRole}}, width)
+	}
+	y := body - top
 	put := func(mark span, row line) {
-		if y >= pageBody && y < height {
+		if y >= body && y < height {
 			rows[y] = barClip(append(line{mark}, row...), width)
 		}
 		y++

@@ -248,7 +248,15 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		return lines, nil
 	}
 	if p.inputHistory != nil {
-		p.paintInputHistory(stage)
+		page, keys := p.inputHistoryPage()
+		p.keysPaint.words = keys
+		cursor, top := pagePosition(page, p.inputHistory.row, 0, height-pageBody)
+		for y, row := range pageFrame(page, cursor, top, p.textW, height) {
+			if len(row) != 0 {
+				p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, y)
+				stage(y, p.ground.renderLine(row))
+			}
+		}
 		return lines, nil
 	}
 	if p.threadPicker != nil {
