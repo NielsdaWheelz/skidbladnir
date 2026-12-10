@@ -468,6 +468,9 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 		}
 	}
 	won, err := s.arm(ctx, key, record.instance, permit, selected.admission, replacement, choice)
+	if errors.Is(err, errRecoveryAlreadyOpen) {
+		return s.refuseReservation(ctx, key, record, nil, err.Error())
+	}
 	if choice != nil && (errors.Is(err, ErrFamilyChanged) || errors.Is(err, errRecoverySessionChanged) || errors.Is(err, ErrBinding)) {
 		return s.refuseReservation(ctx, key, record, nil, "the recovery session or its writer changed")
 	}
@@ -1054,7 +1057,14 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 			}
 		}
 		var exit any
-		if phase == "refused" && permit.RecoverySettings != nil {
+		if permit.Destination != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT coalesce(nullif(i.name,''),r.profile),i.group_name,r.cwd
+				FROM instance i JOIN recovery_session r ON r.instance=i.id WHERE i.id=?`, instance).
+				Scan(&display.name, &display.group, &display.workspace); err != nil {
+				return err
+			}
+		}
+		if phase == "refused" && (permit.RecoverySettings != nil || permit.Destination != nil) {
 			// The effect owner proved revocation. The refusal receipt
 			// remains immutable, while this instance holds no custody.
 			phase, exit = "ended", "recovery_dispatch_revoked/"+key.String()

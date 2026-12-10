@@ -43,11 +43,13 @@ type ExactResumeCreate struct {
 }
 
 // ResolveRecoveryCreate selects a conversation. The slot, not the request,
-// supplies account, launch settings, and destination.
+// supplies account and destination. An explicit choice can use the current
+// native profile when the original launch settings were never observed.
 type ResolveRecoveryCreate struct {
-	SessionID        RecoverySessionID `json:"sessionId" required:"true"`
-	ExpectedRevision int64             `json:"expectedRevision" required:"true"`
-	Saved            SavedAddress      `json:"saved" required:"true"`
+	UseProfileSettings bool              `json:"useProfileSettings,omitempty"`
+	SessionID          RecoverySessionID `json:"sessionId" required:"true"`
+	ExpectedRevision   int64             `json:"expectedRevision" required:"true"`
+	Saved              SavedAddress      `json:"saved" required:"true"`
 }
 
 func (c ResolveRecoveryCreate) Valid() bool {

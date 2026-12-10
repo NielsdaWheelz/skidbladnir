@@ -58,9 +58,11 @@ func (m *model) reconcileShelfRoom() {
 }
 
 type recoveryChoice struct {
-	slot      api.RecoverySlotRef
-	scope     retainedScope
-	authority api.HostIdentity
+	query              string
+	useProfileSettings bool
+	slot               api.RecoverySlotRef
+	scope              retainedScope
+	authority          api.HostIdentity
 }
 type savedBrowser struct {
 	recovery                      *recoveryChoice
@@ -139,10 +141,10 @@ func (m *model) savedScopeProblem(scope retainedScope) string {
 		return "machine inventory unavailable"
 	}
 	if choice := m.savedBrowser.recovery; choice != nil && scope == choice.scope {
-		if m.peers[i].LifecycleAuthority != nil && m.peers[i].LifecycleAuthority.HostIdentity == choice.authority {
+		if m.currentRecoveryPeer(*choice, false) != nil {
 			return ""
 		}
-		return "host enrollment changed · select the session again"
+		return "recovery changed · select the session again"
 	}
 	for _, p := range m.peers[i].Profiles {
 		if p.Supports(api.LaunchManaged) && p.Key == scope.profile && p.Provider == scope.provider && p.RetainedAccountScope() == scope.account && api.ValidSHA256(scope.account) {
@@ -190,6 +192,10 @@ func (m *model) observeSavedGroups() {
 func (m *model) savedGroup() (group.Label, bool) {
 	v := m.view
 	if v.kind == viewResume {
+		if m.savedBrowser.recovery != nil {
+			// Native history belongs to the provider account and can lack a Skid group.
+			return group.Label{}, false
+		}
 		v = m.savedBrowser.back
 	}
 	if v.kind == viewSearch {
@@ -288,7 +294,7 @@ func (m *model) refreshSavedCatalog(force bool) tea.Cmd {
 	closedOnly := m.view.kind != viewResume || b.closedOnly
 	roster := savedEnrollments(m.peers, closedOnly)
 	if choice := b.recovery; choice != nil && scope == choice.scope {
-		roster = []savedEnrollment{{scope: scope}}
+		roster = []savedEnrollment{{scope: scope, problem: m.savedScopeProblem(scope)}}
 	}
 	if scope != (retainedScope{}) {
 		roster = slices.DeleteFunc(roster, func(e savedEnrollment) bool {
@@ -412,6 +418,8 @@ func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedS
 				break
 			}
 		}
+	} else if b.recovery != nil {
+		b.query = b.recovery.query
 	} else if m.view.kind == viewSearch {
 		b.query = m.view.words
 	}
