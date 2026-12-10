@@ -122,7 +122,7 @@ func (m *model) chromeFor(dialog fold) frame {
 	}
 	pinned := f.shelf > 0
 	picker := dialog.savedConversationPicker()
-	showUsage := dialog.kind != foldQuota && dialog.kind != foldUsageHistory &&
+	showUsage := dialog.kind != foldUsage &&
 		!(pinned && picker && dialog.conversations.screen == "preview")
 	if m.band && showUsage {
 		f.band, f.bankedReads = m.usageBand(f.bandLimit(), f.width)
@@ -229,7 +229,7 @@ func (m *model) caption(f frame) line {
 			label += " on " + displaytext.SingleLine(machine)
 		}
 		caption = line{{text: ansi.Truncate(label, room, "…")}}
-	case m.cursor >= 0 && m.fold.kind != foldUsageHistory:
+	case m.cursor >= 0 && m.fold.kind != foldUsage:
 		caption = m.tableCaption(m.selectedEntry(), f, true, room)
 	}
 	if width >= 12 {
@@ -489,7 +489,7 @@ func (m *model) tableLines(f frame) []line {
 		row := *entry.owner
 		ref := row.Session.Ref.SessionRef()
 		node := m.tree[ref]
-		selected := index == m.cursor && !m.fold.savedConversationPicker() && m.fold.kind != foldUsageHistory
+		selected := index == m.cursor && !m.fold.savedConversationPicker() && m.fold.kind != foldUsage
 		sign := m.rowSign(row)
 		if entry.attention.id != "" {
 			sign = signSpan(api.SignRequest)

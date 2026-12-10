@@ -576,12 +576,12 @@ steps until it clears both fills.
 
 | role | carries | dark | light | plain |
 | --- | --- | --- | --- | --- |
-| ink | names, labels, notices, focused input; the band's names, numbers, heavy line, stems and an exhausted general window's countdown | default | default | default |
-| quiet | group, profile, model, place, a tab’s number, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
+| ink | names, labels, notices, focused input; the band's names, numbers, heavy line, stems and an exhausted general window's countdown; the usage page's amounts, heavy line, stems, `used up`, banked count, marked reset and ledger values | default | default | default |
+| quiet | group, profile, model, place, a tab’s number, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows; the usage page's row labels, identity, light line, `╌`, countdowns, clocks, ages under an hour and the marks `—`, `no price`, `your price`, `partial`, `not kept` and `reading…` | derived | derived | faint |
 | faint | step bodies, notes, context and comments | derived | derived | faint |
 | muted | other status and client notes | quiet | quiet | `#AAA69D` |
-| gold | `▌`, `▐` and the dividers while the session has the keys, current view chevrons, focused chooser, a field's candidate, the search `/` while the box has the keys, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
-| ember | request or error, failed outcome, question | `#E46C55` | `#B23B24` | bright red |
+| gold | `▌`, `▐` and the dividers while the session has the keys, current view chevrons, focused chooser, a field's candidate, the search `/` while the box has the keys, the band's Fable underline and chomper, the usage page's `›` | `#D6A85F` | `#8A6416` | bright yellow |
+| ember | request or error, failed outcome, question; the ledger's `no answer` and `not counted` | `#E46C55` | `#B23B24` | bright red |
 | moss | ready, additions, strings | `#76B082` | `#3B7448` | `#76B082` |
 | frost | starting and working, the work line, code and file names | `#78A9C6` | `#2C6688` | `#78A9C6` |
 | bronze | wordmark block | `#CD7F32` | `#94561A` | reverse video |
@@ -599,7 +599,8 @@ dotted beneath the weekly gauge's cells, gold while current and quiet when
 faded. the control under the pointer carries a single underline in its text's
 colour.
 the cursor's lip in column 1 is gold `▌` while the browser has the keys and
-quiet `▏` while the session has them. every fold line carries gold `▌`.
+quiet `▏` while the session has them. every fold line carries gold `▌`, but
+on the usage page only the cursor's block or row carries it and the raise.
 every browser row reserves a lip, a sign or attention cell, one blank and a
 disclosure cell. names and fold text begin in column 5 at the root. children
 indent two cells per level. immediately before its name, a parent shows a
@@ -710,6 +711,31 @@ The browser has no boxes, fret or runes. Its one motion is the usage
 band's reveal, a gold chomper that crosses each weekly gauge's spent part once
 when `u` shows the band. This exception applies to §1.4, §1.6, §12, §14, §15
 and gold's row. See the [usage band](architecture.md#desktop-usage).
+
+the usage page draws every allowance window as one row: a label cell (`5h`,
+`7d`; blank without a length), the gauge track, the amount (`62%`, `—`
+unknown, a bare amount, `disabled`), the countdown and the clock (`17:23`
+today, `mon 19:10` within a week, `jan 2` later). every gauge on the page
+starts in one column. the track is the band's, its stem `┷ ┵ ┴` where the
+window's time left falls; quiet dashed `╌` cells run from what the week can
+fund to what fable has left, beside a `28% usable` note. from 62 cells a row
+is an indent of 2, a label of 6, 24 gauge cells, a 5-cell amount, the
+countdown and the clock; narrower, the clock goes first, then the indent,
+and the label and gauge shrink. a passed refill reads its age, or `passed`
+below 62 cells, and quiets its row. an account states one age, at the right
+edge of the name line within 78 cells: quiet under an hour and only from 62
+cells, muted italic from an hour; a line names its own age only when staler.
+the spend ledger reads label, bar, tokens and cost under bold heads, the bar
+a share of the section's largest cost in half cells. from 68 cells the label
+is 22 cells; narrower, it takes what the value leaves and ends in `…` when
+cut. a caveat
+is said once, a faint note under the ledger and a mark on each row it
+touches: `≈` a cost partly estimated from token counts, `no price` records
+without a cost, `—` no records, `your price` or `your price on 2 of 3` a
+custom price, `partial` and `not kept` a day retention cut, `reading…` a
+machine not yet answered. ember `no answer` marks a machine that failed and
+`not counted` one that answered for another range. two words never stand in
+for each other: `refill` is the scheduled event, `banked reset` the credit.
 
 the new-session fold has six rows. machine, profile, interface, directory
 and group each have a row. parent, name and extra dirs share the last row
