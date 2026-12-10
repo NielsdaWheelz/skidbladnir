@@ -279,8 +279,11 @@ private fun DwarfCollection(
     recovery?.let { (host, row) ->
         var showDialog by remember(host, row.slot, discard) { mutableStateOf(false) }
         if (showDialog) {
-            val liveSessions = machines.singleOrNull { it.machine.handle == host.host }?.inventory?.lastSnapshot()?.sessions.orEmpty()
-            RecoverySelection(host, row, discard, liveSessions, controller) { recovery = null }
+            val owner = machines.singleOrNull { it.machine.handle == host.host && it.canMutate }
+            val snapshot = (owner?.inventory as? InventoryState.Fresh)?.snapshot?.takeIf {
+                it.lifecycleAuthority == host && it.pendingRecovery.any { pending -> pending.slot == row.slot }
+            }
+            RecoverySelection(host, row, discard, snapshot?.sessions, controller) { recovery = null }
         } else {
             BackHandler { recovery = null }
             LaunchedEffect(host, row.slot, discard) {

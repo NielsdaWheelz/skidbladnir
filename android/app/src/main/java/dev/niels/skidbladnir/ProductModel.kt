@@ -439,5 +439,5 @@ internal val RecoveryState.label: String get() = when (this) {
     is RecoveryState.Choose -> value.reason.replace('_', ' ')
     is RecoveryState.Blocked -> "Blocked · " + value.reason.replace('_', ' ')
     is RecoveryState.Unverified -> if (value.reason == "close_unverified") "Close not yet verified"
-        else "Opened terminal · conversation unverified"
+        else value.reason.replace('_', ' ')
 }

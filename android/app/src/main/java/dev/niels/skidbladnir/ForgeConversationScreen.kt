@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import okio.utf8Size
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -219,27 +220,28 @@ private fun ConversationChoice(row: RetainedConversation, detail: String, enable
 
 @Composable
 internal fun RecoverySelection(
-    authority: HostIdentity, current: LifecycleCurrentRow, discard: Boolean, liveSessions: List<TmuxSession>,
+    authority: HostIdentity, current: LifecycleCurrentRow, discard: Boolean, liveSessions: List<TmuxSession>?,
     controller: SkidbladnirController, dismiss: () -> Unit,
 ) {
     val slot = current.slot
     val scope = rememberCoroutineScope()
     val chooseSettings = (current.state as? RecoveryState.Choose)?.value?.reason == "choose_reopen_settings"
-    var query by remember(slot) { mutableStateOf(current.candidate?.thread ?: if (chooseSettings) current.name.replace('-', ' ') else "") }
+    var query by remember(slot) { mutableStateOf(current.candidate?.nativeThread ?: if (chooseSettings) current.name.replace('-', ' ') else "") }
     var selected by remember(slot) { mutableStateOf<RetainedConversation?>(null) }
-    var shelf by remember(slot) { mutableStateOf("active") }
-    var result by remember(slot, query, shelf) { mutableStateOf<GatewayResult<RetainedConversations>?>(null) }
+    var shelf by remember(slot) { mutableStateOf("recent") }
+    var cursor by remember(slot, query, shelf) { mutableStateOf<String?>(null) }
+    var result by remember(slot, query, shelf, cursor, liveSessions != null) { mutableStateOf<GatewayResult<RetainedConversations>?>(null) }
     var status by remember(slot) { mutableStateOf<String?>(null) }
     var sending by remember(slot) { mutableStateOf(false) }
-    LaunchedEffect(authority, slot, query, shelf) {
-        if (!discard) result = controller.recoveryCatalog(authority, slot, query, shelf)
+    LaunchedEffect(authority, slot, query, shelf, cursor, liveSessions != null) {
+        if (!discard && liveSessions != null) result = controller.recoveryCatalog(authority, slot, query, shelf, cursor)
     }
     fun submit(conversation: ReviewConversation?) {
         if (sending || status != null) return
         sending = true
         val key = LifecycleOperationKey(authority.storeIncarnation, java.util.UUID.randomUUID().toString())
         scope.launch {
-            status = controller.changeRecovery(authority, slot, key, conversation)
+            status = controller.changeRecovery(authority, slot, key, conversation, conversation != null && chooseSettings)
             sending = false
         }
     }
@@ -257,19 +259,18 @@ internal fun RecoverySelection(
                 when {
                     status != null -> Text(checkNotNull(status))
                     sending -> Text("Checking recovery…")
+                    liveSessions == null -> Text("Recovery changed. Select the session again.")
                     !discard && selected != null -> {
                         val choice = requireNotNull(selected)
                         Text(choice.title)
                         Text(choice.conversation.thread)
-                        val matches = liveSessions.filter {
-                            val c = it.recoveryCandidate
-                            c != null && it.recoveryScope?.account == choice.conversation.account && it.recoveryScope?.provider == choice.conversation.provider &&
-                                choice.conversation.thread in setOf(c.thread, c.nativeThread)
+                        val matches = liveSessions.filter { it.matchesRecovery(choice.conversation) }
+                        for (session in matches) key(session.recoverySlot, session.lifecycleTargets) {
+                            TextButton(onClick = {
+                                if (controller.visitRecovery(authority, slot, choice.conversation, session)) dismiss()
+                                else status = "The selected terminal changed. Select the session again."
+                            }) { Text("Visit ${session.tmuxName} · ${session.activePaneId}") }
                         }
-                        for (session in matches) TextButton(onClick = {
-                            dismiss()
-                            controller.openTerminal(SessionTarget(authority.host, session))
-                        }) { Text("Visit ${session.tmuxName}") }
                         if (matches.isEmpty()) TextButton(onClick = { submit(choice.conversation) }) {
                             Text(if (chooseSettings) "Use ${current.scope?.profile} current permissions and defaults" else "Reopen with original settings")
                         }
@@ -277,18 +278,24 @@ internal fun RecoverySelection(
                     }
                     !discard -> {
                         OutlinedTextField(query, { if (it.utf8Size() <= 256 && !it.hasDisplayUnsafeCodePoint()) query = it }, label = { Text("Search conversations") })
-                        Row { for (value in listOf("active", "settled", "snoozed", "archived")) TextButton(onClick = { shelf = value }, enabled = shelf != value) { Text(value) } }
+                        Row { for (value in listOf("recent", "settled", "snoozed", "archived")) TextButton(onClick = { shelf = value }, enabled = shelf != value) { Text(value) } }
                         when (val page = result) {
                             null -> Text("Loading conversations…")
                             is GatewayResult.Failure -> Text("Catalog unavailable. Refresh the host and select this session again.")
                             is GatewayResult.Success -> {
                                 for (reason in page.value.partialReasons) Text(reason.notice)
-                                if (page.value.truncated) Text("More conversations match. Refine the search.")
+                                if (page.value.truncated && page.value.nextCursor == null) Text("More conversations match. Refine the search.")
+                                Row {
+                                    if (cursor != null) TextButton(onClick = { cursor = null }) { Text("First page") }
+                                    page.value.nextCursor?.let { next ->
+                                        TextButton(onClick = { cursor = next }) { Text("Next page") }
+                                    }
+                                }
                                 if (page.value.conversations.isEmpty()) Text("No matching conversations")
                                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
                                     items(page.value.conversations, key = { it.conversation.thread }) { row ->
                                         ConversationChoice(row, row.detail + " · " + row.updatedAt + "\n" + row.conversation.thread,
-                                            !sending && !row.archived, Modifier.fillMaxWidth()) { selected = row }
+                                            !sending && !row.archived && row.lifecycle?.state !in setOf("archived", "deleted"), Modifier.fillMaxWidth()) { selected = row }
                                     }
                                 }
                             }
@@ -298,7 +305,7 @@ internal fun RecoverySelection(
             }
         },
         confirmButton = {
-            if (discard && status == null) TextButton(onClick = { submit(null) }, enabled = !sending) { Text("Discard slot") }
+            if (discard && status == null) TextButton(onClick = { submit(null) }, enabled = !sending && liveSessions != null) { Text("Discard slot") }
         },
         dismissButton = { TextButton(onClick = dismiss) { Text(if (status == null) "Back" else "Done") } },
     )

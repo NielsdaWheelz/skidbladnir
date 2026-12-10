@@ -253,23 +253,23 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 			return nil
 		}
 		selected := p.target.row.Conversation
-		i := m.peerIndex(p.recovery.scope.machine)
-		if i < 0 || !m.peers[i].OK {
+		peer := m.currentRecoveryPeer(*p.recovery, false)
+		if peer == nil || p.target.scope != p.recovery.scope || !selected.MatchesAccount(p.recovery.scope.provider, p.recovery.scope.account) {
 			return nil
 		}
-		peer := m.peers[i]
 		for _, session := range peer.Sessions {
-			if session.Candidate == nil || session.Scope == nil || !selected.MatchesAccount(session.Scope.Provider, session.Scope.Account) ||
-				(selected.Thread != session.Candidate.Thread && selected.Thread != session.Candidate.NativeThread) {
+			raw, ok := recoveryTerminal(session, selected)
+			if !ok {
 				continue
 			}
-			owner := peer.Row(session)
-			target := sessionBrowserRow(&owner)
-			// Selecting the named terminal uses its pinned pane and generation.
-			options = append(options, option(fmt.Sprint(len(options)+1), "visit "+displaytext.SingleLine(session.Name), func(m *model) tea.Cmd {
-				back := m.leaveSavedBrowser()
-				return tea.Batch(back, m.openBrowserEntry(target))
-			}))
+			live, slot := *raw.Live, *session.Slot
+			visit := option("", "visit "+displaytext.SingleLine(session.Name)+" · "+raw.PaneID, func(m *model) tea.Cmd {
+				return m.visitRecovery(*p.recovery, selected, slot, live)
+			})
+			// The same ordinal may belong to a different pane after a refresh.
+			visit.keys = nil
+			visit.id = fmt.Sprintf("visit/%s/%d/%s/%v", slot.SessionID, slot.Revision, live.Address.Instance, live.Binding)
+			options = append(options, visit)
 		}
 		if len(options) == 0 {
 			label := "reopen with original settings"
@@ -279,7 +279,7 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 			options = append(options, option("y", label, func(m *model) tea.Cmd { return m.submitRecovery(*p.recovery, &selected) }))
 		}
 	case "discard recovery":
-		if p.recovery != nil {
+		if p.recovery != nil && m.currentRecoveryPeer(*p.recovery, true) != nil {
 			options = append(options, option("y", "discard this recovery slot", func(m *model) tea.Cmd { return m.submitRecovery(*p.recovery, nil) }))
 		}
 	case "filters":
@@ -439,6 +439,9 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 		return out
 	}
 	options := m.savedOptions(p)
+	if (p.screen == "reopen recovery" || p.screen == "discard recovery") && len(options) == 0 && len(out) < capacity {
+		return append(out, line{{text: "recovery changed · select the session again", role: quietRole}})
+	}
 	room := max(0, capacity-len(out))
 	pick := p.savedChoice(options)
 	if pick < 0 && p.choice != "" {

@@ -142,13 +142,23 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 		}
 		var page api.CurrentPage
 		if json.Unmarshal(body, &page) != nil || page.Rows == nil || len(page.Rows) > api.CurrentPageRows || page.ObservedAt.IsZero() {
+			// Older variants can fail the current row decoder before its header is checked.
+			var header struct {
+				CurrentProtocol string `json:"currentProtocol"`
+			}
+			if cursor == "" && json.Unmarshal(body, &header) == nil && header.CurrentProtocol != api.CurrentProtocol {
+				return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
+			}
 			return Peer{}, Failed("protocol_error", "not_sent").Error
 		}
 		if cursor == "" {
+			if page.CurrentProtocol != api.CurrentProtocol {
+				return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
+			}
 			if page.Authority == nil {
 				return Peer{}, Failed("protocol_error", "not_sent").Error
 			}
-			if page.Authority.Protocol != api.LifecycleProtocol || page.CurrentProtocol != api.CurrentProtocol {
+			if page.Authority.Protocol != api.LifecycleProtocol {
 				return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
 			}
 			if page.Authority.Host != target.Machine ||
@@ -336,7 +346,10 @@ func RecoveryLabel(state api.RecoveryCurrentState) string {
 	case "opening":
 		return "reopening…"
 	case "unverified":
-		return "opened terminal · conversation unverified"
+		if state.Reason == "close_unverified" {
+			return "close not yet verified"
+		}
+		return strings.ReplaceAll(state.Reason, "_", " ")
 	case "blocked":
 		return "blocked · " + strings.ReplaceAll(state.Reason, "_", " ")
 	}

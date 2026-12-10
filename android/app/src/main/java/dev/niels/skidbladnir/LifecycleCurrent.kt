@@ -30,6 +30,7 @@ internal fun decodeCurrentPage(raw: String, first: Boolean): LifecycleCurrentPag
     val page = productJson.parseToJsonElement(raw).jsonObject
     val protocol = page["currentProtocol"]
     if ((first || protocol != null) && protocol != JsonPrimitive(CURRENT_PROTOCOL)) throw LifecycleProtocolMismatch()
+    require(first || protocol == null)
     val common = setOf("slot", "state", "scope", "candidate", "name", "group", "workspace", "observed_at")
     val open = common + setOf("display", "agent", "parent", "status", "parentRevision", "parentUnresolved", "family", "detached")
     for (element in requireNotNull(page["rows"]).jsonArray) {
@@ -137,6 +138,15 @@ internal fun currentDisplay(
         }
         is LifecycleBinding.Managed -> shell.copy(open = SessionOpen("managed", BranchTarget(conversationId = binding.conversation)))
     })
+}
+
+internal fun TmuxSession.matchesRecovery(conversation: ReviewConversation): Boolean {
+    val c = recoveryCandidate ?: return false
+    val scope = recoveryScope ?: return false
+    val binding = lifecycleTargets.singleOrNull()?.binding
+    return recoverySlot != null && (binding is LifecycleBinding.Owned || binding is LifecycleBinding.Imported) &&
+        scope.provider == conversation.provider && scope.account == conversation.account &&
+        (conversation.thread == c.thread || conversation.thread == c.nativeThread)
 }
 
 internal fun currentEndpointFailure(status: Int, failure: GatewayFailure): GatewayFailure =

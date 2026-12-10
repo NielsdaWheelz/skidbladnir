@@ -706,28 +706,44 @@ internal class SkidbladnirController(
         return snapshot.pendingRecovery.singleOrNull { it.slot == slot }.takeIf { machine.canMutate && snapshot.lifecycleAuthority == authority }
     }
 
-    suspend fun recoveryCatalog(authority: HostIdentity, slot: RecoverySlot, query: String, shelf: String): GatewayResult<RetainedConversations> {
+    suspend fun recoveryCatalog(authority: HostIdentity, slot: RecoverySlot, query: String, shelf: String, cursor: String?): GatewayResult<RetainedConversations> {
         val row = currentRecovery(authority, slot)
         val scope = row?.scope
         val credential = machines.credential(authority.host)
         if (row?.state !is RecoveryState.Choose || scope == null || credential == null) return GatewayResult.Failure(GatewayFailure.Transport)
-        val page = GatewayClient.conversationCatalog(credential, scope.profile, null, query, shelf)
-        if (currentRecovery(authority, slot)?.scope != scope) return GatewayResult.Failure(GatewayFailure.Transport)
+        val page = GatewayClient.conversationCatalog(credential, scope.profile, null, query, shelf, view = "history", cursor = cursor)
+        val current = currentRecovery(authority, slot)
+        if (current?.state !is RecoveryState.Choose || current.scope != scope) return GatewayResult.Failure(GatewayFailure.Transport)
         if (page is GatewayResult.Success && page.value.conversations.any {
                 it.conversation.provider != scope.provider || it.conversation.account != scope.account || it.conversation.thread.isBlank()
             }) return GatewayResult.Failure(gatewayApiFailure("CatalogScopeChanged", "The catalog account changed."))
         return page
     }
 
-    suspend fun changeRecovery(authority: HostIdentity, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?): String {
+    fun visitRecovery(authority: HostIdentity, slot: RecoverySlot, conversation: ReviewConversation, offered: TmuxSession): Boolean {
+        val source = currentRecovery(authority, slot) ?: return false
+        if (source.state !is RecoveryState.Choose || source.scope?.provider != conversation.provider || source.scope.account != conversation.account) return false
+        val machine = machines[authority.host] ?: return false
+        val visit = machine.observedVisit(SessionTarget(authority.host, offered, authority.storeIncarnation)) ?: return false
+        if (visit.session.recoverySlot != offered.recoverySlot || !visit.session.matchesRecovery(conversation)) return false
+        claimNavigation()
+        enterTerminal(visit.machineHandle, visit.session, visitStore = visit.visitStore)
+        return true
+    }
+
+    suspend fun changeRecovery(authority: HostIdentity, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?, useProfileSettings: Boolean): String {
         val row = currentRecovery(authority, slot) ?: return "Recovery changed. Select the session again."
-        if (key.storeIncarnation != authority.storeIncarnation || conversation != null &&
-            (row.state !is RecoveryState.Choose || row.scope?.provider != conversation.provider || row.scope?.account != conversation.account)) {
+        val allowed = if (conversation == null) {
+            !useProfileSettings && (row.state is RecoveryState.Choose || row.state is RecoveryState.Blocked)
+        } else {
+            row.state is RecoveryState.Choose && row.scope?.provider == conversation.provider && row.scope.account == conversation.account &&
+                useProfileSettings == (row.state.value.reason == "choose_reopen_settings")
+        }
+        if (key.storeIncarnation != authority.storeIncarnation || !allowed) {
             return "Recovery changed. Select the session again."
         }
         val credential = machines.credential(authority.host) ?: return "Machine unavailable"
-        val result = GatewayClient.changeRecovery(credential, authority, slot, key, conversation,
-            conversation != null && (row.state as? RecoveryState.Choose)?.value?.reason == "choose_reopen_settings")
+        val result = GatewayClient.changeRecovery(credential, authority, slot, key, conversation, useProfileSettings)
         machines.refresh(authority.host)
         return when (result) {
             is GatewayResult.Success -> result.value
