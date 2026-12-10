@@ -13,4 +13,3 @@ the owner was asked to sign in on macbook. rerun the live claude cases in
 `docs/approvals-and-reader-focus.md` §11 from a disposable trusted project
 without changing account-wide grants. reopen the resulting receipts, including
 the persistent local rule's original and restored bytes.
-

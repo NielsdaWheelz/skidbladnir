@@ -208,7 +208,7 @@ func RequestReceiptWords(receipt api.Receipt, provider, selected string) string 
 				}
 			}
 			if winner.Option != nil {
-				where += ": " + winner.Option.Label
+				where += " · " + winner.Option.Label
 			}
 			return "already answered " + where
 		case api.ReasonWithdrawn:

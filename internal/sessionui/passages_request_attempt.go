@@ -29,15 +29,24 @@ func (a *requestAttempts) UnmarshalJSON(data []byte) error {
 	var entries map[string]json.RawMessage
 	_ = json.Unmarshal(data, &entries)
 	*a = make(requestAttempts, len(entries))
-	for handle, data := range entries {
+	for action, data := range entries {
 		var e requestAttempt
-		if json.Unmarshal(data, &e) == nil && e.Request.Handle == handle && e.Request.Valid() &&
+		if json.Unmarshal(data, &e) == nil && e.Action == action && e.Request.Valid() &&
 			api.ValidUUID(e.Action) && api.ValidUUID(e.Target.Thread) && e.Index >= 0 &&
-			(e.Receipt == nil || e.Receipt.Handle == handle && e.Receipt.Action == e.Action) {
-			(*a)[handle] = e
+			(e.Receipt == nil || e.Receipt.Handle == e.Request.Handle && e.Receipt.Action == action) {
+			(*a)[action] = e
 		}
 	}
 	return nil
+}
+
+func (a requestAttempts) forHandle(handle string) (requestAttempt, bool) {
+	for _, attempt := range a {
+		if attempt.Request.Handle == handle {
+			return attempt, true
+		}
+	}
+	return requestAttempt{}, false
 }
 
 type requestResult struct {
@@ -54,8 +63,8 @@ func (p *passageView) openCardRequests() []api.Request {
 		open = slices.Clone(p.latest.Awaiting.Requests)
 	}
 	var settled []requestAttempt
-	for handle, a := range p.local.RequestAttempts {
-		if p.receiptInReader(a.Target) && !slices.ContainsFunc(open, func(r api.Request) bool { return r.Handle == handle }) {
+	for _, a := range p.local.RequestAttempts {
+		if p.receiptInReader(a.Target) && !slices.ContainsFunc(open, func(r api.Request) bool { return r.Handle == a.Request.Handle }) {
 			settled = append(settled, a)
 		}
 	}
@@ -88,9 +97,17 @@ func (p *passageView) answerCard(request api.Request, answer api.Answer, label s
 	if p.local.RequestAttempts == nil {
 		p.local.RequestAttempts = make(requestAttempts)
 	}
-	p.local.RequestAttempts[request.Handle] = a
+	prior, exists := p.local.RequestAttempts.forHandle(request.Handle)
+	if exists && !prior.retryable() {
+		return nil
+	}
+	delete(p.local.RequestAttempts, prior.Action)
+	p.local.RequestAttempts[a.Action] = a
 	if !p.persist() {
-		delete(p.local.RequestAttempts, request.Handle)
+		delete(p.local.RequestAttempts, a.Action)
+		if exists {
+			p.local.RequestAttempts[prior.Action] = prior
+		}
 		return nil
 	}
 	delete(p.requestFailure, request.Handle)
@@ -98,7 +115,7 @@ func (p *passageView) answerCard(request api.Request, answer api.Answer, label s
 }
 
 func (p *passageView) observeCard(handle string) tea.Cmd {
-	a, ok := p.local.RequestAttempts[handle]
+	a, ok := p.local.RequestAttempts.forHandle(handle)
 	if !ok || p.requestFlight != "" || !p.receiptInReader(a.Target) {
 		return nil
 	}
@@ -139,20 +156,20 @@ func (p *passageView) callCard(a requestAttempt, answer *api.Answer) tea.Cmd {
 func (p *passageView) settleRequestCard(result requestResult) {
 	a := result.attempt
 	handle := a.Request.Handle
-	if p.requestFlight != a.Action || p.local.RequestAttempts[handle].Action != a.Action {
+	if _, exists := p.local.RequestAttempts[a.Action]; p.requestFlight != a.Action || !exists {
 		return
 	}
 	p.requestFlight, p.requestChecking = "", false
 	if result.err == nil {
 		a.Receipt = &result.receipt
-		p.local.RequestAttempts[handle] = a
+		p.local.RequestAttempts[a.Action] = a
 		if a.Receipt.State == api.ReceiptResponded {
 			delete(p.requestForms, handle)
 		}
 	} else {
 		var failure *fleetclient.Failure
 		if !result.observe && errors.As(result.err, &failure) && failure.Dispatch == "not_sent" {
-			delete(p.local.RequestAttempts, handle)
+			delete(p.local.RequestAttempts, a.Action)
 			if p.requestFailure == nil {
 				p.requestFailure = make(map[string]string)
 			}
@@ -168,6 +185,11 @@ func (a requestAttempt) receiptFinal() bool {
 	return a.Receipt != nil && a.Receipt.State != api.ReceiptRecorded && a.Receipt.State != api.ReceiptWriting
 }
 
+func (a requestAttempt) retryable() bool {
+	r := a.Receipt
+	return r != nil && (r.State == api.ReceiptVoid || r.State == api.ReceiptRefused && r.Reason == api.ReasonInvalid)
+}
+
 func (p *passageView) clearPaintedRequest() {
 	if p.focus != passagePending || p.item.id != p.requestEdit.handle {
 		p.requestEdit = requestCardEdit{}
@@ -178,11 +200,10 @@ func (p *passageView) clearPaintedRequest() {
 		return
 	}
 	p.paintedReceipt = ""
-	a := p.local.RequestAttempts[handle]
-	if a.receiptFinal() {
-		delete(p.local.RequestAttempts, handle)
+	if a, _ := p.local.RequestAttempts.forHandle(handle); a.receiptFinal() {
+		delete(p.local.RequestAttempts, a.Action)
 		if !p.persist() {
-			p.local.RequestAttempts[handle] = a
+			p.local.RequestAttempts[a.Action] = a
 		}
 	}
 }
