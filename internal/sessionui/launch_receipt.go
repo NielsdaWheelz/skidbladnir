@@ -599,7 +599,7 @@ func (m *model) settleLaunch(v launchSettled) tea.Cmd {
 			parked.submission = nil
 			parked.refusal = displaytext.SingleLine(v.reason)
 			if v.keepDraft && parked.focus != v.field {
-				parked.focus, parked.text, parked.pick.choice = v.field, "", nil
+				parked.focus, parked.filter, parked.pick.choice = v.field, field{}, nil
 			}
 		} else {
 			m.parkedLaunch = nil

@@ -71,7 +71,7 @@ func TestCreateFormWalk(t *testing.T) {
 				}
 				if f.machine.Handle != next.machine.Handle || f.agent().profile != next.agent().profile {
 					if len(next.extraDirs.selected()) != 0 || len(next.worktreeRepos.selected()) != 0 ||
-						next.extraDirs.pending != "" || next.worktreeRepos.pending != "" || next.trustedExtraDirs != (retainedScope{}) {
+						next.extraDirs.pending.text() != "" || next.worktreeRepos.pending.text() != "" || next.trustedExtraDirs != (retainedScope{}) {
 						fail("changed scope kept directory consent")
 					}
 				}
