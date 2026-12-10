@@ -114,9 +114,10 @@ func QuestionQueueEdited(stateDir, socket string, receipt api.ReviewReceipt, gro
 	return entry.QuestionOriginalSHA256 != entry.QuestionEffectiveSHA256, nil
 }
 
-// QueueRecovery describes the edited input that the writer kept for a reversible
+// QueueRecovery describes the input that the writer kept for a reversible
 // refusal or recall. Upload is the sealed spool that still owns its bytes.
 type QueueRecovery struct {
+	Edited      bool                    `json:"-"`
 	Segments    []api.ReviewSegment     `json:"segments,omitempty"`
 	Message     api.ReviewQueuedMessage `json:"message"`
 	Upload      string                  `json:"upload"`
@@ -135,6 +136,7 @@ func RecoveredQueue(stateDir, socket string, receipt api.ReviewReceipt) *QueueRe
 		len(recovered.Message.Attachments) > 0 && !api.ValidUUID(recovered.Upload) {
 		return nil
 	}
+	recovered.Edited = entry.QueueRevision != ""
 	return recovered
 }
 

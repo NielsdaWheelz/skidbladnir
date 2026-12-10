@@ -311,9 +311,10 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, command
 	}
 	if k, ok := message.(tea.KeyPressMsg); ok {
-		if !enterKey(k.String()) {
+		p, name := m.chat(), k.String()
+		if !enterKey(name) {
 			m.enterUntil = time.Time{}
-		} else if m.keysOwner() != keysTenant || m.now.Before(m.enterUntil) {
+		} else if m.keysOwner() != keysTenant || p != nil && p.focus == passagePending && name == "enter" || m.now.Before(m.enterUntil) {
 			held := m.now.Before(m.enterUntil)
 			m.enterUntil = m.now.Add(enterQuiet)
 			if held {
@@ -371,7 +372,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if action := m.side.browser; action != nil && (!action.current(m) || m.chat() != nil) {
 			m.side.browser = nil
 		}
-		m.reconcileShelfRoom()
+		m.reconcileSavedRows()
 		if placeBrowser {
 			m.reconcileQuotaDetails()
 			frame := m.viewport()
@@ -385,8 +386,16 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 
 	}()
-	if copied, ok := message.(passageClipboardResult); ok {
-		m.status.completeClipboard(copied)
+	switch message := message.(type) {
+	case passageClipboardResult:
+		m.status.completeClipboard(message)
+		return m, nil
+	case approvalURLResult:
+		var result statusResult = statusReceipt{"opened approval link"}
+		if message.err != nil {
+			result = statusFailure{"could not open link here · y copy link"}
+		}
+		m.status.finish(message.operation, result)
 		return m, nil
 	}
 	if route := m.navRoute; route != nil {

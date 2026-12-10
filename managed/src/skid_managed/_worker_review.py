@@ -12,7 +12,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from time import time_ns
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID, uuid4
 
 from wcwidth import iter_graphemes
@@ -589,17 +589,6 @@ class ReviewInputs:
                 entry["input_account"] = self.account
         if request.get("operation") in ("project.promote", "session.restart"):
             entry["operation"] = request["operation"]
-        if request.get("op") == "interaction-answer":
-            if "question_file_count" in request:
-                entry["question_file_count"] = request["question_file_count"]
-                entry["question_image_bytes"] = request["question_image_bytes"]
-                entry["question_source"] = request["question_source"]
-                entry["question_names"] = request["question_names"]
-            entry.update(
-                interaction_id=request["interaction_id"],
-                native_id=request["native_id"],
-                work_id=request["work_id"],
-            )
         if request.get("want_result") is True:
             entry["want_result"] = True
         if home := request.get("home"):
@@ -625,117 +614,6 @@ class ReviewInputs:
             }
         self.save()
         return entry, True
-
-    def answer(
-        self,
-        request: dict[str, Any],
-        prompt: dict[str, Any] | None,
-        deliver: Callable[[], str],
-        *,
-        file_source: tuple[str, str] | None = None,
-    ) -> dict[str, Any]:
-        action = request["action_id"]
-        fingerprint = _digest({**request, "op": "interaction-answer"})
-        if prior := self.entries.get(action):
-            if (
-                prior.get("interaction_id") != request["interaction_id"]
-                or prior.get("request_digest") != fingerprint
-            ):
-                return {"state": "changed"}
-            if prior["state"] == "refused" and request["op"] == "interaction-answer":
-                return {"state": prior["reason"]}
-            return self.receipt(prior)
-        if request["op"] == "interaction-answer-observe":
-            return {"state": "missing"}
-        if (
-            prompt is None
-            or request["epoch"] != self.epoch
-            or request["thread"] != self.data["thread"]
-        ):
-            return {"state": "changed"}
-        parts = request.get("attachments", [])
-        if "attachments" in request and (
-            not isinstance(parts, list) or not parts or len(parts) > 100
-            or any(
-                not isinstance(p, dict) or p.get("kind") not in ("image", "file")
-                or not isinstance(p.get("name"), str) or not p["name"]
-                or type(p.get("length")) is not int or p["length"] <= 0
-                for p in parts
-            )
-        ):
-            return {"state": "invalid"}
-        image_bytes = sum(p["length"] for p in parts if p["kind"] == "image")
-        if parts:
-            request_id = prompt.get("request_id")
-            if not request_id or file_source is None:
-                return {"state": "invalid"}
-            previous = [
-                entry for entry in self.entries.values()
-                if entry.get("epoch") == self.epoch and entry.get("native_id") == request_id
-                and entry["state"] != "refused"
-            ]
-            count = len(parts) + sum(e.get("question_file_count", 0) for e in previous)
-            if (
-                count > 100
-                or image_bytes + sum(e.get("question_image_bytes", 0) for e in previous) > 80 << 20
-            ):
-                return {"state": "invalid"}
-        entry, _ = self.reserve(
-            {
-                **request,
-                "digest": fingerprint,
-                "native_id": prompt.get("request_id", ""),
-                "work_id": prompt.get("work_id", ""),
-                **(
-                    {
-                        "question_file_count": len(parts),
-                        "question_image_bytes": image_bytes,
-                        "question_source": file_source,
-                        "question_names": [part["name"] for part in parts],
-                    }
-                    if parts
-                    else {}
-                ),
-            }
-        )
-        state = deliver()
-        if state != "recorded":
-            self.settle(action, "refused", reason=state)
-            return {"state": state}
-        self.settle(action, "recorded")
-        return self.receipt(entry)
-
-    def answer_disposition(
-        self,
-        request_id: str,
-        state: Literal["submitted", "closed"],
-        refresh_files: Callable[[], None] | None = None,
-    ) -> None:
-        """Settle only the fields recorded for this native request in this worker epoch."""
-        if not request_id:
-            return
-        changed = False
-        for entry in self.entries.values():
-            if (
-                entry["state"] == "recorded"
-                and entry.get("epoch") == self.epoch
-                and entry.get("native_id") == request_id
-            ):
-                if state == "submitted" and (source := entry.get("question_source")):
-                    QuestionFiles(self.path.parent, self.account).submitted(
-                        source[0],
-                        source[1],
-                        entry["thread"],
-                        entry["action_id"],
-                        request_id,
-                        enumerate(entry["question_names"]),
-                    )
-                    if refresh_files is not None:
-                        refresh_files()
-                entry["state"] = state
-                changed = True
-        if changed:
-            self.save()
 
     def bind_attachments(self, action: str, request: dict[str, Any], prompt: ComposedInput) -> None:
         self.entries[action].update(
@@ -826,12 +704,19 @@ class ReviewInputs:
         )
 
     def _keep_queue_recovery(self, entry: dict[str, Any]) -> None:
-        if not entry.get("queue_revision") or not entry.get("home") or "queue_text" not in entry:
+        if not entry.get("home") or "queue_text" not in entry:
             return
         staged = entry.get("attachment_input", {})
+        revision = entry.get("queue_revision")
+        if not revision and (
+            "queued_editor" not in entry or not (
+                staged.get("attachments") or entry.get("thread_references") or entry.get("fresh_context")
+            )
+        ):
+            return
         entry["queue_recovery"] = {
             "message": {
-                "text": entry["queue_text"], "digest": entry["queue_revision"],
+                "text": entry["queue_text"], "digest": revision or entry["payload_sha256"],
                 "model": entry.get("queue_model", ""),
                 "attachments": staged.get("attachments", []),
                 "threadReferences": entry.get("thread_references", []),
@@ -988,7 +873,6 @@ class ReviewInputs:
                 "accepted_item",
                 "dispatch_epoch",
                 "reason",
-                "interaction_id",
                 "native_id",
                 "saved_fork_root",
             )

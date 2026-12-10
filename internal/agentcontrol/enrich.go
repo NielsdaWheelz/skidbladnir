@@ -49,12 +49,12 @@ func (service *Service) ObserveAgySelection(ctx context.Context, row sessions.Se
 	return agySelection(parseScreen(frame))
 }
 
-// ObserveManaged reads the selection from the exact registry writer.
+// ObserveManaged reads one selection and status from the exact registry writer.
 func (service *Service) ObserveManaged(ctx context.Context, row sessions.Session, binding api.ManagedBinding) (sessions.Session, bool) {
 	deadline, _ := ctx.Deadline()
 	budget := int(max(0, time.Until(deadline).Milliseconds()))
 	a := row.Agent
-	if a == nil || a.WorkerSocket == "" {
+	if a == nil || a.WorkerSocket == "" || row.ConversationID != binding.Conversation || row.ConversationAccount != binding.Account.Scope() {
 		return row, false
 	}
 	reply, err := managedworker.CallWriter(ctx, a.WorkerSocket, a.PID, a.StartIdentity,
@@ -65,5 +65,16 @@ func (service *Service) ObserveManaged(ctx context.Context, row sessions.Session
 		return row, false
 	}
 	row.Selection = *reply.Selection
+	row.TerminalStatus = workerStatus(reply, false)
+	if request := reply.Request; request != nil {
+		if reply.State != "needs-input" || !request.Valid() {
+			row.TerminalStatus = api.UnknownStatus(api.ReasonWorkerStatusFailed)
+		} else {
+			row.TerminalStatus.Decision = api.RequestDecision{
+				Account: binding.Account.Scope(), Thread: binding.Conversation, Handle: request.Handle,
+				Summary: request.Summary, Requester: request.Requester,
+			}
+		}
+	}
 	return row, true
 }

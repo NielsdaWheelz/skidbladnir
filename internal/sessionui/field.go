@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
@@ -299,6 +300,17 @@ func hitField(hits []fieldHit, x, y int) fieldHit {
 	return fieldHit{}
 }
 
+func fieldCaretRow(rows []line) int {
+	for i, row := range rows {
+		for _, span := range row {
+			if span.field != nil && span.field.caret >= 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 func (g *ground) fieldCaret(hits []fieldHit) *tea.Cursor {
 	for _, hit := range hits {
 		if c := hit.marker.caret; c >= 0 {
@@ -359,4 +371,17 @@ func (m *model) activeBrowserField() (*field, func() tea.Cmd) {
 		}
 	}
 	return nil, nil
+}
+
+func validAnswerText(value string) bool {
+	return len(value) <= api.ReviewTextLimit && !strings.ContainsRune(value, 0)
+}
+
+func appendAnswerRows(rows []line, f *field, label string, width, height int, focused bool, focus func() bool) []line {
+	prefix, indent := label, ansi.StringWidth(label)
+	for _, row := range f.paint(width-indent, height, focused, focus) {
+		rows = append(rows, append(line{{text: prefix, role: quietRole}}, row...))
+		prefix = strings.Repeat(" ", indent)
+	}
+	return rows
 }

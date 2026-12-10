@@ -82,6 +82,8 @@ func (p *passageView) confirmPromptEdit(key string) tea.Cmd {
 func (p *passageView) observeRestoredFiles(editor *api.ReviewEditor) {
 	files := slices.Clone(p.local.MainAttachments)
 	files = slices.DeleteFunc(files, func(f passageAttachment) bool { return f.Source.Edit != "" })
+	var released []passageAttachment
+	queued := p.local.QueuedAttachments
 	for _, group := range editor.RestoredFiles {
 		if !api.ValidUUID(group.Edit) || !api.ValidUUID(group.Source) {
 			continue
@@ -91,9 +93,31 @@ func (p *passageView) observeRestoredFiles(editor *api.ReviewEditor) {
 				files = append(files, passageAttachment{Descriptor: file, Source: api.ReviewAttachmentSource{Edit: group.Edit, Action: group.Source, Index: i}})
 			}
 		}
+		if target := p.latest.Target; group.Edit == group.Source && target != nil && p.workScope(*target, p.latest.Epoch) {
+			// The current editor now owns this exact upload, even if the
+			// original delivery receipt has not been read on this device.
+			index := slices.IndexFunc(queued, func(entry passageQueuedAttachments) bool {
+				return entry.Action == group.Source && entry.Scope == "main" && queueRecoveryScope(entry.Target, *target) &&
+					slices.EqualFunc(entry.Files, group.Files, func(file passageAttachment, part api.ReviewAttachment) bool {
+						return file.Descriptor == part
+					})
+			})
+			if index >= 0 {
+				released = append(released, queued[index].Files...)
+				queued = slices.Delete(slices.Clone(queued), index, index+1)
+			}
+		}
 	}
-	if !slices.Equal(files, p.local.MainAttachments) {
-		p.local.MainAttachments = files
-		p.persist()
+	if slices.Equal(files, p.local.MainAttachments) && len(queued) == len(p.local.QueuedAttachments) {
+		return
+	}
+	before := p.local
+	p.local.MainAttachments, p.local.QueuedAttachments = files, queued
+	if !p.persist() {
+		p.local = before
+		return
+	}
+	for _, file := range released {
+		p.releaseAttachment(file)
 	}
 }

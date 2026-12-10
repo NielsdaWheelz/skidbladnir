@@ -95,7 +95,7 @@ func (m *model) listBody() frame {
 func (m *model) chrome() frame {
 	f := m.listBody()
 	f.live = m.shelfStart()
-	f.shelf = min(len(m.rows)-f.live, shelfRoom(f.body))
+	f.shelf = min(len(m.rows)-f.live, savedRowBudget(f.body))
 	f.body -= f.shelf
 	pinned := f.shelf > 0
 	showUsage := m.usagePlace() == nil

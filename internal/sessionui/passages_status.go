@@ -91,9 +91,6 @@ func (p *passageView) statusConditions() []statusCondition {
 	if h := p.inputHistory; h != nil && h.row >= 0 && h.row < len(h.list.Entries) {
 		add("input history", h.list.Entries[h.row].Unavailable)
 	}
-	if p.answerForm != nil {
-		add("answer", p.answerForm.problem)
-	}
 	if w := p.work; w != nil && p.threadPicker == nil && p.answer == nil {
 		if c := w.confirm; c != nil {
 			add("control form", c.form.problem)
@@ -119,7 +116,6 @@ func (p *passageView) statusConditions() []statusCondition {
 			add("history", failed.label())
 		}
 	}
-	add("recovery", p.recoveryNotice())
 	if p.latestFailure != "" && p.latestFailure != "refreshing" {
 		add("conversation", cmp.Or(p.sourceProblem, p.latestFailure))
 	} else if p.latest.Activity == "offline" && p.latest.Target != nil {
