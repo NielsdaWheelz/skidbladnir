@@ -10,19 +10,19 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
-// The session report only describes the enrolled account's measured allowance.
+// The session report describes the enrolled account's measured allowance.
+// Its reader names the account in its own form above these lines.
 func ConversationUsageLines(view api.QuotaProfileView, now time.Time) []string {
-	lines := []string{view.Label}
 	if view.State != api.QuotaReady {
-		return append(lines, "allowance unavailable for this account")
+		return []string{"allowance unavailable for this account"}
 	}
 	if view.Provider == "Claude" {
 		if view.ClaudeUsage == nil {
-			return append(lines, "allowance unavailable for this account")
+			return []string{"allowance unavailable for this account"}
 		}
-		return claudeQuotaText(lines, view.ClaudeUsage, now)
+		return claudeQuotaText(nil, view.ClaudeUsage, now)
 	}
-	return codexQuotaWindows(lines, view, now)
+	return codexQuotaWindows(nil, view, now)
 }
 
 func codexQuotaWindows(lines []string, view api.QuotaProfileView, now time.Time) []string {

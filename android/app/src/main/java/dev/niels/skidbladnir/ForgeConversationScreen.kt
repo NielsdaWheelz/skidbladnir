@@ -38,7 +38,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 @Composable
 internal fun ForgeConversationScreen(
     picker: ForgeSurface.Conversations,
-    profileLabel: String,
+    profileMark: String,
     canMatchDirectory: Boolean,
     enabled: Boolean,
     controller: SkidbladnirController,
@@ -46,7 +46,7 @@ internal fun ForgeConversationScreen(
 ) {
     val request = picker.request
     if (request.worktrees) {
-        ForgeWorktreeScreen(picker, enabled, controller)
+        ForgeWorktreeScreen(picker, profileMark, enabled, controller)
         return
     }
     var opening by remember(request.pickerLease) { mutableStateOf(picker.result == null) }
@@ -117,7 +117,7 @@ internal fun ForgeConversationScreen(
         ) {
             TextButton(onClick = controller::closeForgeConversations) { Text("Back to launch") }
             SheetTitle("Conversations")
-            Text(profileLabel, color = Muted, style = MaterialTheme.typography.labelLarge)
+            Text(profileMark, color = Muted, style = MaterialTheme.typography.labelLarge)
             OutlinedTextField(
                 request.query,
                 { controller.refineForgeConversations(request, query = it) },

@@ -407,7 +407,7 @@ func (m *model) createLines(capacity, width int) []line {
 		if trust.view == nil {
 			return []line{{{text: "checking the selected workspace…"}}}
 		}
-		details := trust.view.lines(m.form.machine.Label, "enter "+m.draftCreateLabel(), width, capacity, &m.form.trustOffset)
+		details := trust.view.lines(m.form.machine.Label, m.profileIdentity(m.form.machine.Handle, trust.view.Target.Provider, trust.view.Target.Profile), "enter "+m.draftCreateLabel(), width, capacity, &m.form.trustOffset)
 		var result []line
 		for _, text := range details {
 			result = append(result, line{{text: text}})

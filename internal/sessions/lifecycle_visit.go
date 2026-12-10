@@ -1,7 +1,6 @@
 package sessions
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"strconv"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
@@ -83,7 +83,7 @@ func (m *Manager) ResolveProfileWriter(ctx context.Context, conversation api.Rev
 	}
 	name, naming := settings.Label, api.NameManual
 	if name == "" {
-		name, naming = cmp.Or(profile.Label, string(profile.Key)), api.NameAutomatic
+		name, naming = identity.Configured(profile.Provider.String(), profile.Label).Words(), api.NameAutomatic
 	}
 	return Session{ConversationID: conversation.Thread, ConversationAccount: conversation.Account,
 		TmuxName: name, NameMode: naming, LaunchProfile: profile.Key, AgentLabel: profile.Label,

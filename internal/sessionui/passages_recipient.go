@@ -1,12 +1,9 @@
 package sessionui
 
 import (
-	"cmp"
 	"slices"
-	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -16,7 +13,7 @@ type passageRecipient struct {
 	Ref          fleetclient.Reference  `json:"ref"`
 	Conversation api.ReviewConversation `json:"conversation"`
 	Profile      string                 `json:"profile"`
-	Label        string                 `json:"label"`
+	Label        string                 `json:"label"` // Older desktops require it to reopen the journal.
 	Epoch        string                 `json:"epoch,omitempty"`
 	Foreground   api.PeerForeground     `json:"foreground,omitzero"`
 	Environment  string                 `json:"environment,omitempty"`
@@ -24,17 +21,8 @@ type passageRecipient struct {
 	Name         string                 `json:"name"`
 }
 
-func (r passageRecipient) displayLabel() string {
-	provider := strings.ToLower(r.Conversation.Provider)
-	head, _, _ := strings.Cut(r.Label, " · ")
-	if strings.EqualFold(head, provider) {
-		return r.Label
-	}
-	return provider + " · " + r.Label
-}
-
 func (r passageRecipient) valid(ref fleetclient.Reference) bool {
-	return r.Ref == ref && r.Profile != "" && r.Label != "" && r.Conversation.Provider != "" &&
+	return r.Ref == ref && r.Profile != "" && r.Conversation.Provider != "" &&
 		api.ValidSHA256(r.Conversation.Account) && api.ValidConversationID(r.Conversation.Thread)
 }
 
@@ -61,20 +49,12 @@ func (p *passageView) recipientFor(page api.ReviewPage) (passageRecipient, bool)
 		t.PaneID != p.ref.PaneID || t.Thread != c.Thread || !c.MatchesAccount(t.Foreground.Provider, t.Account) {
 		return passageRecipient{}, false
 	}
-	profiles := p.peerProfiles()
-	for _, profile := range profiles {
+	for _, profile := range p.peerProfiles() {
 		if profile.Key != t.Profile || !c.MatchesAccount(profile.Provider, profile.RetainedAccountScope()) &&
 			(!profile.Supports(api.LaunchManaged) || !c.MatchesAccount(profile.Provider, profile.AccountScope)) {
 			continue
 		}
-		label := cmp.Or(displaytext.SingleLine(profile.Label), profile.Key)
-		if slices.ContainsFunc(profiles, func(other api.Profile) bool {
-			name := cmp.Or(displaytext.SingleLine(other.Label), other.Key)
-			return other.Supports(api.LaunchManaged) && other.Key != profile.Key && strings.EqualFold(other.Provider, profile.Provider) && strings.EqualFold(name, label)
-		}) {
-			label += " (" + profile.Key + ")"
-		}
-		r := passageRecipient{Ref: p.ref, Conversation: *c, Profile: profile.Key, Label: label, Name: p.name, Epoch: page.Epoch, Foreground: t.Foreground, Environment: page.EnvironmentID, Directory: page.WorkspaceCWD}
+		r := passageRecipient{Ref: p.ref, Conversation: *c, Profile: profile.Key, Label: profile.Label, Name: p.name, Epoch: page.Epoch, Foreground: t.Foreground, Environment: page.EnvironmentID, Directory: page.WorkspaceCWD}
 		return r, r.valid(p.ref)
 	}
 	return passageRecipient{}, false

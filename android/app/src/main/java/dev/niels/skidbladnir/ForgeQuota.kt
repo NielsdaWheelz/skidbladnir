@@ -51,6 +51,7 @@ import kotlinx.serialization.json.put
     val claudeUsage: ClaudeQuota? = null,
     val antigravityUsage: AntigravityUsage? = null,
 ) {
+    val identity get() = AgentIdentity.configured(provider, label)
     val accountName get() = listOfNotNull(accountLabel, workspaceLabel, plan).joinToString(" · ")
 }
 
@@ -152,7 +153,7 @@ internal fun ForgeForm.quotaTarget(): ProfileKey? = when (val launch = launch) {
 
 internal data class QuotaConfirmation(
     val profile: ProfileKey, val route: ResetRoute, val grant: QuotaGrant, val requestId: String,
-    val targetName: String, val accountName: String,
+    val profileMark: String, val accountName: String,
 ) {
     fun body(): String = buildJsonObject {
         put("accountScope", route.accountScope)
@@ -164,9 +165,9 @@ internal data class QuotaConfirmation(
     }.toString()
 }
 
-internal data class QuotaFeedback(val profileLabel: String, val accountName: String, val message: String)
+internal data class QuotaFeedback(val profileMark: String, val accountName: String, val message: String)
 
-internal fun QuotaConfirmation.receipt(message: String) = QuotaFeedback(targetName, accountName, message)
+internal fun QuotaConfirmation.receipt(message: String) = QuotaFeedback(profileMark, accountName, message)
 internal fun QuotaConfirmation.lostResponse() = receipt("Reset outcome unknown.")
 
 internal data class ForgeQuotaState(

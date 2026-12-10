@@ -96,7 +96,7 @@ internal data class MachineState(
 internal fun MachineState.executionContext(session: TmuxSession, observed: TmuxSession?): ExecutionContext {
     val current = observed.takeIf { inventory is InventoryState.Fresh }
     val row = current ?: session
-    return if (row.connection == null) ExecutionContext.Local(row.cwd, row.agent)
+    return if (row.connection == null) ExecutionContext.Local(row.cwd, row.identityAgent)
     else if (access == MachineAccess.Ready && current != null)
         remoteContexts[session.identityToken] ?: ExecutionContext.RemoteUnknown
     else ExecutionContext.RemoteUnknown

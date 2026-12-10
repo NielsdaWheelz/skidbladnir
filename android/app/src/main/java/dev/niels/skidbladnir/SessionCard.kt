@@ -45,7 +45,6 @@ internal fun SessionCard(
     val context = machine.executionContext(session, session)
     val terminalMachine = machine.machine.label.text
     val status = visibleSession.status
-    val profile = context.profile
     val directory = context.cwd
     val host = context.remotePlace?.let { "$it · terminal on $terminalMachine" } ?: terminalMachine
     val nameLineHeight = with(LocalDensity.current) { MaterialTheme.typography.titleSmall.lineHeight.toDp() }
@@ -141,7 +140,7 @@ internal fun SessionCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    CardFact(profile?.let { "$it · $host" } ?: host, Muted)
+                    CardFact(context.identity?.let { "${it.mark()} · $host" } ?: host, Muted)
                     val managed = session.managedLiveTarget?.binding as? LifecycleBinding.Managed
                     val account = managed?.accountBinding
                     if (account is LifecycleAccount.OwnerHome && account.value.observed is ObservedSubscriber.Unverified) {

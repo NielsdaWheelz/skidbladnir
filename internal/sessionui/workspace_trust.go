@@ -10,6 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -97,7 +98,7 @@ func (a workspaceApproval) caption(action string) string {
 	}
 }
 
-func (a workspaceApproval) lines(host, action string, width, capacity int, offset *int) []string {
+func (a workspaceApproval) lines(host string, profile identity.Identity, action string, width, capacity int, offset *int) []string {
 	width, capacity = max(1, width), max(1, capacity)
 	scope := "stored in the selected Claude account"
 	authority := "trust root " + strconv.QuoteToGraphic(a.Target.Root)
@@ -108,7 +109,7 @@ func (a workspaceApproval) lines(host, action string, width, capacity int, offse
 		scope = "this home launch only · " + a.Target.LaunchID
 	}
 	fields := []string{
-		"host " + displaytext.SingleLine(host), "claude profile " + strconv.QuoteToGraphic(a.Target.Profile),
+		"host " + displaytext.SingleLine(host), "profile " + profile.Mark(),
 		"account " + a.Target.Account, "directory " + strconv.QuoteToGraphic(a.Target.CWD),
 		authority, scope,
 	}

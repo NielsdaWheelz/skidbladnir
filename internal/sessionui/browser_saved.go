@@ -482,7 +482,7 @@ func (r retainedSelection) project() string {
 func (m *model) distinguishSavedTitles(rows []browserRow) {
 	type candidate struct {
 		row    *browserRow
-		fields [4]string
+		fields [3]string
 	}
 	groups := make(map[[2]string][]candidate)
 	for i := range rows {
@@ -498,7 +498,7 @@ func (m *model) distinguishSavedTitles(rows []browserRow) {
 			}
 		}
 		id := [2]string{r.title(), r.project()}
-		groups[id] = append(groups[id], candidate{&rows[i], [4]string{machine, r.scope.provider, r.scope.profile, r.scope.account}})
+		groups[id] = append(groups[id], candidate{&rows[i], [3]string{machine, m.profileIdentity(r.scope.machine, r.scope.provider, r.scope.profile).Mark(), r.scope.account}})
 	}
 	var split func([]candidate)
 	split = func(same []candidate) {
@@ -535,7 +535,7 @@ func (m *model) distinguishSavedTitles(rows []browserRow) {
 		}
 		for value, part := range best {
 			label := value
-			if column == 3 {
+			if column == 2 {
 				n := min(8, len(value))
 				for other := range best {
 					for n < len(value) && other != value && strings.HasPrefix(other, value[:n]) {
@@ -563,11 +563,11 @@ func (m *model) savedBrowserRows() []browserRow {
 		return nil
 	}
 	var rows []browserRow
-	source := func(id, title, detail string, scope retainedScope) {
-		rows = append(rows, browserRow{key: browserRowKey{kind: browserSource, id: id, scope: scope}, title: title, detail: detail})
+	source := func(id, title, detail string) {
+		rows = append(rows, browserRow{key: browserRowKey{kind: browserSource, id: id}, title: title, detail: detail})
 	}
 	if full && (b.typing || b.query != "") {
-		source("search", "search  "+b.query, "enter to finish", retainedScope{})
+		source("search", "search  "+b.query, "enter to finish")
 	}
 	var shown *savedCatalog
 	if c := b.catalog; c != nil {
@@ -619,7 +619,7 @@ func (m *model) savedBrowserRows() []browserRow {
 	m.distinguishSavedTitles(rows)
 	if !full && b.settledExpanded && total > len(visible) {
 		n := min(total, settledPreviewSize+settledMoreSize) - len(visible)
-		source("history", fmt.Sprintf("show %d more", n), "", retainedScope{})
+		source("history", fmt.Sprintf("show %d more", n), "")
 	}
 	if full && len(visible) == 0 && (complete || b.catalog != nil && len(b.catalog.sources) == 0 && b.scope == (retainedScope{})) {
 		label := "no enrolled managed profiles"
@@ -629,14 +629,14 @@ func (m *model) savedBrowserRows() []browserRow {
 				label = "no matching closed chats"
 			}
 		}
-		source("empty", label, "", retainedScope{})
+		source("empty", label, "")
 
 	} else if full && len(visible) > 0 && len(need) == 0 && more {
 		detail := "next page by last activity"
 		if b.shelf == "settled" {
 			detail = "next page by settlement time"
 		}
-		source("more", "more chats", detail, retainedScope{})
+		source("more", "more chats", detail)
 	}
 	if full {
 		filter := "closed only off"
@@ -646,7 +646,7 @@ func (m *model) savedBrowserRows() []browserRow {
 		if b.scope != (retainedScope{}) {
 			filter += " · " + m.savedSourceLabel(b.scope)
 		}
-		source("filters", "filters · "+savedShelfLabel(b.shelf)+" · "+filter, "", retainedScope{})
+		source("filters", "filters · "+savedShelfLabel(b.shelf)+" · "+filter, "")
 	}
 	return rows
 }
@@ -655,7 +655,7 @@ func (m *model) appendPendingRows(rows []browserRow) []browserRow {
 	for _, change := range m.savedBrowser.pending {
 		q := change.Request
 		scope := retainedScope{change.Machine, q.Profile, q.Conversation.Provider, q.Conversation.Account}
-		rows = append(rows, browserRow{key: browserRowKey{kind: browserPending, scope: scope, id: change.ID}, section: "pending changes", title: savedChangeLabel(change), detail: "check again · " + scope.profile + " on " + scope.machine})
+		rows = append(rows, browserRow{key: browserRowKey{kind: browserPending, scope: scope, id: change.ID}, section: "pending changes", title: savedChangeLabel(change), detail: "check again · " + m.profileIdentity(scope.machine, scope.provider, scope.profile).Mark() + " on " + scope.machine})
 	}
 	return rows
 }

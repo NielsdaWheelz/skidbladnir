@@ -159,6 +159,8 @@ type Session struct {
 	Previous         []SessionRef   `json:"previous,omitempty"`
 	CWD              string         `json:"cwd,omitempty"`
 	AttachedClients  int            `json:"attachedClients"`
+	// Old current/2 gateways send this tmux sample. Readers ignore it.
+	LegacyActiveCommand string `json:"activeCommand,omitempty"`
 
 	// Imported panes report their foreground here. Owned panes report it on RawPane.
 	// ForegroundUnknown marks a sample with no readable foreground group leader
