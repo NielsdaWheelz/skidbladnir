@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -112,14 +113,10 @@ func (m *model) chromeFor(dialog fold) frame {
 	f := m.listBody()
 	f.live = m.shelfStart()
 	f.shelf = min(len(m.rows)-f.live, shelfRoom(f.body))
-	if dialog.kind != foldNone || dialog.lost != nil {
+	if dialog.kind != foldNone {
 		f.shelf = min(f.shelf, 1)
 	}
 	f.body -= f.shelf
-	if dialog.lost != nil && f.body > 0 {
-		// A disabled fold occupies even the last body line.
-		f.fold = m.foldLines(dialog, max(1, f.body-1), f.rowWidth)
-	}
 	pinned := f.shelf > 0
 	picker := dialog.savedConversationPicker()
 	showUsage := dialog.kind != foldQuota && dialog.kind != foldUsageHistory &&
@@ -169,9 +166,7 @@ func (m *model) frame() frame {
 		nameRoom-- // the last row cell names the session shown on the stage
 	}
 	f.columns = m.fitColumns(max(0, nameRoom))
-	if len(f.fold) != 0 {
-		f.foldAt = f.body - len(f.fold)
-	} else if m.fold.foot() || m.fold.inline() && m.cursor >= 0 {
+	if m.fold.foot() || m.fold.inline() && m.cursor >= 0 {
 		capacity := m.fold.capacity(f.body)
 		if m.fold.kind == foldKeys {
 			// The map cannot scroll, so it also takes the lines below the list's
@@ -449,7 +444,7 @@ func cutName(name, mode string, room int) string {
 	return ansi.Truncate(name, room/2, "") + "…" + tail(name, (room-1)/2)
 }
 
-func (m *model) tableLines(f frame) []line {
+func (m *model) tableLines(f frame, lips []fleetclient.Reference) []line {
 	lines := make([]line, f.body+f.shelf)
 	if m.width == 0 {
 		return lines
@@ -505,6 +500,9 @@ func (m *model) tableLines(f frame) []line {
 			if m.keysOwner() == keysTenant {
 				lip = span{text: "▏", role: quietRole}
 			}
+		}
+		if slices.Contains(lips, row.Session.Ref.Reference) {
+			lip = span{text: "▌", role: emberRole}
 		}
 		finished := line{lip, sign}
 		indent := min(node.depth*2, max(0, f.columns.name-1))

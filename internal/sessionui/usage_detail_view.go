@@ -65,24 +65,8 @@ func quotaGrantTitle(g api.QuotaGrant) string {
 	return g.Title
 }
 
-func quotaGrantTerms(g api.QuotaGrant) []string {
-	coverage := g.Description
-	if coverage == "" {
-		coverage = "coverage unavailable"
-	}
-	expiry := "no expiry"
-	if g.ExpiresAt != nil {
-		expiry = "expires " + quotaLocalTime(*g.ExpiresAt)
-	}
-	return []string{quotaGrantTitle(g), coverage, expiry}
-}
-
 func (m *model) quotaText() []string {
 	d := &m.quotaDetails
-	if confirmation := d.confirmation; confirmation != nil {
-		heading := fmt.Sprintf("%s · %d banked resets", confirmation.profile, *confirmation.input.Count)
-		return append([]string{heading, confirmation.account}, quotaGrantTerms(confirmation.input.Grant)...)
-	}
 	if d.pending != nil {
 		return []string{d.pending.profile}
 	}
@@ -152,13 +136,20 @@ func (m *model) codexQuotaText(lines []string, view api.QuotaProfileView) []stri
 		}
 		lines = append(lines, expiry)
 	}
-	grants := m.selectableQuotaGrants()
+	grants, why := m.quotaGrants()
+	if why != "" {
+		grants = nil
+	}
 	for _, grant := range grants {
-		terms := quotaGrantTerms(grant)
+		title := quotaGrantTitle(grant)
 		if d.grant != nil && d.grant.Equal(grant) {
-			terms[0] = "[" + terms[0] + "]"
+			title = "[" + title + "]"
 		}
-		lines = append(lines, terms[0]+" · "+terms[2])
+		expiry := "no expiry"
+		if grant.ExpiresAt != nil {
+			expiry = "expires " + quotaLocalTime(*grant.ExpiresAt)
+		}
+		lines = append(lines, title+" · "+expiry)
 	}
 	if !d.unavailable && !d.checking && view.BankedCount != nil && *view.BankedCount > len(grants) {
 		lines = append(lines, "reset details unavailable")
@@ -233,13 +224,8 @@ func claudeQuotaText(lines []string, reading *api.QuotaClaudeView, now time.Time
 	return lines
 }
 
-func (m *model) quotaDetailsHeader(width int) []line {
-	header := []line{usageTabs("now")}
-	return header
-}
-
 func (m *model) quotaWindow(capacity, width int) ([]line, textWindow) {
-	header := m.quotaDetailsHeader(width)
+	header := []line{usageTabs("now")}
 	return header, textWindow{rows: wrappedParagraphs(m.quotaText(), width), room: max(0, capacity-len(header))}
 }
 

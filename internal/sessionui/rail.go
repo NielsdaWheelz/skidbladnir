@@ -434,6 +434,9 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.touch.pressed = pointerTarget{}
 		}
 	}
+	if state.StageKeys || !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
+		m.bar = nil
+	}
 	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
 		m.status.inspection = nil
 		m.leaveStatusQuestion()

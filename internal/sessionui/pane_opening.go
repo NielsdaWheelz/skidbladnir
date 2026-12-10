@@ -386,7 +386,7 @@ func (m *model) panePaint(view tea.View) tea.View {
 			o.readerGrant = &binding
 		}
 		view.WindowTitle = paneFrameTitle + strconv.FormatUint(o.sequence, 10)
-	} else if m.status.painted.use || m.status.painted.id.operation != 0 || m.status.question.yes != "" {
+	} else if m.bar != nil || m.status.painted.use || m.status.painted.id.operation != 0 || m.status.question.yes != "" {
 		view.WindowTitle = paneFrameTitle + "n" + strconv.FormatUint(m.status.version, 10)
 	}
 	return view

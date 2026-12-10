@@ -424,7 +424,7 @@ func (m *model) sideClick(target pointerTarget) tea.Cmd {
 	}
 	switch target.kind {
 	case pointerFamilyReveal:
-		if m.busy || m.fold.lost != nil {
+		if m.busy {
 			return nil
 		}
 		return m.revealFamily(target.source)
@@ -467,7 +467,7 @@ func (m *model) sessionLinkRow(target pointerTarget) (*fleetclient.Row, string) 
 		}
 	}
 	if !m.rowAttachable(*row) || target.kind == pointerFamilyChild && !row.Available {
-		return nil, m.rowRefusal(*row, "attach")
+		return nil, m.rowRefusal(*row)
 	}
 	return row, ""
 }

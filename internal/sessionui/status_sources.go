@@ -15,7 +15,7 @@ func (m *model) statusForeground() statusForeground {
 	action := m.actionStatus()
 	if q, asking := action.(statusQuestion); asking {
 		if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
-			q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
+			q.bodyFits = false
 		}
 		return q
 	}
@@ -43,14 +43,7 @@ func (m *model) statusForeground() statusForeground {
 		}
 	}
 	if m.busy {
-		switch m.pending.Operation {
-		case "stop":
-			return statusWorking{"sending interrupt…"}
-		case "shell":
-			return statusWorking{"opening terminal…"}
-		default:
-			return statusWorking{"saving…"}
-		}
+		return statusWorking{"saving…"}
 	}
 	return m.sideForeground()
 }

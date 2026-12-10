@@ -70,13 +70,6 @@ func (m *model) leaveClose() {
 
 func (m *model) leaveStatusQuestion() {
 	m.leaveClose()
-	if m.fold.kind == foldConfirm {
-		m.fold = fold{}
-	}
-	if q := &m.quotaDetails; q.confirmation != nil {
-		q.confirmation = nil
-		q.offset = 0
-	}
 	if p := m.fold.conversations; p != nil {
 		if p.lifecycle != nil {
 			p.lifecycle.confirmDelete = false
@@ -111,9 +104,6 @@ func (m *model) actionStatus() statusForeground {
 	if m.chat() != nil {
 		return nil
 	}
-	if m.fold.kind == foldConfirm {
-		return statusQuestion{text: "interrupt " + m.fold.name + " on " + m.fold.machine + "?", yes: "y", bodyFits: true}
-	}
 	if p := m.fold.conversations; p != nil {
 		switch {
 		case p.sendingChange:
@@ -135,15 +125,6 @@ func (m *model) actionStatus() statusForeground {
 	}
 	if a, p := m.worktreeRemoval, m.fold.conversations; a != nil && a.running && p != nil && p.worktrees != nil && p.scope == a.scope {
 		return statusWorking{"removing " + a.input.Root + "…"}
-	}
-	if m.fold.kind == foldQuota {
-		if q := m.quotaDetails.confirmation; q != nil {
-			f := m.chrome()
-			return statusQuestion{text: "use this reset for " + q.account + "?", yes: "y", bodyFits: m.fold.capacity(f.body) >= 2}
-		}
-		if q := m.quotaDetails.pending; q != nil {
-			return statusWorking{"using reset for " + q.account + "…"}
-		}
 	}
 	return nil
 }

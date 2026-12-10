@@ -1,8 +1,10 @@
 package sessionui
 
 import (
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -17,9 +19,11 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 	m := model{width: 80, height: 16, cursor: -1, ctx: t.Context(),
 		client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"}),
 		peers:  []fleetclient.Peer{{Label: "macbook", Error: &fleetclient.Failure{Code: "unavailable"}}}}
-	before := m.paint().lines
+	m.settleBar()
+	before := m.screen.lines
 	m.fail("could not close session")
-	painted := m.paint().lines
+	m.settleBar()
+	painted := m.screen.lines
 	row := m.footer().status
 	if got := m.render(painted[row : row+1]); !strings.Contains(got, "error · could not close session") {
 		t.Fatalf("result at row %d: %q", row, got)
@@ -28,17 +32,20 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 		t.Fatal("status moved the browser body")
 	}
 	m.status.begin()
-	if got := m.render(m.paint().lines[row : row+1]); !strings.Contains(got, "error · macbook · could not load sessions") {
+	m.settleBar()
+	if got := m.render(m.screen.lines[row : row+1]); !strings.Contains(got, "error · macbook · could not load sessions") {
 		t.Fatalf("outage did not reappear: %q", got)
 	}
 	m.peers[0].OK, m.peers[0].Error = true, nil
-	if got := m.paint().lines[row]; len(got) != 0 {
+	m.settleBar()
+	if got := m.screen.lines[row]; len(got) != 0 {
 		t.Fatalf("stale condition after recovery: %v", got)
 	}
 
 	m.width, m.height = 18, 4
 	m.fail("could not close session")
-	painted = m.paint().lines
+	m.settleBar()
+	painted = m.screen.lines
 	if len(painted) != m.height || !strings.Contains(m.render(painted[m.footer().status:m.footer().status+1]), "error · could") {
 		t.Fatalf("narrow browser failed to show the error on its status row: %v", painted)
 	}
@@ -52,10 +59,11 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 	if got := ansi.Strip(m.View().Content); got != "\n\nenlarge" {
 		t.Fatalf("a window below the minimum height painted more than enlarge: %q", got)
 	}
-	m.width, m.fold = 80, fold{kind: foldConfirm, name: "a", machine: "b"}
-	m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	if m.browserNavigated || m.fold.kind != foldConfirm {
-		t.Fatal("enlarge dispatched a confirmation for the hidden question")
+	m.width = 80
+	m.bar = &question{verb: "use", check: func(*model) barFacts { return barFacts{} }}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.browserNavigated || m.bar == nil {
+		t.Fatal("enlarge dispatched an enter for the hidden question")
 	}
 }
 
@@ -76,12 +84,13 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 		}
 	}
 	m.fold = fold{kind: foldConversations, conversations: &conversationPicker{screen: "actions", problem: "the selected chat changed"}}
-	got := m.render(m.paint().lines)
+	m.settleBar()
+	got := m.render(m.screen.lines)
 	if !strings.Contains(got, "+1") || !strings.Contains(got, "f2 issues") {
 		t.Fatalf("missing summary or issues key: %s", got)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
-	got = m.render(m.paint().lines[:m.footer().body()])
+	got = m.render(m.screen.lines[:m.footer().body()])
 	for _, want := range []string{"error · desktop / work · could not load saved chats", "error · the selected chat changed"} {
 		if strings.Count(got, want) != 1 {
 			t.Fatalf("missing or duplicated issue %q: %s", want, got)
@@ -111,6 +120,7 @@ func TestEnlargeWithdrawsPaneControlsAndReviewFocus(t *testing.T) {
 	<-r.changed
 	m.recapFocus = r
 
+	m.settleBar()
 	m.View()
 	if m.navFrame.canBegin(binding) || m.nav.items[navSidebar].target != nil {
 		t.Fatal("enlarge retained pane controls")
@@ -137,8 +147,8 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 	for _, state := range []struct {
 		name    string
 		busy    bool
-		pending *quotaConfirmation
-	}{{name: "idle"}, {name: "busy", busy: true}, {name: "quota pending", pending: &quotaConfirmation{}}} {
+		pending *quotaRedemption
+	}{{name: "idle"}, {name: "busy", busy: true}, {name: "quota pending", pending: &quotaRedemption{}}} {
 		t.Run(state.name, func(t *testing.T) {
 			m.busy, m.quotaDetails.pending = state.busy, state.pending
 			for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
@@ -156,6 +166,7 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 	t.Run("at minimum height", func(t *testing.T) {
 		m, _, _ := closeFixture(t, "host")
 		m.height = minimumHeight
+		m.rebuild()
 		m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 		if m.fold.kind != foldKeys {
 			t.Fatal("key map did not open at minimum height")
@@ -167,26 +178,34 @@ func TestRegrowRequiresFreshStatusFrame(t *testing.T) {
 	m := model{width: 80, height: 24, cursor: -1, ctx: t.Context(), ground: ground{noColor: true},
 		client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"})}
 	m.rebuild()
-	m.navOutput = &paneOutput{}
-	m.fold = fold{kind: foldConfirm, name: "a", machine: "b"}
-	m.View()
-	m.navOutput.statusFrame.Store(m.status.version)
-	if !m.statusCanConfirm() {
-		t.Fatal("the initial painted question did not grant confirmation")
+	tty, err := os.CreateTemp(t.TempDir(), "tty")
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer tty.Close()
+	m.navOutput = &paneOutput{File: tty}
+	performed := 0
+	m.bar = &question{verb: "use", subject: "a reset", check: func(*model) barFacts { return barFacts{} }, perform: func(*model) tea.Cmd { performed++; return nil }}
+	m.settleBar()
+	write := func() {
+		t.Helper()
+		if _, err := m.navOutput.Write([]byte(ansi.SetWindowTitle(m.View().WindowTitle))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
 	m.height = minimumHeight - 1
-	m.View()
+	m.settleBar()
 	m.height = 24
-	if m.statusCanConfirm() {
-		t.Fatal("regrowing restored the old grant before painting")
+	m.settleBar()
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if performed != 0 || m.bar == nil || m.bar.said != "enter ignored · not yet shown" {
+		t.Fatal("regrowing granted an unwritten frame")
 	}
-	m.View()
-	if m.statusCanConfirm() {
-		t.Fatal("an unwritten frame granted confirmation")
-	}
-	m.navOutput.statusFrame.Store(m.status.version)
-	if !m.statusCanConfirm() {
-		t.Fatal("the newly painted frame did not restore the grant")
+	write()
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if performed != 1 || m.bar != nil {
+		t.Fatal("the fresh frame did not grant one perform")
 	}
 }
 
@@ -194,5 +213,31 @@ func TestEnlargeMarksLaunchFrame(t *testing.T) {
 	m := model{width: 80, height: minimumHeight - 1, launchVisit: &visitLaunch{paint: 7}}
 	if got := m.View().WindowTitle; got != paneFrameTitle+"7" {
 		t.Fatalf("enlarge launch frame title = %q", got)
+	}
+}
+
+func TestEnterDecision(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name    string
+		owns    bool
+		quiet   time.Duration
+		frame   *barFrame
+		written uint64
+		refusal string
+		want    enterDecision
+	}{
+		{"no custody", false, 0, &barFrame{fits: true}, 4, "", ignoreEnter},
+		{"held in bar", true, enterQuiet, &barFrame{}, 3, "", holdEnter},
+		{"held on list", true, time.Nanosecond, nil, 0, "", holdEnter},
+		{"quiet on list", true, 0, nil, 0, "", admitEnter},
+		{"stale", true, 0, &barFrame{}, 3, "offline", unseenEnter},
+		{"clipped", true, 0, &barFrame{}, 4, "offline", narrowEnter},
+		{"owner refused", true, 0, &barFrame{fits: true}, 4, "offline", refusedEnter},
+		{"fresh", true, 0, &barFrame{fits: true}, 4, "", admitEnter},
+	} {
+		if got := decideEnter(tc.owns, now, now.Add(tc.quiet), tc.frame, tc.written, 4, tc.refusal); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
