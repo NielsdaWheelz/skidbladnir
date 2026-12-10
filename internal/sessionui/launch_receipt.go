@@ -42,13 +42,14 @@ type launchEcho struct {
 }
 
 type launchFlight struct {
-	receipt  launchReceipt
-	recall   *recallLaunch
-	pending  string
-	busy     bool
-	settled  bool
-	lock     *os.File
-	stopLock func() bool
+	receipt       launchReceipt
+	recall        *recallLaunch
+	pending       string
+	busy          bool
+	settled       bool
+	clearReported bool
+	lock          *os.File
+	stopLock      func() bool
 }
 
 func (f *launchFlight) holdLock(ctx context.Context, file *os.File) {
@@ -150,6 +151,7 @@ func claimLaunch(ctx context.Context, path, id string) (flight *launchFlight, er
 
 type loadedLaunches struct {
 	flights []*launchFlight
+	reports map[string]bool
 	badPath string
 	badRead error
 	err     error
@@ -183,7 +185,7 @@ func (m *model) loadLaunches() tea.Cmd {
 		if err != nil {
 			return loadedLaunches{err: err}
 		}
-		out := loadedLaunches{flights: []*launchFlight{}}
+		out := loadedLaunches{flights: []*launchFlight{}, reports: make(map[string]bool)}
 		for _, file := range files {
 			if strings.HasPrefix(file.Name(), ".skid-") && file.Type().IsRegular() {
 				if err := os.Remove(filepath.Join(dir, file.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -196,22 +198,27 @@ func (m *model) loadLaunches() tea.Cmd {
 			return loadedLaunches{err: err}
 		}
 		for _, file := range files {
-			id, ok := strings.CutSuffix(file.Name(), ".json")
-			if !ok || reported[file.Name()] {
+			name := file.Name()
+			id, ok := strings.CutSuffix(name, ".json")
+			if !ok {
 				continue
 			}
-			path := filepath.Join(dir, file.Name())
-			f, err := claimLaunch(ctx, path, id)
+			f, err := claimLaunch(ctx, filepath.Join(dir, name), id)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			if err != nil {
-				_, seen := reported[file.Name()]
-				if _, invalid := errors.AsType[invalidLaunchReceipt](err); out.badRead == nil && (invalid || !seen) {
-					out.badPath, out.badRead = file.Name(), err
-				}
-			} else if f != nil {
+			if f != nil {
 				out.flights = append(out.flights, f)
+				continue
+			}
+			wasInvalid, seen := reported[name]
+			_, invalid := errors.AsType[invalidLaunchReceipt](err)
+			if err != nil && out.badRead == nil && (!seen || invalid && !wasInvalid) {
+				out.badPath, out.badRead = name, err
+				wasInvalid, seen = invalid, true
+			}
+			if seen {
+				out.reports[name] = wasInvalid
 			}
 		}
 		return out
@@ -296,10 +303,11 @@ const (
 )
 
 type launchDecision struct {
-	action launchAction
-	reason string
-	target *api.LiveTarget
-	field  formField
+	action    launchAction
+	reason    string
+	target    *api.LiveTarget
+	field     formField
+	keepDraft bool
 }
 
 func decideLaunch(step launchStep, rotated bool, row api.LifecycleLaunchReceipt, err error) launchDecision {
@@ -333,11 +341,14 @@ func decideLaunch(step launchStep, rotated bool, row api.LifecycleLaunchReceipt,
 			return launchDecision{action: launchRecheckWithoutParent}
 		}
 		return launchDecision{action: launchUnknown, reason: "parent reservation unconfirmed"}
-	case checkLaunchHost, readLaunch, putLaunch, readRejectedLaunch:
+	case checkLaunchHost, readLaunch, putLaunch, readRejectedLaunch, readLaunchWithoutParent:
 		switch code {
 		case "OperationNotOwned", "machine_enrollment_changed", "machine_unknown":
 			return launchDecision{action: launchAbandon, reason: "outcome unknown"}
 		case "OperationUnobserved":
+			if step == readLaunchWithoutParent {
+				return launchDecision{action: launchAbandon, reason: "outcome unknown"}
+			}
 			if step != readLaunch && step != readRejectedLaunch {
 				break
 			}
@@ -379,7 +390,7 @@ func decideLaunch(step launchStep, rotated bool, row api.LifecycleLaunchReceipt,
 			return launchDecision{action: launchRefuse, reason: reason, field: launchRefusalField(row.Reason)}
 		}
 	}
-	if step == readLaunchWithoutParent {
+	if step == readLaunchWithoutParent && err == nil {
 		return launchDecision{action: launchAbandon, reason: "outcome unknown"}
 	}
 	if step == checkLaunchHost {
@@ -422,6 +433,11 @@ func resolveLaunch(ctx context.Context, c *fleetclient.Client, r launchReceipt, 
 	}
 	read := func(step launchStep) launchDecision {
 		row, err := c.GetLifecycleLaunch(ctx, caps, r.Key)
+		if first && step == readLaunchWithoutParent {
+			if failure, ok := errors.AsType[*fleetclient.Failure](err); ok && failure.Code == "OperationUnobserved" {
+				return launchDecision{action: launchRefuse, reason: "parent left the fleet · choose it again", field: formParent, keepDraft: true}
+			}
+		}
 		return present(step, row, err)
 	}
 	readCaps := func() error {
@@ -492,8 +508,10 @@ func (f *launchFlight) save(ctx context.Context, path string, data []byte) error
 		}
 		file.Close()
 	}
-	if saveErr == nil && !errors.Is(err, syscall.EWOULDBLOCK) {
-		err = errors.Join(err, privatefile.Remove(path))
+	if !errors.Is(err, syscall.EWOULDBLOCK) {
+		if removeErr := privatefile.Remove(path); removeErr != nil {
+			return errors.Join(cmp.Or(saveErr, err), fmt.Errorf("could not remove unsaved launch receipt: %w", removeErr))
+		}
 	}
 	return cmp.Or(saveErr, err)
 }
@@ -523,20 +541,16 @@ func (m *model) updateLaunch(msg tea.Msg) (tea.Cmd, bool) {
 		if v.err != nil {
 			m.fail(v.err.Error())
 		}
+		if v.reports != nil {
+			m.launchReadReports = v.reports
+		}
 		if v.badRead != nil {
-			_, invalid := errors.AsType[invalidLaunchReceipt](v.badRead)
-			if _, seen := m.launchReadReports[v.badPath]; !seen {
-				path := filepath.Join(m.client.StateDirectory(), "launch-receipts", v.badPath)
-				notice, remedy := "could not read launch receipt", "restore a valid copy or repair access"
-				if invalid {
-					notice, remedy = "invalid launch receipt", "restore a valid copy and restart"
-				}
-				m.fail(fmt.Sprintf("%s %s · %v · %s, or reconcile the original launch before removing it", notice, path, v.badRead, remedy))
+			path := filepath.Join(m.client.StateDirectory(), "launch-receipts", v.badPath)
+			notice, remedy := "could not read launch receipt", "restore a valid copy or repair access"
+			if v.reports[v.badPath] {
+				notice, remedy = "invalid launch receipt", "restore a valid copy"
 			}
-			if m.launchReadReports == nil {
-				m.launchReadReports = make(map[string]bool)
-			}
-			m.launchReadReports[v.badPath] = invalid
+			m.fail(fmt.Sprintf("%s %s · %v · %s, or reconcile the original launch before removing it", notice, path, v.badRead, remedy))
 		}
 		if m.launches == nil {
 			m.launches = v.flights
@@ -581,9 +595,12 @@ func (m *model) settleLaunch(v launchSettled) tea.Cmd {
 		return nil
 	}
 	if parked := m.parkedLaunch; parked != nil && parked.submission == f {
-		if v.saveErr != nil {
+		if v.saveErr != nil || v.keepDraft {
 			parked.submission = nil
 			parked.refusal = displaytext.SingleLine(v.reason)
+			if v.keepDraft && parked.focus != v.field {
+				parked.focus, parked.text, parked.pick.choice = v.field, "", nil
+			}
 		} else {
 			m.parkedLaunch = nil
 		}
@@ -635,7 +652,10 @@ func (m *model) clearSettledLaunch(f *launchFlight) bool {
 	}
 	if f.lock != nil {
 		if err := privatefile.Remove(f.receipt.path(m.client)); err != nil {
-			m.fail("could not clear launch receipt · " + err.Error())
+			if !f.clearReported {
+				f.clearReported = true
+				m.fail("could not clear launch receipt · " + err.Error())
+			}
 			return false
 		}
 		f.stopLock()

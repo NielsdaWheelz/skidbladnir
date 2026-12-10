@@ -63,7 +63,7 @@ type model struct {
 	triage                triageNotice
 	launches              []*launchFlight
 	readingLaunches       bool
-	launchReadReports     map[string]bool // true for invalid receipts that require repair and restart
+	launchReadReports     map[string]bool // true once the path was reported invalid
 	launchLocks           context.Context
 	launchVisit           *visitLaunch
 	directNext            api.LiveTarget

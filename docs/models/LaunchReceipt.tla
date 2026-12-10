@@ -13,6 +13,7 @@ Bytes == {"b1", "b2"}       \* b2: the same intent encoded again
 Sealed == "b1"
 None == "none"
 Absent == [ph |-> "absent", by |-> None, own |-> None]
+Final == {"opened", "refused", "canceled"}
 
 VARIABLES
     disk,     \* receipt file: none | volatile (written, not synced) | durable | retired (deleted after settling)
@@ -30,10 +31,10 @@ VARIABLES
     invalid,  \* a definite pre-reservation rejection of the immutable request
     me,       \* this desktop's device identity, as the host sees it
     losses, crashes,
-    sent, births, everCanceled, reput   \* ghosts
+    sent, births, everCanceled, reput, lostParentReadFinal   \* ghosts
 env == <<tomb, stale, me, replaced, invalid, parentLost>>
 faults == <<losses, crashes>>
-ghosts == <<sent, births, everCanceled, reput>>
+ghosts == <<sent, births, everCanceled, reput, lostParentReadFinal>>
 vars == <<disk, mark, pc, key, view, net, rec, driving, env, faults, ghosts>>
 
 Init ==
@@ -43,6 +44,7 @@ Init ==
     /\ tomb = FALSE /\ stale = FALSE /\ me = "old"
     /\ losses = 0 /\ crashes = 0
     /\ sent = {} /\ births = [k \in Keys |-> 0] /\ everCanceled = FALSE /\ reput = FALSE
+    /\ lostParentReadFinal = FALSE
 
 \* ---------------------------------------------------------------- client
 
@@ -68,7 +70,7 @@ FirstPut ==
     /\ ~parentLost
     /\ Send(key, Sealed)
     /\ pc' = "await"
-    /\ UNCHANGED <<disk, mark, key, rec, driving, env, faults, births, everCanceled, reput>>
+    /\ UNCHANGED <<disk, mark, key, rec, driving, env, faults, births, everCanceled, reput, lostParentReadFinal>>
 
 \* A hypothetical Phase field, rewritten after the PUT. Only trustPrepared writes it.
 Mark ==
@@ -91,7 +93,7 @@ RePut ==
            b == IF Weak = "reseal" THEN "b2" ELSE Sealed
        IN Send(k, b) /\ key' = k
     /\ reput' = TRUE
-    /\ UNCHANGED <<disk, mark, pc, rec, driving, env, faults, births, everCanceled>>
+    /\ UNCHANGED <<disk, mark, pc, rec, driving, env, faults, births, everCanceled, lostParentReadFinal>>
 
 \* Recovery reads capabilities, then GETs. Unobserved under an incarnation the
 \* client already saw rotated is "gone": absent after the rotation, so never
@@ -110,8 +112,9 @@ CheckLostParent ==
        \/ pc = "await" /\ view \in RePutViews
     /\ pc' = "await"
     /\ LET read == HostView(key) IN
-       view' = IF read \in {"opened", "refused", "canceled"} THEN read ELSE "parentLost"
-    /\ UNCHANGED <<disk, mark, key, net, rec, driving, env, faults, ghosts>>
+       /\ lostParentReadFinal' = (read \in Final)
+       /\ view' = IF Weak # "discardFinal" /\ read \in Final THEN read ELSE "parentLost"
+    /\ UNCHANGED <<disk, mark, key, net, rec, driving, env, faults, sent, births, everCanceled, reput>>
 
 \* GET never fingerprints. A conflicting PUT reply is resolved by GET.
 GetViews == {None, "conflict", "unresolved"} \cup ({"unobserved", "reserved"} \ RePutViews)
@@ -214,7 +217,7 @@ Drive(k) ==
                 /\ births' = [births EXCEPT ![k] = @ + (IF out = "opened" THEN 1 ELSE 0)]
                 /\ Deliver(out, k)
          ELSE /\ Deliver(rec[k].ph, k) /\ UNCHANGED <<rec, births>>
-    /\ UNCHANGED <<disk, mark, pc, key, net, env, crashes, sent, everCanceled, reput>>
+    /\ UNCHANGED <<disk, mark, pc, key, net, env, crashes, sent, everCanceled, reput, lostParentReadFinal>>
 
 \* The gateway restarts between reserve and arm. Nothing sweeps the row.
 HostCrash ==
@@ -228,7 +231,7 @@ Cancel ==
     /\ ~everCanceled /\ ~stale /\ rec["k1"].ph \in {"absent", "reserved"}
     /\ tomb' = TRUE /\ everCanceled' = TRUE
     /\ rec' = IF rec["k1"].ph = "reserved" THEN [rec EXCEPT !["k1"].ph = "canceled"] ELSE rec
-    /\ UNCHANGED <<disk, mark, pc, key, view, net, driving, stale, me, replaced, invalid, parentLost, faults, sent, births, reput>>
+    /\ UNCHANGED <<disk, mark, pc, key, view, net, driving, stale, me, replaced, invalid, parentLost, faults, sent, births, reput, lostParentReadFinal>>
 
 \* Negative control: a retention sweep deletes the tombstone.
 Forget ==
@@ -293,6 +296,7 @@ Custody == \A k \in Keys : rec[k].ph # "absent" => disk \in {"durable", "retired
 RetiredSettled == disk = "retired" =>
     \/ pc = "abandoned" /\ (parentLost \/ replaced \/ \E k \in Used : rec[k].ph # "absent" /\ rec[k].own # me)
     \/ \A k \in Used : (rec[k].ph = "opened" /\ pc = "adopted") \/ NeverBorn(k)
+LostParentPreservesFinal == pc = "abandoned" /\ view = "parentLost" => ~lostParentReadFinal
 \* SessionLaunch.tla's CanceledNeverBorn, seen from the receipt.
 CanceledHonoured == everCanceled => births["k1"] = 0
 
