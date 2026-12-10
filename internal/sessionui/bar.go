@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -9,8 +10,9 @@ import (
 // check projects live inventory onto the focused slot. Only perform sends an effect.
 type question struct {
 	verb, said  string
-	page        *page
+	place       questionPlace
 	slot        *slot
+	slots       []*slot
 	origin      navBinding
 	destructive bool
 	create      *createDraft
@@ -34,9 +36,50 @@ type barFrame struct {
 	lines [3]line
 }
 
+type questionPlace interface{ current(*model) bool }
+
+type listQuestion struct{ page *page }
+
+func (o listQuestion) current(m *model) bool {
+	return o.page == m.page() && (m.rail.moving || m.keysOwner() == keysList) &&
+		(m.chat() == nil || m.chat().diff == nil)
+}
+
+type readerQuestion struct {
+	reader  *passageView
+	shown   shownKey
+	epoch   string
+	focus   passageFocus
+	overlay passageOverlay
+}
+
+func (o readerQuestion) current(m *model) bool {
+	p := o.reader
+	return m.chat() == p && m.keysOwner() == keysTenant && m.shown() == o.shown &&
+		p.latest.Epoch == o.epoch && p.focus == o.focus && p.activeOverlay() == o.overlay
+}
+
 func (m *model) ask(q *question) {
+	m.openBar(q, listQuestion{m.page()})
+}
+
+func (p *passageView) askInBar(q *question) {
+	m := p.browser
+	place := readerQuestion{p, p.tenantKey(), p.latest.Epoch, p.focus, p.activeOverlay()}
+	if place.current(m) {
+		m.openBar(q, place)
+	}
+}
+
+func (m *model) openBar(q *question, place questionPlace) {
 	if m.bar == nil {
-		q.page = m.page()
+		q.place = place
+		if len(q.slots) != 0 {
+			q.slot = q.slots[0]
+			for _, s := range q.slots {
+				s.steps = len(q.slots) > 1
+			}
+		}
 		m.home = nil
 		m.fieldDrag = nil
 		m.selectField(nil)
@@ -97,6 +140,17 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 		q.said = ""
 		if d := q.create; d != nil {
 			return tea.Batch(observed, d.edit(m, q, message)), true
+		}
+		if len(q.slots) > 1 && (k == "tab" || k == "shift+tab") {
+			delta := 1
+			if k == "shift+tab" {
+				delta = -1
+			}
+			at := slices.Index(q.slots, q.slot)
+			q.slot = q.slots[(at+delta+len(q.slots))%len(q.slots)]
+			m.fieldDrag = nil
+			m.selectField(nil)
+			return observed, true
 		}
 		return tea.Batch(observed, q.edit(m, message, facts)), true
 	}
