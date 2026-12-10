@@ -47,6 +47,10 @@ func TestQuotaResetSpendsWhatWasShown(t *testing.T) {
 		change  func(m *model, route *api.QuotaResetRoute)
 	}{
 		{"unchanged", false, func(*model, *api.QuotaResetRoute) {}},
+		{"inventory protocol differs", false, func(m *model, _ *api.QuotaResetRoute) {
+			peer := &m.peers[m.peerIndex("desktop")]
+			peer.OK, peer.Error = false, &fleetclient.Failure{Code: "LifecycleProtocolMismatch"}
+		}},
 		{"profile", true, func(m *model, _ *api.QuotaResetRoute) { m.quotaDetails.key = "twin" }},
 		{"account labels", true, func(m *model, _ *api.QuotaResetRoute) { m.usage[0].WorkspaceLabel = "Solid" }},
 		{"count", true, func(m *model, route *api.QuotaResetRoute) { route.Count, m.usage[0].BankedCount = 3, new(3) }},

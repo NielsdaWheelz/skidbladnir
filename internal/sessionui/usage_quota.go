@@ -183,7 +183,7 @@ func (m *model) quotaGrants() ([]api.QuotaGrant, string) {
 	if at < 0 {
 		return nil, route.Machine + " is unavailable · wait for it to answer"
 	}
-	if host := m.peers[at]; !host.OK || accessRejected(host.Error) {
+	if host := m.peers[at]; accessRejected(host.Error) || host.Error != nil && host.Error.Code == "unavailable" {
 		return nil, cmp.Or(host.Label, route.Machine) + " is unavailable · wait for it to answer"
 	}
 	var grants []api.QuotaGrant

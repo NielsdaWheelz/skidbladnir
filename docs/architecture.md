@@ -2390,22 +2390,18 @@ claude settings open on the viewing computer and the page shows the url.
   is dropped, and a usage read that contradicts a ready offer withdraws it.
   the mark stays on its reset while that reset is selectable, else falls to
   the first selectable one before the page paints. `tab` moves it.
-- the review is none, asking or sending. `enter` asks `use this reset for
-  <account>? [y/n]` in the status row, or refuses with `enlarge to confirm`
-  when the cursor's block is not wholly shown. asking or sending freezes the
-  offer: a prepare reply that lands then is dropped. while asking only `y`,
-  `n`, escape and `ctrl-r` act, and a usage read that contradicts the offer
-  withdraws the question. while sending no key acts.
-- the page spends what was shown. a reset is selectable while the profile
-  and the preparation are ready with the same account labels, the profile's
-  count equals the route's, the route's order is detailed and under an hour
-  old, the fleet and its revision are the viewer's, the route's machine is
-  reachable and the grant has not expired. `y` sends only when fleet,
-  profile, machine, account scope, seat, count and order still equal the
-  question's and the marked grant is still selectable. otherwise it refuses
-  with `reset offer changed` and sends nothing. a dispatched reset has a
-  single receipt associated with its original profile and account until the
-  client exits.
+- `enter` on the marked reset opens `use a banked reset for <profile>?` in
+  the bar. the caption fits the widest of four evidence levels, down to the
+  account alone. if that won't fit, enter says `widen to use`. escape cancels.
+  an offer stays frozen while asking or sending and any prepare reply is
+  dropped. the normal read-time bar grant controls enter. sending accepts no
+  keyboard or pointer input, so the original operation keeps its receipt.
+- a reset is selectable while the profile and preparation are ready with the
+  same account labels, the count matches, the route's order is detailed and
+  under an hour old, the fleet and revision match, and the grant hasn't
+  expired. a missing host or transport or access failure refuses enter.
+  changed offer facts end the question without sending. a dispatched reset
+  uses the sealed account scope, seat, count, order, grant and request id.
 - `spend` reads every machine in the machine filter when first entered
   after `shift-u`, on `ctrl-r` and on a range or filter key. stepping views
   reads nothing, and the range and filters last while the browser runs.

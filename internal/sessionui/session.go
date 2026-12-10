@@ -295,6 +295,12 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case closeReviewFinished:
 		return m, m.finishCloseReview(review)
 	}
+	if m.quotaDetails.pending != nil {
+		switch message.(type) {
+		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg:
+			return m, nil
+		}
+	}
 	if m.closeInput != nil {
 		switch message.(type) {
 		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
