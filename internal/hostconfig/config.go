@@ -22,6 +22,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/text/cases"
 )
 
 const DefaultYAML = `version: 1
@@ -35,7 +36,7 @@ profiles: []
 # editor: 'code "$1"'  # runs on the computer showing skid; "$1" is the folder
 # replace profiles: [] with:
 #   - name: work
-#     label: "codex · work"
+#     label: work
 #     command: codex-work
 #     provider: codex
 #     home: ~/.codex-work
@@ -138,8 +139,6 @@ func Parse(data []byte) (Config, error) {
 	return c, nil
 }
 
-// validate holds the rules the types cannot express and fills each blank label
-// with its profile name.
 func validateNewThreadPermission(value string) error {
 	if value != "" && value != "supervised" && api.PermissionLabel(value) == "" {
 		return errors.New("new_thread_max_permission: expected supervised, auto-accept-edits, auto or full-access")
@@ -147,6 +146,8 @@ func validateNewThreadPermission(value string) error {
 	return nil
 }
 
+// validate holds the rules the types cannot express and fills each blank label
+// with its profile name.
 func validate(c *Config) error {
 	if err := c.AutoSettle.validate(); err != nil {
 		return err
@@ -218,6 +219,8 @@ func validateProfiles(profiles []Profile) error {
 	}
 	name := regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 	names := map[string]bool{}
+	fold := cases.Fold()
+	accounts := map[[2]string]int{} // (provider, folded label) to the profile that names it
 	hasAGY := false
 	for i := range profiles {
 		p := &profiles[i]
@@ -253,6 +256,24 @@ func validateProfiles(profiles []Profile) error {
 		default:
 			return fmt.Errorf("%s.provider: expected codex, claude or antigravity", prefix)
 		}
+		// Clients render the label beside the provider, so these would read as
+		// the plain terminal choice or as an unknown or unverified account.
+		label := fold.String(p.Label)
+		if label == "terminal" && p.Provider == "" {
+			return fmt.Errorf("%s.label: reserved for the plain terminal", prefix)
+		}
+		if label == "unknown" || label == "unverified" {
+			return fmt.Errorf("%s.label: reserved for an account state", prefix)
+		}
+		account := [2]string{p.Provider, label}
+		if j, seen := accounts[account]; seen {
+			if p.Provider == "" {
+				return fmt.Errorf("%s.label: same label as profiles[%d]", prefix, j)
+			}
+			// One antigravity profile per fleet, so only codex and claude clash, and each is its own word.
+			return fmt.Errorf("%s.label: same %s label as profiles[%d]", prefix, p.Provider, j)
+		}
+		accounts[account] = i
 		if p.Home != "" && p.Provider == "" {
 			return fmt.Errorf("%s.home: requires provider", prefix)
 		}
