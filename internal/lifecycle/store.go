@@ -221,8 +221,8 @@ func (c databaseConnector) Connect(ctx context.Context) (driver.Conn, error) {
 func (s *Store) Close() error                      { return s.db.Close() }
 func (s *Store) Incarnation() api.StoreIncarnation { return s.incarnation }
 
-func (s *Store) Capabilities() api.HostCapabilities {
-	return api.HostCapabilities{Protocol: api.LifecycleProtocol, Host: s.host, Enrollment: s.enrollment, StoreIncarnation: s.incarnation}
+func (s *Store) Identity() api.HostIdentity {
+	return api.HostIdentity{Protocol: api.LifecycleProtocol, Host: s.host, Enrollment: s.enrollment, StoreIncarnation: s.incarnation}
 }
 
 // SetGate is called by the offline authority owner after verification.

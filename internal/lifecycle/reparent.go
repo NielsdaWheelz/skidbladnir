@@ -27,13 +27,13 @@ func (s *Store) ParentGrant(ctx context.Context, k api.OperationKey) (r api.Repa
 	if err == nil {
 		err = json.Unmarshal(data, &r.Request)
 		r.Hub = r.Request.Hub
-		r.Historical = r.Historical || r.Hub != s.Capabilities()
+		r.Historical = r.Historical || r.Hub != s.Identity()
 	}
 	return
 }
 
 func (s *Store) newGrant(ctx context.Context, k api.OperationKey, r api.ReparentRequest) error {
-	if !k.Valid() || !r.Addressed() || r.Hub != s.Capabilities() {
+	if !k.Valid() || !r.Addressed() || r.Hub != s.Identity() {
 		return ErrFamilyChanged
 	}
 	request, err := api.EncodeJSON(r)
@@ -89,7 +89,7 @@ func (s *Store) RunReparent(ctx context.Context, k api.OperationKey, request api
 }
 
 func (s *Store) AbortReparent(ctx context.Context, k api.OperationKey, r api.ReparentRequest, peers ReparentPeers) (api.ReparentReceipt, error) {
-	if !k.Valid() || !r.Addressed() || r.Hub != s.Capabilities() {
+	if !k.Valid() || !r.Addressed() || r.Hub != s.Identity() {
 		return api.ReparentReceipt{}, ErrFamilyChanged
 	}
 	request, err := api.EncodeJSON(r)

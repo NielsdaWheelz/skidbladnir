@@ -250,7 +250,7 @@ func (c *Client) AnswerOrchestration(ctx context.Context, question api.Orchestra
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	caps, err := c.LifecycleCapabilities(ctx, address.Host)
+	caps, err := c.HostAdvertisement(ctx, address.Host, "")
 	if err != nil {
 		return api.ReviewInteractionReceipt{}, err
 	}

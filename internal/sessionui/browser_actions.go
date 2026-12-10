@@ -179,7 +179,7 @@ func (m *model) liveActionKeys() []key {
 
 type browserCheckoutRead struct {
 	row       *browserRowKey
-	authority api.HostCapabilities
+	authority api.HostAdvertisement
 	result    fleetclient.Result
 }
 
@@ -219,7 +219,7 @@ func (m *model) runBrowserAction(id browserRowKey, action string) tea.Cmd {
 }
 func (m *model) acceptBrowserCheckout(msg browserCheckoutRead) tea.Cmd {
 	r := m.selectedEntry()
-	if m.side.browser != msg.row || r == nil || r.key != *msg.row || m.checkoutAuthority(msg.row.ref.Machine) != msg.authority || m.fold.kind != foldNone || m.chat() != nil {
+	if m.side.browser != msg.row || r == nil || r.key != *msg.row || !sameCheckoutHost(m.checkoutAuthority(msg.row.ref.Machine), msg.authority) || m.fold.kind != foldNone || m.chat() != nil {
 		return nil
 	}
 	if !msg.result.OK {

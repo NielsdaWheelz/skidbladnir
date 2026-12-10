@@ -19,7 +19,7 @@ func (client *Client) startTerminal(ctx context.Context, request Request) Result
 	if request.Kind != LaunchTerminal || request.Observe || request.LiveParent == nil && (request.Parent != nil || request.ParentHandle != "") {
 		return Failed("SessionIdentityMismatch", "not_sent")
 	}
-	caps, err := client.LifecycleCapabilities(ctx, host)
+	caps, err := client.HostIdentity(ctx, host)
 	if err != nil {
 		return reviewFailure(err)
 	}
@@ -89,11 +89,11 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 	if !request.validLaunchParent() {
 		return Failed("SessionIdentityMismatch", "not_sent")
 	}
-	authority, err := client.launchHostCapabilities(ctx, host.Machine)
+	authority, err := client.HostAdvertisement(ctx, host.Machine, "")
 	if err != nil {
 		return reviewFailure(err)
 	}
-	caps := authority.HostCapabilities
+	caps := authority.HostIdentity
 	request = request.withLaunchEnrollment(authority)
 	request.ID = (api.OperationKey{Incarnation: caps.StoreIncarnation, ID: newActionID()}).String()
 	if request.Interface == api.LaunchNative && request.Interactive {
@@ -264,7 +264,7 @@ func (client *Client) StartManagedDelegation(ctx context.Context, req Request, n
 		return Failed("ParentUnavailable", "not_sent")
 	}
 	address := origin.Address
-	caps, err := client.launchHostCapabilities(ctx, address.Host)
+	caps, err := client.HostAdvertisement(ctx, address.Host, "")
 	if err != nil {
 		return reviewFailure(err)
 	}

@@ -38,7 +38,7 @@ func FetchRestoreSurvey(ctx context.Context, l Local, host string, r api.Restore
 		return p, errors.New("invalid remote restore authority")
 	}
 	err = hubCall(ctx, l.Target(host), http.MethodPost, restoreSweepPath, r, &p)
-	c := p.Capabilities
+	c := p.Identity
 	if err == nil && (c.Protocol != api.LifecycleProtocol || c.Host != host || c.Enrollment != l.Computer(host) || !api.ValidUUID(string(c.StoreIncarnation))) {
 		err = errors.New("restore peer changed authority")
 	}

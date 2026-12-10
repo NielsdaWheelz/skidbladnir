@@ -19,7 +19,7 @@ import (
 func TestColdRecoveryListChoiceAndDiscard(t *testing.T) {
 	const host = "mh-0123456789abcdef0123456789abcdef"
 	const device = "d-0123456789abcdef0123456789abcdef"
-	caps := api.HostCapabilities{Protocol: api.LifecycleProtocol, Host: host, Enrollment: device, StoreIncarnation: api.StoreIncarnation(api.NewUUID())}
+	caps := api.HostIdentity{Protocol: api.LifecycleProtocol, Host: host, Enrollment: device, StoreIncarnation: api.StoreIncarnation(api.NewUUID())}
 	slot := api.RecoverySlotRef{SessionID: api.RecoverySessionID(api.NewUUID()), Revision: 4}
 	conversation := api.ReviewConversation{Provider: "Codex", Account: strings.Repeat("a", 64), Thread: api.NewUUID()}
 	key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
@@ -33,9 +33,11 @@ func TestColdRecoveryListChoiceAndDiscard(t *testing.T) {
 		switch r.URL.Path {
 		case "/v2/current":
 			now := time.Now()
-			out.Encode(api.CurrentPage{CurrentProtocol: api.CurrentProtocol, Authority: &caps, CurrentRevision: api.CurrentRevision{Epoch: api.NewUUID(), Revision: 3}, ObservedAt: now, ExpiresAt: now.Add(time.Minute), Rows: []api.CurrentRow{{Slot: slot, State: api.RecoveryCurrentState{Kind: "choose", Reason: "title_ambiguous"}, Scope: &api.RecoveryScope{Profile: "work", Provider: "Codex", Account: conversation.Account}, Name: "work", ObservedAt: now}}})
+			out.Encode(api.CurrentPage{CurrentProtocol: api.CurrentProtocol, Authority: &api.HostAdvertisement{HostIdentity: caps}, CurrentRevision: api.CurrentRevision{Epoch: api.NewUUID(), Revision: 3}, ObservedAt: now, ExpiresAt: now.Add(time.Minute), Rows: []api.CurrentRow{{Slot: slot, State: api.RecoveryCurrentState{Kind: "choose", Reason: "title_ambiguous"}, Scope: &api.RecoveryScope{Profile: "work", Provider: "Codex", Account: conversation.Account}, Name: "work", ObservedAt: now}}})
 		case "/v2/capabilities":
-			out.Encode(api.LaunchHostCapabilities{HostCapabilities: caps, CurrentProtocol: api.CurrentProtocol})
+			out.Encode(api.HostAdvertisement{HostIdentity: caps, Checkout: api.CheckoutProtocol,
+				ManagedOrchestration: api.ManagedOrchestrationProtocol, CurrentProtocol: api.CurrentProtocol,
+				LaunchProfiles: map[string]api.EnrollmentScope{"work": "scope"}})
 		case "/v2/launches/" + key.String():
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -72,7 +74,12 @@ func TestColdRecoveryListChoiceAndDiscard(t *testing.T) {
 		code := Run(t.Context(), append(args, "--json", "--config", dir), strings.NewReader(""), &out, &out)
 		return out.String(), code
 	}
-	text, code := run("list")
+	text, code := run("capabilities", "--machine-id", host)
+	want := fmt.Sprintf(`{"ok":true,"result":{"checkout":"checkout/2","protocol":"lifecycle/4","host":%q,"enrollment":%q,"storeIncarnation":%q,"managedOrchestration":"managed-orchestration/1"}}`+"\n", host, device, caps.StoreIncarnation)
+	if code != 0 || text != want {
+		t.Fatalf("capabilities exit %d\ngot  %s\nwant %s", code, text, want)
+	}
+	text, code = run("list")
 	if code != 0 || !strings.Contains(text, string(slot.SessionID)) || !strings.Contains(text, `"outstanding":1`) || !strings.Contains(text, `"sessions":[]`) || strings.Contains(text, `"terminalHandle"`) {
 		t.Fatalf("cold list %d %s", code, text)
 	}

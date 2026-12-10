@@ -38,7 +38,7 @@ func upgradeCutover(ctx context.Context, tx *sql.Tx, host, enrollment string) er
 }
 
 func (s *Store) StagePredecessorSnapshot(ctx context.Context, p api.PredecessorSnapshot, l sessions.PredecessorFamily) error {
-	if p.Capabilities != s.Capabilities() || p.Generation != s.generation || p.Roster[s.host] != s.enrollment || l.SHA256 != p.Ledger || closeDigest(l.Bytes) != p.Ledger || len(l.Blockers) > 0 {
+	if p.Identity != s.Identity() || p.Generation != s.generation || p.Roster[s.host] != s.enrollment || l.SHA256 != p.Ledger || closeDigest(l.Bytes) != p.Ledger || len(l.Blockers) > 0 {
 		return ErrFamilyChanged
 	}
 	snap, e := api.EncodeJSON(p)
@@ -82,7 +82,7 @@ func (s *Store) PredecessorPublication(ctx context.Context) (p api.PredecessorPu
 	}
 	// A format upgrade can move an already sealed vote to a new physical
 	// generation. Its exact original bytes still identify the peer decision.
-	if p.Snapshot.Capabilities != s.Capabilities() || !api.ValidUUID(p.Snapshot.Generation) || !active && p.Snapshot.Generation != s.generation {
+	if p.Snapshot.Identity != s.Identity() || !api.ValidUUID(p.Snapshot.Generation) || !active && p.Snapshot.Generation != s.generation {
 		err = ErrIncarnation
 	}
 	return
@@ -103,7 +103,7 @@ func (s *Store) CompletePredecessor(ctx context.Context, peers map[string]api.Pr
 	for host, enrollment := range own.Snapshot.Roster {
 		p, ok := peers[host]
 		q := p.Snapshot
-		c := q.Capabilities
+		c := q.Identity
 		if !ok || !api.ValidSHA256(p.SnapshotDigest) || q.Fleet != own.Snapshot.Fleet || !maps.Equal(q.Roster, own.Snapshot.Roster) || c.Protocol != api.LifecycleProtocol || c.Host != host || c.Enrollment != enrollment || !api.ValidUUID(string(c.StoreIncarnation)) || !api.ValidUUID(q.Generation) || !api.ValidSHA256(q.Ledger) {
 			return fmt.Errorf("%s: incompatible predecessor snapshot", host)
 		}

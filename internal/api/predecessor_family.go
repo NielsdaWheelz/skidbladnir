@@ -3,12 +3,12 @@ package api
 // PredecessorSnapshot names one frozen predecessor and the exact live
 // successors the converter will register. Nodes are ordered by instance id.
 type PredecessorSnapshot struct {
-	Fleet        string            `json:"fleet"`
-	Capabilities HostCapabilities  `json:"host"`
-	Generation   string            `json:"generation"`
-	Ledger       string            `json:"ledger"`
-	Roster       map[string]string `json:"roster"`
-	Nodes        []PredecessorNode `json:"nodes"`
+	Fleet      string            `json:"fleet"`
+	Identity   HostIdentity      `json:"host"`
+	Generation string            `json:"generation"`
+	Ledger     string            `json:"ledger"`
+	Roster     map[string]string `json:"roster"`
+	Nodes      []PredecessorNode `json:"nodes"`
 }
 
 type PredecessorNode struct {

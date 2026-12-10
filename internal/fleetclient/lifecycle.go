@@ -57,17 +57,13 @@ func lifecycleJSON[T any](ctx context.Context, c *Client, host, enrollment, meth
 	return lifecycleCall[T](ctx, c, host, enrollment, method, path, body)
 }
 
-func (c *Client) LifecycleCapabilities(ctx context.Context, host string) (api.HostCapabilities, error) {
-	caps, err := c.launchHostCapabilities(ctx, host)
-	return caps.HostCapabilities, err
+func (c *Client) HostIdentity(ctx context.Context, host string) (api.HostIdentity, error) {
+	caps, err := c.HostAdvertisement(ctx, host, "")
+	return caps.HostIdentity, err
 }
 
-func (c *Client) launchHostCapabilities(ctx context.Context, host string) (api.LaunchHostCapabilities, error) {
-	return c.readLaunchCapabilities(ctx, host, "")
-}
-
-func (c *Client) readLaunchCapabilities(ctx context.Context, host, enrollment string) (api.LaunchHostCapabilities, error) {
-	caps, err := lifecycleCall[api.LaunchHostCapabilities](ctx, c, host, enrollment, http.MethodGet, "/v2/capabilities", nil)
+func (c *Client) HostAdvertisement(ctx context.Context, host, enrollment string) (api.HostAdvertisement, error) {
+	caps, err := lifecycleCall[api.HostAdvertisement](ctx, c, host, enrollment, http.MethodGet, "/v2/capabilities", nil)
 	if err != nil {
 		return caps, err
 	}
@@ -83,11 +79,6 @@ func (c *Client) readLaunchCapabilities(ctx context.Context, host, enrollment st
 	return caps, nil
 }
 
-func (c *Client) LaunchIncarnation(ctx context.Context, host, enrollment string) (api.StoreIncarnation, error) {
-	caps, err := c.readLaunchCapabilities(ctx, host, enrollment)
-	return caps.StoreIncarnation, err
-}
-
 func (c *Client) RequireLiveTarget(ctx context.Context, target api.LiveTarget) error {
 	if !target.Valid() {
 		return Failed("SessionIdentityMismatch", "not_sent").Error
@@ -100,7 +91,7 @@ func (c *Client) RequireLiveTarget(ctx context.Context, target api.LiveTarget) e
 	return err
 }
 
-func (c *Client) PutLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, cmd api.CreateCommand) (api.LifecycleLaunchReceipt, error) {
+func (c *Client) PutLifecycleLaunch(ctx context.Context, caps api.HostIdentity, key api.OperationKey, cmd api.CreateCommand) (api.LifecycleLaunchReceipt, error) {
 	body, err := api.EncodeCreateCommand(cmd)
 	if err != nil {
 		return api.LifecycleLaunchReceipt{}, err
@@ -108,7 +99,7 @@ func (c *Client) PutLifecycleLaunch(ctx context.Context, caps api.HostCapabiliti
 	return c.PutLaunchBytes(ctx, caps, key, body)
 }
 
-func (c *Client) PutLaunchBytes(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, body []byte) (api.LifecycleLaunchReceipt, error) {
+func (c *Client) PutLaunchBytes(ctx context.Context, caps api.HostIdentity, key api.OperationKey, body []byte) (api.LifecycleLaunchReceipt, error) {
 	reply, err := lifecycleCall[api.LifecycleLaunchReceipt](ctx, c, caps.Host, caps.Enrollment, http.MethodPut, "/v2/launches/"+key.String(), body)
 	if err == nil && !matchingLifecycleLaunch(reply, caps, key) {
 		err = Failed("protocol_error", "unknown").Error
@@ -116,7 +107,7 @@ func (c *Client) PutLaunchBytes(ctx context.Context, caps api.HostCapabilities, 
 	return reply, err
 }
 
-func (c *Client) GetLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
+func (c *Client) GetLifecycleLaunch(ctx context.Context, caps api.HostIdentity, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
 	reply, err := lifecycleCall[api.LifecycleLaunchReceipt](ctx, c, caps.Host, caps.Enrollment, http.MethodGet, "/v2/launches/"+key.String(), nil)
 	if err == nil && !matchingLifecycleLaunch(reply, caps, key) {
 		err = Failed("protocol_error", "not_sent").Error
@@ -127,11 +118,11 @@ func (c *Client) GetLifecycleLaunch(ctx context.Context, caps api.HostCapabiliti
 // ShellFrom issues one launch or reads the original launch when given its key.
 func (c *Client) ShellFrom(ctx context.Context, source api.LiveTarget, key api.OperationKey) (api.OperationKey, api.LifecycleLaunchReceipt, error) {
 	if key.Valid() {
-		caps := api.HostCapabilities{Host: source.Address.Host, Enrollment: source.Address.Enrollment}
+		caps := api.HostIdentity{Host: source.Address.Host, Enrollment: source.Address.Enrollment}
 		receipt, err := c.GetLifecycleLaunch(ctx, caps, key)
 		return key, receipt, err
 	}
-	caps, err := c.LifecycleCapabilities(ctx, source.Address.Host)
+	caps, err := c.HostIdentity(ctx, source.Address.Host)
 	if err != nil {
 		return key, api.LifecycleLaunchReceipt{}, err
 	}
@@ -143,7 +134,7 @@ func (c *Client) ShellFrom(ctx context.Context, source api.LiveTarget, key api.O
 	return key, receipt, err
 }
 
-func matchingLifecycleLaunch(reply api.LifecycleLaunchReceipt, caps api.HostCapabilities, key api.OperationKey) bool {
+func matchingLifecycleLaunch(reply api.LifecycleLaunchReceipt, caps api.HostIdentity, key api.OperationKey) bool {
 	if reply.Operation != key {
 		return false
 	}
@@ -221,8 +212,8 @@ func (c *Client) ReserveChild(ctx context.Context, a api.ChildAdmission) (api.Ch
 		}{a, "reserve"})
 }
 
-func (c *Client) ChildAdmission(ctx context.Context, parent api.LiveTarget, destination api.HostCapabilities, key api.OperationKey, id string) (api.ChildAdmission, error) {
-	caps, err := c.LifecycleCapabilities(ctx, parent.Address.Host)
+func (c *Client) ChildAdmission(ctx context.Context, parent api.LiveTarget, destination api.HostIdentity, key api.OperationKey, id string) (api.ChildAdmission, error) {
+	caps, err := c.HostIdentity(ctx, parent.Address.Host)
 	if err != nil {
 		return api.ChildAdmission{}, err
 	}
@@ -236,7 +227,7 @@ func (c *Client) ChildAdmission(ctx context.Context, parent api.LiveTarget, dest
 	return admission, nil
 }
 
-func (c *Client) launchAt(ctx context.Context, caps api.HostCapabilities, request Request) Result {
+func (c *Client) launchAt(ctx context.Context, caps api.HostIdentity, request Request) Result {
 	in, parent := request.AgentLaunch(), request.LiveParent
 	if request.Operation == "start" && !request.Delegate && request.Interface == api.LaunchManaged {
 		in.ManagedBrief = request.Text
@@ -294,7 +285,7 @@ func (c *Client) launchAt(ctx context.Context, caps api.HostCapabilities, reques
 		return reviewFailure(err)
 	}
 	if placement != nil {
-		current, err := c.LifecycleCapabilities(ctx, caps.Host)
+		current, err := c.HostIdentity(ctx, caps.Host)
 		if err != nil {
 			return reviewFailure(err)
 		}
@@ -326,7 +317,7 @@ func (c *Client) ReserveLaunchChild(ctx context.Context, placement api.ChildAdmi
 	return nil
 }
 
-func SelectedCommand(caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, placement *api.ChildAdmission) (api.CreateCommand, error) {
+func SelectedCommand(caps api.HostIdentity, key api.OperationKey, in api.AgentLaunchRequest, placement *api.ChildAdmission) (api.CreateCommand, error) {
 	if !key.Valid() || in.Parent != nil || in.Admission != "" {
 		return nil, Failed("invalid_launch_id", "not_sent").Error
 	}
@@ -357,7 +348,7 @@ func SelectedCommand(caps api.HostCapabilities, key api.OperationKey, in api.Age
 	return cmd, nil
 }
 
-func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, request api.AgentLaunchRequest, reply api.LifecycleLaunchReceipt, err error) Result {
+func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostIdentity, key api.OperationKey, request api.AgentLaunchRequest, reply api.LifecycleLaunchReceipt, err error) Result {
 	if err != nil {
 		failure := reviewFailure(err)
 		failure.Error.ActionID = key.String()

@@ -120,8 +120,8 @@ func (p *passageView) checkSideChat(create bool) tea.Cmd {
 		ctx, cancel := context.WithTimeout(p.ctx, 15*time.Second)
 		defer cancel()
 		if create && !pending.Operation.Valid() {
-			var caps api.HostCapabilities
-			caps, out.err = p.client.LifecycleCapabilities(ctx, pending.Source.Target.Session.Machine)
+			var caps api.HostIdentity
+			caps, out.err = p.client.HostIdentity(ctx, pending.Source.Target.Session.Machine)
 			if out.err == nil {
 				out.operation = api.OperationKey{Incarnation: caps.StoreIncarnation, ID: pending.ID}
 			}

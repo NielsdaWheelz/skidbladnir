@@ -17,7 +17,7 @@ import (
 
 type createDraft struct {
 	createForm
-	reviewed     *api.HostCapabilities
+	reviewed     *api.HostIdentity
 	route        string
 	defaults     *draftDefaults
 	options      *reviewedLaunchOptions
@@ -99,15 +99,15 @@ func (m *model) pinDraftHost() {
 	m.form.reviewed = nil
 	i := m.peerIndex(m.form.machine.Handle)
 	if peer != nil && peer.LifecycleAuthority != nil && i >= 0 && i < len(m.inventoryLanes) && m.inventoryLanes[i] != nil {
-		m.form.reviewed = peer.LifecycleAuthority
+		m.form.reviewed = &peer.LifecycleAuthority.HostIdentity
 		m.form.route = m.inventoryLanes[i].route
 	}
 }
 
-func (m *model) reviewedLaunchHost() *api.HostCapabilities {
+func (m *model) reviewedLaunchHost() *api.HostIdentity {
 	peer := m.draftPeer()
 	caps := m.form.reviewed
-	if peer == nil || caps == nil || peer.LifecycleAuthority == nil || *caps != *peer.LifecycleAuthority || m.form.route != m.client.CurrentRoute(peer.Machine) || !peer.OK && m.retainedAuthority(peer.Machine) == nil {
+	if peer == nil || caps == nil || peer.LifecycleAuthority == nil || *caps != peer.LifecycleAuthority.HostIdentity || m.form.route != m.client.CurrentRoute(peer.Machine) || !peer.OK && m.retainedAuthority(peer.Machine) == nil {
 		return nil
 	}
 	return caps

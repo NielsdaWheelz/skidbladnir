@@ -92,11 +92,11 @@ func (r *CurrentRow) UnmarshalJSON(data []byte) error {
 
 type CurrentPage struct {
 	CurrentRevision
-	CurrentProtocol string            `json:"currentProtocol,omitempty"` // first page
-	ObservedAt      time.Time         `json:"observed_at"`
-	ExpiresAt       time.Time         `json:"expires_at"`
-	Rows            []CurrentRow      `json:"rows"`
-	Next            string            `json:"next,omitempty"`
-	Authority       *HostCapabilities `json:"authority,omitempty"` // first page only
-	Profiles        []Profile         `json:"profiles,omitempty"`  // loaded host settings, first page only
+	CurrentProtocol string             `json:"currentProtocol,omitempty"` // first page
+	ObservedAt      time.Time          `json:"observed_at"`
+	ExpiresAt       time.Time          `json:"expires_at"`
+	Rows            []CurrentRow       `json:"rows"`
+	Next            string             `json:"next,omitempty"`
+	Authority       *HostAdvertisement `json:"authority,omitempty"` // first page only
+	Profiles        []Profile          `json:"profiles,omitempty"`  // loaded host settings, first page only
 }

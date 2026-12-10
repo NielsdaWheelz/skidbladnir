@@ -415,7 +415,7 @@ func (r launchReceipt) acceptsTarget(row api.LifecycleLaunchReceipt) bool {
 }
 
 func resolveLaunch(ctx context.Context, c *fleetclient.Client, r launchReceipt, first bool) launchDecision {
-	caps := api.HostCapabilities{Host: r.Host, Enrollment: r.Enrollment, StoreIncarnation: r.Key.Incarnation}
+	caps := api.HostIdentity{Host: r.Host, Enrollment: r.Enrollment, StoreIncarnation: r.Key.Incarnation}
 	present := func(step launchStep, row api.LifecycleLaunchReceipt, err error) launchDecision {
 		if err == nil && !samePlacement(row.Placement, r.Placement) {
 			return launchDecision{action: launchUnknown, reason: "launch placement changed"}
@@ -441,8 +441,8 @@ func resolveLaunch(ctx context.Context, c *fleetclient.Client, r launchReceipt, 
 		return present(step, row, err)
 	}
 	readCaps := func() error {
-		inc, err := c.LaunchIncarnation(ctx, r.Host, r.Enrollment)
-		caps.StoreIncarnation = inc
+		current, err := c.HostAdvertisement(ctx, r.Host, r.Enrollment)
+		caps.StoreIncarnation = current.StoreIncarnation
 		return err
 	}
 	recheck := func(step launchStep) launchDecision {
