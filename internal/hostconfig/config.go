@@ -35,11 +35,11 @@ profiles: []
 # default_machine: laptop
 # editor: 'code "$1"'  # runs on the computer showing skid; "$1" is the folder
 # replace profiles: [] with:
-#   - name: work
-#     label: work
-#     command: codex-work
+#   - name: work2
+#     label: work 2
+#     command: codex-work2
 #     provider: codex
-#     home: ~/.codex-work
+#     home: ~/.codex-work2
 `
 
 type Profile struct {
@@ -219,7 +219,6 @@ func validateProfiles(profiles []Profile) error {
 	}
 	name := regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 	names := map[string]bool{}
-	fold := cases.Fold()
 	accounts := map[[2]string]int{} // (provider, folded label) to the profile that names it
 	hasAGY := false
 	for i := range profiles {
@@ -232,8 +231,10 @@ func validateProfiles(profiles []Profile) error {
 			return fmt.Errorf("%s.name: duplicate profile", prefix)
 		}
 		names[p.Name] = true
+		labelPath := prefix + ".label"
 		if p.Label == "" {
 			p.Label = p.Name
+			labelPath = prefix + ".name"
 		}
 		if !utf8.ValidString(p.Label) || utf8.RuneCountInString(p.Label) > 64 || strings.TrimSpace(p.Label) == "" || nfc.Normalize(p.Label) != p.Label ||
 			strings.ContainsFunc(p.Label, displaytext.IsControl) {
@@ -256,22 +257,24 @@ func validateProfiles(profiles []Profile) error {
 		default:
 			return fmt.Errorf("%s.provider: expected codex, claude or antigravity", prefix)
 		}
-		// Clients render the label beside the provider, so these would read as
-		// the plain terminal choice or as an unknown or unverified account.
-		label := fold.String(p.Label)
+		// Labels compare as they render. A provider-less label renders bare, so
+		// `terminal` would read as the plain terminal choice; the state labels
+		// would read as an unknown or unverified account in either form.
+		label := cases.Fold().String(strings.TrimSpace(displaytext.SingleLine(p.Label)))
 		if label == "terminal" && p.Provider == "" {
-			return fmt.Errorf("%s.label: reserved for the plain terminal", prefix)
+			return fmt.Errorf("%s: reserved for the plain terminal", labelPath)
 		}
-		if label == "unknown" || label == "unverified" {
-			return fmt.Errorf("%s.label: reserved for an account state", prefix)
+		switch label {
+		case "unknown", "unverified", "account unknown", "account unverified":
+			return fmt.Errorf("%s: reserved for an account state", labelPath)
 		}
 		account := [2]string{p.Provider, label}
 		if j, seen := accounts[account]; seen {
 			if p.Provider == "" {
-				return fmt.Errorf("%s.label: same label as profiles[%d]", prefix, j)
+				return fmt.Errorf("%s: same label as profiles[%d]", labelPath, j)
 			}
 			// One antigravity profile per fleet, so only codex and claude clash, and each is its own word.
-			return fmt.Errorf("%s.label: same %s label as profiles[%d]", prefix, p.Provider, j)
+			return fmt.Errorf("%s: same %s label as profiles[%d]", labelPath, p.Provider, j)
 		}
 		accounts[account] = i
 		if p.Home != "" && p.Provider == "" {
