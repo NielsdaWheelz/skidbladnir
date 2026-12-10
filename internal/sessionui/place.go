@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const pageTitle, pageBody = 1, 3 // stage rows 2 and 4
@@ -162,7 +163,8 @@ func pageFrame(content pageContent, cursor, top, width, height int) []line {
 	rows := make([]line, max(0, height))
 	if height > pageTitle {
 		count := fmt.Sprintf("%d of %d", min(cursor+1, len(content.rows)), len(content.rows))
-		rows[pageTitle] = barClip(line{{text: " " + content.title, bold: true}, {text: "  " + count, role: quietRole}}, width)
+		title := ansi.Truncate(content.title, max(0, width-3-len(count)), "…")
+		rows[pageTitle] = barClip(line{{text: " " + title, bold: true}, {text: "  " + count, role: quietRole}}, width)
 	}
 	body := content.body()
 	if height > pageBody && content.lead != nil {

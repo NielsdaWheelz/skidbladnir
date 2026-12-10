@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
@@ -158,10 +158,11 @@ func (p *passageView) projectActionKey(key tea.KeyPressMsg) tea.Cmd {
 	case "down":
 		menu.selected = min(menu.selected+1, max(0, len(menu.view.Actions)+len(menu.view.Available)-1))
 		menu.scroll = 0
-	case "pgdown":
-		menu.scroll++
-	case "pgup":
-		menu.scroll = max(0, menu.scroll-1)
+	case "pgup", "pgdown":
+		page, _ := menu.page(p.width - p.textW - 1)
+		room := max(1, p.height-page.body())
+		last := max(0, len(page.more[menu.selected])+1-room)
+		menu.scroll = min(max(0, min(menu.scroll, last)+pageReadStep(k, room)), last)
 	case "ctrl+r":
 		return p.requestProjectAction("inspect", row)
 	case "n":
@@ -195,76 +196,77 @@ func (p *passageView) projectActionKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) paintProjectActions(line func(int, string), x, width int) {
-	d := p.terminalDrawer
-	menu := d.project
-	line(1, "project actions")
-	if d.mode == "project-wait" {
-		line(3, "waiting for host")
-		return
-	}
-	line(2, menu.view.Project)
-	if d.mode == "project-edit" {
-		labels := []string{"name", "command", "on worktree create", "async setup", "on settle", "stop on settle"}
-		flags := [...]bool{menu.draft.RunOnWorktreeCreate, menu.draft.Async, menu.draft.RunOnSettle, menu.draft.StopOnSettle}
-		y := 4
-		for i, label := range labels {
-			prefix := "  "
-			if i == menu.field {
-				prefix = "› "
-			}
-			prefix += label + " · "
-			switch i {
-			case 0:
-				p.paintStageField(line, x, y, width, prefix, &menu.name, 1, menu.field == i, func() bool { menu.field = i; return true })
-				y++
-			case 1:
-				rows := min(4, max(1, p.height-y-7))
-				p.paintStageField(line, x, y, width, prefix, &menu.command, rows, menu.field == i, func() bool { menu.field = i; return true })
-				y += rows
-			default:
-				line(y, prefix+strconv.FormatBool(flags[i-2]))
-				y++
-			}
+func (p *passageView) paintProjectEdit(write func(int, string), x, width int) {
+	menu := p.terminalDrawer.project
+	write(0, "host terminal")
+	write(1, "project actions")
+	write(2, menu.view.Project)
+	labels := []string{"name", "command", "on worktree create", "async setup", "on settle", "stop on settle"}
+	flags := [...]bool{menu.draft.RunOnWorktreeCreate, menu.draft.Async, menu.draft.RunOnSettle, menu.draft.StopOnSettle}
+	y := 4
+	for i, label := range labels {
+		prefix := "  "
+		if i == menu.field {
+			prefix = "› "
 		}
-		p.keysPaint.words = "tab field · space toggle · ctrl+s save · esc back"
-		return
+		prefix += label + " · "
+		switch i {
+		case 0:
+			p.paintStageField(write, x, y, width, prefix, &menu.name, 1, menu.field == i, func() bool { menu.field = i; return true })
+			y++
+		case 1:
+			rows := min(4, max(1, p.height-y-7))
+			p.paintStageField(write, x, y, width, prefix, &menu.command, rows, menu.field == i, func() bool { menu.field = i; return true })
+			y += rows
+		default:
+			write(y, prefix+strconv.FormatBool(flags[i-2]))
+			y++
+		}
 	}
+	p.keysPaint.words = "tab field · space toggle · ctrl+s save · esc back"
+}
+
+func (menu *projectActionMenu) page(width int) (pageContent, string) {
+	page := pageContent{title: "project actions", empty: "no project actions"}
+	if menu.view.Project != "" {
+		page.lead = line{{text: displaytext.SingleLine(menu.view.Project)}}
+	}
+	for _, row := range menu.view.Actions {
+		page.rows = append(page.rows, line{{text: displaytext.SingleLine(row.Name) + " · active"}})
+	}
+	for _, row := range menu.view.Available {
+		page.rows = append(page.rows, line{{text: displaytext.SingleLine(row.Name) + " · repository"}})
+	}
+	keys := "↑↓ choose · n new · esc back"
 	row, active := menu.choice()
-	if row.ID != "" {
-		group := "repository · import to activate"
-		if active {
-			group = "active"
-		}
-		line(4, fmt.Sprintf("%d/%d · %s · %s", menu.selected+1, len(menu.view.Actions)+len(menu.view.Available), row.Name, group))
-		var flags []string
-		if row.RunOnWorktreeCreate {
-			flags = append(flags, "on create")
-			if !row.Async {
-				flags = append(flags, "wait for success")
-			}
-		}
-		if row.RunOnSettle {
-			flags = append(flags, "on settle")
-		}
-		if row.StopOnSettle {
-			flags = append(flags, "stop on settle")
-		}
-		line(5, strings.Join(flags, " · "))
-		quoted := strconv.QuoteToASCII(row.Command)
-		chunks := slices.Collect(slices.Chunk([]byte(quoted), max(1, width-1)))
-		room := max(1, p.height-11)
-		top := min(menu.scroll, max(0, len(chunks)-room))
-		for i := top; i < min(len(chunks), top+room); i++ {
-			line(7+i-top, string(chunks[i]))
-		}
-	} else {
-		line(4, "no project actions")
+	if row.ID == "" {
+		return page, keys
 	}
-	line(p.height-3, "↑↓ choose · pgup/pgdn read command · n new")
+	var flags []string
+	if row.RunOnWorktreeCreate {
+		flags = append(flags, "on create")
+		if !row.Async {
+			flags = append(flags, "wait for success")
+		}
+	}
+	if row.RunOnSettle {
+		flags = append(flags, "on settle")
+	}
+	if row.StopOnSettle {
+		flags = append(flags, "stop on settle")
+	}
+	var details []line
+	if len(flags) != 0 {
+		details = append(details, line{{text: strings.Join(flags, " · ")}})
+	}
+	for chunk := range slices.Chunk([]byte(strconv.QuoteToASCII(row.Command)), max(1, width-2)) {
+		details = append(details, line{{text: string(chunk)}})
+	}
+	page.more = map[int][]line{menu.selected: details}
 	if active {
-		p.keysPaint.words = "enter run · e edit · x remove · esc back"
+		keys = "enter run · e edit · x remove · esc back · ↑↓ choose · n new"
 	} else {
-		p.keysPaint.words = "i import shown action · esc back"
+		keys = "i import · esc back · ↑↓ choose · n new"
 	}
+	return page, keys
 }
