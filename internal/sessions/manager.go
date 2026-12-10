@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -64,7 +65,7 @@ func New(config Config) (*Manager, error) {
 		recovery:         workspaceRecovery{path: config.CheckpointPath, machine: config.Machine, fact: api.Recovery{State: api.RecoveryTracking}},
 	}
 	profiles, byKey := manager.qualifyProfiles(context.Background(), config.Profiles)
-	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: config.ShellPath, newThreadMaxPermission: config.NewThreadMaxPermission, revision: 1})
+	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: config.ShellPath, shellNames: shellNames(config.ShellPath), newThreadMaxPermission: config.NewThreadMaxPermission, revision: 1})
 	return manager, nil
 }
 
@@ -73,8 +74,25 @@ type runtimeSettings struct {
 	profiles               []agentruntime.Profile
 	byKey                  map[agentruntime.ProfileKey]agentruntime.Profile
 	shellPath              string
+	shellNames             map[string]struct{}
 	newThreadMaxPermission string
 	revision               uint64
+}
+
+func shellNames(configured string) map[string]struct{} {
+	names := make(map[string]struct{})
+	if entries, err := os.ReadFile("/etc/shells"); err == nil {
+		for line := range strings.Lines(string(entries)) {
+			path, _, _ := strings.Cut(line, "#")
+			if path = strings.TrimSpace(path); filepath.IsAbs(path) {
+				names[strings.TrimSuffix(filepath.Base(path), " (deleted)")] = struct{}{}
+			}
+		}
+	}
+	if path, err := filepath.EvalSymlinks(configured); err == nil {
+		names[strings.TrimSuffix(filepath.Base(path), " (deleted)")] = struct{}{}
+	}
+	return names
 }
 
 // The router verifies the installed Antigravity executable before offering ACP.
@@ -124,7 +142,7 @@ func (manager *Manager) ApplySettings(ctx context.Context, profiles []agentrunti
 	if current.shellPath == shellPath && current.newThreadMaxPermission == newThreadMaxPermission && slices.Equal(current.profiles, profiles) {
 		return true
 	}
-	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: shellPath, newThreadMaxPermission: newThreadMaxPermission, revision: manager.SettingsRevision() + 1})
+	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: shellPath, shellNames: shellNames(shellPath), newThreadMaxPermission: newThreadMaxPermission, revision: current.revision + 1})
 	return true
 }
 
@@ -176,10 +194,6 @@ func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample,
 		return NativeSample{}, err
 	}
 	settings := manager.settings.Load()
-	var shellName string
-	if shellImage, err := filepath.EvalSymlinks(settings.shellPath); err == nil {
-		shellName = filepath.Base(shellImage)
-	}
 	rows := make([]Session, 0, len(capture.Rows))
 	for _, row := range capture.Rows {
 		if ctx.Err() != nil {
@@ -193,7 +207,7 @@ func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample,
 				fg, _ = paneForeground(shell)
 			}
 			pane := &session.RawPanes[i]
-			pane.Foreground, pane.ForegroundUnknown = classifyForeground(fg, shell, shellName)
+			pane.Foreground, pane.ForegroundUnknown = classifyForeground(fg, shell, settings.shellNames)
 		}
 		session.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
 		rows = append(rows, session)
@@ -201,20 +215,20 @@ func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample,
 	return NativeSample{ObservedAt: time.Now().UTC(), Sessions: rows, capture: capture, owners: owners}, nil
 }
 
-// shellName is empty when the configured shell path could not be resolved.
-func classifyForeground(fg *processinfo.Observation, shell processinfo.PID, shellName string) (string, bool) {
-	if fg == nil || fg.PID == shell && shellName == "" {
+func classifyForeground(fg *processinfo.Observation, root processinfo.PID, shells map[string]struct{}) (string, bool) {
+	if fg == nil {
 		return "", true
 	}
-	if agent, recognized := agentruntime.Classify(*fg); recognized {
+	image := *fg
+	image.Executable = strings.TrimSuffix(image.Executable, " (deleted)")
+	name := image.ExecutableBase()
+	if _, shell := shells[name]; image.PID == root && shell {
+		return "", false
+	}
+	if agent, recognized := agentruntime.Classify(image); recognized {
 		return map[agentruntime.Provider]string{
 			agentruntime.ProviderCodex: "codex", agentruntime.ProviderClaude: "claude", agentruntime.ProviderAntigravity: "agy",
 		}[agent.Provider], false
-	}
-	// Linux marks a running executable's image " (deleted)" when it is unlinked.
-	name := strings.TrimSuffix(fg.ExecutableBase(), " (deleted)")
-	if fg.PID == shell && name == shellName {
-		return "", false
 	}
 	return name, false
 }
@@ -239,18 +253,14 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 	if len(owners) == 0 {
 		root, err := processinfo.Observe(processinfo.PID(row.PanePID))
 		if err == nil && root.TerminalDevice != 0 {
+			session.ObservedImportedRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
 			fg := session.activeProcess
-			if fg != nil && (fg.SessionID != root.SessionID || fg.TerminalDevice != root.TerminalDevice) {
-				fg, session.activeProcess, session.activeProcessFailed, session.Agent, session.Connection = nil, nil, true, nil, nil
-			}
+			session.Foreground, session.ForegroundUnknown = classifyForeground(fg, root.PID, settings.shellNames)
 			agent := session.Agent
 			directAgent := agent != nil && agent.WorkerSocket == "" && (agent.Provider == agentruntime.ProviderCodex || agent.Provider == agentruntime.ProviderClaude)
-			if fg != nil && directAgent || processinfo.InteractiveShellProcess(root, settings.shellPath) {
-				session.ObservedImportedRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
-				session.Foreground, session.ForegroundUnknown = classifyForeground(fg, root.PID, root.ExecutableBase())
-				if fg != nil && session.Connection == nil && (agent == nil || directAgent) {
-					session.directPID, session.directRoot = row.PanePID, session.ObservedImportedRoot
-				}
+			if fg != nil && fg.SessionID == root.SessionID && fg.TerminalDevice == root.TerminalDevice &&
+				session.Connection == nil && (directAgent || agent == nil && processinfo.InteractiveShellProcess(root, settings.shellPath)) {
+				session.directPID, session.directRoot = row.PanePID, session.ObservedImportedRoot
 			}
 		}
 	}

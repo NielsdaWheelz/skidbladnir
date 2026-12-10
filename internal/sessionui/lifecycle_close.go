@@ -172,13 +172,9 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		if i < len(m.inventoryLanes) {
 			m.fenceInventory(i)
 		}
-		rows := peer.Sessions[:0]
-		for _, row := range peer.Sessions {
-			if !slices.ContainsFunc(row.LiveTargets, func(t api.LiveTarget) bool { return slices.Contains(retired, t) }) {
-				rows = append(rows, row)
-			}
-		}
-		peer.Sessions = rows
+		peer.Sessions = slices.DeleteFunc(peer.Sessions, func(row fleetclient.Session) bool {
+			return slices.ContainsFunc(row.LiveTargets, func(t api.LiveTarget) bool { return slices.Contains(retired, t) })
+		})
 	}
 	if len(retired) != 0 {
 		for _, t := range retired {

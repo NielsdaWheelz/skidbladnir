@@ -107,7 +107,7 @@ internal fun currentDisplay(
             is LifecycleBinding.Owned -> display.identityToken == binding.session &&
                 display.rawPanes.any { it.paneId == binding.pane && it.generation == binding.generation }
             is LifecycleBinding.Imported -> display.identityToken == binding.session && display.activePaneId == binding.pane &&
-                (display.open.target?.root == binding.birth || display.open.kind == "external" && display.rawPanes.isEmpty())
+                display.open.target?.root == binding.birth
             is LifecycleBinding.Managed -> display.conversationId == binding.conversation
         }
         if (!matches) return null

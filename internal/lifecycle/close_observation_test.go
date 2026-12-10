@@ -42,14 +42,16 @@ func TestImportedObservationUpdatesWithoutAdmission(t *testing.T) {
 	row.UpdateOnly = false
 	admitted := sample(1)[0]
 	row.UpdateOnly = true
-	row.Display = &api.Session{ForegroundUnknown: true, Open: api.SessionOpen{Kind: "external"}}
+	target, _ := admitted.Target.BindingTarget()
+	row.Display = &api.Session{ForegroundUnknown: true, Open: api.SessionOpen{Kind: "direct", Target: &target}}
 	binding.Birth = "42.69"
 	row.Target.Binding = binding
 	if wrong := sample(1)[0]; wrong.Display != nil {
 		t.Fatal("an observation from another birth updated the admitted row")
 	}
 	row.Target.Binding = admitted.Target.Binding
-	if updated := sample(1)[0]; updated.Target != admitted.Target || updated.Display == nil || !updated.Display.ForegroundUnknown {
+	if updated := sample(1)[0]; updated.Target != admitted.Target || updated.Display == nil || !updated.Display.ForegroundUnknown ||
+		updated.Display.Open.Kind != "direct" || updated.Display.Open.Target == nil || *updated.Display.Open.Target != target {
 		t.Fatalf("updated row = %+v", updated)
 	}
 }

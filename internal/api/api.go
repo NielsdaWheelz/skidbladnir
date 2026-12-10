@@ -130,7 +130,7 @@ type RawPane struct {
 	ForegroundUnknown bool   `json:"foregroundUnknown,omitempty"`
 }
 
-// SessionOpen names the surface the gateway can actually open for this row.
+// SessionOpen names the row's surface. Opening it requires a fresh gateway check.
 type SessionOpen struct {
 	Kind       string  `json:"kind"`
 	Target     *Target `json:"target,omitempty"`

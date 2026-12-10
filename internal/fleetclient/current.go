@@ -244,10 +244,6 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 			return Session{}, false
 		}
 		if native, ok := RawTerminalForLive(target); ok {
-			if native.Root != "" && session.Open.Kind == "external" {
-				session.Ref.Root = native.Root
-				return session, session.Ref.Reference == native.Reference && len(session.RawPanes) == 0
-			}
 			if !session.HasTerminal(native) {
 				return Session{}, false
 			}
@@ -258,7 +254,6 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 					session.Agent, session.Connection = nil, nil
 				}
 				session.Ref, session.ActivePaneID = native.cliRef(), native.PaneID
-				session.TerminalHandle = session.Ref.Handle()
 				if session.Open.Kind == "choosePane" || session.Open.Kind == "terminal" {
 					session.Open = api.SessionOpen{Kind: "terminal", PaneID: native.PaneID, Generation: native.Generation}
 				}

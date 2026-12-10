@@ -659,15 +659,15 @@ partial answer.
 A row is `tmuxId, activePaneId, tmuxName, nameMode, identityToken,
 character{key,displayName}, attachedClients, terminalStatus, status` plus optional
 `launchProfile, agent{paneId,pid,startIdentity,provider,profile?,label?},
-connection{transport,id?}, objective, group, cwd, foreground`. `status` is the host-rendered presentation
+connection{transport,id?}, objective, group, cwd, foreground, foregroundUnknown`. `status` is the host-rendered presentation
 ([status presentation](../internal/api/status.go)). A
 row describes the current window's active pane. optional `rawPanes` lists every
 verified skid shell in the session, with its pane id, generation, window id and
 indices, cwd, tmux's current command name, and `foreground`. `foreground` names
 the program holding a pane's tty and is absent while the pane's interactive
-shell holds it at its prompt. a raw pane with an inconclusive sample carries
-`foregroundUnknown`. a direct row carries `foreground` at row level; owned panes carry it only
-in `rawPanes`, since every pane of a session shares one row. a connection row
+shell holds it at its prompt. an inconclusive sample carries `foregroundUnknown`.
+an imported pane carries these fields at row level. owned panes carry them in
+`rawPanes`, since every pane of a session shares one row. a connection row
 has no agent or cwd.
 `attachedClients` counts direct workspace clients plus viewers of its owned
 panes. each shell’s permanent tmux anchor contributes zero. a profile

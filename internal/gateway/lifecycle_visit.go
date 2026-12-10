@@ -381,12 +381,18 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 	}
 	probes.Wait()
 	for _, session := range inventory.Sessions {
-		if session.ObservedImportedRoot != "" && session.Open().Kind != "direct" {
-			session.Agent = nil // the imported row grants no agent surface
+		open := session.Open()
+		target := api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID, Root: session.ObservedImportedRoot}
+		updateOnly := target.Root != "" && open.Kind != "direct"
+		if updateOnly {
+			// An admitted birth keeps its control surface; a visit rechecks eligibility.
+			open = api.SessionOpen{Kind: "direct", Target: &target}
+			session.Agent, session.Connection = nil, nil
 		}
-		display := apiSession(session, api.ScreenStatusProtocol)
+		display := apiSession(session, open)
 		row := lifecycle.LiveRow{
-			Target: api.LiveTarget{Address: api.LiveAddress{Enrollment: authority.Enrollment, Host: authority.Host}},
+			Target:     api.LiveTarget{Address: api.LiveAddress{Enrollment: authority.Enrollment, Host: authority.Host}},
+			UpdateOnly: updateOnly,
 			CurrentRow: api.CurrentRow{
 				Name: display.TmuxName, Group: display.Group, Workspace: display.CWD, Status: &display.TerminalStatus,
 				ObservedAt: inventory.ObservedAt, Display: &display,
@@ -399,10 +405,9 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 			row.Target.Binding = api.NewOwnedBinding(api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: pane.PaneID}, pane.Generation)
 			appendObserved(row, session)
 		}
-		if session.ObservedImportedRoot != "" {
-			owned := api.NewOwnedBinding(api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}, "")
-			row.Target.Binding = api.ImportedBinding{Server: owned.Server, Session: owned.Session, Pane: owned.Pane, Birth: session.ObservedImportedRoot}
-			row.UpdateOnly = display.Open.Kind != "direct"
+		if target.Root != "" {
+			owned := api.NewOwnedBinding(target, "")
+			row.Target.Binding = api.ImportedBinding{Server: owned.Server, Session: owned.Session, Pane: owned.Pane, Birth: target.Root}
 			if !row.UpdateOnly || slices.ContainsFunc(existing, func(live lifecycle.LiveRow) bool {
 				return live.Phase == "active" && live.Target.Binding == row.Target.Binding
 			}) {
@@ -446,7 +451,7 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 		probes.Go(func() {
 			selection := g.agents.ObserveAgySelection(settings, session)
 			if selection != (sessionselection.Selection{}) {
-				agent := apiSession(session, api.ScreenStatusProtocol).Agent
+				agent := apiSession(session, session.Open()).Agent
 				agent.Selection = selection
 				publish(binding, *agent)
 			}

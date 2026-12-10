@@ -42,9 +42,9 @@ func (s *Store) ReconcileCurrentNative(ctx context.Context, previous uint64, obs
 			}
 			observed := row.ObservedAt.UnixMilli()
 			if _, err := tx.ExecContext(ctx, `UPDATE instance SET name=?,group_name=?,workspace=?,status=?,display=?,observed_at=?
-				WHERE binding=? AND (phase='active' OR phase='closing' AND NOT ?) AND
+				WHERE binding=? AND phase IN ('active','closing') AND
 				(name!=? OR group_name!=? OR workspace!=? OR status IS NOT ? OR display IS NOT ? OR observed_at<?)`,
-				row.Name, row.Group, row.Workspace, status, display, observed, binding, row.UpdateOnly,
+				row.Name, row.Group, row.Workspace, status, display, observed, binding,
 				row.Name, row.Group, row.Workspace, status, display, observed-30_000); err != nil {
 				return err
 			}

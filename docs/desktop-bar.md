@@ -281,7 +281,7 @@ copy is illustrative. each feature's designer finalises it (§8).
 | askers | one operation's domain rules: subject, options, evidence, refusal, perform | close: `lifecycle_close.go`, `branch.go`. create: `create.go`, `create_form.go`. rename and group: `metadata.go`. parent: `parent.go`. chat: their `passages_*` owners |
 | page frame | title, body, scroll, keys for every place | `sessionui/place.go` (new) |
 | launch receipt | durable custody of one launch key, and recovery | `sessionui/launch_receipt.go` (new; replaces `create_shell.go` and the receipt half of `create_background.go`), `fleetclient/start.go` |
-| foreground | the precise foreground program of a terminal pane | `sessions/{manager,types,attachment,control}.go`, `tmux/inventory.go`, `api/api.go`, `gateway/{sessions,lifecycle_visit}.go`, `lifecycle/current.go`, `fleetclient/{response,current}.go`, the phone's `Sessions.kt`, `LifecycleCurrent.kt` and `ProductModel.kt`. the `ActiveProcessFailed` rename also reaches `agentcontrol/{enrich,observation}.go`, `gateway/{checkout_action,checkout_observation,worktree_handoff}.go`, `process/process.go` and `sessionui/lifecycle_close.go`. |
+| foreground | the precise foreground program of a terminal pane | `sessions/{manager,types,attachment,control}.go`, `tmux/inventory.go`, `api/api.go`, `gateway/{sessions,lifecycle_visit}.go`, `lifecycle/current.go`, `fleetclient/{response,current}.go`, the phone's `Sessions.kt`, `LifecycleCurrent.kt` and `ProductModel.kt`. the `ActiveProcessFailed` rename also reaches `agentcontrol/{enrich,observation}.go`, `gateway/{checkout_action,checkout_observation,worktree_handoff}.go` and `sessionui/lifecycle_close.go`. delete `fleetclient.Session.WithoutClosedTargets`. each row has one binding, so a close receipt drops the row. |
 
 construction runs one way, with no cycles: launchers (`rail`, `enter`) → `model` → {bar, places} → askers → `fleetclient` → gateway. an asker is a constructor. it captures its client and bound subject when it builds the question, and receives the current `world` as an argument. askers depend on `model` only through `perform`, which is shell code in the same package.
 
@@ -361,7 +361,7 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
   - evidence per member, in lineage order, only when real:
     - an agent that is working shows `working`, from `TerminalStatus.Activity`.
     - a pending interaction request shows `waiting on you`.
-    - a terminal pane, owned or direct, shows `running PROG` when `Foreground` is non-empty, and `unknown` when `ForegroundUnknown` is set.
+    - a terminal pane, owned or imported, shows `running PROG` when `Foreground` is non-empty, and `unknown` when `ForegroundUnknown` is set.
     - a member on another host shows `on HOST`.
     - a member on an unreachable host shows `unknown`.
     - there is never a constant warning.
@@ -379,15 +379,15 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 - `Foreground string` holds the program in the foreground of a terminal pane when that program is not the pane's interactive shell, and is empty when the shell is at its prompt. hard cut: no `ActiveCommand` remains, on the host, the desktop or the phone. raw-pane `Command` (tmux's `pane_current_command`) is a separate concept and stays.
 - it lives on the unit a close member names. a member's target is one pane (`OwnedBinding` or `ImportedBinding`), while every pane of a session shares one display. owned panes carry both fields on `api.RawPane`. imported panes carry them on `api.Session`. `fleetclient.Session` projects both fields from the exact bound pane.
 - terminal-profile panes are nested. the outer `pane_pid` is the `terminal-own` anchor, and the shell is `owner.ShellPID` (`rawForeground`, `sessions/manager.go`).
-- the inventory sample (`ObserveCurrentNative`) reads each pane's foreground group leader `fg` with `process.ObserveForeground(root)`, where root is `owner.ShellPID` for an owned pane and the pane root for a direct one. the active pane reuses the sample its row's agent came from. these read the kernel on darwin and linux.
-- an owned pane reads `ForegroundUnknown` if the sample fails, finds no group leader, or finds `fg.PID == root` while `shellPath` cannot be resolved. for a readable sample, the pane reads idle when `fg.PID == root` and the image name matches the base name of the resolved `shellPath`. other readable samples carry the image name in `Foreground`. linux's ` (deleted)` suffix is dropped, so an upgrade that replaces the shell's file under the same name leaves idle shells idle on linux once `shellPath` resolves. on darwin, an upgrade that unlinks the running shell's image makes those idle panes read unknown until relaunched.
-- a direct open requires readable foreground and root samples in the same session and on the same tty, with no remote connection. a recognized native codex or claude foreground qualifies directly. otherwise the root must pass `process.InteractiveShellProcess` and the foreground must permit a direct open. a sampled root with a qualifying identity keeps its existing imported row current even when direct open is unavailable. those observations are update-only. imported panes use the same classifier with the root's image name as the shell name.
+- the inventory sample (`ObserveCurrentNative`) reads each pane's foreground group leader `fg` with `process.ObserveForeground(root)`, where root is `owner.ShellPID` for an owned pane and the pane root for an imported one. the active pane reuses the sample its row's agent came from. these read the kernel on darwin and linux.
+- owned and imported panes read `ForegroundUnknown` when no group leader can be sampled. a readable sample reads idle when `fg.PID == root` and its image base name is in the shell set. each settings snapshot reads the base names in `/etc/shells` once and adds the configured shell's resolved base name. an unreadable file contributes no names. the comparison drops linux's ` (deleted)` suffix on both sides. on darwin, unlinking a running shell's image can make its foreground read unknown until relaunch.
+- a direct open requires readable foreground and root samples in the same session and on the same tty, with no remote connection. a recognized native codex or claude foreground qualifies directly. otherwise the root must pass `process.InteractiveShellProcess` and the foreground must permit a direct open.
+- an observed root on an unowned pane's tty can refresh an already-active imported row for the same `pid.start` birth. when that pane no longer qualifies for direct open, the observation is update-only. it publishes `open.kind = "direct"` with the same birth-root target and clears `agent` and `connection`. the row keeps its surface identity and only the published evidence changes. the gateway checks open eligibility as before.
 - recognized provider binaries read `claude`, `codex` or `agy`. other programs read the executable's base name, which may differ by host (`python3 x.py` reads `python3.12` on linux).
 - the display classifier adds no bracket, so a foreground that changes mid-sample can read stale for one tick. a forked child before exec, or a subshell leading a pipeline (`{ a; b } | less`), reads as the shell's name. both are busy.
 - known unknown: `sudo vim` on linux, whose setuid leader the host cannot read, and `cat f | less` once `cat` exits. a program exiting mid-sample can also read unknown.
-- known false idle: an owned shell that ran `exec zsh x.sh`, whose image keeps the shell's name. a stopped job (`vim` after ctrl-z) or background job (`make &`) leaves the shell holding the foreground group at its prompt.
-- known false busy: an owned pane whose shell's name differs from the configured `shellPath`'s, after a settings change, reads that name until relaunched.
-- known stale evidence: a shell upgrade can leave an imported root with an unlinked image that fails the interactive-shell check. detached owned bindings receive no further samples. cut 4 reads `Detached` members as unknown. if the whole inventory sample fails, every row keeps its previous display until the next good sample.
+- known false idle: `exec zsh x.sh` keeps the root's shell image name. under `current/2`, a new client reading an old host sees no foreground field and reads idle until that host upgrades. all hosts upgrade together at the release. a stopped job (`vim` after ctrl-z) or background job (`make &`) leaves the shell holding the foreground group at its prompt.
+- known stale evidence: detached owned bindings receive no further samples. cut 4 reads `Detached` members as unknown. if the whole inventory sample fails, every row keeps its previous display until the next good sample.
 - the gateway re-samples every 2 s (`lifecycle_visit.go:208`). tmux's `pane-program-status` fires only when a codex status report changes or retires. ordinary foreground changes wait up to one tick plus sample and watch latency. see [foreground event and linux verification](issues/desktop-bar-foreground-event.md).
 
 ### 6.5 create
@@ -599,11 +599,12 @@ the owner's rule: live end-to-end journeys first, deleted at the end. so journey
 4. **review**: an adversarial opus reviewer reads the diff cold.
 5. **evidence**: `~/.local/state/dev-server/evidence/skid-bar-<cut>-{red,green}-<sha>`, reopened and hashed. check outcome and cleanup outcome are reported separately.
 
-**kept after cut 15**: the models, plus four unit tests:
+**kept after cut 15**: the models, plus five unit tests:
 - the bar reducer, as a table.
 - slot dependencies.
 - the grant, through `paneOutput.Write` (`pane_opening.go:322-375`). the reducer test can't see the write marker.
 - the foreground classifier.
+- an update-only imported observation never inserts a binding (`TestImportedObservationUpdatesWithoutAdmission`).
 
 ### 10.3 lines and arms
 

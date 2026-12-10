@@ -120,11 +120,9 @@ func apiProfile(profile agentruntime.Profile, levels []string) api.Profile {
 	return wire
 }
 
-func apiSession(session sessions.Session, statusProtocol string) api.Session {
-	open := session.Open()
-	status := session.TerminalStatus.ForProtocol(statusProtocol)
+func apiSession(session sessions.Session, open api.SessionOpen) api.Session {
 	wire := api.Session{Open: open, RawPanes: session.RawPanes, Parent: session.Parent, ParentRevision: session.ParentRevision, ParentUnresolved: session.ParentUnresolved, Previous: session.Previous,
-		TerminalStatus:  status,
+		TerminalStatus:  session.TerminalStatus,
 		Connection:      session.Connection,
 		TmuxID:          session.TmuxID,
 		ActivePaneID:    session.ActivePaneID,
@@ -137,7 +135,7 @@ func apiSession(session sessions.Session, statusProtocol string) api.Session {
 		Group:           session.Group.String(),
 		CWD:             session.CWD,
 		AttachedClients: session.AttachedClients,
-		Status:          api.PresentStatus(status, session.Agent != nil, open, time.Time{}),
+		Status:          api.PresentStatus(session.TerminalStatus, session.Agent != nil, open, time.Time{}),
 
 		Foreground:        session.Foreground,
 		ForegroundUnknown: session.ForegroundUnknown,
