@@ -67,7 +67,7 @@ lost tmux workspace with provider-confirmed managed conversation ids from its pr
 skid remembers the most recent 5h, general 7d and Fable readings from the
 enrolled machines for each Claude account. on client usage reads, a gateway
 can request native account usage through claude's `get_usage` control under an
-existing login. the desktop shows remaining percentages and reset countdowns offline.
+existing login. the desktop shows remaining percentages and refill countdowns offline.
 the managed claude footer shows used percentages from the same saved readings.
 desktop and android expose the chosen profile’s account details. an explicit
 confirmation can redeem one banked codex grant. for claude the owner opens
@@ -2351,29 +2351,124 @@ for the palette.
 
 ### Desktop usage
 
-`shift-u` opens account details even without sessions or room for the usage
-band. it starts at the focused session's physical machine and profile when
-available. use the arrow keys to change profile or scroll, and escape to return.
-claude settings open on the viewing computer and the terminal shows the url.
+`shift-u` opens the usage page even without sessions or room for the usage
+band. it has two views: `quota` is what is left, `spend` what was used. left
+and right step between them; a click on the other view's name acts as that
+key and is refused where the key is. the page opens on `quota` every time,
+with the cursor on the focused session's profile, else the first account. up
+and down move the cursor; `pgup` and `pgdown` scroll half a body without
+moving it. `?` lists the view's keys. escape, `U` or `q` closes the page.
+claude settings open on the viewing computer and the page shows the url.
 
-- the compact weekly summary, expanded `u` band and `shift-u` details use
-  the same ordered profile projection. selecting a session selects its
-  configured profile. details arrows visit every name once, starting at the
-  first if no profile matches. the band clips rows after selection and
-  layout. each name is the profile's mark form. the hub enforces
-  [case-folded label uniqueness per provider](#5-configuration). a name cut to
-  the band's 11 cells takes `#n` when cuts collide.
-- opening either surface requests its facts. the footer requests detail
-  for visible codex rows when it can display expiry. one read per seat
-  serves shared demand. a passed deadline clears the date and requests a
-  refresh. prior measurements keep their original age.
-- details show grant terms and the reviewed account. cancel has initial
-  focus. a changed profile, conflict, count or expired review requires a
-  fresh review. a dispatched reset has a single receipt associated with
-  its original profile and account until the client exits.
-- a window fades when its reset passes. codex also fades by native
+- the compact weekly summary, the `u` band and the page use the same
+  ordered profile projection, `usageRows`. selecting a session selects its
+  configured profile. the band clips rows after selection and layout.
+  the band and quota page show each profile's mark form. the hub enforces
+  [case-folded label uniqueness per provider](#5-configuration), and a name
+  cut to the band's 11 cells takes `#n` when cuts collide. the band reads each
+  row's 5h, 7d and fable windows; the page reads `usageRow.windows`, every
+  window it draws. a window has a meter (empty for the account's own
+  allowance), a length (zero when unknown), a balance, a usable percent, a
+  refill and the age of its oldest reading. a balance is a share of 0–100,
+  an amount without a scale, unread or disabled. a refill is a time left,
+  negative once passed, none pending (claude's refill without a time) or
+  unknown. codex lists its 5h and 7d windows, then each named meter's
+  windows, shortest first; the `codex` meter shows only where it differs
+  from the own windows. claude lists 5h, 7d and fable and keeps a window
+  with a refill and no amount. antigravity lists one bucket per window,
+  without a length. the `/usage` report keeps its own formatters.
+- opening either surface requests its facts. the band requests detail for
+  visible codex rows when it can display expiry. the page hides the band
+  and, by the same rule (`quotaDemands`), requests detail for every codex
+  account not in conflict: one host prepare per account about once a minute.
+  one read per seat serves shared demand. a passed deadline clears the date
+  and requests a refresh. prior measurements keep their original age.
+- the band and the page share one gauge rule, `gaugeCells`, described below
+  for the band's weekly gauge. on the page each window's stem uses its own
+  length, and a window without a length or past its refill draws none.
+  fable's cells between what the week can fund and what fable has left draw
+  quiet `╌`. every gauge on the page starts in one column: a label longer
+  than its cell (`30d`, `150m`) widens the cell on every row and the gauge
+  gives up the difference. a page row whose reading is an hour old or whose
+  refill passed draws its gauge and amount quietly; the band's fade is its
+  own.
+- `quota` draws a block per account in fleet order: the name line with one
+  age, the oldest of its windows' readings; the own windows; codex's banked
+  line; then each named meter's windows under a quiet heading. a line states
+  its own age only when its reading is staler than the account's. the
+  cursor's block adds only what `enter` acts on: a codex account's banked
+  resets, a claude account's settings address.
+- the cursor's codex account has an offer: none, reading, ready (the host's
+  preparation and the marked reset) or failed. the page prepares only
+  while `quota` shows, only a ready codex account with a banked count above
+  zero, and again once a minute or at a grant's expiry. a held offer stays
+  shown and spendable while it is read again. a reply for an earlier cursor
+  is dropped, and a usage read that contradicts a ready offer withdraws it.
+  the mark stays on its reset while that reset is selectable, else falls to
+  the first selectable one before the page paints. `tab` moves it.
+- the review is none, asking or sending. `enter` asks `use this reset for
+  <account>? [y/n]` in the status row, or refuses with `enlarge to confirm`
+  when the cursor's block is not wholly shown. asking or sending freezes the
+  offer: a prepare reply that lands then is dropped. while asking only `y`,
+  `n`, escape and `ctrl-r` act, and a usage read that contradicts the offer
+  withdraws the question. while sending no key acts.
+- the page spends what was shown. a reset is selectable while the profile
+  and the preparation are ready with the same account labels, the profile's
+  count equals the route's, the route's order is detailed and under an hour
+  old, the fleet and its revision are the viewer's, the route's machine is
+  reachable and the grant has not expired. `y` sends only when fleet,
+  profile, machine, account scope, seat, count and order still equal the
+  question's and the marked grant is still selectable. otherwise it refuses
+  with `reset offer changed` and sends nothing. a dispatched reset has a
+  single receipt associated with its original profile and account until the
+  client exits.
+- `spend` reads every machine in the machine filter when first entered
+  after `shift-u`, on `ctrl-r` and on a range or filter key. stepping views
+  reads nothing, and the range and filters last while the browser runs.
+  `1`–`4` choose 24h, 7d, 30d or 90d. `m` cycles all and each machine in
+  fleet order, and clears an account filter whose machine it leaves. `p`
+  cycles all, codex and claude, and clears the account filter. `a` cycles
+  all and each account the answered machines list. a read asks each machine
+  for the range ending at the viewer's clock (`at`) in the viewer's zone.
+  each machine is a `source`: reading, ready or failed. a reply for an
+  earlier read is dropped. a gateway that predates `at` answers
+  `InvalidRequest` and is asked again without it
+  ([issue](issues/usage-history-old-gateway-retry.md)).
+- `counted` totals, in fleet order, the machines that answered for the
+  window of the first that answered. under an account filter only that
+  account's machine counts. it is recomputed on every paint. a counting
+  machine still reading is marked `reading…`, a failed one `no answer` and
+  one that answered for another window `not counted`; none adds to a total.
+  every machine in the filter is still read, so `a` can cycle. models order
+  by cost, unpriced last by tokens. the range line names the counted
+  window, else the read's own.
+- spend's cursor is a row id, for a machine, model, kind or day, never an
+  index. it survives a reload. once every machine has answered, a cursor
+  whose row did not return takes the first row.
+- spend's zone is the viewer's, read once when the model is built
+  (`viewerZone`: `TZ`, else the zone `/etc/localtime` names, else utc), so
+  no key waits on a file.
+- `enter` on a model row opens the price fold under it: closed, editing or
+  writing. editing holds four fields, input, output, cache read and cache
+  write, in usd per million tokens, for the machines in the filter. a field
+  shows the value they share, `mixed` or `unread`; an untouched field keeps
+  each machine's own value. while the fold is open its keys are the only
+  keys. a valid `enter` writes, one line per machine: `saving…`, `saved` or
+  its failure. all saved closes the fold, reads the page again and reports
+  `price saved · <model>`. a failure keeps the lines. once every machine has
+  answered, `enter` retries the failed machines: a request already sent
+  goes again as the same bytes, one never built is built then. escape stops
+  waiting, closes the fold and reads again; a late reply is dropped. `x` on
+  a model row with a price clears it on the same machines, without a
+  question. prices stay per machine
+  ([issue](issues/usage-prices-fleet-owned.md)). a model without records in
+  the last 90 days has no row, so its price cannot be seen or cleared here.
+- every key paints its effect in its own update; reads arrive later and
+  repaint. no I/O sits between a key and its paint: a range or filter key
+  names the new range or filter and marks every machine `reading…` at once.
+- a band window fades when its refill passes. codex also fades by native
   measurement age. claude's stale ages follow its original fetch times.
-  faded windows keep their values and draw them quietly. a passed reset
+  faded windows keep their values and draw them quietly. a passed refill
   draws no stem. the profile name quiets when all its windows fade.
 - the base grid is 78 cells with the fable column and 69 without. positions below assume a full-width weekly gauge.
 
@@ -2383,14 +2478,16 @@ claude settings open on the viewing computer and the terminal shows the url.
   | Weekly gauge | 13 | 24 | | |
   | 7d | 38 | 5 | right | `━ 7d` (`═ 7d` plain) |
   | Fable | 45 | 7 | right | `  fable`, its first cell a sample of the Fable underline |
-  | Weekly countdown | 54 | 7 | left | `┴ reset` |
+  | Weekly countdown | 54 | 7 | left | `┴ refill` |
   | 5h | 64 | 5 | right | `5h` |
-  | 5h countdown | 71 | 7 | left | `reset` |
+  | 5h countdown | 71 | 7 | left | `refill` |
   | banked count | after the base grid | at least 6 | right | `banked` |
   | grant expiry | after banked count | at least 11 | left | `next expiry` |
 
   A right-aligned header ends at its column's last cell; a left-aligned one
-  starts at its x. the fable column exists when a claude row is known. without
+  starts at its x. `┴ refill` is eight cells: it takes one cell from the gap
+  after its column and is cut with the column when large counts shorten
+  it. the fable column exists when a claude row is known. without
   it, later columns shift nine cells left. a visible codex row adds the banked
   column. the gauge yields space for the count. extra width adds the expiry
   column. with a six-cell count, dates appear at 91 terminal columns, or 100
@@ -2419,12 +2516,12 @@ claude settings open on the viewing computer and the terminal shows the url.
   the unfundable part. With the general amount unknown it is single throughout.
   It is gold, quiet when Fable's window fades. It runs under every glyph in its
   range, including blanks, stems and the reveal's marks. The 7d window, weekly
-  reset and reveal determine the glyphs and their ink.
+  refill and reveal determine the glyphs and their ink.
 - Countdowns round down to whole minutes and show the two largest units:
   `2d 4h`, `3h 12m`, `41m`, `<1m`. A passed deadline shows its age: `<1m ago`,
   `12m ago`, `3h ago`, `2d ago`, `5w ago`, else the year and month. A countdown
   wider than seven cells is cut. The weekly column prints one countdown, the
-  general weekly reset's. countdowns are quiet. one turns ink when its own
+  general weekly refill's. countdowns are quiet. one turns ink when its own
   window is at 0% left with a future deadline.
 - `checking` and `unavailable` print as italic muted words at column 13, the
   rest of the row blank. A profile with neither a state nor a window prints a
@@ -2736,9 +2833,10 @@ claude settings open on the viewing computer and the terminal shows the url.
 - each visible column aligns across rows. a column is one quantity and a missing window is
   blank, so providers differ only in which cells are empty. the general weekly
   deadline owns its column even when a model-specific deadline differs.
-- Only the week has a gauge. A 5h percentage measures a different allowance
+- In the band only the week has a gauge. A 5h percentage measures a different allowance
   from the week's, so a shared track would invite a comparison it cannot
   support, and a five-hour window is spent in bursts rather than rationed.
+  The usage page gives every window its own row and track, so none shares one.
 - A cell can display one glyph and an independently coloured underline. Giving
   Fable the underline keeps the general gauge visible over their shared range.
   Their common scale lets Fable's end read against the stem.

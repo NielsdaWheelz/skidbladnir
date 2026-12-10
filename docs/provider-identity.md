@@ -162,7 +162,7 @@ desktop and cli:
 | `sessionui/navigation.go:380` | search haystack uses `Words()`, so `claude` finds claude rows |
 | `sessionui/create_form.go` | `profileChoice` a; key `terminal`'s ` · agent` suffix goes (d5 makes it unreachable) |
 | `sessionui/create_defaults.go` | `newThreadProfileLabel` deleted; field and heading a |
-| `sessionui/usage.go`, `usage_detail_view.go`, `usage_history.go` | `quotaName`'s label/key collision fallback deleted; the 11-cell truncation with `#n` stays; detail heading stops appending the provider; model rows `Model()` |
+| `sessionui/usage.go`, `usage_quota.go`, `usage_spend.go`, `usage_report.go` | band and quota share mark forms; the 11-cell truncation with `#n` stays; quota drops the repeated provider; spend filters and model rows use the owner; each session report caller names the account |
 | `sessionui/passages_paint.go`, `passages_recipient.go`, `passage_entries.go`, `passages_native_commands.go`, `passages_child.go`, `passages_model.go` | heading identity a, no key fallback; `displayLabel` and `recipientFor`'s `(key)` deleted; switch chooser a; turn author `Model()`; command owner `Provider()`; child launch lines a |
 | `sessionui/browser_saved_catalog.go`, `saved_history.go`, `create_worktrees.go`, `create_conversation_changes.go`, `workspace_trust.go` | profile mentions a or b by position |
 | `fleetclient/context.go` | label fallback deleted |
@@ -184,7 +184,7 @@ android:
 
 ## prs
 
-the prs split by runtime, so no file belongs to two of them.
+the prs split the contract, go surfaces and android surfaces.
 
 1. **contract** (hub and docs): hostconfig uniqueness and reserved-label refusals, `render.go` label, gateway usage-history label, design-language amendments (§2 ledger, §4 lanes vs sentences, §5 mark table, §17 replaces "no … icons" with marks as text glyphs), architecture §5.
 2. **desktop** (go clients and host naming): `fleetview/identity/identity.go`, `fleetclient` row validation, the automatic names in `internal/sessions` (o9), and every desktop and cli row above. net growth of about 80 lines. the owner module outweighs the deletions.
