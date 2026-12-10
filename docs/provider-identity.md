@@ -162,7 +162,6 @@ desktop and cli:
 | `sessionui/navigation.go:380` | search haystack uses `Words()`, so `claude` finds claude rows |
 | `sessionui/create_form.go` | `profileChoice` a; key `terminal`'s ` · agent` suffix goes (d5 makes it unreachable) |
 | `sessionui/create_defaults.go` | `newThreadProfileLabel` deleted; field and heading a |
-| `sessionui/create_prompt.go`, `create_background.go` | profile mentions a in lanes, b in sentences |
 | `sessionui/usage.go`, `usage_detail_view.go`, `usage_history.go` | `quotaName`'s label/key collision fallback deleted; the 11-cell truncation with `#n` stays; detail heading stops appending the provider; model rows `Model()` |
 | `sessionui/passages_paint.go`, `passages_recipient.go`, `passage_entries.go`, `passages_native_commands.go`, `passages_child.go`, `passages_model.go` | heading identity a, no key fallback; `displayLabel` and `recipientFor`'s `(key)` deleted; switch chooser a; turn author `Model()`; command owner `Provider()`; child launch lines a |
 | `sessionui/browser_saved_catalog.go`, `saved_history.go`, `create_worktrees.go`, `create_conversation_changes.go`, `workspace_trust.go` | profile mentions a or b by position |
@@ -198,7 +197,7 @@ the prs split by runtime, so no file belongs to two of them.
 
 - a1. browser: agent rows show mark forms. the lane width and caption follow [the browser layout](architecture.md#browser).
 - a2. create strip, defaults editor and child launch fields show mark forms; no `(key)` anywhere.
-- a3. usage band, usage detail, usage history, passage heading, switch chooser, saved-chat sources, draft launch status: mark form.
+- a3. usage band, usage detail, usage history, passage heading, switch chooser, saved-chat sources: mark form.
 - a4. `skid list` and `skid info` print words forms; `skid info` names the key.
 - a5. android: every row above, checked on the handset; `✻ ⬡ ✦` render, not tofu.
 - a6. `skid apply` with two claude profiles labelled `Work` and `work` answers `ConfigInvalid` with the path-named error; the accepted settings stay.
