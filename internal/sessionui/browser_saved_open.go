@@ -26,7 +26,7 @@ func (m *model) openRecoveryChoice(row browserRow) tea.Cmd {
 	if row.recovery == nil || row.recovery.State.Kind != "choose" || row.recovery.Scope == nil || i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil {
 		return nil
 	}
-	m.savedBrowser.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, *m.peers[i].LifecycleAuthority}
+	m.savedBrowser.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, m.peers[i].LifecycleAuthority.HostCapabilities}
 	return m.openScopedHistory("recent", false, row.key.scope)
 }
 
@@ -37,7 +37,7 @@ type recoverySubmitted struct {
 
 func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation) tea.Cmd {
 	i := m.peerIndex(choice.scope.machine)
-	if i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil || *m.peers[i].LifecycleAuthority != choice.authority ||
+	if i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil || m.peers[i].LifecycleAuthority.HostCapabilities != choice.authority ||
 		!slices.ContainsFunc(m.peers[i].Pending, func(r api.CurrentRow) bool {
 			return r.Slot == choice.slot && (c == nil || r.State.Kind == "choose" && c.MatchesAccount(choice.scope.provider, choice.scope.account))
 		}) {

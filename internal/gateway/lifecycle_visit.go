@@ -190,9 +190,7 @@ func (g *Gateway) readLifecycleCurrent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInternal)
 	default:
 		if len(cursor) == 0 {
-			capabilities := g.lifecycle.Capabilities()
-			capabilities.Checkout = api.CheckoutProtocol
-			page.Authority = &capabilities
+			page.Authority = &api.LaunchHostCapabilities{HostCapabilities: g.lifecycle.Capabilities(), Checkout: api.CheckoutProtocol}
 			page.CurrentProtocol = api.CurrentProtocol
 			profiles, levels := g.sessions.LaunchProfiles()
 			for _, profile := range profiles {

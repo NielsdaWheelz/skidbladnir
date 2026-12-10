@@ -139,7 +139,7 @@ func (m *model) savedScopeProblem(scope retainedScope) string {
 		return "machine inventory unavailable"
 	}
 	if choice := m.savedBrowser.recovery; choice != nil && scope == choice.scope {
-		if m.peers[i].LifecycleAuthority != nil && *m.peers[i].LifecycleAuthority == choice.authority {
+		if m.peers[i].LifecycleAuthority != nil && m.peers[i].LifecycleAuthority.HostCapabilities == choice.authority {
 			return ""
 		}
 		return "host enrollment changed · select the session again"

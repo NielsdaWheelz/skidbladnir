@@ -33,7 +33,7 @@ func TestColdRecoveryListChoiceAndDiscard(t *testing.T) {
 		switch r.URL.Path {
 		case "/v2/current":
 			now := time.Now()
-			out.Encode(api.CurrentPage{CurrentProtocol: api.CurrentProtocol, Authority: &caps, CurrentRevision: api.CurrentRevision{Epoch: api.NewUUID(), Revision: 3}, ObservedAt: now, ExpiresAt: now.Add(time.Minute), Rows: []api.CurrentRow{{Slot: slot, State: api.RecoveryCurrentState{Kind: "choose", Reason: "title_ambiguous"}, Scope: &api.RecoveryScope{Profile: "work", Provider: "Codex", Account: conversation.Account}, Name: "work", ObservedAt: now}}})
+			out.Encode(api.CurrentPage{CurrentProtocol: api.CurrentProtocol, Authority: &api.LaunchHostCapabilities{HostCapabilities: caps}, CurrentRevision: api.CurrentRevision{Epoch: api.NewUUID(), Revision: 3}, ObservedAt: now, ExpiresAt: now.Add(time.Minute), Rows: []api.CurrentRow{{Slot: slot, State: api.RecoveryCurrentState{Kind: "choose", Reason: "title_ambiguous"}, Scope: &api.RecoveryScope{Profile: "work", Provider: "Codex", Account: conversation.Account}, Name: "work", ObservedAt: now}}})
 		case "/v2/capabilities":
 			out.Encode(api.LaunchHostCapabilities{HostCapabilities: caps, CurrentProtocol: api.CurrentProtocol})
 		case "/v2/launches/" + key.String():

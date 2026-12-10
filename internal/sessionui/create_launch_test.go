@@ -296,7 +296,7 @@ func TestSealedLaunchBytesSurviveReceiptEncoding(t *testing.T) {
 	caps := api.HostCapabilities{Host: host.String(), Protocol: api.LifecycleProtocol,
 		Enrollment: "d-0123456789abcdef0123456789abcdef", StoreIncarnation: api.StoreIncarnation(api.NewUUID())}
 	m := &model{ctx: t.Context(), launchLocks: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{}),
-		peers: []fleetclient.Peer{{Machine: caps.Host, OK: true, LifecycleAuthority: &caps}}}
+		peers: []fleetclient.Peer{{Machine: caps.Host, OK: true, LifecycleAuthority: &api.LaunchHostCapabilities{HostCapabilities: caps}}}}
 	m.updateLaunch(m.loadLaunches()())
 	m.form.machine.Handle, m.form.reviewed = caps.Host, &caps
 	server := "v1-0123456789abcdef0123456789abcdef.1.1"

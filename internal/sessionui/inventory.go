@@ -59,7 +59,7 @@ func (m *model) retainedAuthority(machine string) *api.HostCapabilities {
 	if peer.OK || peer.Error == nil || accessRejected(peer.Error) || peer.Error.Code == "LifecycleProtocolMismatch" || peer.Current == nil || peer.LifecycleAuthority == nil || lane == nil || lane.writing || lane.route != m.client.CurrentRoute(machine) || lane.epoch != peer.Current.Epoch {
 		return nil
 	}
-	return peer.LifecycleAuthority
+	return &peer.LifecycleAuthority.HostCapabilities
 }
 
 // Ordinary ticks skip occupied lanes. Manual refresh keeps one successor.

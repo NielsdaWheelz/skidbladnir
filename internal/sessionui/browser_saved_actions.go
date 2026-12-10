@@ -105,7 +105,7 @@ func (m *model) savedBrowserKeys() []key {
 		if row.recovery.State.Kind == "choose" || row.recovery.State.Kind == "blocked" {
 			keys = append(keys, key{keys: []string{"d"}, show: "d", label: "discard slot…", rank: 2, act: func(m *model) tea.Cmd {
 				p := m.openSavedDetail(&row, "discard recovery")
-				p.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, *m.peers[i].LifecycleAuthority}
+				p.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, m.peers[i].LifecycleAuthority.HostCapabilities}
 				return nil
 			}})
 		}

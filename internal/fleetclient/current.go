@@ -124,7 +124,6 @@ func (client *Client) CurrentPeer(ctx context.Context, machine string) Result {
 
 func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollment string) (Peer, *Failure) {
 	peer := Peer{Machine: target.Machine, Label: target.Label, OK: true, Sessions: []Session{}}
-	var authority api.HostCapabilities
 	var revision api.CurrentRevision
 	var last api.RecoverySessionID
 	var cursor string
@@ -157,7 +156,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 				!api.ValidUUID(string(page.Authority.StoreIncarnation)) || !api.ValidUUID(page.Epoch) {
 				return Peer{}, Failed("MachineIdentityMismatch", "not_sent").Error
 			}
-			authority, revision, peer.Profiles, peer.ObservedAt = *page.Authority, page.CurrentRevision, page.Profiles, page.ObservedAt
+			peer.LifecycleAuthority, revision, peer.Profiles, peer.ObservedAt = page.Authority, page.CurrentRevision, page.Profiles, page.ObservedAt
 			if peer.Profiles == nil {
 				peer.Profiles = []api.Profile{}
 			}
@@ -178,7 +177,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			}
 			live := *row.State.Target
 			addr := live.Address
-			if addr.Host != authority.Host || addr.Enrollment != authority.Enrollment || instances[addr.Instance] {
+			if addr.Host != peer.LifecycleAuthority.Host || addr.Enrollment != peer.LifecycleAuthority.Enrollment || instances[addr.Instance] {
 				return Peer{}, Failed("protocol_error", "not_sent").Error
 			}
 			instances[addr.Instance] = true
@@ -203,11 +202,11 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 		row := &peer.Sessions[i]
 		if len(row.LiveTargets) == 1 {
 			if ref, err := api.EncodeLifecycleReference(row.LiveTargets[0]); err == nil {
-				row.CloseRef = "s2c." + string(authority.StoreIncarnation) + "." + ref
+				row.CloseRef = "s2c." + string(peer.LifecycleAuthority.StoreIncarnation) + "." + ref
 			}
 		}
 	}
-	peer.Current, peer.LifecycleAuthority, peer.ReceivedAt = &revision, &authority, time.Now()
+	peer.Current, peer.ReceivedAt = &revision, time.Now()
 	return peer, nil
 }
 
