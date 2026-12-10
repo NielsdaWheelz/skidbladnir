@@ -56,11 +56,11 @@ func TestCreateFormWalk(t *testing.T) {
 					allowed := formField(field) == f.focus
 					switch f.focus {
 					case formMachine:
-						allowed = allowed || field == int(formDirectory) || field == int(formGroup) || field == int(formPaths)
+						allowed = allowed || field == int(formDirectory) || field == int(formProfile) || field == int(formInterface) || field == int(formGroup) || field == int(formPaths)
 					case formProfile:
 						allowed = allowed || field == int(formInterface) || field == int(formDirectory) || field == int(formPaths)
 					case formInterface:
-						allowed = allowed || field == int(formDirectory)
+						allowed = allowed || field == int(formDirectory) || field == int(formPaths)
 					case formDirectory:
 						allowed = allowed || field == int(formGroup)
 					}
@@ -70,7 +70,7 @@ func TestCreateFormWalk(t *testing.T) {
 				}
 				if f.machine.Handle != next.machine.Handle || f.agent().profile != next.agent().profile {
 					if len(next.extraDirs.selected()) != 0 || len(next.worktreeRepos.selected()) != 0 ||
-						next.extraDirs.pending != "" || next.worktreeRepos.pending != "" || next.trustedExtraDirs != (retainedScope{}) {
+						next.extraDirs.pending != "" || next.worktreeRepos.pending != "" {
 						fail("changed scope kept directory consent")
 					}
 				}
@@ -80,7 +80,7 @@ func TestCreateFormWalk(t *testing.T) {
 						fail("unchanged choice changed a value")
 					}
 				}
-				if f.focus == formGroup && !next.groupAccepted {
+				if f.focus == formGroup && (f.text != "" || f.pick.choice != nil) && !next.groupAccepted {
 					fail("leaving group did not accept it")
 				}
 				f = next
@@ -118,8 +118,12 @@ func TestCreateFormWalk(t *testing.T) {
 				if refusal != "" {
 					break
 				}
+				expectedCWD := settled.checkout().path
+				if settled.isScratch() {
+					expectedCWD = ""
+				}
 				if req.MachineID.String() != settled.machine.Handle || req.Profile != settled.agent().profile ||
-					req.Interface != settled.agent().mode || req.CWD != settled.checkout().path ||
+					req.Interface != settled.agent().mode || req.CWD != expectedCWD ||
 					req.Group != settled.group || req.Name != settled.name ||
 					(req.Parent == nil && settled.parent != (api.SessionRef{})) || (req.Parent != nil && *req.Parent != settled.parent) {
 					fail("request differs from the settled form")

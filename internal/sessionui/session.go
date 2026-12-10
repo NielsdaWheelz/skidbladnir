@@ -66,7 +66,6 @@ type model struct {
 	readingLaunches       bool
 	launchReadReports     map[string]bool // true once the path was reported invalid
 	launchLocks           context.Context
-	launchVisit           *visitLaunch
 	directNext            api.LiveTarget
 	directNotice          string
 	recapFocus            *desktopReviewFocus
@@ -102,9 +101,8 @@ type model struct {
 	reveal                time.Time // start of the active reveal
 	now                   time.Time // shared by every projection of this update
 	revealGeneration      int
-	form                  createDraft
 	createRecall          createRecall
-	parkedCreates         []parkedCreate
+	parked                *question
 	worktreeRemoval       *worktreeRemoval
 	view                  selectedView
 	top                   int
@@ -221,12 +219,7 @@ func (m *model) Init() tea.Cmd {
 		var reader tea.Cmd
 		if p := m.chat(); p != nil {
 			reader = p.Init()
-		} else if v := m.launchVisit; v != nil {
-			if v.status == "" {
-				reader = m.openVisitDraft(v)
-			} else {
-				reader = m.paintLaunchKeys(v)
-			}
+
 		}
 		return tea.Batch(opening, m.ground.probe(), reader, m.loadLaunches(), m.refresh(false), tick())
 	}
@@ -279,6 +272,10 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}
 	defer func() {
 		m.settleBar()
+		if command := m.prefetchCreateTrust(); command != nil {
+			next = tea.Batch(next, command)
+			m.settleBar()
+		}
 		if m.height >= minimumHeight {
 			next = tea.Batch(next, m.status.wake(m.statusForeground()))
 		}
@@ -329,29 +326,11 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, nil
 	}
 	previousFold := m.fold.kind
-	previousLaunch := m.launchVisit
-	launchFit := launchFormFits(m.windowSize())
 	placeBrowser := false
 	defer func() {
 		if id := m.side.browser; id != nil {
 			if row := m.selectedEntry(); row == nil || row.key != *id || m.chat() != nil || m.fold.kind != foldNone {
 				m.side.browser = nil
-			}
-		}
-		if v := m.launchVisit; v != nil {
-			if m.fold.kind == foldDraft {
-				var key api.OperationKey
-				if f := m.form.submission; f != nil {
-					key = f.receipt.Key
-				}
-				if key != v.key || v == previousLaunch && !launchFit && launchFormFits(m.windowSize()) {
-					v.key = key
-					next = tea.Batch(next, m.paintLaunchKeys(v))
-				}
-			}
-			if previousFold == foldDraft && m.fold.kind == foldNone && !v.key.Valid() {
-				key, _ := message.(tea.KeyPressMsg)
-				next = tea.Batch(next, m.leaveVisitLaunch("", key.String() == "esc"))
 			}
 		}
 		m.reconcileShelfRoom()
@@ -367,7 +346,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			next = tea.Batch(next, m.followSide(), m.refreshUsage(demand), m.prepareQuotaDetails())
 		}
 		if m.chat() != nil && previousFold != m.fold.kind {
-			m.listKeys = m.fold.kind != foldNone
+			m.listKeys = m.fold.kind != foldNone || m.bar != nil
 		}
 		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
 			m.status.inspection = nil
@@ -389,8 +368,13 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	} else if command != nil {
 		defer func() { next = tea.Batch(next, command) }()
 	}
-	if command, handled := m.updateVisitLaunch(message); handled {
-		return m, command
+	switch msg := message.(type) {
+	case openingKeys:
+		return m, m.acceptOpeningInput(msg)
+	case createSetupRead:
+		return m, m.settleCreateSetup(msg)
+	case createTrustRead:
+		return m, m.settleCreateTrust(msg)
 	}
 	if command, handled := m.updatePaneInput(message); handled {
 		return m, command
@@ -475,12 +459,16 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 		return m, nil
 	}
-	if r, ok := message.(defaultsRead); ok {
-		return m, m.settleDefaults(r)
-	}
 	if r, ok := message.(attachmentPreviewRead); ok {
 		r.apply()
 		return m, nil
+	}
+	if _, ok := message.(launchSettled); ok && m.rail.client != nil && !m.rail.moving {
+		// Revoking a foreground grant must precede adopting a result. readRail
+		// updates custody synchronously; the returned command handles followup.
+		if command := m.readRail(nil); command != nil {
+			defer func() { next = tea.Batch(next, command) }()
+		}
 	}
 	if cmd, handled := m.updateLaunch(message); handled {
 		return m, cmd
@@ -488,7 +476,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if command, handled := m.updateReader(message); handled {
 		return m, tea.Batch(command, m.followSide())
 	}
-	if m.standalone && m.launchVisit == nil {
+	if m.standalone && m.bar == nil {
 		switch message.(type) {
 		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg, exactCloseMsg,
 			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
@@ -529,7 +517,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if p := m.fold.conversations; p != nil {
 			p.stop()
 		}
-		m.clearDirectorySearch()
+		m.clearDirectorySearchCommand()
 	case tea.FocusMsg:
 		wasBlurred := m.blurred
 		m.blurred = false
@@ -638,8 +626,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.onExactClose(message)
 	case searchMsg:
 		command = m.onSearch(message)
-	case createTrustResponse:
-		m.settleCreateWorkspace(message)
 	case worktreeRemovalMsg:
 		command = m.settleWorktreeRemoval(message)
 	case triageBatch:
@@ -783,6 +769,9 @@ func (m *model) interruptUnconfirmed(ref fleetclient.Reference, subject string) 
 }
 
 func (m *model) recordCreated(index int, session fleetclient.Session) {
+	if index < 0 {
+		return
+	}
 	created := session.Ref.Reference
 	isCreated := func(session fleetclient.Session) bool { return session.Ref.SessionEqual(created) }
 	if row := slices.IndexFunc(m.peers[index].Sessions, isCreated); row >= 0 {
@@ -823,10 +812,11 @@ func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.C
 }
 
 func (m *model) onSearch(message searchMsg) tea.Cmd {
-	f := m.form.createForm
-	if m.fold.kind != foldDraft || m.blurred || m.ctx.Err() != nil {
+	if q := m.bar; q == nil || q.create == nil || m.blurred || m.ctx.Err() != nil {
 		return nil
 	}
+	d := m.bar.create
+	f := d.createForm
 	var reply directorySearch
 	if message.result.OK {
 		value := message.result.Value.(workdir.SearchResult)
@@ -847,7 +837,7 @@ func (m *model) onSearch(message searchMsg) tea.Cmd {
 		return nil
 	}
 	m.clearDirectorySearchCommand()
-	m.form.createForm = f.refreshPick(m.createWorld())
+	d.createForm = f.refreshPick(m.createWorld())
 	m.invalidateAccess(message.machine, message.result.Error)
 	return nil
 }

@@ -62,15 +62,10 @@ func (m *model) rebuild() { m.rebuildRevealing(fleetclient.Reference{}) }
 func (m *model) rebuildRevealing(created fleetclient.Reference) {
 	previous, previousRows, selected := m.cursor, m.rows, m.selectedEntry()
 	var retained *fleetclient.Row
-	lostMachine := ""
 	if selected != nil && selected.owner != nil {
 		ref := selected.owner.Session.Ref.Reference
 		retained = m.rowForReference(ref)
-		if retained == nil {
-			lostMachine = ref.Machine
-		}
 	}
-	m.reconcileRowLoss(lostMachine)
 	m.buildTree(retained, created)
 	m.guest = false
 	m.cursor = min(0, len(m.rows)-1)
@@ -92,15 +87,7 @@ func (m *model) rebuildRevealing(created fleetclient.Reference) {
 	m.activationDisarmed = true
 	if selected.key.kind == browserSession && retained != nil {
 		key := sessionBrowserRow(retained).key
-		inline := m.fold.inline()
-		// A live editor belongs to the session, not its current writer.
-		if inline {
-			if index := m.browserKeyIndex(key); index >= 0 {
-				m.cursor = index
-				return
-			}
-		}
-		if (inline || key == selected.key) && m.selectGuest(previous, retained) {
+		if key == selected.key && m.selectGuest(previous, retained) {
 			return
 		}
 	}

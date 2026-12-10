@@ -13,7 +13,6 @@ type foldKind uint8
 
 const (
 	foldNone foldKind = iota
-	foldDraft
 	foldConversations
 	foldLiveActions
 	foldKeys
@@ -22,7 +21,6 @@ const (
 
 type fold struct {
 	kind          foldKind
-	seeded        bool
 	usage         usagePage
 	conversations *conversationPicker
 	browser       browserRowKey
@@ -31,22 +29,6 @@ type fold struct {
 
 func (f fold) savedConversationPicker() bool {
 	return f.kind == foldConversations && f.conversations != nil && f.conversations.worktrees == nil
-}
-
-func (f fold) inline() bool {
-	return f.kind == foldDraft && f.seeded
-}
-
-// A lost opening never acquires the successor row, even if its subject returns.
-func (m *model) reconcileRowLoss(lostMachine string) {
-	if lostMachine != "" {
-		switch m.fold.kind {
-		case foldDraft:
-			m.fold.seeded = false
-		case foldConversations:
-			m.fold.conversations.draft.seeded = false
-		}
-	}
 }
 
 func (f fold) capacity(body int) int {
@@ -69,8 +51,6 @@ func (m *model) foldRoom(f fold) string {
 	var count, cells int
 	var action string
 	switch f.kind {
-	case foldDraft:
-		count, cells, action = 6, 19, "for the new session draft"
 	case foldConversations:
 		count, cells, action = 3, len("saved conversations"), "for saved conversations"
 	case foldLiveActions:
@@ -84,47 +64,8 @@ func (m *model) foldRoom(f fold) string {
 	return "window too small " + action + "; nothing was sent."
 }
 
-func (f *frame) composeInline(cursor int, lines []line) {
-	if len(lines) == 0 {
-		return
-	}
-	anchor := 0
-	for _, row := range f.rows {
-		if row.index == cursor {
-			anchor = row.line
-			break
-		}
-	}
-	above := anchor+len(lines) >= f.body
-	f.foldAt, f.fold = anchor+1, lines
-	if above {
-		f.foldAt = anchor - len(lines)
-	}
-	visible := f.rows[:0]
-	for _, row := range f.rows {
-		switch {
-		case above && row.line <= anchor:
-			if row.line != anchor {
-				row.line -= len(lines)
-			}
-			if row.heading >= 0 {
-				row.heading -= len(lines)
-			}
-		case !above && row.line > anchor:
-			row.line += len(lines)
-			if row.heading >= 0 {
-				row.heading += len(lines)
-			}
-		}
-		if row.line >= 0 && row.line < f.body {
-			visible = append(visible, row)
-		}
-	}
-	f.rows = visible
-}
-
 func (f fold) foot() bool {
-	return f.kind == foldUsage || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
+	return f.kind == foldUsage || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -183,18 +124,6 @@ func (m *model) formCondition() statusCondition {
 			return problem(savedChangeLabel(r.change) + " · " + r.status)
 		}
 		return problem(p.problem)
-	case foldDraft:
-		if v := m.form.defaults; v != nil {
-			return problem(v.problem)
-		}
-		if f := m.form.createForm; m.form.refusal != "" && f.text != "" {
-			w := m.createWorld()
-			if _, ok := f.chosen(w, f.candidates(w)); ok {
-				return nil
-			}
-			return problem(f.choiceProblem())
-		}
-		return problem(m.form.refusal)
 	case foldUsage:
 		if v := m.pageSpend(); v != nil {
 			editing, _ := v.price.(priceEditing)
@@ -220,9 +149,6 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 		for len(lines) < capacity {
 			lines = append(lines, nil)
 		}
-	case dialog.kind == foldDraft:
-		background = m.ground.forge
-		lines = m.createLines(capacity, width)
 	case dialog.kind == foldConversations:
 		background = m.ground.forge
 		lines = m.conversationLines(capacity, width)
@@ -286,25 +212,4 @@ func sessionFormField(name, value string, width int, focused, choice, keepTail b
 		value = trimField(value, room, true)
 	}
 	return line{{text: label, role: quietRole}, {text: value, role: role, bold: focused}}
-}
-
-func (m *model) createLines(capacity, width int) []line {
-	if trust := m.form.trust; trust != nil {
-		if trust.view == nil {
-			return []line{{{text: "checking the selected workspace…"}}}
-		}
-		details := trust.view.lines(m.form.machine.Label, m.profileIdentity(m.form.machine.Handle, trust.view.Target.Provider, trust.view.Target.Profile), "enter "+m.draftCreateLabel(), width, capacity, &m.form.trustOffset)
-		var result []line
-		for _, text := range details {
-			result = append(result, line{{text: text}})
-		}
-		return result
-	}
-	if v := m.form.defaults; v != nil && v.editor != nil {
-		return m.newThreadEditorLines(width)
-	}
-	if f := m.form.submission; f != nil {
-		return []line{{{text: "launch on " + f.receipt.Host}}, {{text: displaytext.SingleLine(f.receipt.Echo.CWD)}}, {{text: cmp.Or(f.pending, "checking launch…")}}}
-	}
-	return paintCreate(m.form.createForm, m.createWorld(), width, m.form.refusal, m.form.retained)
 }

@@ -58,6 +58,9 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 			}
 		}
 		status = append(status, span{text: "›", role: goldRole})
+		if s.steps {
+			keys = appendHint(keys, key{show: "tab", label: "field"})
+		}
 		if f.options != nil && !s.stepped {
 			matches := s.ranked(f.options)
 			if s.kind == textSlot && len(matches) > 0 {

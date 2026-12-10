@@ -39,7 +39,7 @@ func (m *model) closeHome(origin navBinding) tea.Cmd {
 func (m *model) blurCloseBar() {
 	if q := m.bar; q != nil && q.origin != nil {
 		m.home = homePending{q.origin}
-		m.fail("window lost focus · press ctrl+] x again")
+		m.fail("window lost focus · question ended")
 	}
 	m.bar = nil
 }
@@ -97,16 +97,7 @@ func (m *model) askNativeClose(v *visit) bool {
 
 func (m *model) nativeCloseStroke(event compositor.NavEvent) tea.Cmd {
 	if v := m.takeNativePrefix(event); v != nil && m.askNativeClose(v) {
-		m.nav, m.navRoute = nil, nil
-		client := m.rail.client
-		return m.moveKeys(func() movementResult {
-			err := client.Keys(v.id, false)
-			if err != nil {
-				_ = event.Reply(compositor.NavResume)
-				return movementResult{err: err}
-			}
-			return movementResult{err: event.Reply(compositor.NavTakeClose)}
-		})
+		return m.takeBarStage(event, v.id)
 	}
 	if m.navRoute != nil && event.Key == compositor.NavCloseKey {
 		m.endPaneRoute(compositor.NavResume)
@@ -159,4 +150,16 @@ func (m *model) askReaderClose(origin navManaged) {
 	if m.askClose(row, pane, origin) {
 		m.listKeys = true
 	}
+}
+
+func (m *model) takeBarStage(event compositor.NavEvent, id string) tea.Cmd {
+	m.nav, m.navRoute = nil, nil
+	client := m.rail.client
+	return m.moveKeys(func() movementResult {
+		if err := client.Keys(id, false); err != nil {
+			_ = event.Reply(compositor.NavResume)
+			return movementResult{err: err}
+		}
+		return movementResult{err: event.Reply(compositor.NavTakeBar)}
+	})
 }

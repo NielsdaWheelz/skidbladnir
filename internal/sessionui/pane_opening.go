@@ -240,10 +240,43 @@ func (m *model) holdOpeningInput(o *paneOpening) tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	o.input = cancel
-	return m.awaitLaunchFrame(ctx, launchKeys{open: o, paint: o.sequence})
+	return m.awaitLaunchFrame(ctx, openingKeys{open: o, paint: o.sequence})
 }
 
-func (m *model) acceptOpeningInput(keys launchKeys) tea.Cmd {
+type openingKeys struct {
+	open  *paneOpening
+	paint uint64
+	input terminalclient.ParkedInput
+	err   error
+}
+
+func (m *model) awaitLaunchFrame(ctx context.Context, result openingKeys) tea.Cmd {
+	tty, output := m.inputTTY, m.navOutput
+	id := result.paint
+	wait := &launchPaint{id: id, done: make(chan struct{})}
+	output.launchPaint.Store(wait)
+	return func() tea.Msg {
+		select {
+		case <-ctx.Done():
+			output.launchPaint.CompareAndSwap(wait, nil)
+			return nil
+		case <-wait.done:
+		}
+		if output.failed.Load() == id {
+			result.err = io.ErrShortWrite
+			return result
+		}
+		tty.inputMu.Lock()
+		defer tty.inputMu.Unlock()
+		if ctx.Err() != nil {
+			return nil
+		}
+		result.input, result.err = tty.reviewInput.Park(ctx, tty.input, nil)
+		return result
+	}
+}
+
+func (m *model) acceptOpeningInput(keys openingKeys) tea.Cmd {
 	o := keys.open
 	if m.navOpening != o || o.input == nil {
 		return nil

@@ -73,7 +73,7 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 	keys := []key{
 		{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "move", act: func(*model) tea.Cmd { return move(-1) }},
 		{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { return move(1) }},
-		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { return m.closeConversations(m.form.focus) }},
+		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { return m.closeWorktrees("") }},
 		{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 		{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear search", act: func(m *model) tea.Cmd { return m.searchConversations("") }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", act: func(m *model) tea.Cmd {
@@ -104,27 +104,9 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 		keys = append(keys, key{keys: []string{"ctrl+x"}, show: "ctrl-x", label: label, rank: 2,
 			act: func(*model) tea.Cmd { p.confirmRemoval = &choice; return nil }})
 	}
-	use := func(owner bool) tea.Cmd {
-		path := row.Root
-		if owner {
-			path = row.Owner.CWD
-		}
-		next := m.form.createForm
-		next.place = folder{path: next.checkout().path}
-		m.applyForm(next.setFolder(m.createWorld(), path))
-		m.form.retained = nil
-		if owner {
-			m.form.retained = &retainedSelection{scope: p.scope, row: *row.Owner}
-		}
-		return m.closeConversations(formDirectory)
-	}
-	resumable := row.State == "resumable" && row.Owner != nil
-	label := "use this folder"
-	if resumable {
-		label = "resume owner"
-		keys = append(keys, key{keys: []string{"ctrl+d"}, show: "ctrl-d", label: "use folder", act: func(*model) tea.Cmd { return use(false) }})
-	}
-	return append(keys, key{keys: []string{"enter"}, show: "enter", label: label, rank: 1, act: func(*model) tea.Cmd { return use(resumable) }})
+	return append(keys, key{keys: []string{"enter"}, show: "enter", label: "use this folder", rank: 1,
+		act: func(m *model) tea.Cmd { return m.closeWorktrees(row.Root) }})
+
 }
 
 func (m *model) worktreeLines(p *conversationPicker, capacity, width int) []line {

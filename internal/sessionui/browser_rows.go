@@ -19,7 +19,6 @@ const (
 	browserSource
 	browserRecovery
 	browserLaunch
-	browserCreateDraft
 )
 
 // The same displayed name can belong to another account, writer, work item or shell.
@@ -85,8 +84,6 @@ func (m *model) browserOpenLabel() string {
 			return "inspect"
 		case browserLaunch:
 			return "check launch"
-		case browserCreateDraft:
-			return "resume draft"
 		case browserSession:
 			if r.key.actor.PID != 0 {
 				return "open chat"
@@ -106,20 +103,6 @@ func (m *model) appendPendingRows(rows []browserRow) []browserRow {
 		rows = append(rows, browserRow{key: key, section: "pending launches",
 			title:  cmp.Or(r.Echo.Name, "session") + " on " + cmp.Or(r.Echo.MachineLabel, r.Host),
 			detail: r.Echo.CWD + " · " + cmp.Or(f.pending, "checking launch"), suffix: "#" + shortID(r.Key.ID)})
-	}
-	for _, saved := range m.parkedCreates {
-		form := saved.form
-		title := "edit launch draft"
-		if form.trust != nil {
-			title = "check workspace approval"
-		}
-		rows = append(rows, browserRow{key: browserRowKey{kind: browserCreateDraft, id: saved.id}, section: "pending launches",
-			title: title + " · " + cmp.Or(form.name, "session"), detail: cmp.Or(form.machine.Label, form.machine.Handle) + " · " + form.checkout().path, suffix: "#" + shortID(saved.id)})
-	}
-	for _, change := range m.savedBrowser.pending {
-		q := change.Request
-		scope := retainedScope{change.Machine, q.Profile, q.Conversation.Provider, q.Conversation.Account}
-		rows = append(rows, browserRow{key: browserRowKey{kind: browserPending, scope: scope, id: change.ID}, section: "pending changes", title: savedChangeLabel(change), detail: "check again · " + m.profileIdentity(scope.machine, scope.provider, scope.profile).Mark() + " on " + scope.machine})
 	}
 	return rows
 }

@@ -56,11 +56,11 @@ func (m *model) createRecallPath() string {
 	return filepath.Join(m.client.StateDirectory(), "new-session.json")
 }
 
-func (m *model) captureRecall(request fleetclient.Request) *recallLaunch {
-	if request.Kind != fleetclient.LaunchAgent || m.form.retained != nil {
+func (d *createDraft) captureRecall(request fleetclient.Request) *recallLaunch {
+	if request.Kind != fleetclient.LaunchAgent || d.retained != nil {
 		return nil
 	}
-	return &recallLaunch{rememberedMachine{m.form.machine.Handle, m.form.machine.Label}, request.Profile, request.Interface, request.CWD}
+	return &recallLaunch{rememberedMachine{d.machine.Handle, d.machine.Label}, request.Profile, request.Interface, request.CWD}
 }
 
 func (m *model) rememberSession(launch *recallLaunch) {

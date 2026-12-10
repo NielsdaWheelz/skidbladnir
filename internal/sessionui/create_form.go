@@ -23,6 +23,7 @@ const (
 	formParent
 	formName
 	formPaths
+	formTrust
 	formFieldCount
 )
 
@@ -50,14 +51,13 @@ func (a agentTarget) matchesCopiedAccount(profile api.Profile) bool {
 }
 
 type createPlace interface{ createPlace() }
-type folder struct {
-	path     string
-	worktree bool
-}
+type folder struct{ path string }
 type scratch struct{ from folder }
+type newWorktree struct{ source folder }
 
-func (folder) createPlace()  {}
-func (scratch) createPlace() {}
+func (folder) createPlace()      {}
+func (scratch) createPlace()     {}
+func (newWorktree) createPlace() {}
 
 type directorySearch interface{ directorySearch() }
 type searchIdle struct{}
@@ -78,11 +78,13 @@ type textValue string
 type parentValue api.SessionRef
 type terminalValue struct{}
 type scratchValue struct{}
+type newWorktreeValue struct{}
 
-func (textValue) formValue()     {}
-func (parentValue) formValue()   {}
-func (terminalValue) formValue() {}
-func (scratchValue) formValue()  {}
+func (textValue) formValue()        {}
+func (parentValue) formValue()      {}
+func (terminalValue) formValue()    {}
+func (scratchValue) formValue()     {}
+func (newWorktreeValue) formValue() {}
 
 type formCandidate struct {
 	key           formValue
@@ -91,19 +93,18 @@ type formCandidate struct {
 }
 
 type createForm struct {
-	machine                  fleetclient.Machine
-	target                   createTarget
-	place                    createPlace
-	group                    group.Label
-	groupAccepted            bool
-	parent                   api.SessionRef
-	name                     string
-	extraDirs, worktreeRepos directoryDraftList
-	trustedExtraDirs         retainedScope
-	focus                    formField
-	text                     string
-	pick                     fieldSelection[formValue]
-	search                   directorySearch
+	machine                                               fleetclient.Machine
+	target                                                createTarget
+	place                                                 createPlace
+	group                                                 group.Label
+	groupAccepted, profileSet, interfaceSet, directorySet bool
+	parent                                                api.SessionRef
+	name                                                  string
+	extraDirs, worktreeRepos                              directoryDraftList
+	focus                                                 formField
+	text                                                  string
+	pick                                                  fieldSelection[formValue]
+	search                                                directorySearch
 }
 
 type createWorld struct {
@@ -129,6 +130,8 @@ func (f createForm) checkout() folder {
 	switch p := f.place.(type) {
 	case scratch:
 		return p.from
+	case newWorktree:
+		return p.source
 	case folder:
 		return p
 	default:
@@ -141,8 +144,13 @@ func (f createForm) isScratch() bool {
 	return ok
 }
 
+func (f createForm) isWorktree() bool {
+	_, ok := f.place.(newWorktree)
+	return ok
+}
+
 func (f *createForm) activePaths() *directoryDraftList {
-	if f.checkout().worktree {
+	if f.isWorktree() {
 		return &f.worktreeRepos
 	}
 	return &f.extraDirs
@@ -169,12 +177,25 @@ func (f createForm) pathScope(w createWorld) retainedScope {
 	return retainedScope{}
 }
 
+func (f createForm) retainedScope(w createWorld) (retainedScope, string) {
+	if c := f.current(w, formMachine); c.reason != "" {
+		return retainedScope{}, c.label + " · " + c.reason
+	}
+	p := f.profile(w)
+	if p.Supports(api.LaunchManaged) && p.Provider != "" && p.RetainedAccountScope() != "" {
+		return retainedScope{f.machine.Handle, p.Key, p.Provider, p.RetainedAccountScope()}, ""
+	}
+	return retainedScope{}, "saved conversations unavailable for this profile"
+}
+
 func (f createForm) fieldPresent(w createWorld, field formField) bool {
 	switch field {
 	case formInterface:
 		return f.agent().profile != ""
 	case formPaths:
 		return f.pathScope(w).account != ""
+	case formTrust:
+		return false
 	default:
 		return true
 	}
@@ -226,7 +247,7 @@ func openCreateForm(w createWorld, f createForm) createForm {
 	if !f.groupAccepted {
 		f.group = directoryGroup(w, f.machine.Handle, f.checkout().path)
 	}
-	f.search, f.focus = searchIdle{}, formDirectory
+	f.search, f.focus = searchIdle{}, formProfile
 	for _, field := range []formField{formMachine, formProfile, formInterface} {
 		if f.fieldPresent(w, field) && f.current(w, field).reason != "" {
 			f.focus = field
@@ -349,7 +370,10 @@ func (f createForm) current(w createWorld, field formField) formCandidate {
 		return formCandidate{key: textValue(""), label: "—"}
 	case formDirectory:
 		if f.isScratch() {
-			return formCandidate{key: scratchValue{}, label: "no project · new scratch folder"}
+			return formCandidate{key: scratchValue{}, label: "scratch"}
+		}
+		if f.isWorktree() {
+			return formCandidate{key: newWorktreeValue{}, label: "new worktree"}
 		}
 		path := f.checkout().path
 		return formCandidate{key: textValue(path), label: path}
@@ -408,6 +432,12 @@ func (f createForm) candidates(w createWorld) []formCandidate {
 				paths = slices.DeleteFunc(paths, func(path string) bool { return path == f.checkout().path })
 			}
 			paths = append(paths[:min(4, len(paths))], "~")
+			if f.supportsPlacement(w, api.PlacementScratch) {
+				out = append(out, formCandidate{key: scratchValue{}, label: "scratch"})
+			}
+			if f.supportsPlacement(w, api.PlacementWorktree) {
+				out = append(out, formCandidate{key: newWorktreeValue{}, label: "new worktree"})
+			}
 		} else {
 			if path := w.directories[f.machine.Handle]; path != "" && !slices.Contains(paths, path) {
 				paths = append(paths, path)
@@ -499,9 +529,6 @@ func (f createForm) typed(w createWorld, text string) (createForm, bool) {
 		f.name = text
 	case formPaths:
 		f.activePaths().pending = text
-		if !f.checkout().worktree {
-			f.trustedExtraDirs = retainedScope{}
-		}
 	default:
 		f.text, f.pick.choice, f.search = text, nil, searchIdle{}
 		f = f.refreshPick(w)
@@ -534,38 +561,68 @@ func (f createForm) pickValue(w createWorld, field formField, value formValue) c
 	case formMachine:
 		p := w.peer(string(value.(textValue)))
 		f.machine = fleetclient.Machine{Handle: p.Machine, Label: p.Label}
-		f.extraDirs, f.worktreeRepos, f.trustedExtraDirs = directoryDraftList{}, directoryDraftList{}, retainedScope{}
-		f.place = folder{path: preferredDirectory(w, p.Machine)}
+		f.extraDirs, f.worktreeRepos = directoryDraftList{}, directoryDraftList{}
+		a := f.agent()
+		profile := f.profile(w)
+		switch {
+		case f.profileSet && profile.Key != "" && profile.Supports(preferredInterface(profile, a.mode)) && a.matchesCopiedAccount(profile):
+			a.enrollment = api.EnrollmentScope(profile.AccountScope)
+			a.mode = preferredInterface(profile, a.mode)
+			f.target = a
+		case f.profileSet && a.profile == "":
+		default:
+			f.target, f.profileSet, f.interfaceSet = defaultTarget(p), false, false
+		}
+		if !f.directorySet {
+			f.place = folder{path: preferredDirectory(w, p.Machine)}
+		}
 		if !f.groupAccepted {
 			f.group = directoryGroup(w, p.Machine, f.checkout().path)
 		}
 	case formProfile:
-		f.extraDirs, f.worktreeRepos, f.trustedExtraDirs = directoryDraftList{}, directoryDraftList{}, retainedScope{}
+		f.profileSet = true
+		f.extraDirs, f.worktreeRepos = directoryDraftList{}, directoryDraftList{}
 		if _, terminal := value.(terminalValue); terminal {
 			f.target = terminalTarget{}
 		} else {
-			f.target = agentTarget{profile: string(value.(textValue)), mode: cmp.Or(f.agent().mode, api.LaunchManaged)}
+			mode := api.LaunchManaged
+			if f.interfaceSet {
+				mode = f.agent().mode
+			}
+			f.target = agentTarget{profile: string(value.(textValue)), mode: mode}
 			a, p := f.agent(), f.profile(w)
 			a.mode, a.enrollment = preferredInterface(p, a.mode), api.EnrollmentScope(p.AccountScope)
 			f.target = a
 		}
 	case formInterface:
+		f.interfaceSet = true
 		a := f.agent()
 		if mode := api.LaunchMode(value.(textValue)); mode != a.mode {
 			a.mode, a.copiedAccount = mode, api.AccountBinding{}
 		}
 		f.target = a
 	case formDirectory:
-		f = f.setFolder(w, string(value.(textValue)))
+		switch value := value.(type) {
+		case scratchValue:
+			f.place = scratch{f.checkout()}
+		case newWorktreeValue:
+			f.place = newWorktree{f.checkout()}
+		case textValue:
+			f = f.setFolder(w, string(value))
+		}
+		f.directorySet = true
 	case formGroup:
 		f.group, _ = group.ParseDraft(string(value.(textValue)))
 	case formParent:
 		f.parent = api.SessionRef(value.(parentValue))
 	}
-	if field == formProfile || field == formInterface {
+	if field == formMachine || field == formProfile || field == formInterface {
 		if f.isScratch() && !f.supportsPlacement(w, api.PlacementScratch) ||
-			f.checkout().worktree && !f.supportsPlacement(w, api.PlacementWorktree) {
+			f.isWorktree() && !f.supportsPlacement(w, api.PlacementWorktree) {
 			f.place = folder{path: f.checkout().path}
+		}
+		if f.pathScope(w).account == "" {
+			f.extraDirs, f.worktreeRepos = directoryDraftList{}, directoryDraftList{}
 		}
 	}
 	return f
@@ -575,16 +632,12 @@ func (f createForm) setFolder(w createWorld, path string) createForm {
 	if !f.groupAccepted && path != f.checkout().path {
 		f.group = directoryGroup(w, f.machine.Handle, path)
 	}
-	f.place = folder{path: path, worktree: f.checkout().worktree}
+	f.place = folder{path: path}
 	return f
 }
 
 func (f createForm) leave(w createWorld, to formField) createForm {
-	if f.focus == formGroup {
-		f.groupAccepted = true
-	}
-	if f.focus < formName && f.fieldPresent(w, f.focus) &&
-		(f.focus != formProfile || f.text != "" || f.pick.choice != nil) {
+	if f.focus < formName && f.fieldPresent(w, f.focus) && (f.text != "" || f.pick.choice != nil) {
 		if c, ok := f.chosen(w, f.candidates(w)); ok {
 			f = f.pickValue(w, f.focus, c.key)
 		}
@@ -629,7 +682,7 @@ func (f createForm) request(w createWorld) (fleetclient.Request, formField, stri
 		request.Kind, request.Profile, request.Interface = fleetclient.LaunchAgent, a.profile, a.mode
 		request.EnrollmentScope = a.enrollment
 		request.ExpectedAccount, request.Interactive = string(a.enrollment), a.mode == api.LaunchManaged && request.Parent == nil
-		request.NewWorktree, request.Scratch = f.checkout().worktree, f.isScratch()
+		request.NewWorktree, request.Scratch = f.isWorktree(), f.isScratch()
 		if request.NewWorktree && !f.supportsPlacement(w, api.PlacementWorktree) ||
 			request.Scratch && !f.supportsPlacement(w, api.PlacementScratch) {
 			return fleetclient.Request{}, formDirectory, "choose an existing folder"
@@ -650,7 +703,7 @@ func (f createForm) request(w createWorld) (fleetclient.Request, formField, stri
 		if request.NewWorktree {
 			request.WorktreeRepositories = selected
 		} else if len(selected) > 0 {
-			request.AdditionalDirectories, request.TrustAdditionalDirs = selected, f.trustedExtraDirs == scope
+			request.AdditionalDirectories = selected
 		}
 	}
 	return request, formMachine, ""

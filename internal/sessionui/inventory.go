@@ -302,11 +302,12 @@ func (m *model) afterInventory(machine string) {
 	m.syncReaderVisits(machine)
 	m.retireSavedMachine(machine)
 	m.rebuildFromPeers()
-	if m.fold.kind == foldDraft {
-		if machine == m.form.machine.Handle && m.form.reviewed == nil {
-			m.pinDraftHost()
+	if m.bar != nil && m.bar.create != nil {
+		d := m.bar.create
+		if machine == d.machine.Handle && d.reviewed == nil {
+			d.pinHost(m)
 		}
-		m.form.createForm = m.form.refreshPick(m.createWorld())
+		d.createForm = d.refreshPick(m.createWorld())
 	}
 }
 
@@ -412,8 +413,10 @@ func (m *model) reconcileFleet() bool {
 	// Repeated handles have a lane per occurrence. Labels can change.
 	remaining := slices.Clone(m.inventoryLanes)
 	for index, machine := range machines {
-		if m.form.machine.Handle == machine.Handle {
-			m.form.machine = machine
+		for _, q := range []*question{m.bar, m.parked} {
+			if q != nil && q.create != nil && q.create.machine.Handle == machine.Handle {
+				q.create.machine = machine
+			}
 		}
 		peers[index] = fleetclient.Peer{Label: machine.Label, Machine: machine.Handle}
 		for old, owner := range remaining {

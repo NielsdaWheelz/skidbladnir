@@ -104,6 +104,7 @@ type slot struct {
 	before             string // text to restore after the last suggestion
 	selected           barOption
 	stepped            bool
+	steps              bool
 }
 
 func (s *slot) ranked(options []barOption) []barOption {

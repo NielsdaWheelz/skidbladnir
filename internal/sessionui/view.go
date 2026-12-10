@@ -214,7 +214,6 @@ type screenKind uint8
 
 const (
 	screenEnlarge screenKind = iota
-	screenLaunch
 	screenDiff
 	screenBrowser
 )
@@ -314,7 +313,7 @@ func (m *model) settleBar() {
 	width, height := m.windowSize()
 	p := m.chat()
 	if q := m.bar; q != nil && (q.place != m.fold.kind || !m.rail.moving && (m.keysOwner() != keysList || q.origin != nil && !m.closeOriginCurrent(q.origin)) || !m.outerFocused() ||
-		m.rail.err != nil || m.status.inspection != nil || m.launchVisit != nil || m.side.popup != popupNone ||
+		m.rail.err != nil || m.status.inspection != nil || m.side.popup != popupNone ||
 		m.navOpening != nil || m.rail.waitingReader != nil || p != nil && p.diff != nil) {
 		m.bar = nil
 	}
@@ -339,9 +338,6 @@ func (m *model) settleBar() {
 	switch {
 	case height < minimumHeight:
 		screen.kind = screenEnlarge
-		m.updatePaneFrame(navFrame{})
-	case m.launchVisit != nil && m.launchVisit.park == nil:
-		screen.kind = screenLaunch
 		m.updatePaneFrame(navFrame{})
 	case p != nil && p.diff != nil && m.status.inspection == nil:
 		screen.kind = screenDiff
@@ -398,12 +394,7 @@ func (m *model) View() tea.View {
 			lines[height-1] = statusLine("enlarge", quietRole, width)
 		}
 		view := tea.View{Content: m.render(lines), AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
-		if v := m.launchVisit; v != nil && v.paint != 0 {
-			view.WindowTitle = paneFrameTitle + strconv.FormatUint(v.paint, 10)
-		}
 		return view
-	case screenLaunch:
-		return m.visitLaunchView()
 	case screenDiff:
 		for diff := p.diff; diff != nil; diff = diff.parent {
 			diff.width, diff.height = width, height

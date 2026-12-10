@@ -190,9 +190,6 @@ func (m *model) browserEntryGuard(row *browserRow) string {
 	if row == nil {
 		return "choose a row to open"
 	}
-	if row.key.kind == browserCreateDraft {
-		return m.foldRoom(fold{kind: foldDraft})
-	}
 	if row.owner != nil {
 		if row.key.kind == browserSession && m.rowVisitAllowed(*row.owner) {
 			if reason := sessionSurfaceRefusal(row.owner); reason != "" {

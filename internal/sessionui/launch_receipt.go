@@ -44,7 +44,7 @@ type launchEcho struct {
 type launchFlight struct {
 	receipt       launchReceipt
 	recall        *recallLaunch
-	parked        *createDraft
+	foreground    *launchForeground
 	pending       string
 	busy          bool
 	settled       bool
@@ -226,27 +226,39 @@ func (m *model) loadLaunches() tea.Cmd {
 	}
 }
 
-func (m *model) submitLaunch(request fleetclient.Request) tea.Cmd {
-	if m.launches == nil {
-		return m.refuseForm(m.form.focus, "checking saved launches · try again when ready")
+type launchForeground struct {
+	watch *question
+	draft *question
+}
+
+func (m *model) submitLaunch(q *question, request fleetclient.Request) tea.Cmd {
+	d := q.create
+	refuse := func(field formField, reason string) tea.Cmd {
+		d.focusField(field)
+		d.refusal = reason
+		m.ask(q)
+		return nil
 	}
-	caps := m.reviewedLaunchHost()
+	if m.launches == nil {
+		return refuse(d.focus, "checking saved launches · try again when ready")
+	}
+	caps := d.reviewedHost(m)
 	if caps == nil || caps.Host != request.MachineID.String() {
-		return m.refuseForm(formMachine, "host state unavailable · select the machine again")
+		return refuse(formMachine, "host state unavailable · select the machine again")
 	}
 	key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: request.ID}
 	if key.ID == "" {
 		key.ID = newUUID()
 	}
 	if !key.Valid() || caps.Protocol != api.LifecycleProtocol || !api.ValidEnrollment(caps.Enrollment) {
-		return m.refuseForm(formMachine, "launch scope changed · select the machine again")
+		return refuse(formMachine, "launch scope changed · select the machine again")
 	}
 	r := launchReceipt{Key: key, Host: caps.Host, Enrollment: caps.Enrollment,
-		Echo: launchEcho{Name: request.Name, CWD: request.CWD, Group: request.Group.String(), MachineLabel: m.form.machine.Label}}
+		Echo: launchEcho{Name: request.Name, CWD: request.CWD, Group: request.Group.String(), MachineLabel: d.machine.Label}}
 	if request.LiveParent != nil {
-		parent := m.form.parentTarget
+		parent := d.parentTarget
 		if parent == nil || parent.Target != *request.LiveParent {
-			return m.refuseForm(formParent, "selected parent changed · choose it again")
+			return refuse(formParent, "selected parent changed · choose it again")
 		}
 		r.Placement = &api.ChildAdmission{ID: api.WorkflowID("attached launch admission", key.String()),
 			Parent: parent.Target, ParentIncarnation: parent.Incarnation, DestinationHost: caps.Host, DestinationEnrollment: caps.Enrollment, Launch: key}
@@ -254,29 +266,46 @@ func (m *model) submitLaunch(request fleetclient.Request) tea.Cmd {
 	var cmd api.CreateCommand = api.ShellCreate{CWD: request.CWD, Name: request.Name, Group: r.Echo.Group, Placement: r.Placement}
 	var err error
 	if request.Kind == fleetclient.LaunchAgent {
-		cmd, err = fleetclient.SelectedCommand(*caps, key, request.AgentLaunch(), r.Placement)
+		in := request.AgentLaunch()
+		if request.Interface == api.LaunchManaged && d.profile(m.createWorld()).Provider == "Claude" {
+			in.RunAs, in.ExpectedAccount = api.PinSubscriber(request.ExpectedAccount), request.ExpectedAccount
+		}
+		cmd, err = fleetclient.SelectedCommand(*caps, key, in, r.Placement)
 		if err != nil {
-			return m.refuseForm(m.form.focus, err.Error())
+			return refuse(d.focus, err.Error())
 		}
 	}
 	r.Request, err = api.EncodeCreateCommand(cmd)
 	if err != nil {
-		return m.refuseForm(m.form.focus, err.Error())
+		return refuse(d.focus, err.Error())
 	}
 	if err := r.decodeCommand(); err != nil {
-		return m.refuseForm(m.form.focus, err.Error())
+		return refuse(d.focus, err.Error())
 	}
 	// Both encoders use compact JSON with literal HTML. Marshaling the
 	// RawMessage with json.Marshal would change sealed bytes containing '<' or '&'.
 	data, err := api.EncodeJSON(r)
 	if err != nil || len(r.Request) > api.PromptWireLimit || len(data) > api.PromptWireLimit+api.RequestBodyLimit {
-		return m.refuseForm(m.form.focus, "launch receipt is too large")
+		return refuse(d.focus, "launch receipt is too large")
 	}
-	f := &launchFlight{receipt: r, recall: m.captureRecall(request)}
-	m.form.submission = f
+	f := &launchFlight{receipt: r, recall: d.captureRecall(request)}
+	watch := &question{verb: "check", origin: q.origin,
+		check: func(*model) barFacts {
+			facts := barFacts{subject: "launch on " + r.Echo.MachineLabel, note: f.pending, grant: r.Key.String()}
+			if f.busy {
+				facts.why, facts.note = "starting on "+r.Echo.MachineLabel, "starting on "+r.Echo.MachineLabel
+			}
+			return facts
+		}}
+	watch.perform = func(m *model) tea.Cmd {
+		m.ask(watch)
+		return m.checkLaunch(f, nil)
+	}
+	f.foreground = &launchForeground{watch, q}
+	m.ask(watch)
 	m.launches = append(m.launches, f)
 	m.rebuild()
-	m.receipt("starting on " + m.form.machine.Label)
+	m.receipt("starting on " + d.machine.Label)
 	return m.checkLaunch(f, data)
 }
 
@@ -305,11 +334,12 @@ const (
 )
 
 type launchDecision struct {
-	action    launchAction
-	reason    string
-	target    *api.LiveTarget
-	field     formField
-	keepDraft bool
+	action     launchAction
+	reason     string
+	target     *api.LiveTarget
+	field      formField
+	keepDraft  bool
+	freshBirth bool
 }
 
 func decideLaunch(step launchStep, rotated bool, row api.LifecycleLaunchReceipt, err error) launchDecision {
@@ -376,7 +406,7 @@ func decideLaunch(step launchStep, rotated bool, row api.LifecycleLaunchReceipt,
 			}
 		case api.LaunchOpened:
 			if row.Target != nil {
-				return launchDecision{action: launchAdopt, target: row.Target}
+				return launchDecision{action: launchAdopt, target: row.Target, freshBirth: true}
 			}
 		case api.LaunchRefused, api.LaunchEnded, api.LaunchCanceled:
 			if row.Phase == api.LaunchRefused && row.Reason == api.LaunchWriterInUse && row.Target != nil {
@@ -580,7 +610,11 @@ func (m *model) settleLaunch(v launchSettled) tea.Cmd {
 	if v.saveErr != nil {
 		v.launchDecision = launchDecision{action: launchRefuse, reason: "could not save launch receipt · " + v.saveErr.Error(), field: formFieldCount}
 	}
-	foreground := m.fold.kind == foldDraft && m.form.submission == f
+	foreground := f.foreground != nil && m.bar == f.foreground.watch && m.outerFocused() && !m.rail.moving &&
+		(f.foreground.watch.origin == nil || m.closeOriginCurrent(f.foreground.watch.origin))
+	if f.foreground != nil && m.bar == f.foreground.watch && !foreground {
+		m.bar = nil
+	}
 	r := f.receipt
 	index := m.peerIndex(r.Host)
 	label := r.Echo.MachineLabel
@@ -602,47 +636,40 @@ func (m *model) settleLaunch(v launchSettled) tea.Cmd {
 		}
 		return nil
 	}
-	if parked := f.parked; parked != nil && (v.saveErr != nil || v.keepDraft) {
-		parked.refusal = displaytext.SingleLine(v.reason)
-		if v.keepDraft && parked.focus != v.field {
-			parked.focus, parked.text, parked.pick.choice = v.field, "", nil
-		}
-		m.parkedCreates = append(m.parkedCreates, parkedCreate{id: r.Key.ID, form: *parked})
-	}
-	f.parked = nil
 	var command tea.Cmd
+	if foreground {
+		m.bar = nil
+	}
 	if v.action == launchAdopt {
-		m.rememberSession(f.recall)
+		if v.freshBirth {
+			m.rememberSession(f.recall)
+		}
 		value := fleetclient.ObservedLifecycleLaunch(*v.target, r.Echo.Name, r.Echo.CWD, r.Echo.Group)
 		value.Label = label
 		if foreground {
-			m.form, m.fold = createDraft{}, fold{}
-			m.clearDirectorySearch()
-			command = m.adoptDraftCreated(r.Key, value)
+			command = m.openCreatedSession(index, f.foreground.watch.origin, value)
 		} else {
 			m.recordCreated(index, value.Session)
 			m.receipt(subject + " · created · open it from sessions")
 		}
 	} else {
 		reason := displaytext.SingleLine(v.reason)
-		if foreground && v.action == launchAbandon {
-			m.form, m.fold = createDraft{}, fold{}
-			if m.launchVisit != nil {
-				command = m.finishVisitLaunch(reason)
+		if foreground && v.action == launchRefuse && (v.saveErr != nil || v.keepDraft || v.field != formFieldCount) {
+			q := f.foreground.draft
+			d := q.create
+			if v.field != formFieldCount {
+				d.focusField(v.field)
 			}
-		} else if foreground {
-			m.form.submission = nil
-			field := v.field
-			if field == formFieldCount {
-				field = m.form.focus
+			d.refusal = reason
+			m.openDraft(d, q.origin)
+		} else {
+			m.fail(subject + " · " + reason)
+			if foreground && f.foreground.watch.origin != nil {
+				m.home = homePending{f.foreground.watch.origin}
 			}
-			m.refuseForm(field, reason)
 		}
-		if !foreground {
-			reason = subject + " · " + reason
-		}
-		m.fail(reason)
 	}
+	f.foreground = nil
 	f.settled = true
 	if m.clearSettledLaunch(f) {
 		m.launches = slices.DeleteFunc(m.launches, func(other *launchFlight) bool { return other == f })

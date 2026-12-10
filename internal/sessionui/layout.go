@@ -166,7 +166,7 @@ func (m *model) frame() frame {
 		nameRoom-- // the last row cell names the session shown on the stage
 	}
 	f.columns = m.fitColumns(max(0, nameRoom))
-	if m.fold.foot() || m.fold.inline() && m.cursor >= 0 {
+	if m.fold.foot() {
 		capacity := m.fold.capacity(f.body)
 		if m.fold.kind == foldKeys {
 			// The map cannot scroll, so it also takes the lines below the list's
@@ -177,12 +177,7 @@ func (m *model) frame() frame {
 			}
 			capacity = max(min(f.body, m.fold.capacity(f.body+f.shelf)), f.body-drawn)
 		}
-		lines := m.foldLines(m.fold, capacity, f.rowWidth)
-		if m.fold.foot() {
-			f.composeFoot(lines)
-		} else {
-			f.composeInline(m.cursor, lines)
-		}
+		f.composeFoot(m.foldLines(m.fold, capacity, f.rowWidth))
 	}
 	for i := range f.shelf {
 		f.rows = append(f.rows, tablePlacement{index: f.live + i, line: f.body + i, heading: -1})
@@ -209,12 +204,6 @@ func (m *model) caption() line {
 			// With no list columns, the caption includes every fact that fits.
 			caption = m.tableCaption(&m.rows[i], frame{}, false, room)
 		}
-	case m.fold.kind == foldDraft && !m.fold.seeded:
-		label := "new session on "
-		if _, terminal := m.form.target.(terminalTarget); terminal {
-			label = "new terminal on "
-		}
-		caption = line{{text: ansi.Truncate(label+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
 	case m.fold.savedConversationPicker():
 		label := "saved conversations"
 		if machine := m.fold.conversations.scope.machine; machine != "" {

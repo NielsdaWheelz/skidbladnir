@@ -184,7 +184,9 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 	form := openCreateForm(m.createWorld(), createForm{machine: fleetclient.Machine{Handle: r.scope.machine, Label: m.peers[i].Label},
 		target: agentTarget{profile: r.scope.profile, mode: mode}, place: folder{path: r.row.CWD}})
 	form.focus = formInterface
-	return m.openDraft(createDraft{createForm: form, retained: &r}, false)
+	m.fold = fold{}
+	m.openDraft(&createDraft{createForm: form, retained: &r}, nil)
+	return nil
 }
 
 type savedLiveRead struct {

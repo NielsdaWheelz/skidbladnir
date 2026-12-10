@@ -37,11 +37,6 @@ func (m *model) statusForeground() statusForeground {
 			return phase
 		}
 	}
-	if m.fold.kind == foldDraft {
-		if v := m.form.defaults; v != nil && v.editor == nil {
-			return statusWorking{"reading new-thread settings…"}
-		}
-	}
 	if m.busy {
 		return statusWorking{"saving…"}
 	}

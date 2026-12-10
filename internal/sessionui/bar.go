@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -13,6 +14,7 @@ type question struct {
 	slot        *slot
 	origin      navBinding
 	destructive bool
+	create      *createDraft
 	check       func(*model) barFacts
 	perform     func(*model) tea.Cmd
 }
@@ -20,6 +22,7 @@ type question struct {
 type barFacts struct {
 	subject, label, note, why string
 	options                   []barOption
+	grant                     string
 	evidence                  []string // widest first, the last level is required
 	ended                     statusResult
 	lips                      []browserRowKey
@@ -86,6 +89,9 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	facts := f.facts
 	if pasted || !enterKey(k) {
 		q.said = ""
+		if d := q.create; d != nil {
+			return tea.Batch(observed, d.edit(m, q, k, cmp.Or(paste.Content, key.Text))), true
+		}
 		if pasted {
 			q.edit("", paste.Content, facts)
 		} else {
@@ -99,6 +105,9 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	case !f.fits:
 		q.said = "widen to " + q.verb
 	case facts.why != "":
+		if d := q.create; d != nil && d.setup == nil && d.target != nil && d.focus != d.refusalField {
+			d.focusField(d.refusalField)
+		}
 		q.said = facts.why
 	default:
 		if q.said != "" && len(facts.evidence) > 0 && facts.evidence[len(facts.evidence)-1] != "" {

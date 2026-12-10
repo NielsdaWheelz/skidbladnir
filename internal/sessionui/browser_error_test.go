@@ -309,14 +309,6 @@ func TestRefusedEnterCannotStopParentRecovery(t *testing.T) {
 	})
 }
 
-func TestEnlargeMarksLaunchFrame(t *testing.T) {
-	m := model{width: 80, height: minimumHeight - 1, launchVisit: &visitLaunch{paint: 7}}
-	m.settleBar()
-	if got := m.View().WindowTitle; got != paneFrameTitle+"7" {
-		t.Fatalf("enlarge launch frame title = %q", got)
-	}
-}
-
 func TestBarKeepsMouseFromTheList(t *testing.T) {
 	m := model{client: &fleetclient.Client{}, width: 80, height: 24, rows: []browserRow{{title: "first"}, {title: "second"}}}
 	q := &question{verb: "move", slot: &slot{kind: textSlot}, check: func(*model) barFacts {

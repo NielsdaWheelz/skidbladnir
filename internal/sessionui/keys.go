@@ -71,12 +71,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		if value := change(query); value != query {
 			return m.searchConversations(value)
 		}
-	case m.fold.kind == foldDraft && m.form.defaults != nil:
-		if m.form.defaults.editor != nil {
-			m.editDefaultsText(change)
-		}
-	case m.fold.kind == foldDraft && m.form.submission == nil && m.form.trust == nil:
-		return m.editForm(change, erase)
 	}
 	return nil
 }
@@ -165,9 +159,6 @@ func (k key) refusal(m *model) string {
 }
 
 func (m *model) keys() []key {
-	if m.fold.kind == foldDraft && m.form.submission != nil {
-		return m.draftKeys()
-	}
 	if m.busy {
 		return nil
 	}
@@ -178,8 +169,6 @@ func (m *model) keys() []key {
 		entries = m.tableKeys()
 	case m.fold.kind == foldUsage:
 		entries = m.usageKeys()
-	case m.fold.kind == foldDraft:
-		entries = m.draftKeys()
 	case m.fold.kind == foldConversations:
 		entries = m.conversationKeys()
 	case m.fold.kind == foldLiveActions:
@@ -221,7 +210,6 @@ func (m *model) keys() []key {
 // The table is the authority for input, visible hints and the key map. Its
 // order is the key map's.
 func (m *model) tableKeys() []key {
-	defaultMachine := m.client.DefaultMachine()
 	closeLabel := "close tab"
 	if m.rail.activeTab != 0 {
 		closeLabel += " " + strconv.Itoa(m.rail.activeTab)
@@ -279,23 +267,11 @@ func (m *model) tableKeys() []key {
 				return nil
 			}},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,
-			can: func(m *model) string { return m.foldRoom(fold{kind: foldDraft}) },
-			act: func(m *model) tea.Cmd { return m.requestLaunch(nil, api.LiveTarget{}, false, false, nil) }},
+			act: func(m *model) tea.Cmd { m.openNewDraft(false, nil); return nil }},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,
-			can: func(m *model) string { return m.foldRoom(fold{kind: foldDraft}) },
-			act: func(m *model) tea.Cmd {
-				m.createRecall = readCreateRecall(m.createRecallPath())
-				form := openCreateForm(m.createWorld(), createForm{machine: defaultMachine, target: terminalTarget{}, place: folder{path: "~"}, group: m.view.label, groupAccepted: true})
-				return m.openDraft(createDraft{createForm: form}, false)
-			}},
+			act: func(m *model) tea.Cmd { m.openNewDraft(true, nil); return nil }},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
-			can: func(m *model) string {
-				if refusal := localRowGuard(m); refusal != "" {
-					return refusal
-				}
-				return m.foldRoom(fold{kind: foldDraft, seeded: true})
-			},
-			act: func(m *model) tea.Cmd { return m.requestRowLaunch(*m.selectedRow()) }},
+			can: localRowGuard, act: func(m *model) tea.Cmd { return m.requestRowLaunch(*m.selectedRow()) }},
 		{keys: []string{"x"}, show: "x", label: "close session…", group: "session", rank: 5,
 			can: func(m *model) string {
 				if row := m.selectedEntry(); row != nil && row.key.kind == browserRaw && row.owner != nil {
@@ -361,7 +337,7 @@ func (m *model) tableKeys() []key {
 		for _, k := range entries {
 			switch k.keys[0] {
 			case "enter":
-				if row := m.selectedEntry(); row != nil && (row.key.kind == browserLaunch || row.key.kind == browserCreateDraft) {
+				if row := m.selectedEntry(); row != nil && (row.key.kind == browserLaunch) {
 					navigation = append(navigation, k)
 				}
 			case "up", "down", "ctrl+r", "?", "q", "U", "u", "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9":
@@ -506,14 +482,6 @@ func (m *model) attach() tea.Cmd {
 			if f.receipt.Key.String() == row.key.id && f.receipt.Host == row.key.scope.machine && !f.settled {
 				m.receipt("checking the original launch")
 				return m.checkLaunch(f, nil)
-			}
-		}
-	case browserCreateDraft:
-		for i, saved := range m.parkedCreates {
-			if saved.id == row.key.id {
-				m.parkedCreates = slices.Delete(m.parkedCreates, i, i+1)
-				m.rebuild()
-				return m.openDraft(saved.form, false)
 			}
 		}
 	case browserRecovery:

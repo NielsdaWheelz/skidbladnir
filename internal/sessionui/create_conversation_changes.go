@@ -156,8 +156,12 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 	q := msg.change.Request
 	if terminal && (msg.receipt.State == "applied" || msg.receipt.State == "observed") {
 		if q.Confirm {
-			if s := m.form.retained; s != nil && s.scope.machine == msg.change.Machine && s.row.Conversation == q.Conversation {
-				m.form.retained = nil
+			for _, question := range []*question{m.bar, m.parked} {
+				if question != nil && question.create != nil {
+					if s := question.create.retained; s != nil && s.scope.machine == msg.change.Machine && s.row.Conversation == q.Conversation {
+						question.create.retained = nil
+					}
+				}
 			}
 			m.savedBrowser.selected = slices.DeleteFunc(m.savedBrowser.selected, func(s retainedSelection) bool {
 				return s.scope.machine == msg.change.Machine && s.row.Conversation == q.Conversation

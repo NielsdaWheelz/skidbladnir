@@ -485,3 +485,11 @@ func (m *model) spendKeyTable() (keys []key, canMove bool) {
 	}
 	return keys, len(rows) > 1
 }
+
+func groupedDigits(n int) string {
+	text := strconv.Itoa(n)
+	for i := len(text) - 3; i > 0; i -= 3 {
+		text = text[:i] + "," + text[i:]
+	}
+	return text
+}

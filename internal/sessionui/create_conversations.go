@@ -21,12 +21,11 @@ type retainedSelection struct {
 	row   api.AgentConversationRow
 }
 
-// The worktree picker owns a new-session draft. A browser detail owns an
-// exact row key instead, including when that row disappears behind the fold.
+// Worktrees borrow the keys while a create question is parked. Saved details
+// bind their own exact rows, even when those rows disappear behind the fold.
 type conversationPicker struct {
 	recovery       *recoveryChoice
 	opening        string
-	draft          fold
 	scope          retainedScope
 	cwd, query     string
 	worktrees      *api.AgentWorktreePage
@@ -58,22 +57,21 @@ type conversationSearchMsg struct {
 	result fleetclient.Result
 }
 
-func (m *model) retainedScope() (retainedScope, string) {
-	if refusal := m.hostRefusal(); refusal != "" {
-		return retainedScope{}, refusal
+func (m *model) openWorktrees(q *question) tea.Cmd {
+	d := q.create
+	f, why := d.settled(m)
+	if why != "" {
+		q.said = why
+		return nil
 	}
-	profile := m.draftProfile()
-	if profile.Supports(api.LaunchManaged) && profile.Provider != "" && profile.RetainedAccountScope() != "" {
-		return retainedScope{m.form.machine.Handle, profile.Key, profile.Provider, profile.RetainedAccountScope()}, ""
+	scope, why := f.retainedScope(m.createWorld())
+	if why != "" {
+		q.said = why
+		return nil
 	}
-	return retainedScope{}, "saved conversations unavailable for this profile"
-}
-
-func (m *model) openWorktrees() tea.Cmd {
-	scope, _ := m.retainedScope()
-	p := &conversationPicker{draft: m.fold, scope: scope, cwd: m.form.checkout().path, worktrees: &api.AgentWorktreePage{}}
+	p := &conversationPicker{scope: scope, cwd: f.checkout().path, worktrees: &api.AgentWorktreePage{}}
+	m.bar, m.parked = nil, q
 	m.fold = fold{kind: foldConversations, conversations: p}
-	m.clearDirectorySearch()
 	return m.searchConversations("")
 }
 
@@ -95,7 +93,14 @@ func (m *model) conversationScopeProblem() string {
 	if p.worktrees == nil {
 		return m.savedScopeProblem(p.scope)
 	}
-	scope, reason := m.retainedScope()
+	if m.parked == nil {
+		return "create question ended"
+	}
+	f, reason := m.parked.create.settled(m)
+	if reason != "" {
+		return reason
+	}
+	scope, reason := f.retainedScope(m.createWorld())
 	if reason != "" {
 		return reason
 	}
@@ -163,11 +168,12 @@ func (m *model) onConversationSearch(msg conversationSearchMsg) {
 	p.worktrees = &page
 }
 
-func (m *model) closeConversations(field formField) tea.Cmd {
+func (m *model) closeWorktrees(folder string) tea.Cmd {
 	p := m.fold.conversations
 	p.stop()
-	m.fold = p.draft
-	return m.focusForm(field)
+	q := m.parked
+	m.fold, m.parked = fold{}, nil
+	return m.returnFromWorktrees(q, folder)
 }
 
 func (m *model) conversationKeys() []key {
@@ -237,14 +243,4 @@ func retainedLabel(row api.AgentConversationRow) string {
 		parts = append(parts, tag)
 	}
 	return strings.Join(parts, " · ")
-}
-
-func (m *model) draftCreateLabel() string {
-	if selected := m.form.retained; selected != nil {
-		if selected.row.Archived {
-			return "restore conversation"
-		}
-		return "resume conversation"
-	}
-	return "create"
 }
