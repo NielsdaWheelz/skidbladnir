@@ -250,12 +250,14 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 			display := sample.Display
 			at := nativeAt
 			if slow, ok := claude[target.Binding]; ok && now.Before(claudeAt.Add(currentStatusLifetime)) &&
-				sample.Thread == slow.Thread && sameAgent(display.Agent, slow.Display.Agent) &&
-				(!nativeAt.After(claudeAt) || display.TerminalStatus.Notice == slow.Display.TerminalStatus.Notice &&
-					(display.TerminalStatus.Interaction == api.InteractionNone || display.TerminalStatus.Interaction == api.InteractionUnknown ||
-						display.TerminalStatus.Interaction == slow.Display.TerminalStatus.Interaction)) {
-				display.TerminalStatus, display.Status = slow.Display.TerminalStatus, slow.Display.Status
-				at = claudeAt
+				sample.Thread == slow.Thread && sameAgent(display.Agent, slow.Display.Agent) {
+				fast, provider := display.TerminalStatus, slow.Display.TerminalStatus
+				if !nativeAt.After(claudeAt) ||
+					provider.Source == api.SourceClaude && provider.Reason != api.ReasonProviderStatusFailed && fast.Notice == provider.Notice &&
+						(fast.Interaction == api.InteractionNone || fast.Interaction == api.InteractionUnknown || fast.Interaction == provider.Interaction) {
+					display.TerminalStatus, display.Status = provider, slow.Display.Status
+					at = claudeAt
+				}
 			}
 			if agent, ok := agents[target.Binding]; ok && display.Agent != nil && display.Connection == nil &&
 				sameAgent(display.Agent, &agent) {
