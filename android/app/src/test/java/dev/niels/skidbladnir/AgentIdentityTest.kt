@@ -43,6 +43,9 @@ class AgentIdentityTest {
 
         assertEquals("⬡ codex" to "codex", forms(AgentIdentity.provider("Codex")))
         assertEquals("⬡ gpt-5.5" to "codex · gpt-5.5", forms(AgentIdentity.model("Codex", "gpt-5.5")))
+        // Python descriptors spell providers in lowercase; display reads the spelling without case.
+        assertEquals("✻ claude" to "claude", forms(AgentIdentity.provider("claude")))
+        assertEquals("✦ gemini-3" to "agy · gemini-3", forms(AgentIdentity.model("antigravity", "gemini-3")))
         assertEquals("Gemini" to "Gemini", forms(AgentIdentity.provider("Gemini")))
         assertEquals("flash" to "flash", forms(AgentIdentity.model("Gemini", "flash")))
     }
