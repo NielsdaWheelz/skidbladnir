@@ -13,19 +13,43 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ._acp import AcpConnection, AcpRequest, AcpResponseError
 from ._antigravity_history import begin_prompt, prompt_outcome
 from ._input_attachments import ANTIGRAVITY_IMAGE, ComposedInput, Input, require_input
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._process import ManagedProcess, ProcessLimits
+from ._request_forms import parse_form
+from ._requests import (
+    LINE_LIMIT,
+    REVIEW_TEXT_LIMIT,
+    Approval,
+    Choice,
+    ChoiceAnswer,
+    ChoiceField,
+    CommandOperation,
+    Display,
+    Field,
+    FieldsAnswer,
+    Option,
+    OptionAnswer,
+    Question,
+    RequestClosed,
+    Requester,
+    Requests,
+    UnknownOperation,
+    single_line,
+)
 from ._review_items import block, visible_text
 from ._review_steps import State, Verb, activity, typed_row
 from ._selection import Selection, selection
-from ._session_interaction import SessionInteraction
+from ._session_view import SessionView
 from .errors import LaunchRefused, ProtocolDefect, UnsupportedCapability
 from .worker import Outcome
+
+if TYPE_CHECKING:
+    from ._requests import OptionKind
 
 MANAGED_SETTINGS_DIRECTORY = "skid-managed"
 _IMAGE_FRAME_LIMIT = 16 << 20
@@ -133,10 +157,11 @@ class AntigravityWorker:
     root_id = None  # ACP does not supply a parent prompt for asynchronous permissions.
 
     def __init__(
-        self, acp: AcpConnection, session: SessionInteraction, cwd: Path, home: Path, settings: Path,
-        grant: str,
+        self, acp: AcpConnection, session: SessionView, cwd: Path, home: Path, settings: Path,
+        grant: str, requests: Requests,
     ) -> None:
         self._acp = acp
+        self.requests = requests
         self.session = session
         self._cwd = cwd
         self._home = home
@@ -304,10 +329,10 @@ class AntigravityWorker:
         # while still using the v1 fields and authenticate method.
         client = {"name": "skid", "title": "Skid", "version": "1"}
         _, initialized = await self._acp.request("initialize", {
-            "protocolVersion": 2, "info": client, "capabilities": {}, "clientInfo": client,
+            "protocolVersion": 2, "info": client, "capabilities": {"elicitation": {"form": {}}}, "clientInfo": client,
             "clientCapabilities": {
                 "fs": {"readTextFile": False, "writeTextFile": False},
-                "terminal": False, "session": {"notices": {}, "compaction": {}},
+                "terminal": False, "session": {"notices": {}, "compaction": {}}, "elicitation": {"form": {}},
             },
         })
         if type(initialized.get("protocolVersion")) is not int or initialized["protocolVersion"] not in (1, 2):
@@ -642,73 +667,180 @@ class AntigravityWorker:
         view.observe(row, retain=True, rendered=True, raw=raw)
 
     async def on_request(self, request: AcpRequest) -> None:
-        if request.method != "session/request_permission":
+        form_request = request.method == "elicitation/create"
+        if not form_request and request.method != "session/request_permission":
             await request.reject(-32601, "Method not found")
             return
         params = request.params
-        tool = _object(params.get("toolCall"))
-        subject = _object(params.get("subject"))
-        if self._version_two:
-            tool = _object(subject.get("toolCall")) or subject
-        tool_id = tool.get("toolCallId")
-        cancelled = {"outcome": {"outcome": "cancelled"}}
-        options: dict[str, tuple[str, str]] = {}
-        offered = params.get("options")
-        for option in map(_object, offered if isinstance(offered, list) else []):
-            key, name = option.get("optionId"), option.get("name")
-            if (
-                option.get("kind") in ("allow_once", "reject_once")
-                and isinstance(key, str) and key and isinstance(name, str)
-            ):
-                if key in options:
-                    raise ProtocolDefect("An ACP permission repeats an offered choice")
-                options[key] = (name, option["kind"])
-        if (
-            not self._ready or request.repeated or params.get("sessionId") != self.thread_id
-            or not isinstance(tool_id, str) or not tool_id
-        ):
+        cancelled: dict[str, Any] = {"action": "cancel"} if form_request else {"outcome": {"outcome": "cancelled"}}
+        if not self._ready or request.repeated or params.get("sessionId") != self.thread_id:
             await request.respond(cancelled)
             return
-        view = self.session.review_view
-        turn = self._prompt.wire if self._prompt and self._prompt.wire else f"session:{self._acp.visit}"
-        item = f"{turn}:request:{request.key}"
-        unsupported = tool_id.startswith("interaction_")
-        if unsupported or not options:
-            if unsupported:
-                row = activity("antigravity", self.thread_id, turn, item, "unsupported_question",
-                               "ask", _text(tool.get("title"), "unsupported question"), state="stopped", observed=True)
-                view.observe(row, retain=True, rendered=True, raw=request.raw)
-            await request.respond(cancelled)
-            return
-        title = params.get("title") if subject.get("type") == "command" else tool.get("title")
-        title = title if isinstance(title, str) and title else "tool approval"
-        choices = tuple(options)
-        labels = " · ".join(f"{key} ({label})" for key, (label, _) in options.items())
-        pending = activity("antigravity", self.thread_id, turn, item, "approval_request", "call", title,
-                           state="running", observed=True)
-        pending["step"]["requestId"] = request.key
-        view.observe(pending, retain=True, rendered=True, raw=request.raw)
-        state: State = "unknown"
         try:
-            choice, _ = await self.session.ask(
-                "approval", title, labels, choices.__contains__,
-                operation="request.answer", request_id=request.key, choices=choices,
-            )
+            await asyncio.to_thread(_check_policy, self._settings, self._cwd, self._grant)
+        except (LaunchRefused, OSError):
+            await request.respond(cancelled)
+            raise ProtocolDefect("Antigravity launch authority changed") from None
+        if request.cancelled:
+            await request.respond(cancelled)
+            return
+        context = f"main turn · in {self._cwd}"
+        check = None
+        form = None
+        native_choices = {}
+        command = ""
+        body: Approval | Question
+        if form_request:
+            message = params.get("message")
+            if params.get("mode") != "form" or not isinstance(message, str) or not message:
+                await request.reject(-32602, "Expected a session-bound form")
+                return
+            exits = (Option("decline", "reject_once", "decline", False), Option("cancel", "stop", "cancel", False))
             try:
-                _check_policy(self._settings, self._cwd, self._grant)
-            except (LaunchRefused, OSError):
+                form = parse_form(params.get("requestedSchema"), exits)
+            except ValueError:
+                await request.reject(-32602, "Unsupported elicitation schema")
+                return
+            title = message
+            if form.fields:
+                body = Question(form.fields, form.exits)
+                check = form.check
+            else:
+                body = Approval(UnknownOperation(request.method, message), (Option("allow", "allow_once", "allow once", False), *exits))
+        else:
+            tool = _object(params.get("toolCall"))
+            subject = _object(params.get("subject"))
+            if self._version_two:
+                tool = _object(subject.get("toolCall")) or subject
+            tool_id = _text(tool.get("toolCallId"))
+            if not tool_id and subject.get("type") != "command":
                 await request.respond(cancelled)
-                raise ProtocolDefect("Antigravity launch authority changed") from None
-            await request.respond({"outcome": {"outcome": "selected", "optionId": choice}})
-            state = "done" if options[choice][1] == "allow_once" else "declined"
-            self.session.answer_submitted(request.key)
+                return
+            values = params.get("options")
+            if not isinstance(values, list) or not values:
+                await request.reject(-32602, "Expected native permission choices")
+                return
+            options = []
+            warnings = []
+            for number, native in enumerate(map(_object, values), 1):
+                key, label, kind = native.get("optionId"), native.get("name"), native.get("kind")
+                if not isinstance(key, str) or not key or not isinstance(label, str) or not label or key in native_choices.values():
+                    await request.reject(-32602, "Invalid or repeated native permission choice")
+                    return
+                ident = str(number)
+                native_choices[ident] = key
+                option = cast("OptionKind", kind) if kind in ("allow_once", "allow_always", "reject_once", "reject_always") else "other"
+                options.append(Option(ident, option, single_line(label), False))
+                warning = _object(_object(native.get("_meta")).get("agy.security.warning"))
+                if text := _text(warning.get("message"), warning.get("title")):
+                    warnings.append(f"{label}: {text}")
+            title = _text(params.get("title"), tool.get("title"), "tool approval")
+            if tool_id.startswith("interaction_"):
+                body = Question((Field("choice", title, True, ChoiceField(
+                    tuple(Choice(option.id, option.label) for option in options),
+                    multi=False, other=False, secret=False, note=False, attachments=False,
+                )),), (Option("cancel", "stop", "cancel", False),))
+            else:
+                # The first focused choice cannot grant lasting permission. Leave the remaining native order intact.
+                stop = Option("stop", "stop", "deny and stop the turn", False)
+                first = next((i for i, option in enumerate(options) if option.kind in ("allow_once", "reject_once")), None)
+                options = [stop, *options] if first is None else [options.pop(first), *options, stop]
+                inputs = _object(tool.get("rawInput"))
+                command = _text(subject.get("command"), inputs.get("CommandLine"), inputs.get("commandLine"), inputs.get("command"))
+                operation = UnknownOperation(request.method, title)
+                if command and (subject.get("type") == "command" or tool.get("kind") == "execute"):
+                    cwd = _text(subject.get("cwd"), inputs.get("Cwd"), inputs.get("cwd"), str(self._cwd))
+                    operation = CommandOperation(command, cwd)
+                    command_line = single_line(f"run {command}")
+                    title = command_line if len(command_line.encode()) <= LINE_LIMIT else "run command"
+                else:
+                    command = ""
+                body = Approval(operation, tuple(options))
+            if warnings:
+                context = " · ".join([context, *warnings])
+        if command:
+            raw_detail = context
+        else:
+            raw_detail = (title + "\n\n" + json.dumps(params, ensure_ascii=False, indent=2)).replace("\0", "\\0")
+        details = raw_detail.encode()
+        if len(details) > REVIEW_TEXT_LIMIT:
+            prefix = details[:REVIEW_TEXT_LIMIT - 48].decode(errors="ignore")
+            raw_detail = f"{prefix}\n… {len(details) - len(prefix.encode())} bytes omitted"
+
+        def line(text: str) -> str:
+            data = single_line(text).encode()
+            if len(data) <= LINE_LIMIT:
+                return data.decode()
+            head = data[:LINE_LIMIT - 48].decode(errors="ignore")
+            return f"{head} … {len(data) - len(head.encode())} bytes in details"
+
+        display = Display(line(title), line(context), details=raw_detail)
+        try:
+            asked = self.requests.ask(Requester("", "main turn"), display, body, check=check)
+        except ValueError:
+            await request.reject(-32602, "The native choices did not fit a valid request")
+            return
+        except RequestClosed:
+            await request.respond(cancelled)
+            return
+        question = isinstance(body, Question)
+        turn = self._prompt.wire if self._prompt and self._prompt.wire else f"session:{self._acp.visit}"
+        view = self.session.review_view
+        pending = activity("antigravity", self.thread_id, turn, f"{turn}:request:{asked.handle}",
+                           "question_request" if question else "approval_request", "ask" if question else "call",
+                           display.summary, state="running", observed=True)
+        watch = {**pending, "step": {**pending["step"], "request": asked.handle}}
+        state: State = "unknown"
+        decision = ""
+        try:
+            with asked:
+                request.on_cancel(lambda: self.requests.withdraw(asked.handle))
+                view.observe(watch, retain=True, rendered=True, raw=request.raw)
+                answered = (await asked.answer()).answer.body
+                if form is not None:
+                    if isinstance(answered, FieldsAnswer):
+                        result = {"action": "accept", "content": form.content(answered)}
+                    else:
+                        result = {"action": "accept", "content": {}} if answered.id == "allow" else {"action": answered.id}
+                    receive = result["action"] == "accept"
+                elif isinstance(answered, FieldsAnswer):
+                    choice = answered.values["choice"]
+                    assert isinstance(choice, ChoiceAnswer)
+                    result = {"outcome": {"outcome": "selected", "optionId": native_choices[choice.chosen[0]]}}
+                    receive = True
+                elif isinstance(answered, OptionAnswer) and answered.id in native_choices:
+                    assert isinstance(body, Approval)
+                    option = next(option for option in body.options if option.id == answered.id)
+                    result = {"outcome": {"outcome": "selected", "optionId": native_choices[answered.id]}}
+                    receive = option.kind not in ("reject_once", "reject_always")
+                    decision = option.label
+                else:
+                    result = cancelled
+                    receive = False
+                if isinstance(answered, OptionAnswer) and answered.id == "stop" and form is None:
+                    def begin_stop() -> None:
+                        asked.writing()
+                        request.on_cancel(None)
+                        if not self._version_two:
+                            self._acp.cancel_other_permissions(request)
+
+                    await self._acp.notify("session/cancel", {"sessionId": self.thread_id}, before_send=begin_stop)
+                    await request.respond(result)
+                else:
+                    await request.respond(result, before_send=asked.writing)
+                asked.wrote()
+                state = "done" if receive else "declined"
+        except RequestClosed:
+            await request.respond(cancelled)
         finally:
-            step = {k: v for k, v in pending["step"].items() if k != "requestId"}
-            view.observe({**pending, "step": {**step, "state": state}}, retain=True, rendered=True)
-        decision = activity("antigravity", self.thread_id, turn, item + "/decision", "approval_decision",
-                            "allow" if state == "done" else "deny", title, observed=True)
-        decision["step"]["actor"] = {"kind": "owner"}
-        view.observe(decision, retain=True, rendered=True)
+            request.on_cancel(None)
+            view.observe({**pending, "step": {**pending["step"], "state": state}}, retain=True, rendered=True)
+        if state != "unknown":
+            row = activity("antigravity", self.thread_id, turn, pending["id"] + "/decision", "request_decision",
+                           "answer" if question else "allow" if state == "done" else "deny", display.summary,
+                           text=decision, observed=True)
+            row["step"]["actor"] = {"kind": "owner"}
+            view.observe(row, retain=True, rendered=True)
 
     async def run(self, text: Input, admitted: Callable[[str, str], None], action: str) -> Outcome:
         if self.busy() or not self.connected:
@@ -813,9 +945,10 @@ class AntigravityWorker:
 async def open_antigravity(
     executable: Path,
     cwd: Path,
-    session: SessionInteraction,
+    session: SessionView,
     *,
     home: Path,
+    requests: Requests,
     expected_account: str | None,
     executable_sha256: str,
     tier: str | None,
@@ -851,7 +984,7 @@ async def open_antigravity(
         stdout_line_limit=_MAX_FINAL_TEXT_BYTES,
     )
     acp = AcpConnection(process)
-    worker = AntigravityWorker(acp, session, cwd, home, settings, grant)
+    worker = AntigravityWorker(acp, session, cwd, home, settings, grant, requests)
     async with acp.listen(on_notification=worker.on_notification, on_request=worker.on_request):
         try:
             async with asyncio.timeout(90):

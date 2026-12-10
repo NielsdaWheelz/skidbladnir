@@ -17,6 +17,7 @@ from uuid import UUID, uuid5
 
 from . import _linked_files, _mcp_apps, _published_html, _reply_figures
 from ._question_history import QuestionFiles, SubmittedFiles
+from ._requests import MessageQuestion, ReviewQuestionField, decode, encode
 from ._review_items import ProposedPlan, block, item_position, projection_version
 from ._review_steps import typed_row
 from ._worker_review import replace_file
@@ -200,6 +201,25 @@ def _original_links(results, environment, app, catalog, origin, provider, accoun
     except (OSError, sqlite3.Error, ValueError):
         pass
     return None
+
+
+def _stored_question(value: object) -> MessageQuestion | None:
+    try:
+        value = json.loads(value) if isinstance(value, str) else value
+        if isinstance(value, dict):
+            # Historical message groups retain their original bytes in storage.
+            return decode(MessageQuestion, encode({
+                name: part for name, part in value.items() if name not in ("kind", "responseMode")
+            }))
+    except ValueError:
+        return None
+    return None
+
+
+def _question_fields(rows: list[dict]) -> tuple[ReviewQuestionField, ...]:
+    return tuple(ReviewQuestionField(
+        row["ordinal"], row["question"], tuple(row.get("choices", ())), row.get("allowsAttachments", False),
+    ) for row in rows)
 
 
 class AppHistory:
@@ -1191,6 +1211,8 @@ class AppHistory:
                     turn["origin"] = {"provider": provider, "account": account, "thread": native}
                 turns[session, turn["id"]] = turn
             step = source.pop("step", None)
+            if step:
+                step.pop("requestId", None)
             role = source.pop("role", None)
             edits = {key: files for key in ("codeFiles", "editFiles") if (files := source.pop(key, None))}
             selected = source.pop("detail", None)
@@ -1198,7 +1220,7 @@ class AppHistory:
             figures = source.pop("figures", [])
             link_catalog = source.pop("linkedFileCatalog", None)
             echoed_action = source.pop("authoredAction", None)
-            question = source.pop("messageQuestion", None)
+            question = _stored_question(source.pop("messageQuestion", None))
             source.pop("questionPosition", None)
             if source.get("kind") == "pane-output":
                 blocks.append(
@@ -1234,7 +1256,7 @@ class AppHistory:
             if action or echoed_action:
                 row["authoredAction"] = action or echoed_action
             if question:
-                row["messageQuestion"] = question
+                row["messageQuestion"] = json.loads(encode(question))
             if figures:
                 row["figures"] = figures
             if link_catalog:
@@ -1361,7 +1383,7 @@ class AppHistory:
             result["step"] = {**(row.get("step") or {"id": row["id"]}), "actor": json.loads(match[2])}
         return result
 
-    def pending_questions(self, group: str = "") -> list[dict]:
+    def pending_questions(self, group: str = "") -> tuple[tuple[MessageQuestion, ...], int]:
         rows = self.db.execute(
             """SELECT json_extract(source,'$.messageQuestion') FROM messages
                WHERE session=? AND origin='live' AND kind='agentMessage'
@@ -1370,7 +1392,15 @@ class AppHistory:
                AND (?='' OR json_extract(source,'$.messageQuestion.id')=?) ORDER BY sequence""",
             (self.session, group, group),
         )
-        return [json.loads(raw) for (raw,) in rows]
+        found: dict[str, MessageQuestion] = {}
+        unshown = 0
+        for raw, in rows:
+            question = _stored_question(raw)
+            if question is None or question.id in found:
+                unshown += 1
+            else:
+                found[question.id] = question
+        return tuple(found.values()), unshown
 
     def bind_question_position(self, turn: str, item: str, archived: str, cutoff: str) -> None:
         self.db.execute(
@@ -1399,9 +1429,8 @@ class AppHistory:
             (self.session, source["turn"], *address),
         ).fetchall()
         if len(matches) == 1:
-            group = json.loads(matches[0][0])
-            if group["fields"] == fields:
-                row["messageQuestion"] = group
+            if (group := _stored_question(matches[0][0])) and group.fields == _question_fields(fields):
+                row["messageQuestion"] = json.loads(encode(group))
 
     def reserve_positions(self, items: list[str]) -> None:
         """Keep the live arrival order while the provider establishes the exact turn."""
@@ -1474,17 +1503,16 @@ class AppHistory:
                 and source.get("account", self.account) == self.account
             ):
                 turn, item = source["turn"], source["item"]
-                group = {
-                    "id": message_id(self.thread, None, self.provider, self.account, self.native, turn, item),
-                    "kind": "question", "responseMode": "message", "workId": turn,
-                    "message": question[0]["question"], "fields": question, "allowsAttachments": True,
-                }
+                group = MessageQuestion(
+                    message_id(self.thread, None, self.provider, self.account, self.native, turn, item),
+                    turn, question[0]["question"], _question_fields(question), allows_attachments=True,
+                )
                 self.db.execute(
                     """UPDATE messages SET source=json_set(source,'$.messageQuestion',json(?))
                        WHERE session=? AND turn=? AND item=? AND kind='agentMessage' AND origin='live'
                        AND json_type(source,'$.messageQuestion') IS NULL
                        AND NOT EXISTS (SELECT 1 FROM lifecycle WHERE json_extract(body,'$.settledAt') IS NOT NULL)""",
-                    (_json(group), self.session, turn, item),
+                    (encode(group).decode(), self.session, turn, item),
                 )
                 self.display_question(row, question, positional=False)
         if changed.rowcount and origin == "live":
@@ -1694,9 +1722,8 @@ def reference_page(
                 question_json and origin == "live" and not inherited_id
                 and (not selected or (provider, account, native) == (binding["provider"], binding["account"], binding["native"]))
             ):
-                group = json.loads(question_json)
-                if group["id"] == public_id:
-                    rows[-1]["messageQuestion"] = group
+                if (group := _stored_question(question_json)) and group.id == public_id:
+                    rows[-1]["messageQuestion"] = json.loads(encode(group))
             next_file = start + len(links)
             more_links = catalog and next_file < len(catalog["entries"])
             if link_index is None and (offset + len(part) < len(text) or more_links):

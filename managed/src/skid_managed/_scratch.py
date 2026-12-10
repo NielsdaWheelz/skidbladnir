@@ -24,9 +24,10 @@ def registration(results: Path, cwd: Path) -> Path | None:
 
 
 def unfinished(controls: dict[str, Any]) -> bool:
+    awaiting = controls.get("awaiting", {})
     return (
         controls["state"] != "idle"
-        or bool(controls.get("pending_interactions"))
+        or bool(awaiting.get("messageQuestions"))
         or any(
             row["kind"] == "queued input"
             or (
