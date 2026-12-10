@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
@@ -203,9 +204,9 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 	var available bool
 	if follow {
 		// The file belongs to a later send, not the running turn.
-		available = p.workCurrent && p.candidatePage() && p.latest.Target != nil &&
-			(slices.Contains(p.latest.AttachmentTypes["send"], textFile) ||
-				slices.Contains(p.latest.AttachmentTypes["queue"], textFile))
+		available = slices.ContainsFunc(p.followAttachmentRoutes(), func(route fleetclient.AttachmentRoute) bool {
+			return slices.Contains(route.Types, textFile)
+		})
 	} else {
 		available = p.local.Delivery == nil && !p.sending &&
 			slices.Contains(p.composerAttachmentTypesFor(priorFiles), textFile)

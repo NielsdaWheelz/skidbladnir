@@ -31,6 +31,7 @@ type passageAttachment struct {
 type passageAttachmentPicker struct {
 	queue         *passageWorkConfirmation
 	question      *api.ReviewInteraction
+	follow        *followClipboardScope
 	imageReader   string
 	windowPicker  string
 	cancelCapture context.CancelFunc
@@ -42,6 +43,14 @@ type passageAttachmentPicker struct {
 	loading       bool
 	clipboardOnly bool
 	choices       []string
+}
+
+// A follow-up can end and another begin in the same conversation while
+// the clipboard reader is running. Pin the particular original delivery
+// or worker claim whose completion will promote these files.
+type followClipboardScope struct {
+	editor, pending, delivery string
+	revision, waiting         int64
 }
 
 type passageAttachmentPicked struct {
@@ -135,6 +144,9 @@ func (p *passageView) pickerFiles(picker *passageAttachmentPicker) []passageAtta
 		d := p.questionDraft()
 		return d.value(p.answerField).Files
 	}
+	if picker.follow != nil {
+		return p.local.FollowAttachments
+	}
 	return *p.composerAttachments(picker.note)
 }
 
@@ -157,6 +169,9 @@ func (p *passageView) setPickerFiles(picker *passageAttachmentPicker, files []pa
 		return true
 	}
 	existing := p.composerAttachments(picker.note)
+	if picker.follow != nil {
+		existing = &p.local.FollowAttachments
+	}
 	previous := *existing
 	*existing = files
 	if p.persist() {
@@ -214,19 +229,38 @@ func (p *passageView) attachmentsFit(mode string, files []passageAttachment) boo
 	if p.latest.Target == nil {
 		return false
 	}
-	provider := p.latest.Target.Foreground.Provider
-	parts := attachmentDescriptors(files)
-	operation := api.ReviewAttachmentOperation(mode, p.latest.CurrentRoot, p.freshArm().id != "")
-	if api.ReviewAttachmentLimitError(provider, parts) != "" || !api.ReviewAttachmentFitsFrame(provider, operation, parts) {
+	route := fleetclient.AttachmentRoute{
+		Provider:  p.latest.Target.Foreground.Provider,
+		Operation: api.ReviewAttachmentOperation(mode, p.latest.CurrentRoot, p.freshArm().id != ""),
+		Types:     p.attachmentTypes(mode),
+	}
+	return attachmentRouteFits(route, attachmentDescriptors(files))
+}
+
+func attachmentRouteFits(route fleetclient.AttachmentRoute, parts []api.ReviewAttachment) bool {
+	if api.ReviewAttachmentLimitError(route.Provider, parts) != "" ||
+		!api.ReviewAttachmentFitsFrame(route.Provider, route.Operation, parts) {
 		return false
 	}
-	types := p.attachmentTypes(mode)
-	for _, file := range files {
-		if !slices.Contains(types, file.Descriptor.MediaType) {
+	for _, part := range parts {
+		if !slices.Contains(route.Types, part.MediaType) {
 			return false
 		}
 	}
 	return true
+}
+
+func (p *passageView) followAttachmentRoutes() []fleetclient.AttachmentRoute {
+	if !p.workCurrent || !p.candidatePage() || p.latest.Target == nil {
+		return nil
+	}
+	var routes []fleetclient.AttachmentRoute
+	for _, operation := range []string{"send", "queue"} {
+		if types := p.latest.AttachmentTypes[operation]; len(types) != 0 {
+			routes = append(routes, fleetclient.AttachmentRoute{Provider: p.latest.Target.Foreground.Provider, Operation: operation, Types: types})
+		}
+	}
+	return routes
 }
 
 func passageAttachmentType(mime string) (label, kind string) {
@@ -265,6 +299,9 @@ func (p *passageView) pickerAttachmentRoutes(picker *passageAttachmentPicker) []
 	}
 	if picker.question != nil && picker.question.ResponseMode != "message" {
 		return []fleetclient.AttachmentRoute{fleetclient.QuestionAttachmentRoute()}
+	}
+	if picker.follow != nil {
+		return p.followAttachmentRoutes()
 	}
 	modes := []string{"direct", "queue"}
 	if picker.queue != nil {
@@ -342,19 +379,44 @@ func (p *passageView) preparePastedFiles() tea.Cmd {
 	return p.preparePaths(picker, offer.paths)
 }
 
+func (p *passageView) currentFollowClipboardScope() (followClipboardScope, bool) {
+	editor := p.latest.Editor
+	if !p.visible() || !p.workCurrent || !p.candidatePage() || p.latest.Target == nil || editor == nil ||
+		p.journal == "" || p.localUnavailable || p.local.Conflict || p.focus != passageEditor ||
+		p.answer != nil || p.work != nil || p.child != nil || p.activeComposer().segments != &p.local.FollowUp ||
+		editor.ID == "" || editor.Revision <= 0 ||
+		(editor.Pending == "" && p.local.DeliveryID == "" && p.local.WaitRevision == 0) {
+		return followClipboardScope{}, false
+	}
+	return followClipboardScope{
+		editor: editor.ID, pending: editor.Pending, delivery: p.local.DeliveryID,
+		revision: editor.Revision, waiting: p.local.WaitRevision,
+	}, true
+}
+
 func (p *passageView) pasteClipboardImage() tea.Cmd {
 	reader := viewerImageReader()
 	if reader == "" {
 		p.fail("paste a clipboard image from a local desktop window")
 		return nil
 	}
-	if p.latest.Target == nil || p.answer == nil && (p.local.Delivery != nil || p.sending || len(p.composerAttachmentTypes()) == 0) ||
-		p.answer != nil && (!p.questionAllowsFiles() || p.answerBusy != "") {
+	picker := &passageAttachmentPicker{question: p.answer, note: p.note, imageReader: reader, clipboardOnly: true}
+	switch {
+	case p.answer == nil && p.activeComposer().segments == &p.local.FollowUp:
+		scope, ok := p.currentFollowClipboardScope()
+		if !ok || len(p.followAttachmentRoutes()) == 0 {
+			p.fail("image attachments unavailable here")
+			return nil
+		}
+		picker.follow = &scope
+	case p.latest.Target == nil || p.answer == nil && (p.local.Delivery != nil || p.sending || len(p.composerAttachmentTypes()) == 0) ||
+		p.answer != nil && (!p.questionAllowsFiles() || p.answerBusy != ""):
 		p.fail("image attachments unavailable here")
 		return nil
+	default:
+		p.sendAfterEdit = nil
 	}
-	p.sendAfterEdit = nil
-	p.attachmentPicker = &passageAttachmentPicker{question: p.answer, note: p.note, imageReader: reader, clipboardOnly: true}
+	p.attachmentPicker = picker
 	return p.readPickerImage(p.attachmentPicker)
 }
 
@@ -540,9 +602,21 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 		p.fail("conversation changed during attachment selection")
 		return nil
 	}
+	if picker.follow != nil {
+		scope, ok := p.currentFollowClipboardScope()
+		if !ok || scope != *picker.follow || event.captureTarget == nil {
+			discard()
+			p.fail("follow-up changed during clipboard read")
+			return nil
+		}
+	}
 	if event.err != nil {
 		discard()
 		p.fail(event.err.Error())
+		return nil
+	}
+	if len(event.files) == 0 {
+		p.fail("no attachments were prepared")
 		return nil
 	}
 	if picker.question != nil {
@@ -567,7 +641,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 			p.fail("these files do not fit this queued message")
 			return nil
 		}
-	} else if p.latest.Target == nil || !slices.Contains(p.composerAttachmentTypes(), event.files[0].Descriptor.MediaType) {
+	} else if picker.follow == nil && (p.latest.Target == nil || !slices.Contains(p.composerAttachmentTypes(), event.files[0].Descriptor.MediaType)) {
 		discard()
 		p.fail("attachment type became unavailable")
 		return nil
@@ -581,6 +655,20 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 			}
 		}
 		files = append(files, file)
+	}
+	if picker.follow != nil {
+		parts := attachmentDescriptors(files)
+		if !slices.ContainsFunc(p.followAttachmentRoutes(), func(route fleetclient.AttachmentRoute) bool {
+			return attachmentRouteFits(route, parts)
+		}) {
+			discard()
+			p.fail("clipboard attachments do not fit a follow-up send")
+			return nil
+		}
+		// A failed directory sync can follow the journal rename. Leave the
+		// copy for the journal's normal prune to decide whether it owns it.
+		p.setPickerFiles(picker, files)
+		return nil
 	}
 	if picker.question == nil && picker.queue == nil {
 		problem := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, attachmentDescriptors(files))
