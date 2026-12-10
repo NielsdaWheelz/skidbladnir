@@ -52,7 +52,6 @@ type Request struct {
 	TrustLaunchID    string
 	ID               string
 	FirstInputID     string
-	LaunchEnrollment string
 	AnswerActionID   string
 	Epoch            string
 	Mode             string

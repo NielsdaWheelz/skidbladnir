@@ -363,7 +363,7 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
 			can: func(m *model) string {
-				if m.parkedLaunch != nil || m.recoverableShell() != nil {
+				if m.parkedLaunch != nil {
 					return "a launch is parked · N checks its receipt"
 				}
 				if refusal := localRowGuard("create")(m); refusal != "" {

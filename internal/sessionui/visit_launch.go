@@ -111,12 +111,8 @@ func (m *model) requestLaunch(origin navBinding, target api.LiveTarget, clone, d
 
 func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
 	if v.seed == nil {
-		if m.shellReceipts == nil {
-			v.recall, v.status = true, "checking saved launches…"
-			return m.paintLaunchKeys(v)
-		}
-		v.recall, v.status = false, ""
-		return m.showVisitDraft(v, m.openNewDraft())
+		v.recall, v.status = true, "checking saved launches…"
+		return tea.Batch(m.paintLaunchKeys(v), m.loadLaunches())
 	}
 	if _, native := fleetclient.RawTerminalForLive(v.target); !native {
 		return m.showSeededVisit(v, m.openSeededDraft(*v.seed, v.seed.checkout().path))
@@ -374,14 +370,14 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 		return nil
 	}
 	if v.revoked {
-		return m.leaveCreatedLaunch("session created · open it from sessions")
+		return m.finishVisitLaunch("session created · open it from sessions")
 	}
 	if !m.standalone && peer < 0 {
-		return m.leaveCreatedLaunch("session created · host unavailable")
+		return m.finishVisitLaunch("session created · host unavailable")
 	}
 	if m.standalone {
 		if len(value.Session.LiveTargets) != 1 || !value.Session.LiveTargets[0].Valid() {
-			return m.leaveCreatedLaunch("session created · exact target unavailable")
+			return m.finishVisitLaunch("session created · exact target unavailable")
 		}
 		t := m.inputTTY
 		if err := m.releaseInput(); err != nil {
@@ -395,7 +391,7 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 		}
 		if parked.Blurred {
 			if m.chat() != nil {
-				return m.leaveCreatedLaunch("session created · open it from sessions")
+				return m.finishVisitLaunch("session created · open it from sessions")
 			}
 			m.directNotice = "session created · open it from sessions"
 			return tea.Quit
@@ -426,7 +422,7 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 	return cmd
 }
 
-func (m *model) leaveCreatedLaunch(notice string) tea.Cmd {
+func (m *model) finishVisitLaunch(notice string) tea.Cmd {
 	if m.standalone && m.chat() == nil {
 		m.directNotice = notice
 	}
