@@ -97,7 +97,13 @@ type passageView struct {
 	triage                           *triageNotice
 	pasteTarget                      string
 	pasteSequence                    int
-	selection                        *composerSelection
+	mainField                        composerField
+	noteField                        composerField
+	followUpField                    composerField
+	childField                       composerField
+	childFieldOwner                  *passageChildDraft
+	composerHit                      composerHit
+	composerDrag                     bool
 	plainPaste                       bool
 	outputActions                    *passageOutputActions
 	linkedFile                       *linkedFileView
