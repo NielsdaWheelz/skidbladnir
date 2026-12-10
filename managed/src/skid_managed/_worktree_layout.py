@@ -177,20 +177,6 @@ def project_head(cwd):
     return optional_git(cwd, "rev-parse", "--verify", "HEAD^{commit}")
 
 
-def project_facts(cwd, selection):
-    facts = {"root": str(cwd)}
-    if not (head := project_head(cwd)):
-        return facts
-    branch = optional_git(cwd, "symbolic-ref", "--short", "HEAD") or ""
-    ref = selection or branch
-    facts.update(head=head, branch=branch, baseRef=ref)
-    if ref:
-        oid, _ = base_commit(cwd, ref, True, inspect=True)
-        if oid:
-            facts["baseOid"] = oid
-    return facts
-
-
 def repository_base(repo, preferred):
     branch = preferred.removeprefix("refs/heads/").removeprefix("origin/")
     default = optional_git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
