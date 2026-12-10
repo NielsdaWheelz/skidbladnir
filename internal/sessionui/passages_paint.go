@@ -486,10 +486,19 @@ func (p *passageView) layoutComposer(width, height int, stop func(textedit.Cell)
 	var row line
 	var rows []line
 	var chips []passageChip
+	var run strings.Builder
+	selectedRun := false
 	column, rowIndex, number, wordEnd := 0, 0, 0, 0
 	var cell, previousEnd tea.Position
+	flushRun := func() {
+		if run.Len() != 0 {
+			row = append(row, span{text: run.String(), inverse: selectedRun})
+			run.Reset()
+		}
+	}
 	newLine := func() {
 		if stop == nil {
+			flushRun()
 			rows = append(rows, row)
 		}
 		rowIndex, row, column = rowIndex+1, nil, 0
@@ -556,16 +565,26 @@ func (p *passageView) layoutComposer(width, height int, stop func(textedit.Cell)
 		}
 		record(i)
 		if stop == nil {
-			part := span{text: value, inverse: p.focus == passageEditor && i >= start && i < end}
-			if segment.Citation != nil || segment.ReviewComment != nil {
-				part.under = ansi.UnderlineSingle
-				chip := passageChip{x: p.startX + 2 + column, y: rowIndex, width: cells, quote: segment.ReviewComment}
-				if segment.Citation != nil {
-					chip.citation = *segment.Citation
+			selected := p.focus == passageEditor && i >= start && i < end
+			if text {
+				if selected != selectedRun {
+					flushRun()
 				}
-				chips = append(chips, chip)
+				selectedRun = selected
+				run.WriteString(value)
+			} else {
+				flushRun()
+				part := span{text: value, inverse: selected}
+				if segment.Citation != nil || segment.ReviewComment != nil {
+					part.under = ansi.UnderlineSingle
+					chip := passageChip{x: p.startX + 2 + column, y: rowIndex, width: cells, quote: segment.ReviewComment}
+					if segment.Citation != nil {
+						chip.citation = *segment.Citation
+					}
+					chips = append(chips, chip)
+				}
+				row = append(row, part)
 			}
-			row = append(row, part)
 		}
 		column += cells
 		previousEnd = tea.Position{X: min(column, width-1), Y: rowIndex}
