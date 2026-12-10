@@ -18,7 +18,8 @@ def retained_guidance(attachment: Any) -> str | None:
     content = attachment.get("content")
     if (
         event not in _EVENTS
-        or attachment.get("hookName") != f"{event}:Bash"
+        or not isinstance(hook_name := attachment.get("hookName"), str)
+        or hook_name.split(":", 1)[0] != event
         or not isinstance(attachment.get("toolUseID"), str)
         or not isinstance(content, list)
         or len(content) != 1
@@ -41,25 +42,19 @@ class _Note:
     tool: str
     work: str
     text: str
-    enabled: Callable[[], bool]
     decision_sent: bool = False
     hook_requested: bool = False
     outcome: str = ""
 
 
 class ClaudeApprovalGuidance:
-    def __init__(
-        self, submitted: Callable[[str], None], status: Callable[[str, str], None]
-    ) -> None:
-        self.submitted = submitted
+    def __init__(self, status: Callable[[str, str], None]) -> None:
         self.status = status
         self.notes: dict[str, _Note] = {}
         self.hooks: dict[str, tuple[_Note, str]] = {}
 
-    def prepare(
-        self, request: str, tool: str, work: str, note: str, enabled: Callable[[], bool]
-    ) -> None:
-        self.notes[tool] = _Note(request, tool, work, f"{_HEADER}{request}\n{note}", enabled)
+    def prepare(self, request: str, tool: str, work: str, note: str) -> None:
+        self.notes[tool] = _Note(request, tool, work, f"{_HEADER}{request}\n{note}")
 
     def decision_submitted(self, request: str) -> None:
         for note in self.notes.values():
@@ -72,7 +67,6 @@ class ClaudeApprovalGuidance:
                         f"approval sent for {request} · guidance awaits tool completion", note.work
                     )
                 return
-        self.submitted(request)
 
     def received(self, packet: dict[str, Any]) -> None:
         if packet.get("type") == "control_cancel_request":
@@ -92,7 +86,6 @@ class ClaudeApprovalGuidance:
             isinstance(tool, str)
             and (note := self.notes.get(tool))
             and inputs.get("tool_use_id") == tool
-            and inputs.get("tool_name") == "Bash"
             and (event := inputs.get("hook_event_name")) in _EVENTS
             and isinstance(request_id := packet.get("request_id"), str)
         ):
@@ -128,21 +121,15 @@ class ClaudeApprovalGuidance:
         if (
             not tool
             or inputs.get("tool_use_id") != tool
-            or inputs.get("tool_name") != "Bash"
             or event not in _EVENTS
             or (note := self.notes.get(tool)) is None
-            or not note.enabled()
         ):
             return {}
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": note.text}}
 
-    def begin(self, response: dict[str, Any]) -> tuple[tuple[_Note, str] | None, bool]:
+    def begin(self, response: dict[str, Any]) -> tuple[_Note, str] | None:
         # Once a write starts, a concurrent cancel cannot prove that the note stayed local.
-        match = self.hooks.pop(response.get("request_id", ""), None)
-        if match and response.get("subtype") == "success" and not match[0].enabled():
-            response["response"] = {}
-            return match, True
-        return match, False
+        return self.hooks.pop(response.get("request_id", ""), None)
 
     def wrote(self, match: tuple[_Note, str], response: dict[str, Any]) -> None:
         note, event = match
@@ -170,7 +157,5 @@ class ClaudeApprovalGuidance:
 
     def _finish(self, note: _Note) -> None:
         self.notes.pop(note.tool, None)
-        if note.outcome == "submitted":
-            self.submitted(note.request)
-        else:
+        if note.outcome != "submitted":
             self.status(f"approval sent for {note.request} · {note.outcome}", note.work)

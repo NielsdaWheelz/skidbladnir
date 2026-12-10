@@ -66,11 +66,11 @@ func TestScreenStatus(t *testing.T) {
 
 func TestScreenFactsCannotAuthorizeManagedActions(t *testing.T) {
 	s := TerminalStatus{Source: SourceScreen, Reason: ReasonPartial, Activity: ActivityUnknown, Interaction: InteractionPermission}
-	s.Decision = PendingDecision{Account: strings.Repeat("a", 64), Thread: "thread", Epoch: "12345678-1234-4123-8123-123456789abc", ID: "request"}
+	s.Decision = RequestDecision{Account: strings.Repeat("a", 64), Thread: "thread", Handle: "12345678-1234-4123-8123-123456789abc", Summary: "run true", Requester: "main turn"}
 	if !s.Decision.Valid() || s.Valid() {
 		t.Fatal("screen admitted a decision")
 	}
-	s.Decision = PendingDecision{}
+	s.Decision = RequestDecision{}
 	s.Attention = AttentionForReason("connection_lost")
 	if s.Valid() {
 		t.Fatal("screen admitted worker attention")

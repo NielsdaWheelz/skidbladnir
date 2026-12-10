@@ -20,7 +20,7 @@ func (p *passageView) promptSuggestion() *api.ReviewPromptSuggestion {
 	if hint == nil || hint.Text == "" || hint.RunID == "" || v.EnvironmentID == "" || v.Conversation == nil ||
 		p.browser == nil || !p.workCurrent || p.focus != passageEditor || p.note || p.child != nil ||
 		v.Activity != "idle" || v.CurrentRoot != "" || p.latestFailure != "" || !p.supportsDelivery("direct") ||
-		v.Editor == nil || v.Editor.PendingClaimed || len(v.Editor.Segments) != 0 || p.hasBlockingInteraction() ||
+		v.Editor == nil || v.Editor.PendingClaimed || len(v.Editor.Segments) != 0 || p.hasOpenRequest() ||
 		len(p.local.Draft) != 0 || p.local.hasFollowUp() || len(p.local.MainAttachments) != 0 || len(p.local.MainThreads) != 0 ||
 		p.editing || p.sending || p.local.Edit != nil || p.local.Delivery != nil || p.local.Dirty || p.local.Conflict ||
 		p.local.Switch != nil || p.local.WaitRevision != 0 || p.freshArm().id != "" {

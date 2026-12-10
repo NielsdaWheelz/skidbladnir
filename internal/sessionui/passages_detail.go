@@ -100,9 +100,6 @@ func (p *passageView) detailProblem() string {
 		(d.plan != nil || d.figure != nil) && !p.workCurrent {
 		return "conversation changed"
 	}
-	if d.ledger != nil && d.ledger.target != nil && (p.latest.Target == nil || *p.latest.Target != *d.ledger.target) {
-		return "conversation changed"
-	}
 	return ""
 }
 

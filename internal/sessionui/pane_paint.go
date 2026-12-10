@@ -96,8 +96,6 @@ func paneVerb(target pointerTarget) string {
 		return "open pull request"
 	case pointerCopyReview:
 		return "copy pr url"
-	case pointerSelection:
-		return "jump to selection"
 	}
 	return ""
 }

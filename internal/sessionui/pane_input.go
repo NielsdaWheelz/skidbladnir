@@ -22,17 +22,18 @@ func (m *model) paneModal() bool {
 }
 
 func (p *passageView) paneModal() bool {
-	return p.child != nil || p.readerModal()
+	return p.child != nil || p.local.Switch != nil || p.readerModal()
 }
 
 func (p *passageView) readerModal() bool {
-	return p.terminalDrawer != nil && p.terminalDrawer.mode != "live" || p.diff != nil || p.commandsMenu != nil || p.modelOpen() || p.linkedFile != nil ||
-		p.attachmentPreview != nil || p.outputActions != nil || p.promptEdit != nil ||
-		p.lifecycle != nil || p.stashPicker != nil || p.detail != nil || p.local.Switch != nil ||
-		len(p.switchChoices) > 0 || p.threadPicker != nil || p.inputHistory != nil ||
-		p.workspacePicker != nil || p.transcript != nil && p.transcript.mode != "" ||
-		p.attachmentPicker != nil || p.answer != nil || p.work != nil ||
-		p.waiting != nil
+	switch p.activeOverlay() {
+	case noOverlay:
+		return false
+	case terminalOverlay:
+		return p.terminalDrawer.mode != "live"
+	default:
+		return true
+	}
 }
 
 func (m *model) beginPaneNavigation(binding navBinding) bool {

@@ -7,8 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+from skid_managed._requests import Requests
 from skid_managed._worker_codex import CodexWorker
-from skid_managed._worker_review import ReviewInputs
+from skid_managed._worker_review import ReviewInputs, replace_file
 from skid_managed.worker import Outcome, Worker, _SESSION_PROTOCOL, _valid_review_input
 
 
@@ -27,6 +28,12 @@ class OrchestrationClaim(unittest.IsolatedAsyncioTestCase):
             "digest": "1" * 64, "scope": "note", "brief": "review", "home": self.thread,
             "mode": "queue", "orchestration_mode": "independent", "want_result": True,
         }
+
+    async def asyncSetUp(self):
+        self.requests = await self.enterAsyncContext(Requests.open(
+            self.path.parent, self.thread, "socket", changed=lambda: None, sent=lambda *_: None,
+            stop=asyncio.Event(), replace_file=replace_file, request_files=lambda *_: None,
+        ))
 
     def reopen(self):
         return ReviewInputs(self.path, self.thread, lambda: None, account="test", native_thread=self.native)
@@ -115,7 +122,7 @@ class OrchestrationClaim(unittest.IsolatedAsyncioTestCase):
 
     async def run_queued_wire(self, *, close=False, retire=False, later_legacy=False):
         calls = []
-        worker = Worker(self.path.parent, qualified_operations=frozenset({"queue"}))
+        worker = Worker(self.path.parent, requests=self.requests, qualified_operations=frozenset({"queue"}))
         worker.inputs = worker.editor = self.ledger
         worker.input_account = "test"
         worker.conversation = SimpleNamespace(history=None, scope={"cwd": "/example"}, public=self.thread)
@@ -175,7 +182,7 @@ class OrchestrationClaim(unittest.IsolatedAsyncioTestCase):
         target = "native-turn"
         self.ledger.reserve({**self.request, "orchestration_mode": "steer",
                              "mode": "direct", "observed_root": target})
-        worker = Worker(self.path.parent, qualified_operations=frozenset({"steer"}))
+        worker = Worker(self.path.parent, requests=self.requests, qualified_operations=frozenset({"steer"}))
         worker.inputs = worker.editor = self.ledger
         worker.conversation = SimpleNamespace(history=None, public=self.thread)
         send = AsyncMock(return_value=("other-turn", "unrelated-item"))

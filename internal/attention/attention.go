@@ -45,7 +45,7 @@ type Session struct {
 	Title           string              `json:"title,omitempty"`
 	Body            string              `json:"body,omitempty"`
 	Episode         int64               `json:"episode,omitempty"`
-	Decision        api.PendingDecision `json:"decision,omitzero"`
+	Decision        api.RequestDecision `json:"decision,omitzero"`
 	Delivery        Delivery            `json:"delivery"`
 	ReadyGeneration int64               `json:"readyGeneration,omitempty"`
 	Foreground      *Foreground         `json:"foreground,omitempty"`

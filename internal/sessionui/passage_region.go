@@ -1079,7 +1079,7 @@ func (b *transcriptBook) layout(width int, changes bool) []transcriptRow {
 				for _, f := range turn.ticks {
 					ink := quietRole
 					switch {
-					case f.RequestID != "":
+					case f.Request != "":
 						ink = goldRole
 					case f.State == "failed":
 						ink = emberRole
@@ -1133,7 +1133,7 @@ func (b *transcriptBook) layout(width int, changes bool) []transcriptRow {
 				head, figure := e.heading()
 				sign := "  "
 				switch {
-				case f.RequestID != "":
+				case f.Request != "":
 					sign = "? "
 				case open:
 					sign = "▾ "
@@ -1695,7 +1695,7 @@ func (p *passageView) paintRegion(height int, ownsKeys bool, place func(int, int
 		case foldPlace:
 			p.addReadingButton("fold", i, p.startX, y, width)
 		case linePlace:
-			if e.step != nil && e.step.RequestID != "" {
+			if e.step != nil && e.step.Request != "" {
 				p.addReadingButton("request", i, p.startX, y, width)
 			} else if e.step != nil && e.step.hasBody {
 				p.addReadingButton("step", i, p.startX, y, width)
@@ -1703,7 +1703,7 @@ func (p *passageView) paintRegion(height int, ownsKeys bool, place func(int, int
 		}
 		content = frameLine(content, row.outcome, max(1, p.book.width-row.indent))
 		if row.outcome != "" && len(content) > 0 {
-			if row.at.place == linePlace && e.step != nil && (e.state() == "failed" || e.step.RequestID != "") {
+			if row.at.place == linePlace && e.step != nil && (e.state() == "failed" || e.step.Request != "") {
 				content[len(content)-1].role = emberRole
 			}
 		}

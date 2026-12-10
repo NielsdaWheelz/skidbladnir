@@ -26,7 +26,7 @@ func settledBrowserKey() browserRowKey {
 	return browserRowKey{kind: browserSource, id: "settled"}
 }
 
-func shelfRoom(body int) int {
+func savedRowBudget(body int) int {
 	if body < 4 {
 		return 0
 	}
@@ -52,8 +52,8 @@ func (m *model) shelfStart() int {
 	return len(m.rows)
 }
 
-func (m *model) reconcileShelfRoom() {
-	if !m.standalone && shelfRoom(m.listBody().body) != m.savedBrowser.room {
+func (m *model) reconcileSavedRows() {
+	if !m.standalone && savedRowBudget(m.listBody().body) != m.savedBrowser.room {
 		m.rebuild()
 	}
 }
@@ -424,7 +424,7 @@ func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedS
 			}
 		}
 	} else if b.recovery != nil {
-		b.query = b.recovery.query
+		query = b.recovery.query
 	} else if m.view.kind == viewSearch {
 		query = m.view.words
 	}
@@ -567,7 +567,7 @@ func (m *model) distinguishSavedTitles(rows []browserRow) {
 func (m *model) savedBrowserRows() []browserRow {
 	b := &m.savedBrowser
 	full := m.view.kind == viewResume
-	b.room = shelfRoom(m.listBody().body)
+	b.room = savedRowBudget(m.listBody().body)
 	if !full && (b.room == 0 || m.view.kind == viewNeedsInput) {
 		return nil
 	}

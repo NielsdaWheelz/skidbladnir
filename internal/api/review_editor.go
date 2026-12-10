@@ -80,45 +80,6 @@ type ReviewPendingCancel struct {
 	EditorRevision  int64        `json:"editorRevision"`
 }
 
-type ReviewInteractionAnswer struct {
-	MessageQuestionOffer *ReviewInteraction     `json:"-"`
-	ResponseMode         string                 `json:"responseMode,omitempty"`
-	Decision             string                 `json:"decision,omitempty"`
-	Mode                 string                 `json:"mode,omitempty"`
-	Fields               []ReviewQuestionAnswer `json:"fields,omitempty"`
-	ReceiptOnly          bool                   `json:"receiptOnly,omitempty"`
-	Interactive          bool                   `json:"interactive,omitempty"`
-	Composer             bool                   `json:"composer,omitempty"`
-	Attachments          []ReviewAttachment     `json:"attachments,omitempty"`
-	ActionID             string                 `json:"actionId"`
-	SessionProtocol      string                 `json:"sessionProtocol,omitempty"`
-	Target               ReviewTarget           `json:"target"`
-	Epoch                string                 `json:"epoch"`
-	Answer               string                 `json:"answer"`
-	Note                 string                 `json:"note,omitempty"`
-}
-
-// The exact interaction answer is verified against the worker's sealed request.
-type ReviewInteractionReceipt struct {
-	Attachments    []ReviewAttachment `json:"attachments,omitempty"`
-	ResponseMode   string             `json:"responseMode,omitempty"`
-	WinnerActionID string             `json:"winnerActionId,omitempty"`
-	ActualRoot     string             `json:"actualRoot,omitempty"`
-	AcceptedItem   string             `json:"acceptedItem,omitempty"`
-	Reason         string             `json:"reason,omitempty"`
-	ActionID       string             `json:"actionId"`
-	InteractionID  string             `json:"interactionId"`
-	Epoch          string             `json:"epoch"`
-	State          string             `json:"state"`
-	NativeID       string             `json:"nativeId,omitempty"`
-}
-
-// RecordedInteractionAnswer reports whether the receipt proves the worker held the choice.
-// Final native dispositions also require the exact request identity.
-func RecordedInteractionAnswer(state, nativeID string) bool {
-	return state == "recorded" || nativeID != "" && (state == "submitted" || state == "closed")
-}
-
 type ReviewBindingItem struct {
 	Turn string `json:"turn"`
 	Item string `json:"item"`
