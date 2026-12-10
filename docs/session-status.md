@@ -47,7 +47,7 @@ waiting alone leaves activity unknown. a provider-confirmed request survives a c
 
 remove screen rules used solely to infer activity. keep the rules for dialogs, notices, model selection and the editable prompt. update guarded sends in the same change. take a fresh provider reading and check the actual editor again at delivery. initial input requires idle, an empty ordinary prompt, no interaction and no notice. ordinary sends retain their existing idle-or-working rule and editor guards. [guarded send](../internal/agentcontrol/terminal.go)
 
-refresh on the existing session-file change check and on the regular two-second inventory sweep. the file change is a hint to reread the public command. the sweep also covers missed changes and gateway restarts. [existing change check](../internal/sessions/recovery_selection.go) · [gateway schedule](../internal/gateway/lifecycle_visit.go)
+check enrolled session-file metadata every 75 ms and refresh on a change or a two-second sweep. the file change is a hint to reread the public command. the sweep also covers missed changes and gateway restarts. [existing change check](../internal/sessions/recovery_selection.go) · [gateway schedule](../internal/gateway/lifecycle_visit.go)
 
 ### 3. publish the managed worker's whole reading
 
@@ -77,7 +77,7 @@ the owner check and monotonically ordered publication preserve exact identity by
 
 ## implementation choices
 
-- run the terminal census, claude roster reads and recovery work separately. a slow provider or recovery scan must leave codex's watch free to publish. native claude uses a 250 ms metadata hint and two-second sweep. a recovery scan preserves any metadata hint it has already consumed. after a missed hint, detection waits for the sweep.
+- run the terminal census, claude roster reads and recovery work separately. a slow provider or recovery scan must leave codex's watch free to publish. native claude checks each enrolled process file every 75 ms and calls the provider on a change or a two-second sweep. recovery cannot consume the hint. managed workers use a separate 125 ms local socket sweep with a 100 ms budget, so optional settings cannot hold up activity behind maintenance.
 - keep status in the gateway's live sample. existing saved rows still describe the terminal placement. the gateway clears a missing observation immediately and withholds readings older than five seconds when issuing a new page. this covers two ordinary sweeps and the bounded calls. frozen pagination retains its original sample times.
 - interpret a wait against the pinned pane generation. each inspection checks its current foreground. ready belongs to one foreground and its claude selection or managed writer epoch. a selection or epoch change clears the earlier episode.
 - use local provider endpoints in rehearsals with stock provider executables. this gives repeatable transitions and real terminal/worker evidence. it leaves production authentication, network latency and background push delivery to installed checks.

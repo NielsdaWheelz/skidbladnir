@@ -82,15 +82,24 @@ func NewCurrentService(source CurrentSource) *CurrentService {
 		pages: make(map[string]currentSnapshot), changed: make(chan struct{})}
 }
 
-// PublishAgents replaces the host's runtime sample. The caller relinquishes
-// the map. Settings belong to the watch and its snapshots, never to the store.
-func (s *CurrentService) PublishAgents(agents map[api.SessionBinding]api.Agent, managed map[api.LiveTarget]ManagedObservation) {
+// PublishAgents replaces optional settings observed in native agy panes.
+func (s *CurrentService) PublishAgents(agents map[api.SessionBinding]api.Agent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	unchanged := maps.Equal(s.agents, agents) && maps.EqualFunc(s.managed, managed, func(a, b ManagedObservation) bool {
+	if !maps.Equal(s.agents, agents) {
+		s.agents = agents
+		s.publish()
+	}
+}
+
+// PublishManaged replaces the host's worker sample. The caller relinquishes it.
+func (s *CurrentService) PublishManaged(managed map[api.LiveTarget]ManagedObservation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unchanged := maps.EqualFunc(s.managed, managed, func(a, b ManagedObservation) bool {
 		return a.Agent == b.Agent && a.Status == b.Status
 	})
-	s.agents, s.managed = agents, managed
+	s.managed = managed
 	if !unchanged {
 		s.publish()
 	}

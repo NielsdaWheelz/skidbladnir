@@ -339,6 +339,20 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 		}
 	})
 	workers.Go(func() {
+		tick := time.NewTicker(125 * time.Millisecond)
+		defer tick.Stop()
+		for ctx.Err() == nil {
+			read, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			g.publishManagedCurrent(read)
+			cancel()
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	})
+	workers.Go(func() {
 		sweep := time.NewTicker(30 * time.Second)
 		defer sweep.Stop()
 		var settlements sync.Map
@@ -545,23 +559,19 @@ func (g *Gateway) publishClaudeCurrent(ctx context.Context, sample *nativeCurren
 	g.current.PublishClaude(current, at)
 }
 
-// Slow settings and exit proofs run on the ordinary maintenance cadence.
-func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCurrentSample) error {
-	settings, cancelSettings := context.WithTimeout(parent, 200*time.Millisecond)
-	defer cancelSettings()
-	agents := make(map[api.SessionBinding]api.Agent)
+func (g *Gateway) publishManagedCurrent(ctx context.Context) {
+	_, rows, err := g.lifecycle.ReadLiveRows(ctx)
+	if err != nil {
+		g.current.PublishManaged(nil)
+		return
+	}
 	managed := make(map[api.LiveTarget]sessions.ManagedObservation)
 	var probes sync.WaitGroup
 	var mu sync.Mutex
-	publish := func(binding api.SessionBinding, agent api.Agent) {
-		mu.Lock()
-		agents[binding] = agent
-		mu.Unlock()
-	}
-	for _, row := range sample.existing {
+	for _, row := range rows {
 		if binding, ok := row.Target.Binding.(api.ManagedBinding); ok {
 			probes.Go(func() {
-				if observed, ok := g.currentManagedObservation(settings, row.Target, binding); ok {
+				if observed, ok := g.currentManagedObservation(ctx, row.Target, binding); ok {
 					mu.Lock()
 					managed[row.Target] = observed
 					mu.Unlock()
@@ -569,6 +579,23 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 			})
 		}
 	}
+	probes.Wait()
+	g.current.PublishManaged(managed)
+}
+
+// Slow settings and exit proofs run on the ordinary maintenance cadence.
+func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCurrentSample) error {
+	settings, cancelSettings := context.WithTimeout(parent, 200*time.Millisecond)
+	defer cancelSettings()
+	agents := make(map[api.SessionBinding]api.Agent)
+	var probes sync.WaitGroup
+	var mu sync.Mutex
+	publish := func(binding api.SessionBinding, agent api.Agent) {
+		mu.Lock()
+		agents[binding] = agent
+		mu.Unlock()
+	}
+
 	for binding, session := range sample.agy {
 		probes.Go(func() {
 			selection := g.agents.ObserveAgySelection(settings, session)
@@ -580,7 +607,7 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 		})
 	}
 	probes.Wait()
-	g.current.PublishAgents(agents, managed)
+	g.current.PublishAgents(agents)
 	ctx, cancel := context.WithTimeout(parent, time.Second)
 	defer cancel()
 	var result error
