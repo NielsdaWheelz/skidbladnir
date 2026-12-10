@@ -374,6 +374,10 @@ func (p *passageView) readPickerImage(picker *passageAttachmentPicker) tea.Cmd {
 
 func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.attachmentPicker
+	if key.String() == "ctrl+c" && picker.loading && len(picker.path.doc) != 0 {
+		p.receipt("esc closes")
+		return nil
+	}
 	if picker.mime != "" && !picker.loading {
 		switch key.String() {
 		case "ctrl+c":
