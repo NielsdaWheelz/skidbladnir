@@ -2,8 +2,15 @@ package sessionui
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -20,6 +27,8 @@ func TestLaunchDecision(t *testing.T) {
 	replaced := fleetclient.Failed("machine_enrollment_changed", "not_sent").Error
 	conflict := fleetclient.Failed("LifecycleConflict", "unknown").Error
 	invalid := fleetclient.Failed("InvalidRequest", "not_sent").Error
+	dropped := fleetclient.Failed("machine_unknown", "not_sent").Error
+	pending := fleetclient.Failed("LifecyclePending", "unknown").Error
 	offline := errors.New("offline")
 	for _, tc := range []struct {
 		name    string
@@ -32,13 +41,20 @@ func TestLaunchDecision(t *testing.T) {
 		action  launchAction
 		message string
 	}{
-		{"first", firstLaunch, false, "", "", nil, nil, launchSend, ""},
 		{"caps offline", checkLaunchHost, false, "", "", nil, offline, launchUnknown, ""},
 		{"caps changed", checkLaunchHost, false, "", "", nil, replaced, launchAbandon, "outcome unknown"},
+		{"destination removed", checkLaunchHost, false, "", "", nil, dropped, launchAbandon, "outcome unknown"},
 		{"parent ended", reserveLaunchParent, false, "", "", nil, fleetclient.Failed("BranchChanged", "not_sent").Error, launchRefuse, "parent reservation ended"},
 		{"parent missing", reserveLaunchParent, false, "", "", nil, missing, launchRead, ""},
 		{"parent offline", reserveLaunchParent, false, "", "", nil, offline, launchUnknown, ""},
-		{"parent settlement lost", finishLaunchParent, false, "", "", nil, offline, launchUnknown, ""},
+		{"parent re-enrolled before send", reserveLaunchParent, false, "", "", nil, replaced, launchUnknown, ""},
+		{"parent removed before send", reserveLaunchParent, false, "", "", nil, dropped, launchUnknown, ""},
+		{"parent settlement lost", finishLaunchParent, false, api.LaunchOpened, "", target, offline, launchUnknown, ""},
+		{"parent settlement conflict", finishLaunchParent, false, api.LaunchEnded, "", nil, conflict, launchRefuse, "ended"},
+		{"parent settlement pending after end", finishLaunchParent, false, api.LaunchEnded, "", nil, pending, launchRefuse, "ended"},
+		{"parent settlement pending after open", finishLaunchParent, false, api.LaunchOpened, "", target, pending, launchUnknown, ""},
+		{"parent re-enrolled after open", finishLaunchParent, false, api.LaunchOpened, "", target, replaced, launchAdopt, ""},
+		{"parent removed after open", finishLaunchParent, false, api.LaunchOpened, "", target, dropped, launchAdopt, ""},
 		{"missing", readLaunch, false, "", "", nil, missing, launchSend, ""},
 		{"missing after rotation", readLaunch, true, "", "", nil, missing, launchRefuse, "host was restored"},
 		{"opened before rotation", readLaunch, true, api.LaunchOpened, "", target, nil, launchAdopt, ""},
@@ -78,6 +94,115 @@ func TestLaunchDecision(t *testing.T) {
 	}
 }
 
+func TestResolveLaunchCallOrder(t *testing.T) {
+	const host = "mh-0123456789abcdef0123456789abcdef"
+	const enrollment = "d-0123456789abcdef0123456789abcdef"
+	key := api.OperationKey{Incarnation: api.StoreIncarnation(api.NewUUID()), ID: api.NewUUID()}
+	caps := api.LaunchHostCapabilities{HostCapabilities: api.HostCapabilities{
+		Host: host, Enrollment: enrollment, StoreIncarnation: key.Incarnation, Protocol: api.LifecycleProtocol,
+	}, CurrentProtocol: api.CurrentProtocol}
+	rotated := caps
+	rotated.StoreIncarnation = api.StoreIncarnation(api.NewUUID())
+	serverID := "v1-0123456789abcdef0123456789abcdef.1.1"
+	parent := api.LiveTarget{Address: api.LiveAddress{Host: host, Enrollment: enrollment, Instance: api.InstanceID(api.NewUUID())},
+		Binding: api.OwnedBinding{Server: serverID, Session: serverID + ".1", Pane: "%1", Generation: api.NewUUID()}}
+	placement := &api.ChildAdmission{ID: api.NewUUID(), Parent: parent, ParentIncarnation: key.Incarnation,
+		Launch: key, DestinationHost: host, DestinationEnrollment: enrollment}
+	launchPath := "/v2/launches/" + key.String()
+	parentPath := "/v2/instances/" + string(parent.Address.Instance) + "/admissions/" + placement.ID
+	type exchange struct {
+		call   string
+		status int
+		reply  any
+	}
+	getCaps := exchange{"GET /v2/capabilities", 200, caps}
+	getMissing := exchange{"GET " + launchPath, 404, api.Error{Code: "OperationUnobserved"}}
+	cases := []struct {
+		name          string
+		first, placed bool
+		exchanges     []exchange
+		want          launchAction
+	}{
+		{"recover and settle", false, true, []exchange{
+			getCaps, getMissing,
+			{"PUT " + parentPath + " reserve", 200, api.ChildDisposition{Admission: *placement, Phase: "reserved"}},
+			{"PUT " + launchPath, 200, api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchEnded, Placement: placement}},
+			{"PUT " + parentPath + " settle", 503, api.Error{Code: "LifecyclePending"}},
+		}, launchRefuse},
+		{"conflict checks once", true, false, []exchange{
+			{"PUT " + launchPath, 409, api.Error{Code: "LifecycleConflict"}}, getCaps,
+			{"GET " + launchPath, 202, api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchReserved}},
+		}, launchUnknown},
+		{"rotation fences replay", false, true, []exchange{
+			{"GET /v2/capabilities", 200, rotated}, getMissing,
+		}, launchRefuse},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := launchReceipt{Key: key, Host: host, Enrollment: enrollment}
+			if tc.placed {
+				r.Placement = placement
+			}
+			var err error
+			r.Request, err = api.EncodeCreateCommand(api.ShellCreate{CWD: "/a<&b>", Placement: r.Placement})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.decodeCommand(); err != nil {
+				t.Fatal(err)
+			}
+			calls := make(chan string, len(tc.exchanges)+1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				call := req.Method + " " + req.URL.Path
+				switch call {
+				case "PUT " + parentPath:
+					var body struct {
+						Admission api.ChildAdmission
+						Action    string
+					}
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Admission != *placement {
+						t.Errorf("parent command: %+v, %v", body, err)
+					}
+					call += " " + body.Action
+				case "PUT " + launchPath:
+					if body, err := io.ReadAll(req.Body); err != nil || !bytes.Equal(body, r.Request) {
+						t.Errorf("launch bytes: %q, %v", body, err)
+					}
+				}
+				i := len(calls)
+				if i >= len(tc.exchanges) {
+					t.Errorf("unexpected call %s", call)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				calls <- call
+				next := tc.exchanges[i]
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(next.status)
+				if err := json.NewEncoder(w).Encode(next.reply); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			c := fleetclient.New(t.TempDir(), fleet.Local{
+				Machines: []fleet.Machine{{Machine: host, Origin: server.URL}},
+				Members:  []fleet.Member{{Kind: "computer", DeviceID: enrollment, Machine: host}},
+			})
+			got := resolveLaunch(t.Context(), c, r, tc.first)
+			var actual, want []string
+			for len(calls) != 0 {
+				actual = append(actual, <-calls)
+			}
+			for _, ex := range tc.exchanges {
+				want = append(want, ex.call)
+			}
+			if got.action != tc.want || !slices.Equal(actual, want) {
+				t.Fatalf("got %+v and %v, want action %d and %v", got, actual, tc.want, want)
+			}
+		})
+	}
+}
+
 func TestSealedLaunchBytesSurviveReceiptEncoding(t *testing.T) {
 	host, err := machine.Parse("mh-0123456789abcdef0123456789abcdef")
 	if err != nil {
@@ -97,7 +222,7 @@ func TestSealedLaunchBytesSurviveReceiptEncoding(t *testing.T) {
 	if cmd == nil {
 		t.Fatal(m.form.refusal)
 	}
-	if result := cmd().(launchSettled); result.saveErr != nil || result.action != launchUnknown {
+	if result := cmd().(launchSettled); result.saveErr != nil || result.action != launchAbandon {
 		t.Fatalf("launch with missing roster entry: %+v", result)
 	}
 	r := m.form.submission.receipt
@@ -107,6 +232,73 @@ func TestSealedLaunchBytesSurviveReceiptEncoding(t *testing.T) {
 	}
 	if p := saved.Placement; p == nil || p.Parent != parent || p.ID != api.WorkflowID("attached launch admission", r.Key.String()) {
 		t.Fatalf("reopened placement %+v", p)
+	}
+}
+
+func TestLaunchSaveFailureReturnsToDraft(t *testing.T) {
+	m := &model{ctx: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{}), fold: fold{kind: foldDraft}}
+	f := &launchFlight{receipt: launchReceipt{Key: api.OperationKey{ID: api.NewUUID()}}}
+	m.form.focus, m.form.submission = formName, f
+	m.launches = []*launchFlight{f}
+	path := f.receipt.path(m.client)
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	m.updateLaunch(m.checkLaunch(f, []byte("{}"))())
+	if m.form.submission != nil || len(m.launches) != 0 || m.form.focus != formName || !strings.HasPrefix(m.form.refusal, "could not save launch receipt") {
+		t.Fatalf("draft after save failure: %+v with %d flights", m.form, len(m.launches))
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed save remains: %v", err)
+	}
+}
+
+func TestLaunchRescanKeepsBackgroundReceiptOffDraft(t *testing.T) {
+	m := &model{ctx: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{})}
+	m.updateLaunch(m.loadLaunches()())
+	r := launchReceipt{
+		Key:        api.OperationKey{Incarnation: api.StoreIncarnation(api.NewUUID()), ID: api.NewUUID()},
+		Host:       "mh-0123456789abcdef0123456789abcdef",
+		Enrollment: "d-0123456789abcdef0123456789abcdef",
+		Request:    json.RawMessage(`{"kind":"shell","value":{"cwd":"~"}}`),
+	}
+	path := r.path(m.client)
+	temp := filepath.Join(filepath.Dir(path), ".skid-orphan")
+	bad := filepath.Join(filepath.Dir(path), api.NewUUID()+".json")
+	for _, artifact := range []string{temp, bad} {
+		if err := os.WriteFile(artifact, []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := api.EncodeJSON(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.WriteFile(path, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	first := m.loadLaunches()().(loadedLaunches)
+	if first.err == nil || first.invalid != filepath.Base(bad) || len(first.flights) != 0 {
+		t.Fatalf("first scan: %+v", first)
+	}
+	m.updateLaunch(first)
+	if _, err := os.Stat(temp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("orphaned temporary file remains: %v", err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	second := m.loadLaunches()().(loadedLaunches)
+	if second.err != nil || second.invalid != "" || len(second.flights) != 1 {
+		t.Fatalf("second scan: %+v", second)
+	}
+	cmd, _ := m.updateLaunch(second)
+	m.openNewDraft()
+	if cmd == nil || m.form.submission != nil || m.fold.kind != foldDraft || len(m.launches) != 1 {
+		t.Fatal("rescan must schedule recovery and leave the new draft editable")
 	}
 }
 

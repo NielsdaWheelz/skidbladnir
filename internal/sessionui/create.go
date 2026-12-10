@@ -113,14 +113,12 @@ func (m *model) reviewedLaunchHost() *api.HostCapabilities {
 	return caps
 }
 
-func (m *model) openNewDraft() tea.Cmd {
+func (m *model) openNewDraft() {
 	draft := m.parkedLaunch
 	m.parkedLaunch = nil
 	if draft != nil {
-		return m.openDraft(*draft, false)
-	}
-	if len(m.launches) != 0 {
-		return m.openDraft(createDraft{submission: m.launches[0]}, false)
+		m.openDraft(*draft, false)
+		return
 	}
 	m.createRecall = readCreateRecall(m.createRecallPath())
 	seed := createForm{machine: m.client.DefaultMachine()}
@@ -128,7 +126,7 @@ func (m *model) openNewDraft() tea.Cmd {
 		seed.machine = fleetclient.Machine{Handle: r.Machine.Handle, Label: r.Machine.Label}
 		seed.target = agentTarget{profile: r.Profile, mode: r.Interface}
 	}
-	return m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, false)
+	m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, false)
 }
 
 func (m *model) launchSeed(target api.LiveTarget, drawer bool, origin navBinding) (createForm, string) {
@@ -452,7 +450,8 @@ func (m *model) draftKeys() []key {
 	}
 	if m.form.submission != nil {
 		return []key{
-			{keys: []string{"enter"}, show: "enter", label: "check launch", rank: 1, act: (*model).loadLaunches},
+			{keys: []string{"enter"}, show: "enter", label: "check launch", rank: 1,
+				act: func(m *model) tea.Cmd { return m.checkLaunch(m.form.submission, nil) }},
 			{keys: []string{"esc"}, show: "esc", label: "park launch", keep: true,
 				act: func(m *model) tea.Cmd { return m.parkCreateDraft("launch parked · N checks the same launch") }},
 		}

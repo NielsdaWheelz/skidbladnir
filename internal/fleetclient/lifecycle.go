@@ -24,8 +24,11 @@ func (c *Client) lifecyclePeer(host, enrollment string) (peer, bool) {
 func lifecycleCall[T any](ctx context.Context, c *Client, host, enrollment, method, path string, body []byte) (T, error) {
 	var result T
 	p, ok := c.lifecyclePeer(host, "")
-	if !ok || enrollment != "" && p.enrollment == "" {
+	if !ok {
 		return result, Failed("machine_unknown", "not_sent").Error
+	}
+	if enrollment != "" && p.enrollment == "" {
+		return result, Failed("machine_enrollment_unconfirmed", "not_sent").Error
 	}
 	if enrollment != "" && enrollment != p.enrollment {
 		return result, Failed("machine_enrollment_changed", "not_sent").Error

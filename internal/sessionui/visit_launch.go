@@ -25,7 +25,6 @@ type visitLaunch struct {
 	status           string
 	ignored, revoked bool
 	sample           bool
-	recall           bool
 }
 
 type launchSetup struct {
@@ -111,8 +110,11 @@ func (m *model) requestLaunch(origin navBinding, target api.LiveTarget, clone, d
 
 func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
 	if v.seed == nil {
-		v.recall, v.status = true, "checking saved launches…"
-		return tea.Batch(m.paintLaunchKeys(v), m.loadLaunches())
+		m.openNewDraft()
+		if flight := m.form.submission; flight != nil {
+			v.key = flight.receipt.Key
+		}
+		return m.paintLaunchKeys(v)
 	}
 	if _, native := fleetclient.RawTerminalForLive(v.target); !native {
 		return m.showSeededVisit(v, m.openSeededDraft(*v.seed, v.seed.checkout().path))
@@ -122,16 +124,9 @@ func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
 	return m.paintLaunchKeys(v)
 }
 
-func (m *model) showVisitDraft(v *visitLaunch, cmd tea.Cmd) tea.Cmd {
-	if m.fold.kind != foldDraft {
-		return m.leaveVisitLaunch("", false)
-	}
-	return tea.Batch(cmd, m.paintLaunchKeys(v))
-}
-
 func (m *model) showSeededVisit(v *visitLaunch, refusal string) tea.Cmd {
 	if refusal == "" {
-		return m.showVisitDraft(v, nil)
+		return m.paintLaunchKeys(v)
 	}
 	if m.standalone && m.chat() == nil {
 		v.status = refusal + " · esc returns"

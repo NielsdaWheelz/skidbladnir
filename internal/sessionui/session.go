@@ -63,6 +63,7 @@ type model struct {
 	triage                triageNotice
 	launches              []*launchFlight
 	readingLaunches       bool
+	invalidLaunchReceipts map[string]bool
 	launchVisit           *visitLaunch
 	directNext            api.LiveTarget
 	directNotice          string
@@ -508,7 +509,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case tickMsg:
 		proof := m.checkOutstandingCloses(true)
 		if m.rail.client == nil {
-			return m, tea.Batch(m.refresh(false), m.checkLaunches(), syncTriage(m.ctx, m.client), tick(), proof)
+			return m, tea.Batch(m.refresh(false), m.loadLaunches(), syncTriage(m.ctx, m.client), tick(), proof)
 		}
 		// The terminal never reports the pointer leaving: a hover ends once it
 		// has rested a whole tick.
@@ -516,7 +517,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			m.touch.hovered = pointerTarget{}
 		}
 		m.touch.rested = true
-		command = tea.Batch(m.refresh(false), m.checkLaunches(), syncTriage(m.ctx, m.client), tick(), m.checkBrowserRelease(), proof)
+		command = tea.Batch(m.refresh(false), m.loadLaunches(), syncTriage(m.ctx, m.client), tick(), m.checkBrowserRelease(), proof)
 	case browserBuild:
 		m.relaunch.installed = message
 	case revealMsg:
