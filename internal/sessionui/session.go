@@ -291,11 +291,20 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		m.parkClose == nil && m.fold.branch == nil {
 		m.inputTTY.reviewInput.WorkYHandled()
 	}
-	// Below the minimum only enlarge is painted, so a pointer has no target.
-	// Keys keep their ordinary rules at every size.
 	if _, mouse := message.(tea.MouseMsg); mouse && (m.discardMouse || m.height < minimumHeight) {
 		m.discardMouse = false
 		return m, nil
+	}
+	if m.height < minimumHeight {
+		switch input := message.(type) {
+		case tea.KeyPressMsg:
+			if key := input.String(); key == "ctrl+c" || key == "q" {
+				return m, tea.Quit
+			}
+			return m, nil
+		case tea.PasteMsg:
+			return m, nil
+		}
 	}
 	if motion, ok := message.(tea.MouseMotionMsg); !ok || motion.Button != tea.MouseNone || m.chatPress != nil {
 		m.chatPaint = stagePaint{}
@@ -537,6 +546,11 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case editorMsg:
 		m.onEditor(message)
 	case diffFetched:
+		if !m.stageFits() {
+			m.side.popup = popupNone
+			m.status.finish(message.operation, statusFailure{reviewError(compositor.ErrStageSmall{})})
+			break
+		}
 		m.side.popup = popupShown
 		ctx, comp := m.ctx, m.rail.client
 		command = func() tea.Msg { return diffClosed{message.operation, comp.CheckoutDiff(ctx, message.data)} }

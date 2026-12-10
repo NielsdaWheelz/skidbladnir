@@ -1828,7 +1828,9 @@ conversation, and its history owns the saved reading position and focus.
   sidebar it moves none. The server wakes the browser when the keys move. The
   checkout popup covers the stage rectangle and keeps the attached pane at
   its current dimensions. The checkout host supplies the captured git text.
-  A failed popup shows a notice. A failed compositor paint ends the browser.
+  The fetch blocks pane navigation. The browser checks the stage after the
+  fetch, and the compositor checks again before opening the popup. A failed
+  popup shows a notice. A failed compositor paint ends the browser.
 - **Editor**: the folder control and `e` run `/bin/sh -c <editor> sh <folder>` once on
   this computer. The report's folder, the checkout's top or the pane's own
   outside git, is `$1`, never part of the shell text. The child has its own
@@ -1963,9 +1965,10 @@ filter live rows, not the saved catalog. agent history has its own search.
 **size.** the browser clips text to physical cells. the bar, the window's
 last three rows, holds status, the caption and key hints in every layout.
 the minimum window height is four rows, which keeps one list row. below it
-skid paints only `enlarge` and ignores the pointer. the strip requires five
-rows and six columns. the browser tab bar requires six rows, and the blank
-after the strip and bar requires twelve.
+skid paints only `enlarge`. `q` and `ctrl+c` quit. skid drops other key presses,
+pastes and mouse events, and continues handling resize and focus. the strip
+requires five rows and six columns. the browser tab bar requires six rows, and
+the blank after the strip and bar requires twelve.
 
 a key that opens an effect fold or sends its action checks the current
 window. `x`, `s` and their send keys require the whole question and effect.
@@ -1976,7 +1979,7 @@ chat fits at 12 columns and six stage rows. a creation that returns
 outside that range selects the session and reports the refused attach. a fold
 that loses room keeps its text, and its send rearms when it fits. a refusal
 names the action and reason. navigation, inspection, draft input, closing a
-fold, refresh and quit keep their ordinary key rules at every size.
+fold and refresh keep their ordinary key rules from four rows up.
 
 **rail.** from 110 columns a visit sits beside a 28-column rail and a one-cell
 divider. below 110 the stage fills the body. tmux resolves the stage rectangle,

@@ -282,15 +282,14 @@ func (m *model) paint() paintedBrowser {
 		lines[f.footer.body()-len(f.band)+i] = margin(item)
 	}
 
-	bodyWidth, bodyHeight := m.inspectionSize()
-	shown := m.statusFrame(m.statusWidth(), bodyWidth, bodyHeight)
+	shown := m.statusPresentation()
 	if m.status.inspection != nil && m.chat() == nil {
 		clear(lines[:f.footer.body()])
 		copy(lines[:f.footer.body()], shown.inspector)
 	}
 	painted := paintedBrowser{lines: lines, width: m.width, rowWidth: f.rowWidth, status: shown, footer: f.footer}
 	if m.hasStage() {
-		painted = m.window(painted)
+		m.window(&painted)
 	}
 	m.paintFooter(&painted, m.caption(f))
 	return painted
@@ -341,10 +340,12 @@ func (m *model) View() tea.View {
 	}
 	if small {
 		m.updatePaneFrame(navFrame{})
-		lines := append(make([]line, max(0, height-1)), statusLine("enlarge", quietRole, width))
-		view := tea.NewView(m.render(lines))
-		view.AltScreen, view.ReportFocus, view.MouseMode = true, true, tea.MouseModeAllMotion
-		return m.panePaint(view)
+		m.status.record(statusPresentation{})
+		lines := make([]line, max(0, height))
+		if height > 0 {
+			lines[height-1] = statusLine("enlarge", quietRole, width)
+		}
+		return tea.View{Content: m.render(lines), AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
 	}
 	if launch {
 		return m.visitLaunchView()
@@ -363,7 +364,7 @@ func (m *model) View() tea.View {
 			view.MouseMode = tea.MouseModeAllMotion
 			pointer, diff, owner := view.OnMouse, p.diff, m.shown()
 			view.OnMouse = func(message tea.MouseMsg) tea.Cmd {
-				if owner != m.shown() || p != m.chat() || diff != p.diff || m.status.inspection != nil {
+				if m.height < minimumHeight || owner != m.shown() || p != m.chat() || diff != p.diff || m.status.inspection != nil {
 					m.discardMouse = true
 					return nil
 				}
@@ -373,7 +374,7 @@ func (m *model) View() tea.View {
 		}
 		if m.status.inspection == nil && m.chatPaint.rows == nil {
 			owns := m.keysOwner() == keysTenant && !m.rail.moving && m.closeInput == nil && m.parkClose == nil &&
-				m.fold.kind == foldNone && m.side.popup != popupShown
+				m.fold.kind == foldNone && m.side.popup == popupNone
 			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
 		}
 		if m.keysOwner() == keysTenant {
@@ -436,8 +437,7 @@ func (m *model) View() tea.View {
 		painted.selection = m.narrowSelections(p)
 		content = m.stageContent(painted, chat)
 	}
-	view := tea.NewView(content)
-	view.AltScreen, view.ReportFocus, view.MouseMode = true, true, tea.MouseModeAllMotion
+	view := tea.View{Content: content, AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
 	if chat.caret != nil && m.keysOwner() == keysTenant {
 		caret := *chat.caret
 		caret.X, caret.Y = caret.X+left, caret.Y+top
@@ -466,7 +466,7 @@ func (m *model) render(lines []line) string {
 // for its pane to cover, then where the window leaves room a divider and the
 // sidebar's line. Under SplitColumns the session covers the body. The tab
 // bar, when drawn, is the first line of the session's columns.
-func (m *model) window(list paintedBrowser) paintedBrowser {
+func (m *model) window(list *paintedBrowser) {
 	left, top, width, _ := m.stage()
 	list.width = m.rail.state.Columns
 	lines := list.lines[:list.footer.body()]
@@ -478,7 +478,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	if left == 0 {
 		clear(lines)
 		lines[0] = bar
-		return list
+		return
 	}
 	// Once the colours are read the dividers say the session has the keys.
 	divider := span{text: "│"}
@@ -521,7 +521,6 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 		}
 		lines[y] = l
 	}
-	return list
 }
 
 // header draws the strip, or the search box in its place: its / over the signs

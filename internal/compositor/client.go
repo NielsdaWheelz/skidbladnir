@@ -24,6 +24,11 @@ type Stage struct{ Left, Top, Width, Height int }
 
 func (s Stage) Fits() bool { return terminal.ValidSize(s.Width, s.Height) }
 
+// ErrStageSmall reports that the stage cannot host a popup.
+type ErrStageSmall struct{}
+
+func (ErrStageSmall) Error() string { return "stage is too small" }
+
 type State struct {
 	Columns, Rows int
 	Stage         Stage
@@ -289,7 +294,7 @@ func (client *Client) CheckoutDiff(ctx context.Context, data []byte) error {
 	}
 	s := state.Stage
 	if !s.Fits() {
-		return errors.New("enlarge to show changes")
+		return ErrStageSmall{}
 	}
 	file, err := os.CreateTemp(client.directory, "checkout-diff-")
 	if err != nil {
@@ -312,8 +317,7 @@ func (client *Client) CheckoutDiff(ctx context.Context, data []byte) error {
 	err = client.control(ctx, args...).Run()
 	// A resize closes the popup before its program exits, and tmux then
 	// reports 128+SIGHUP. That close is visible and asks for no failure.
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 128+int(syscall.SIGHUP) {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 128+int(syscall.SIGHUP) {
 		return nil
 	}
 	return err

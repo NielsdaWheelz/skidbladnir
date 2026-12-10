@@ -86,11 +86,11 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 - rows counted from the bottom: keys at h−1, caption at h−2, status at h−3.
 - this holds in the table (<110), rail (110–161) and wide (162+) layouts, with or without a stage, and in standalone managed `skid enter`.
 - the stage ends at h−4 and its size is fixed for a given window size.
-- the minimum window height is 4. below it skid paints only `enlarge`.
+- the minimum window height is 4. below it skid paints only `enlarge`. `q` and `ctrl+c` quit. skid drops other key presses, pastes and mouse events.
 - direct native `skid enter` has no bar. the guest owns the tty.
-- while idle, every layout shows the same three rows. the table layout with a stage and standalone mode have no caption row today, and now gain one.
+- while idle, every layout shows the same three rows, including a table with a stage and standalone mode.
   - status: notices, by today's priority.
-  - caption: the shown or selected row's caption (`tableCaption`).
+  - caption: the selected row's caption when the list is visible, otherwise the shown session's caption (`tableCaption`).
   - keys: hints.
 
 ### 4.2 anatomy

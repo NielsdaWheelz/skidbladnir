@@ -50,23 +50,10 @@ func pageRequest(ref fleetclient.Reference, kind string, file *api.ReviewFile, c
 	return api.ReviewPageRequest{Target: ref.Target(), Kind: kind, File: file, Cursor: cursor}
 }
 
-func checkoutRequest(ref fleetclient.Reference, folder string, file *api.ReviewFile, section, oid string) api.ReviewPageRequest {
-	if file != nil {
-		req := pageRequest(ref, "diff", file, "")
-		req.Worktree = folder
-		return req
-	}
+func (m *model) openCheckoutReader(ref fleetclient.Reference, folder, section, oid string) tea.Cmd {
 	req := pageRequest(ref, "checkout", nil, "")
 	req.Worktree, req.Checkout = folder, &api.ReviewCheckout{Section: section, OID: oid}
-	return req
-}
-
-func (m *model) openCheckoutReader(ref fleetclient.Reference, folder, section, oid string) tea.Cmd {
-	return m.openDiff(ref, checkoutRequest(ref, folder, nil, section, oid))
-}
-
-func (m *model) openFileDiff(ref fleetclient.Reference, folder string, file api.ReviewFile) tea.Cmd {
-	return m.openDiff(ref, checkoutRequest(ref, folder, &file, "", ""))
+	return m.openDiff(ref, req)
 }
 
 func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) tea.Cmd {
@@ -101,8 +88,11 @@ func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) t
 }
 
 func reviewError(err error) string {
-	var failure *fleetclient.Failure
-	if !errors.As(err, &failure) {
+	if _, small := errors.AsType[compositor.ErrStageSmall](err); small {
+		return "enlarge to show changes"
+	}
+	failure, ok := errors.AsType[*fleetclient.Failure](err)
+	if !ok {
 		return err.Error()
 	}
 	if failure.Message != "" {
@@ -652,9 +642,7 @@ func (m *checkoutDiff) frame(lines []string, shown statusPresentation) tea.View 
 		hints = shown.inspectionHints
 	}
 	lines[len(lines)-1] = m.ground.renderLine(hints)
-	if len(shown.row) != 0 {
-		lines[len(lines)-2] = m.ground.renderLine(shown.row)
-	}
+	lines[len(lines)-2] = m.ground.renderLine(shown.row)
 	for i, line := range lines {
 		lines[i] = ansi.Truncate(line, m.width, "")
 	}

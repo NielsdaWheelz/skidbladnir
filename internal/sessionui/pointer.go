@@ -218,7 +218,9 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	case pointerEditor:
 		return m.openEditor(target.editor, target.folder)
 	case pointerFile:
-		return m.openFileDiff(target.ref, target.folder, target.file)
+		req := pageRequest(target.ref, "diff", &target.file, "")
+		req.Worktree = target.folder
+		return m.openDiff(target.ref, req)
 	case pointerCopyBranch:
 		m.status.track(m.status.operation)
 		return terminalClipboard(target.value, m.status.operation, "branch")

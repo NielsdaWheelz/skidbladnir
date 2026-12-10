@@ -14,6 +14,9 @@ func (m *model) statusWidth() int {
 func (m *model) statusForeground() statusForeground {
 	action := m.actionStatus()
 	if q, asking := action.(statusQuestion); asking {
+		if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
+			q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
+		}
 		return q
 	}
 	p := m.chat()
@@ -63,7 +66,10 @@ func (m *model) statusPresentation() statusPresentation {
 }
 
 func (m *model) statusFrame(width, bodyWidth, bodyHeight int) statusPresentation {
-	return m.status.frame(m.statusAtFooter(), m.statusConditions(), width, bodyWidth, bodyHeight)
+	if _, height := m.windowSize(); height < minimumHeight {
+		return statusPresentation{}
+	}
+	return m.status.frame(m.statusForeground(), m.statusConditions(), width, bodyWidth, bodyHeight)
 }
 
 func (m *model) statusConditions() []statusCondition {
@@ -172,25 +178,11 @@ func (m *model) statusPainted() bool {
 	return m.navOutput == nil || m.navOutput.statusFrame.Load() == m.status.version
 }
 
-func (m *model) statusAtFooter() statusForeground {
-	foreground := m.statusForeground()
-	q, ok := foreground.(statusQuestion)
-	if !ok {
-		return foreground
-	}
-	// Below the minimum only enlarge is painted, so no question can be answered.
-	_, height := m.windowSize()
-	q.bodyFits = q.bodyFits && height >= minimumHeight
-	if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
-		q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
-	}
-	return q
-}
-
 func (m *model) statusCanConfirm() bool {
-	q, ok := m.statusAtFooter().(statusQuestion)
-	return ok && m.ownsStatusKeys() && !m.blurred && !m.rail.moving &&
-		(m.chat() == nil || !m.chat().blurred) && q.fits(m.statusWidth()) &&
+	width, height := m.windowSize()
+	q, ok := m.statusForeground().(statusQuestion)
+	return ok && height >= minimumHeight && m.ownsStatusKeys() && !m.blurred && !m.rail.moving &&
+		(m.chat() == nil || !m.chat().blurred) && q.fits(width) &&
 		(m.navOutput == nil || q == m.status.question && m.statusPainted())
 }
 

@@ -101,7 +101,8 @@ func TestDesktopFrameSelectionFit(t *testing.T) {
 			}
 			lines := make([]line, 10)
 			lines[1] = line{{text: "list"}}
-			chrome := m.window(paintedBrowser{lines: lines, footer: footer})
+			chrome := paintedBrowser{lines: lines, footer: footer}
+			m.window(&chrome)
 			stage := stagePaint{rows: make([]string, tc.height)}
 			stage.rows[0] = strings.Repeat("s", tc.stage)
 			rendered := strings.Split(ansi.Strip(m.stageContent(chrome, stage)), "\n")

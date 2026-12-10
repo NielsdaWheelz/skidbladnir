@@ -80,7 +80,6 @@ type frame struct {
 	fold                       []line
 	band                       []line
 	bankedReads                []quotaDemand
-	hidden                     bool // rows above or below the viewport
 }
 
 func (f frame) bandLimit() int { return (f.body + len(f.band) - len(f.fold)) / 2 }
@@ -190,7 +189,6 @@ func (m *model) frame() frame {
 			f.composeInline(m.cursor, lines)
 		}
 	}
-	f.hidden = len(f.rows) < f.live
 	for i := range f.shelf {
 		f.rows = append(f.rows, tablePlacement{index: f.live + i, line: f.body + i, heading: -1})
 	}
@@ -211,10 +209,10 @@ func (m *model) caption(f frame) line {
 	}
 	var caption line
 	switch left, _, _, _ := m.stage(); {
-	case m.hasStage() && left == 0:
+	case m.standalone || m.hasStage() && left == 0:
 		if i := m.rowIndex(m.shown().ref); i >= 0 {
 			// With no list columns, the caption includes every fact that fits.
-			caption = m.tableCaption(&m.rows[i], frame{}, room)
+			caption = m.tableCaption(&m.rows[i], frame{}, false, room)
 		}
 	case m.fold.kind == foldDraft && !m.fold.seeded:
 		label := "new session on "
@@ -232,7 +230,7 @@ func (m *model) caption(f frame) line {
 		}
 		caption = line{{text: ansi.Truncate(label, room, "…")}}
 	case m.cursor >= 0 && m.fold.kind != foldUsageHistory:
-		caption = m.tableCaption(m.selectedEntry(), f, room)
+		caption = m.tableCaption(m.selectedEntry(), f, true, room)
 	}
 	if width >= 12 {
 		rule := append(line{{text: "── ", role: quietRole}}, caption...)
@@ -590,7 +588,7 @@ func (m *model) tableLines(f frame) []line {
 	return lines
 }
 
-func (m *model) tableCaption(entry *browserRow, f frame, room int) line {
+func (m *model) tableCaption(entry *browserRow, f frame, listDrawn bool, room int) line {
 	if entry == nil {
 		return nil
 	}
@@ -615,7 +613,7 @@ func (m *model) tableCaption(entry *browserRow, f frame, room int) line {
 		{text: "   "},
 		{text: displaytext.SingleLine(view.Label), role: signSpan(view.Sign).role, italic: !m.rowAttachable(*row)},
 	}
-	if m.guest && entry == m.selectedEntry() {
+	if listDrawn && m.guest {
 		note := "left the queue"
 		switch m.view.kind {
 		case viewGroup:
@@ -665,7 +663,7 @@ func (m *model) tableCaption(entry *browserRow, f frame, room int) line {
 		}
 		caption = append(caption, span{text: prefix + place, role: quietRole})
 	}
-	if f.hidden {
+	if listDrawn && len(f.rows)-f.shelf < f.live {
 		caption = append(caption, span{text: fmt.Sprintf("   %d of %d", m.cursor+1, f.live), role: quietRole})
 	}
 
@@ -695,8 +693,7 @@ func (m *model) tableCaption(entry *browserRow, f frame, room int) line {
 		caption[0].text = ansi.Truncate(name, nameRoom, "…")
 		return caption
 	}
-	// The selected row already names the session. Preserve contextual facts
-	// over repeating that name in a narrow caption.
+	// Once fewer than four cells remain for the name, preserve the status.
 	width -= ansi.StringWidth(caption[0].text) + ansi.StringWidth(caption[2].text)
 	caption[0].text, caption[2].text = "", ""
 	for width > room && len(caption) > statusEnd {

@@ -120,3 +120,25 @@ func TestEnlargeWithdrawsPaneControlsAndReviewFocus(t *testing.T) {
 		t.Fatalf("enlarge retained the review display: %+v", r.display)
 	}
 }
+
+func TestEnlargeDropsInputExceptQuit(t *testing.T) {
+	m, _, _ := closeFixture(t, "host")
+	m.height = minimumHeight - 1
+	m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.browserNavigated || m.fold.kind != foldNone {
+		t.Fatal("enlarge dispatched an action on the hidden list")
+	}
+	m.sessionSearch.typing = true
+	m.Update(tea.PasteMsg{Content: "invisible paste"})
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	if m.view.words != "" || m.cursor != 0 {
+		t.Fatal("enlarge edited the search or moved the hidden cursor")
+	}
+	for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
+		_, cmd := m.Update(key)
+		if cmd == nil || cmd() != (tea.QuitMsg{}) {
+			t.Fatalf("%s did not quit from enlarge", key.String())
+		}
+	}
+}
