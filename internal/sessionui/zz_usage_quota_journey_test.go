@@ -726,6 +726,38 @@ func TestJourneyQuotaResetsMarkAndRedeem(t *testing.T) {
 	})
 }
 
+// plan, state: "once a minute, or at a grant's expiry, the offer is read
+// again in place: the held offer stays shown and spendable until the reply
+// replaces it"; rule 7. a question keeps the offer it asked about.
+func TestJourneyQuotaRereadKeepsOffer(t *testing.T) {
+	world := usageDefaultWorld()
+	route := world.Preparations["personal"].Route
+	usageJourney(t, world, func(h *usageHarness) {
+		t := h.t
+		h.resize(120, 60)
+		h.press("U", "tab")
+		h.advance(61 * time.Second)
+		h.hold("macbook", "prepare")
+		h.press("ctrl+r")
+		_, block := readQuotaPage(h).block("personal")
+		marked := "  › 5-hour limit reset · resets your 5-hour usage now · expires jan 14 2027 09:00"
+		if !slices.Contains(block, marked) || !strings.HasPrefix(h.keys(), "enter use a banked reset…") {
+			t.Fatalf("while the offer is read again its resets, the mark and enter stay: keys %q\n%s", h.keys(), strings.Join(block, "\n"))
+		}
+		h.press("enter")
+		if status := h.status(); status != "use this reset for me@example.com · Personal · pro? [y/n]" {
+			t.Fatalf("enter asks about the held offer: status %q", status)
+		}
+		h.release("macbook", "prepare")
+		h.press("y")
+		redeems := quotaRedeems(h)
+		var body api.QuotaRedeem
+		if len(redeems) != 1 || json.Unmarshal(redeems[0].Body, &body) != nil || !body.Grant.Equal(route.Grants[1]) || body.Order.Compare(route.Order) != 0 {
+			t.Fatalf("y spends the reset the question named, whatever the later reply held: %+v", redeems)
+		}
+	})
+}
+
 // plan, gate 1: "a marked reset that expires hands the mark to the next;
 // `enter` still acts."; resets: "the chosen reset is the one last marked
 // while it stays selectable, else the first selectable".
@@ -873,7 +905,9 @@ func TestJourneyQuotaDemandsExpiryDetail(t *testing.T) {
 // red on baseline: ←→ move between profiles; the views are `now` and `history`.
 func TestJourneyUsageViewsStep(t *testing.T) {
 	spendTitle := "usage   quota   ‹spend›                                            as of 15:10"
-	day := "24h  dec 8 15:10 – dec 9 15:10"
+	// pr 2 draws today's spend body under the new title, whose first line names
+	// the range this way; pr 3's range line reads "24h  dec 8 15:10 – dec 9 15:10".
+	day := "24h · all providers · all accounts"
 	usageJourney(t, usageDefaultWorld(), func(h *usageHarness) {
 		t := h.t
 		title := func() string {

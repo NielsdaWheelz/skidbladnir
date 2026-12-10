@@ -1531,7 +1531,8 @@ func TestJourneyPriceWriteBodyKept(t *testing.T) {
 		rows, _ := journeyPage(h)
 		// The baseline edits prices on the screens behind c, saves with ctrl-s,
 		// and narrows the machines in a checklist behind m.
-		baseline := strings.HasPrefix(journeyLine(rows, 0), "usage   now   history")
+		// Today's body, under either title, still carries the c and m screens.
+		baseline := slices.Contains(rows, "m machines · c custom prices")
 		write := func(input, output string) {
 			if baseline {
 				h.press("c")
