@@ -7,3 +7,5 @@ the gateway asks the bound worker for status, keeps its selection, and publishes
 resolved when a stable bound worker reports the same activity, interaction and notice in list and direct inspection at idle, at work and while waiting, and an unavailable or replaced writer cannot lend a stale status to the row.
 
 candidate 24085de4 passed the live managed codex worker, direct inspect and list checks. the installed fleet still serves the earlier protocol. [rehearsal evidence](../session-status.md#rehearsal-and-fleet-evidence)
+
+real managed codex and claude rehearsals agreed on pending decisions. the separate status sweep reported working and idle within 109 ms of the matching worker reading. physical phone and installed gateway delivery remain open.

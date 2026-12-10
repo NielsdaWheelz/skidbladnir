@@ -8,7 +8,7 @@ at 18:06:13 utc on 2026-12-08, all four gateways answered. four of eight native 
 
 skid scans upward from the composer. a completion label establishes idle. a prompt reached first leaves activity unknown, even with an answer on screen. codex can fold intermediate work, move the completion label to the original prompt and then show only the prompt text in the sticky header. an unfinished reply can show the same cues. the notifier arms on observed work or a request and needs clean idle on the same foreground to post ready. an unknown sample leaves the armed episode waiting. [activity classifier](../../internal/agentcontrol/codex.go) · [readiness transition](../../internal/notifier/transitions.go) · [codex turn folding](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/tui/src/transcript_view/turn_details.rs) · [sticky header](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/tui/src/transcript_view/prompt_header.rs)
 
-reproduce by reopening a completed tool-using conversation in an 80×24 pane with its completion label out of view. run `skid info HANDLE --explain --json=screen/1` and compare the reading with the same thread's turn record.
+reproduce by reopening a completed tool-using conversation in an 80×24 pane with its completion label out of view. run `skid info HANDLE --explain --json=screen/2` and compare the reading with the same thread's turn record.
 
 close the issue when reopening the folded pane shows `idle` quietly, a streaming answer shows `working`, and completing an observed turn in the same foreground produces one existing ready alert. repeat the idle read and verify that it stays the same episode. [repair plan](../codex-readiness.md)
 
