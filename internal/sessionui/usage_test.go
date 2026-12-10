@@ -510,9 +510,9 @@ func TestCountedTotals(t *testing.T) {
 			}
 		}
 
-		v := usageHistoryView{selected: machines, sources: sources}
+		v := spendView{selected: machines, sources: sources}
 		if r.IntN(2) == 0 {
-			v.account = usageAccount{machines[r.IntN(len(machines))], api.UsageHistoryAccount{ID: "work"}}
+			v.account = spendAccount{machines[r.IntN(len(machines))], api.UsageHistoryAccount{ID: "work"}}
 		}
 
 		// The sums use addUsage: the property is which machines and rows add.
@@ -599,8 +599,8 @@ func TestUsageNumbers(t *testing.T) {
 	for _, c := range []struct{ got, want string }{
 		{usageSignificant(1_500), "1.50K"}, {usageSignificant(9_996), "10.0K"}, {usageSignificant(99_996), "100K"},
 		{usageSignificant(999_500), "1.00M"}, {usageSignificant(92_400_000), "92.4M"}, {usageSignificant(999_999_999), "1.00B"},
-		{usageDollars(18.66, false), "$18.66"}, {usageDollars(99.994, false), "$99.99"}, {usageDollars(99.995, false), "$100"},
-		{usageDollars(18_139.5, false), "$18,140"}, {usageDollars(32_625, true), "$32,625.00"}, {usageDollars(0.004, false), "<$0.01"},
+		{spendDollars(18.66, false), "$18.66"}, {spendDollars(99.994, false), "$99.99"}, {spendDollars(99.995, false), "$100"},
+		{spendDollars(18_139.5, false), "$18,140"}, {spendDollars(32_625, true), "$32,625.00"}, {spendDollars(0.004, false), "<$0.01"},
 	} {
 		if c.got != c.want {
 			t.Errorf("%q, want %q", c.got, c.want)
@@ -652,20 +652,20 @@ func TestSpendLinesFit(t *testing.T) {
 	}
 	rows := []api.UsageHistoryRow{row("Codex", "gpt-5.5-codex", 35_040_000_000, 32_625), row("Codex", "auto", 412_000_000, 96.4),
 		row("Claude", "auto", 88_000_000, 0.004), row("Claude", labels[1], 3_100_000, 4.12), row("Codex", labels[2], 92_400_000, -1)}
-	var views []usageHistoryView
+	var views []spendView
 	for _, days := range []int{1, 30, 90} {
 		fleet := []fleetclient.Machine{macbook, devServer, long}
 		views = append(views,
-			usageHistoryView{days: days, fleet: fleet, selected: fleet, sources: map[string]source{
+			spendView{days: days, fleet: fleet, selected: fleet, sources: map[string]source{
 				"macbook": sourceReady{page: page(days, rows...)}, "dev-server": sourceReady{page: page(days, rows[3:]...)}, "long": sourceReading{}}},
-			usageHistoryView{days: days, fleet: fleet, selected: fleet, provider: "Claude", sources: map[string]source{
+			spendView{days: days, fleet: fleet, selected: fleet, provider: "Claude", sources: map[string]source{
 				"macbook": sourceReady{page: page(days, rows[2:4]...)}, "dev-server": sourceFailed{fmt.Errorf("down")}, "long": sourceReady{page: page(7, rows[2:4]...)}}},
-			usageHistoryView{days: days, fleet: fleet, selected: fleet[2:], machine: "long", provider: "Codex", sources: map[string]source{"long": sourceReady{page: page(days, rows[4])}}},
-			usageHistoryView{days: days, fleet: fleet, selected: fleet, account: usageAccount{long, api.UsageHistoryAccount{ID: "w", Provider: "Codex", Label: labels[3]}},
+			spendView{days: days, fleet: fleet, selected: fleet[2:], machine: "long", provider: "Codex", sources: map[string]source{"long": sourceReady{page: page(days, rows[4])}}},
+			spendView{days: days, fleet: fleet, selected: fleet, account: spendAccount{long, api.UsageHistoryAccount{ID: "w", Provider: "Codex", Label: labels[3]}},
 				sources: map[string]source{"macbook": sourceReady{page: page(days)}, "dev-server": sourceReady{page: page(days)}, "long": sourceReady{page: page(days, rows[0])}}},
-			usageHistoryView{days: days, fleet: fleet, selected: fleet, sources: map[string]source{
+			spendView{days: days, fleet: fleet, selected: fleet, sources: map[string]source{
 				"macbook": sourceReady{page: page(days)}, "dev-server": sourceFailed{fmt.Errorf("down")}, "long": sourceReady{page: page(days)}}},
-			usageHistoryView{days: days, fleet: fleet, selected: fleet, sources: map[string]source{
+			spendView{days: days, fleet: fleet, selected: fleet, sources: map[string]source{
 				"macbook": sourceFailed{fmt.Errorf("down")}, "dev-server": sourceFailed{fmt.Errorf("down")}, "long": sourceReading{}}})
 	}
 	// The price fold under the cursor's model row, in each of its states, and
@@ -678,16 +678,16 @@ func TestSpendLinesFit(t *testing.T) {
 	}{
 		{priceClosed{}, nil},
 		// Input shared, output mixed, and the caret alone in an emptied cache read.
-		{priceEditing{usagePriceDraft{model: "gpt-5.5-codex", targets: targets, originals: allRead, fields: [4]string{"1.25"}, mixed: [4]bool{1: true}, touched: [4]bool{2: true}, field: 2}},
+		{priceEditing{priceDraft{model: "gpt-5.5-codex", targets: targets, originals: allRead, fields: [4]string{"1.25"}, mixed: [4]bool{1: true}, touched: [4]bool{2: true}, field: 2}},
 			[]string{"usd per million tokens", "saves to", "input 1.25", "output mixed", "cache read ▏"}},
 		// long's prices were not read: every field reads unread but the typed one.
-		{priceEditing{usagePriceDraft{model: "gpt-5.5-codex", targets: targets, originals: map[string]map[string]api.UsagePrice{"macbook": nil, "dev-server": nil},
+		{priceEditing{priceDraft{model: "gpt-5.5-codex", targets: targets, originals: map[string]map[string]api.UsagePrice{"macbook": nil, "dev-server": nil},
 			fields: [4]string{"12.5"}, touched: [4]bool{true}}},
 			[]string{"usd per million tokens", "saves to", "input 12.5▏", "output unread"}},
-		{priceWriting{&usagePriceSave{draft: usagePriceDraft{model: "gpt-5.5-codex", targets: targets}, prepared: map[string]api.UsagePriceChange{"dev-server": {}},
+		{priceWriting{&priceSave{draft: priceDraft{model: "gpt-5.5-codex", targets: targets}, prepared: map[string]api.UsagePriceChange{"dev-server": {}},
 			results: map[string]error{"macbook": nil, "dev-server": &fleetclient.Failure{Dispatch: "not_sent", HTTPStatus: 503, Message: "machine unavailable"}}}},
 			[]string{"usd per million tokens", "saves to", "macbook saved", "dev-server rejected", "saving…"}},
-		{priceWriting{&usagePriceSave{draft: usagePriceDraft{model: "gpt-5.5-codex", clear: true, targets: targets}, prepared: map[string]api.UsagePriceChange{"long": {}},
+		{priceWriting{&priceSave{draft: priceDraft{model: "gpt-5.5-codex", clear: true, targets: targets}, prepared: map[string]api.UsagePriceChange{"long": {}},
 			results: map[string]error{"macbook": fmt.Errorf("could not read current prices: machine unavailable"), "long": fmt.Errorf("price acknowledgement differs from request")}}},
 			[]string{"clear price", "saves to", "macbook not sent", "dev-server saving…", "unconfirmed"}},
 	}

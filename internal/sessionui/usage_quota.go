@@ -3,7 +3,6 @@ package sessionui
 import (
 	"cmp"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,15 +18,6 @@ import (
 
 const claudeUsageSettings = "https://claude.ai/settings/usage"
 
-type usagePage struct {
-	spend, showKeys bool
-	offset          int
-	// The body size pgup or pgdown last scrolled at. At that size the page
-	// stays where they left it; at any other, and after a key that acts on the
-	// cursor's block, the block is kept in view.
-	scrolled [2]int
-}
-
 type offer interface{ offer() }
 type offerNone struct{}
 type offerReading struct{}
@@ -42,7 +32,6 @@ func (offerReading) offer() {}
 func (offerReady) offer()   {}
 func (offerFailed) offer()  {}
 
-// The package review is imported here, so the question's union takes the quota prefix.
 type quotaReview interface{ quotaReview() }
 type reviewNone struct{}
 type reviewAsking struct{ quotaConfirmation }
@@ -99,41 +88,6 @@ func (m *model) quotaProfile(key string) *api.QuotaProfileView {
 	return nil
 }
 
-func (m *model) openUsage() tea.Cmd {
-	m.fold = fold{kind: foldUsage}
-	m.quotaDetails = m.quotaDetails.at(m.selectedUsageKey())
-	m.usageLane.trailing = true
-	m.reconcileQuotaDetails()
-	return nil
-}
-
-func (m *model) closeUsage() {
-	if v := m.fold.usageHistory; v != nil && v.cancel != nil {
-		v.cancel()
-	}
-	m.quotaDetails = m.quotaDetails.at("")
-	m.fold = fold{}
-}
-
-// stepUsageView shows spend or quota. Spend reads when first entered after
-// shift-u; a later step keeps what it read.
-func (m *model) stepUsageView(spend bool) tea.Cmd {
-	if m.fold.usage.spend == spend {
-		return nil
-	}
-	m.fold.usage = usagePage{spend: spend}
-	if spend && m.fold.usageHistory == nil {
-		if m.usageHistory == nil {
-			m.usageHistory = &usageHistoryView{days: 30}
-		}
-		m.fold.usageHistory = m.usageHistory
-		// A fold whose page was closed under it does not return with the page.
-		m.usageHistory.price = priceClosed{}
-		return m.loadUsageHistory()
-	}
-	return nil
-}
-
 func (m *model) reconcileQuotaDetails() {
 	d := &m.quotaDetails
 	if _, sending := d.review.(reviewSending); m.usage == nil || m.fold.kind != foldUsage || sending {
@@ -159,36 +113,6 @@ func (m *model) reconcileQuotaDetails() {
 		ready.marked = &grants[0]
 		d.offer = ready
 	}
-}
-
-func (m *model) moveUsageCursor(delta int) {
-	capacity, width := m.usageSize()
-	_, start, _, _ := m.usageView(capacity, width)
-	if m.fold.usage.spend {
-		rows, at := m.spendRows()
-		next := rows[max(0, min(len(rows)-1, at+delta))]
-		if next == rows[at] {
-			return
-		}
-		m.fold.usageHistory.cursor = next
-	} else {
-		at := slices.IndexFunc(m.usage, func(profile api.QuotaProfileView) bool { return profile.Key == m.quotaDetails.key })
-		next := m.usage[max(0, min(len(m.usage)-1, at+delta))].Key
-		if next == m.quotaDetails.key {
-			return
-		}
-		m.quotaDetails = m.quotaDetails.at(next)
-	}
-	_, _, top, _ := m.usageView(capacity, width)
-	// Kept no lower than the block's top, the page shows its name line however
-	// far the block grows once its offer is read.
-	m.fold.usage.offset, m.fold.usage.scrolled = min(start, top), [2]int{}
-}
-
-func (m *model) scrollUsage(direction int) {
-	capacity, width := m.usageSize()
-	_, start, _, _ := m.usageView(capacity, width)
-	m.fold.usage.offset, m.fold.usage.scrolled = start+direction*max(1, (capacity-1)/2), [2]int{capacity, width}
 }
 
 func (m *model) prepareQuotaDetails() tea.Cmd {
@@ -363,43 +287,6 @@ func (m *model) acceptQuotaRedemption(message quotaRedeemMsg) {
 	m.invalidateAccess(confirmation.machine, message.failure)
 }
 
-func (m *model) usageKeys() []key {
-	table := m.quotaKeyTable
-	if m.fold.usage.spend {
-		if _, closed := m.fold.usageHistory.price.(priceClosed); !closed {
-			return m.priceKeys()
-		}
-		table = m.spendKeyTable
-	} else {
-		d := &m.quotaDetails
-		switch d.review.(type) {
-		case reviewSending:
-			return nil
-		case reviewAsking:
-			return []key{
-				{keys: []string{"n", "esc"}, show: "n", label: "cancel", keep: true, act: func(m *model) tea.Cmd { d.review = reviewNone{}; return nil }},
-				{keys: []string{"y"}, show: "y", label: "use reset", keep: true, act: (*model).submitQuotaConfirmation},
-				{keys: []string{"ctrl+r"}, act: (*model).refreshManually},
-			}
-		}
-	}
-	toggle := func(m *model) tea.Cmd { m.fold.usage.showKeys = !m.fold.usage.showKeys; return nil }
-	closing := func(m *model) tea.Cmd { m.closeUsage(); return nil }
-	if m.fold.usage.showKeys {
-		return []key{
-			{keys: []string{"esc", "?"}, show: "esc", label: "back", keep: true, act: toggle},
-			{keys: []string{"left"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
-			{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }},
-			{keys: []string{"U", "q"}, act: closing},
-		}
-	}
-	return append(table(),
-		key{keys: []string{"?"}, show: "?", label: "keys", keep: true, act: toggle},
-		key{keys: []string{"esc", "U", "q"}, show: "esc", label: "close", keep: true, act: closing})
-}
-
-// quotaKeyTable is the quota view's acting keys in the order of their hints
-// and of the ? list, which leaves out ? and esc.
 func (m *model) quotaKeyTable() []key {
 	d := &m.quotaDetails
 	var keys []key
@@ -422,178 +309,25 @@ func (m *model) quotaKeyTable() []key {
 	} else if profile := m.quotaProfile(d.key); profile != nil && profile.Provider == "Claude" {
 		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "open claude usage settings", rank: 1, act: (*model).activateQuotaDetail})
 	}
-	keys = append(keys,
-		key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "step view", rank: 3, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
-		key{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }})
-	if len(m.usage) > 1 {
-		keys = append(keys,
-			key{keys: []string{"up", "k"}, keepsResult: true, show: "↑↓ jk", label: "account", rank: 4, act: func(m *model) tea.Cmd { m.moveUsageCursor(-1); return nil }},
-			key{keys: []string{"down", "j"}, keepsResult: true, act: func(m *model) tea.Cmd { m.moveUsageCursor(1); return nil }})
-	}
-	return append(keys,
-		key{keys: []string{"pgup"}, keepsResult: true, show: "pgup pgdown", label: "scroll", act: func(m *model) tea.Cmd { m.scrollUsage(-1); return nil }},
-		key{keys: []string{"pgdown"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollUsage(1); return nil }},
-		key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 5, act: (*model).refreshManually})
+	return keys
 }
 
-func (m *model) usageSize() (capacity, width int) {
-	f := m.chrome()
-	return m.fold.capacity(f.body), max(0, f.rowWidth-rowNameStart)
-}
-
-func (m *model) usageLines(capacity, width int) (lines []line, raised []bool) {
-	v, spend := m.fold.usageHistory, m.fold.usage.spend
-	var content []line
-	var start, top, end int
-	if m.fold.usage.showKeys {
-		table := m.quotaKeyTable
-		if spend {
-			table = m.spendKeyTable
-		}
-		content = []line{nil}
-		for _, entry := range visibleBindings(table()) {
-			indent := ansi.StringWidth(entry.show) + 1
-			for i, text := range wrapped(entry.label, max(1, width-indent)) {
-				if i == 0 {
-					content = append(content, appendHint(nil, key{show: entry.show, label: text}))
-				} else {
-					content = append(content, line{{text: strings.Repeat(" ", indent) + text, role: quietRole}})
-				}
-			}
-		}
-	} else {
-		content, start, top, end = m.usageView(capacity, width)
-	}
-	asOf := ""
-	if spend && width >= 68 {
-		asOf = "as of " + v.asOf.Format("15:04")
-	}
-	lines = []line{usageTitle(spend, asOf, width)}
-	from, to := usageShownRange(start, len(content), capacity-1)
-	raised = make([]bool, 1, capacity)
-	if from > 0 {
-		lines, raised = append(lines, line{{text: fmt.Sprintf("↑ %d more", from), role: quietRole}}), append(raised, false)
-	}
-	for i := from; i < to; i++ {
-		lines, raised = append(lines, content[i]), append(raised, i >= top && i < end)
-	}
-	if to < len(content) {
-		lines, raised = append(lines, line{{text: fmt.Sprintf("↓ %d more", len(content)-to), role: quietRole}}), append(raised, false)
-	}
-	return lines, raised
-}
-
-// usageView is the shown view under its title, its blocks a blank line apart
-// and a spend row under its section, the line it starts at in a fold of
-// capacity lines, and the cursor's block as the lines [top, end). The quota
-// view draws only the selectable resets.
-func (m *model) usageView(capacity, width int) (content []line, start, top, end int) {
-	var blocks []usageBlock
-	if m.fold.usage.spend {
-		blocks = spendLines(*m.fold.usageHistory, width)
-	} else {
-		o := m.quotaDetails.offer
-		if ready, ok := o.(offerReady); ok {
-			o = offerFailed{}
-			if grants := m.selectableQuotaGrants(); len(grants) > 0 {
-				route := *ready.preparation.Route
-				route.Grants = grants
-				ready.preparation.Route = &route
-				o = ready
-			}
-		}
-		var rows []usageRow
-		if m.usage != nil {
-			rows = m.usageRows()
-		}
-		blocks = quotaLines(rows, m.quotaDetails.key, o, width, m.ground.raise == nil, m.now)
-	}
-	var focus int
-	for _, b := range blocks {
-		if len(content) > 0 && b.row == "" {
-			content = append(content, nil)
-		}
-		if b.cursor {
-			top, focus = len(content), len(content)+b.focus
-		}
-		content = append(content, b.lines...)
-		if b.cursor {
-			end = len(content)
+func (m *model) quotaBlocks(width int) []usageBlock {
+	o := m.quotaDetails.offer
+	if ready, ok := o.(offerReady); ok {
+		o = offerFailed{}
+		if grants := m.selectableQuotaGrants(); len(grants) > 0 {
+			route := *ready.preparation.Route
+			route.Grants = grants
+			ready.preparation.Route = &route
+			o = ready
 		}
 	}
-	if m.fold.usage.scrolled == [2]int{capacity, width} {
-		return content, usagePageStart(m.fold.usage.offset, len(content), capacity-1, 0, 0), top, end
+	var rows []usageRow
+	if m.usage != nil {
+		rows = m.usageRows()
 	}
-	start = usagePageStart(m.fold.usage.offset, len(content), capacity-1, top, end)
-	// A key into the price fold shows its effect however short the body (rule 7).
-	if focus > top {
-		start = usagePageStart(start, len(content), capacity-1, focus, focus+1)
-	}
-	return content, start, top, end
-}
-
-// usagePageStart is the first content line a page of total lines shows in room
-// lines, near offset, keeping the block [top, end) in view: whole when it
-// fits, else from its top down.
-func usagePageStart(offset, total, room, top, end int) int {
-	if total <= room {
-		return 0
-	}
-	last := total - room + 1
-	start := min(max(offset, 0), last)
-	if top == end {
-		return start
-	}
-	// The first start that shows the block's last line: from the top the `↓ n
-	// more` mark takes a line, below it the `↑ n more` mark too.
-	lowest := 0
-	if end > room-1 {
-		lowest = min(last, end-room+2)
-	}
-	return min(max(start, min(lowest, top)), max(lowest, top))
-}
-
-func usageShownRange(start, total, room int) (from, to int) {
-	if total <= room {
-		return 0, total
-	}
-	to = start + room
-	if start > 0 {
-		to--
-	}
-	if to < total {
-		to--
-	} else {
-		to = total
-	}
-	return start, max(start, to)
-}
-
-// usageTitle names the page's views, the shown one marked and the other a
-// pointer target; right ends at the right edge of min(width, 78).
-func usageTitle(spend bool, right string, width int) line {
-	title := line{{text: "usage", bold: true}}
-	for _, name := range []string{"quota", "spend"} {
-		title = append(title, span{text: "   "})
-		if (name == "spend") == spend {
-			title = append(title, span{text: "‹", role: goldRole}, span{text: name, bold: true}, span{text: "›", role: goldRole})
-			continue
-		}
-		other := line{{text: name, role: quietRole}}
-		other.mark(pointerTarget{kind: pointerUsageTab, value: name})
-		title = append(title, other...)
-	}
-	if right != "" {
-		title = append(title, span{text: strings.Repeat(" ", max(2, min(width, 78)-title.width()-ansi.StringWidth(right)))}, span{text: right, role: quietRole})
-	}
-	return title
-}
-
-type usageBlock struct {
-	lines  []line
-	cursor bool
-	row    string // a spend row's id; a row continues its section
-	focus  int    // the cursor block's line a short body keeps in view, 0 none
+	return quotaLines(rows, m.quotaDetails.key, o, width, m.ground.raise == nil, m.now)
 }
 
 // quotaLines paints the quota view: the legend, then a block per account,
@@ -642,9 +376,7 @@ func quotaLines(rows []usageRow, cursor string, o offer, width int, plain bool, 
 				lines = append(lines, g.row(w, plain, now)...)
 			}
 			if view.Provider == "Codex" {
-				for _, l := range usagePacked(bankedParts(view, age, now), width-g.indent) {
-					lines = append(lines, append(line{{text: g.pad}}, l...))
-				}
+				lines = appendUsagePacked(lines, bankedParts(view, age, now), width, g.pad)
 				if selected && view.BankedCount != nil && *view.BankedCount > 0 {
 					lines = append(lines, g.resets(o, now)...)
 				}
@@ -798,9 +530,7 @@ func (g quotaGrid) name(row usageRow, selected bool, age time.Duration, now time
 		for _, part := range parts[kept:] {
 			rest = append(rest, usageWords(part, quietRole))
 		}
-		for _, l := range usagePacked(rest, g.width-g.indent) {
-			lines = append(lines, append(line{{text: g.pad}}, l...))
-		}
+		lines = appendUsagePacked(lines, rest, g.width, g.pad)
 	}
 	return lines
 }
@@ -882,14 +612,8 @@ func (g quotaGrid) row(w pageWindow, plain bool, now time.Time) []line {
 
 func (g quotaGrid) resets(o offer, now time.Time) []line {
 	hanging := func(mark span, parts [][]span) []line {
-		var lines []line
-		for i, l := range usagePacked(parts, g.width-g.indent-2) {
-			lead := line{{text: g.pad + "  "}}
-			if i == 0 {
-				lead = line{{text: g.pad}, mark, {text: " "}}
-			}
-			lines = append(lines, append(lead, l...))
-		}
+		lines := appendUsagePacked(nil, parts, g.width, g.pad+"  ")
+		lines[0] = append(line{{text: g.pad}, mark, {text: " "}}, lines[0][1:]...)
 		return lines
 	}
 	switch o := o.(type) {
@@ -898,36 +622,26 @@ func (g quotaGrid) resets(o offer, now time.Time) []line {
 	case offerReady:
 		var lines []line
 		for _, grant := range o.preparation.Route.Grants {
-			expiry := usageWords("no expiry", inkRole)
+			marked := grant.Equal(*o.marked)
+			mark, style := span{text: " "}, quietRole
+			if marked {
+				mark, style = span{text: "›", role: goldRole}, inkRole
+			}
+			parts := [][]span{usageWords(cmp.Or(grant.Title, "banked reset"), style)}
+			if marked {
+				parts = append(parts, usageWords(cmp.Or(grant.Description, "coverage unavailable"), style))
+			}
+			expiry := usageWords("no expiry", style)
 			if grant.ExpiresAt != nil {
-				expiry = []span{{text: "expires"}, {text: usageDate(*grant.ExpiresAt, now.Local(), true)}}
+				expiry = []span{{text: "expires", role: style}, {text: usageDate(*grant.ExpiresAt, now.Local(), true), role: style}}
 			}
-			if grant.Equal(*o.marked) {
-				lines = append(lines, hanging(span{text: "›", role: goldRole},
-					[][]span{usageWords(quotaGrantTitle(grant), inkRole), usageWords(cmp.Or(grant.Description, "coverage unavailable"), inkRole), expiry})...)
-				continue
-			}
-			for i := range expiry {
-				expiry[i].role = quietRole
-			}
-			lines = append(lines, hanging(span{text: " "}, [][]span{usageWords(quotaGrantTitle(grant), quietRole), expiry})...)
+			lines = append(lines, hanging(mark, append(parts, expiry))...)
 		}
 		return lines
 	case offerFailed:
-		var lines []line
-		for _, l := range usagePacked([][]span{usageWords("reset details unavailable", quietRole)}, g.width-g.indent) {
-			lines = append(lines, append(line{{text: g.pad}}, l...))
-		}
-		return lines
+		return appendUsagePacked(nil, [][]span{usageWords("reset details unavailable", quietRole)}, g.width, g.pad)
 	}
 	return nil
-}
-
-func quotaGrantTitle(g api.QuotaGrant) string {
-	if g.Title == "" {
-		return "banked reset"
-	}
-	return g.Title
 }
 
 // bankedParts is a codex account's banked line, in parts: none at a count of
@@ -961,74 +675,6 @@ func bankedParts(view api.QuotaProfileView, account time.Duration, now time.Time
 	return parts
 }
 
-// usagePacked breaks parts, each a run of words, into lines at most width
-// cells wide: a part follows " · " while it fits, else starts a line, and a
-// part wider than a line breaks between its words. A gap takes the style of
-// the word before it.
-func usagePacked(parts [][]span, width int) []line {
-	var lines []line
-	var current line
-	join := func(gap string, word span) {
-		space := current[len(current)-1]
-		space.text = gap
-		current = append(current, space, word)
-	}
-	for _, part := range parts {
-		cells := len(part) - 1
-		for _, word := range part {
-			cells += ansi.StringWidth(word.text)
-		}
-		if len(current) > 0 && current.width()+3+cells <= width {
-			join(" · ", part[0])
-			for _, word := range part[1:] {
-				join(" ", word)
-			}
-			continue
-		}
-		if len(current) > 0 {
-			lines, current = append(lines, current), nil
-		}
-		for _, word := range part {
-			if len(current) > 0 && current.width()+1+ansi.StringWidth(word.text) <= width {
-				join(" ", word)
-				continue
-			}
-			if len(current) > 0 {
-				lines = append(lines, current)
-			}
-			word.text = ansi.Truncate(word.text, max(1, width), "…")
-			current = line{word}
-		}
-	}
-	if len(current) > 0 {
-		lines = append(lines, current)
-	}
-	return lines
-}
-
-// usageWords is text as words for the terminal. Labels come from hosts, so a
-// control character only separates words.
-func usageWords(text string, style role) []span {
-	var out []span
-	for _, word := range strings.Fields(displaytext.SingleLine(text)) {
-		out = append(out, span{text: word, role: style})
-	}
-	return out
-}
-
-// usageDate is a date in now's zone; the year joins a date outside now's.
-func usageDate(instant, now time.Time, clock bool) string {
-	instant = instant.In(now.Location())
-	layout := "Jan 2"
-	if instant.Year() != now.Year() {
-		layout += " 2006"
-	}
-	if clock {
-		layout += " 15:04"
-	}
-	return strings.ToLower(instant.Format(layout))
-}
-
 func refillClock(instant, now time.Time) string {
 	instant, now = instant.Local(), now.Local()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
@@ -1040,30 +686,4 @@ func refillClock(instant, now time.Time) string {
 	default:
 		return strings.ToLower(instant.Format("Jan 2"))
 	}
-}
-
-func usageSignificant(value float64) string {
-	if value > 0 {
-		// Rounded first, a carry moves up a unit: 999,996 reads 1.00M.
-		scale := math.Pow(10, math.Floor(math.Log10(value))-2)
-		value = math.Round(value/scale) * scale
-	}
-	unit := ""
-	for _, u := range []struct {
-		size float64
-		name string
-	}{{1e12, "T"}, {1e9, "B"}, {1e6, "M"}, {1e3, "K"}} {
-		if value >= u.size {
-			value, unit = value/u.size, u.name
-			break
-		}
-	}
-	decimals := 2
-	switch {
-	case value >= 100:
-		decimals = 0
-	case value >= 10:
-		decimals = 1
-	}
-	return strconv.FormatFloat(value, 'f', decimals, 64) + unit
 }

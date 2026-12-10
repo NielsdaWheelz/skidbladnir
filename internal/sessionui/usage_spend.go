@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -15,11 +16,32 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// spendLines paints the spend view: the range line and each filter that
-// narrows, then the total and the sections, a blank line apart. A row carries
-// its id and continues its section. The cursor rests on its row, else on the
-// first.
-func spendLines(v usageHistoryView, width int) []usageBlock {
+type spendAccount struct {
+	machine fleetclient.Machine
+	api.UsageHistoryAccount
+}
+
+// spendView is the spend view's range, filters and reads, kept while
+// the browser runs.
+type spendView struct {
+	days              int
+	machine, provider string // "" is every machine, every provider
+	account           spendAccount
+	cursor            string // the row id the cursor rests on
+	fleet, selected   []fleetclient.Machine
+	asOf              time.Time // the read's clock in the viewer's zone
+	generation        uint64
+	cancel            context.CancelFunc
+	sources           map[string]source // by machine handle, one per machine read
+	price             priceFold
+}
+
+type priceTarget struct {
+	model  string
+	priced bool
+}
+
+func spendLines(v spendView, width int) []usageBlock {
 	zone, wide := v.asOf.Location(), width >= 68
 	machines := v.counting()
 	page, marks := counted(v.sources, machines)
@@ -59,16 +81,16 @@ func spendLines(v usageHistoryView, width int) []usageBlock {
 		}
 		return *t.CostUSD
 	}
-	var pages []api.UsageHistory
+	var overrides []map[string]api.UsagePrice
 	var retained, incomplete [][]span
-	var coverage usageCoverage
+	var coverage spendCoverage
 	var top float64
 	for _, machine := range machines {
 		if _, marked := marks[machine.Handle]; marked {
 			continue
 		}
 		p := v.sources[machine.Handle].(sourceReady).page
-		pages, top = append(pages, p), max(top, cost(p.Totals))
+		overrides, top = append(overrides, p.PriceOverrides), max(top, cost(p.Totals))
 		start := p.From
 		if p.RetainedFrom != nil {
 			start = *p.RetainedFrom
@@ -99,7 +121,7 @@ func spendLines(v usageHistoryView, width int) []usageBlock {
 		case t.CostUSD == nil:
 			return span{text: "no price", role: quietRole}
 		}
-		text := usageDollars(*t.CostUSD, cents)
+		text := spendDollars(*t.CostUSD, cents)
 		if t.Reported < t.Records-t.Unpriced {
 			text = "≈" + text
 		}
@@ -118,10 +140,11 @@ func spendLines(v usageHistoryView, width int) []usageBlock {
 		return count(t.Tokens)
 	}
 	halves := func(t api.UsageHistoryTotals, top float64) int {
-		if cost(t) <= 0 {
+		dollars := cost(t)
+		if dollars <= 0 {
 			return 0
 		}
-		return max(1, int(math.Round(cost(t)/top*48)))
+		return max(1, int(math.Round(dollars/top*48)))
 	}
 	head := func(name string, costs bool) usageBlock {
 		l := line{{text: name, bold: true}}
@@ -156,17 +179,7 @@ func spendLines(v usageHistoryView, width int) []usageBlock {
 			}
 			l = line{lead, {text: cell(label, width-1-ansi.StringWidth(value.text)-ansi.StringWidth(lead.text)) + " "}, value}
 		}
-		lines := []line{l}
-		switch {
-		case note == "":
-		case wide && l.width()+2+ansi.StringWidth(note) <= width:
-			lines[0] = append(l, span{text: "  " + note, role: quietRole})
-		default:
-			for _, n := range usagePacked([][]span{usageWords(note, quietRole)}, width-2) {
-				lines = append(lines, append(line{{text: "  "}}, n...))
-			}
-		}
-		return usageBlock{lines: lines, row: id}
+		return usageBlock{lines: usageRowNote(l, width, wide, "  ", "  ", span{text: note, role: quietRole}), row: id}
 	}
 
 	switch {
@@ -230,19 +243,22 @@ func spendLines(v usageHistoryView, width int) []usageBlock {
 			}) {
 				provider = strings.ToLower(displaytext.SingleLine(model.Provider))
 			}
-			for _, p := range pages {
-				// A host prices a model under its trimmed name.
-				if _, ok := p.PriceOverrides[strings.TrimSpace(model.Label)]; ok {
+			// A host prices a model under its trimmed name.
+			name := strings.TrimSpace(model.Label)
+			for _, prices := range overrides {
+				if _, ok := prices[name]; ok {
 					priced++
 				}
 			}
 			switch {
-			case priced == len(pages):
+			case priced == len(overrides):
 				note = "your price"
 			case priced > 0:
-				note = fmt.Sprintf("your price on %d of %d", priced, len(pages))
+				note = fmt.Sprintf("your price on %d of %d", priced, len(overrides))
 			}
-			blocks = append(blocks, row("model "+model.Provider+" "+model.Label, provider, model.Label, halves(model.Totals, top), tokens(model.Totals), value(model.Totals, false), note))
+			block := row("model "+model.Provider+" "+model.Label, provider, model.Label, halves(model.Totals, top), tokens(model.Totals), value(model.Totals, false), note)
+			block.price = &priceTarget{model: name, priced: priced > 0}
+			blocks = append(blocks, block)
 		}
 
 		blocks = append(blocks, head("by kind", false))
@@ -262,7 +278,7 @@ func spendLines(v usageHistoryView, width int) []usageBlock {
 		notes = append(notes, usageWords("cost leaves out "+groupedDigits(t.Unpriced)+" of "+groupedDigits(t.Records)+" records with no price", faintRole))
 	}
 	if t.PremiumUSD > 0 {
-		notes = append(notes, usageWords("includes "+usageDollars(t.PremiumUSD, true)+" speed premium", faintRole))
+		notes = append(notes, usageWords("includes "+spendDollars(t.PremiumUSD, true)+" speed premium", faintRole))
 	}
 	// Without records the empty line already says that retention cut the range.
 	if t.Records > 0 {
@@ -334,13 +350,13 @@ func spendLines(v usageHistoryView, width int) []usageBlock {
 	return blocks
 }
 
-// usageCoverage is what the counted machines kept of the range: the earliest
+// spendCoverage is what the counted machines kept of the range: the earliest
 // and the latest instant from which one of them keeps its whole history.
-type usageCoverage struct{ first, full time.Time }
+type spendCoverage struct{ first, full time.Time }
 
 // bucket marks a day, or an hour of the rolling 24h, that retention cut: `not
 // kept` before every machine's history, `partial` before some machine's.
-func (c usageCoverage) bucket(p *api.UsageHistory, i int, zone *time.Location) string {
+func (c spendCoverage) bucket(p *api.UsageHistory, i int, zone *time.Location) string {
 	if !c.full.After(p.From) {
 		return ""
 	}
@@ -364,9 +380,9 @@ func (c usageCoverage) bucket(p *api.UsageHistory, i int, zone *time.Location) s
 	return ""
 }
 
-// usageDollars is a cost with separators: to the cent under $100 or with
+// spendDollars is a cost with separators: to the cent under $100 or with
 // cents, else whole dollars.
-func usageDollars(amount float64, cents bool) string {
+func spendDollars(amount float64, cents bool) string {
 	if amount > 0 && amount < 0.01 {
 		return "<$0.01"
 	}
@@ -387,51 +403,42 @@ func usageDollars(amount float64, cents bool) string {
 	return "$" + groupedDigits(dollars) + fraction
 }
 
-func (m *model) spendRows() (rows []string, at int) {
+func (m *model) spendRows() (rows []usageBlock, at int) {
 	_, width := m.usageSize()
 	at = -1
-	for _, b := range spendLines(*m.fold.usageHistory, width) {
+	for _, b := range spendLines(*m.spend, width) {
 		if b.cursor {
 			at = len(rows)
 		}
 		if b.row != "" {
-			rows = append(rows, b.row)
+			rows = append(rows, b)
 		}
 	}
 	return rows, at
 }
 
-// spendKeyTable is the spend view's acting keys in the order of their hints
-// and of the ? list.
-func (m *model) spendKeyTable() []key {
-	v := m.fold.usageHistory
+func (m *model) spendKeyTable() ([]key, bool) {
+	v := m.spend
 	rows, at := m.spendRows()
 	var keys []key
-	page, marks := counted(v.sources, v.counting())
-	if i := slices.IndexFunc(page.Models, func(r api.UsageHistoryRow) bool { return at >= 0 && rows[at] == "model "+r.Provider+" "+r.Label }); i >= 0 {
-		// The cursor names the fold's row, so a reply that takes it away closes the fold.
-		row, name := rows[at], strings.TrimSpace(page.Models[i].Label)
+	if at >= 0 && rows[at].price != nil {
+		// A reply that takes the cursor's model row away closes its price fold.
+		row, target := rows[at].row, *rows[at].price
 		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "set price…", rank: 1, act: func(m *model) tea.Cmd {
 			v.cursor = row
-			v.editPrice(name)
+			v.editPrice(target.model)
 			m.fold.usage.scrolled = [2]int{}
 			return nil
 		}})
-		// As the row's `your price`: a counted machine holds one.
-		if slices.ContainsFunc(v.counting(), func(machine fleetclient.Machine) bool {
-			_, marked := marks[machine.Handle]
-			ready, _ := v.sources[machine.Handle].(sourceReady)
-			_, priced := ready.page.PriceOverrides[name]
-			return !marked && priced
-		}) {
+		if target.priced {
 			keys = append(keys, key{keys: []string{"x"}, show: "x", label: "clear price", rank: 2, act: func(m *model) tea.Cmd {
 				v.cursor, m.fold.usage.scrolled = row, [2]int{}
-				return m.saveUsagePrice(usagePriceDraft{model: name, clear: true, targets: slices.Clone(v.selected)})
+				return m.savePrice(priceDraft{model: target.model, clear: true, targets: slices.Clone(v.selected)})
 			}})
 		}
 	}
 	for i, days := range []int{1, 7, 30, 90} {
-		k := key{keys: []string{strconv.Itoa(i + 1)}, act: func(m *model) tea.Cmd { v.days = days; return m.loadUsageHistory() }}
+		k := key{keys: []string{strconv.Itoa(i + 1)}, act: func(m *model) tea.Cmd { v.days = days; return m.loadSpend() }}
 		if i == 0 {
 			k.show, k.label, k.rank = "1–4", "24h/7d/30d/90d", 3
 		}
@@ -444,21 +451,21 @@ func (m *model) spendKeyTable() []key {
 			if at+1 < len(v.fleet) {
 				v.machine = v.fleet[at+1].Handle
 			}
-			return m.loadUsageHistory()
+			return m.loadSpend()
 		}})
 	}
 	keys = append(keys, key{keys: []string{"p"}, show: "p", label: "provider", rank: 5, act: func(m *model) tea.Cmd {
 		providers := []string{"", "Codex", "Claude"}
 		v.provider = providers[(slices.Index(providers, v.provider)+1)%len(providers)]
-		v.account = usageAccount{}
-		return m.loadUsageHistory()
+		v.account = spendAccount{}
+		return m.loadSpend()
 	}})
-	accounts := []usageAccount{{}}
+	accounts := []spendAccount{{}}
 	for _, machine := range v.selected {
 		if ready, ok := v.sources[machine.Handle].(sourceReady); ok {
 			for _, a := range ready.page.Accounts {
 				if v.provider == "" || v.provider == a.Provider {
-					accounts = append(accounts, usageAccount{machine, a})
+					accounts = append(accounts, spendAccount{machine, a})
 				}
 			}
 		}
@@ -466,19 +473,8 @@ func (m *model) spendKeyTable() []key {
 	if len(accounts) > 1 {
 		keys = append(keys, key{keys: []string{"a"}, show: "a", label: "account", rank: 6, act: func(m *model) tea.Cmd {
 			v.account = accounts[(slices.Index(accounts, v.account)+1)%len(accounts)]
-			return m.loadUsageHistory()
+			return m.loadSpend()
 		}})
 	}
-	keys = append(keys,
-		key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "step view", rank: 7, act: func(m *model) tea.Cmd { return m.stepUsageView(false) }},
-		key{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.stepUsageView(true) }})
-	if len(rows) > 1 {
-		keys = append(keys,
-			key{keys: []string{"up", "k"}, keepsResult: true, show: "↑↓ jk", label: "row", rank: 8, act: func(m *model) tea.Cmd { m.moveUsageCursor(-1); return nil }},
-			key{keys: []string{"down", "j"}, keepsResult: true, act: func(m *model) tea.Cmd { m.moveUsageCursor(1); return nil }})
-	}
-	return append(keys,
-		key{keys: []string{"pgup"}, keepsResult: true, show: "pgup pgdown", label: "scroll", act: func(m *model) tea.Cmd { m.scrollUsage(-1); return nil }},
-		key{keys: []string{"pgdown"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollUsage(1); return nil }},
-		key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 9, act: (*model).loadUsageHistory})
+	return keys, len(rows) > 1
 }

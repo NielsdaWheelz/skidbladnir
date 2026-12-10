@@ -34,7 +34,6 @@ type fold struct {
 	name, machine string
 	seeded        bool
 	branch        *branchDialog
-	usageHistory  *usageHistoryView
 	usage         usagePage
 	conversations *conversationPicker
 	browser       browserRowKey
@@ -241,7 +240,7 @@ func (m *model) formCondition() statusCondition {
 		}
 		return problem(m.form.refusal)
 	case foldUsage:
-		if v := m.fold.usageHistory; v != nil {
+		if v := m.pageSpend(); v != nil {
 			editing, _ := v.price.(priceEditing)
 			return problem(editing.draft.error)
 		}

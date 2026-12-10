@@ -42,17 +42,17 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 	case m.fold.lost != nil:
 		draft := m.fold.lost
 		draft.text = change(draft.text)
-	case m.fold.usageHistory != nil:
+	case m.fold.usage.spendEntered:
 		// A `mixed` or `unread` field holds no value, so the first character
 		// replaces it.
-		editing, ok := m.fold.usageHistory.price.(priceEditing)
+		editing, ok := m.spend.price.(priceEditing)
 		if !ok || strings.Trim(text, "0123456789.,") != "" {
 			return nil
 		}
 		d := &editing.draft
 		if next := change(d.fields[d.field]); next != d.fields[d.field] {
 			d.fields[d.field], d.touched[d.field], d.error = next, true, ""
-			m.fold.usageHistory.price = editing
+			m.spend.price = editing
 		}
 	case m.busy:
 	case m.fold.kind == foldNone && m.sessionSearch.typing:

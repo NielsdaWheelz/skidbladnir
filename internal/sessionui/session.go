@@ -152,7 +152,7 @@ type model struct {
 	usageNext     time.Time
 	usageDemand   []quotaDemand
 	quotaDetails  quotaDetails
-	usageHistory  *usageHistoryView
+	spend         *spendView
 	zone          *time.Location // the viewer's, from viewerZone
 	// sessionSearch is whether the search box has the keys, and the view and row
 	// a search returns to.
@@ -568,10 +568,10 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 	case usageMsg:
 		m.acceptUsage(message)
-	case usageHistoryMsg:
-		m.acceptUsageHistory(message)
-	case usagePriceMsg:
-		command = m.acceptUsagePrice(message)
+	case spendMsg:
+		m.acceptSpend(message)
+	case priceMsg:
+		command = m.acceptPrice(message)
 	case quotaPrepareMsg:
 		m.acceptQuotaPreparation(message)
 	case quotaRedeemMsg:

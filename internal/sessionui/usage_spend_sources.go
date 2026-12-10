@@ -16,26 +16,6 @@ import (
 	hostmachine "github.com/NielsdaWheelz/skidbladnir/internal/machine"
 )
 
-type usageAccount struct {
-	machine fleetclient.Machine
-	api.UsageHistoryAccount
-}
-
-// usageHistoryView is the spend view's range, filters and reads, kept while
-// the browser runs.
-type usageHistoryView struct {
-	days              int
-	machine, provider string // "" is every machine, every provider
-	account           usageAccount
-	cursor            string // the row id the cursor rests on
-	fleet, selected   []fleetclient.Machine
-	asOf              time.Time // the read's clock in the viewer's zone
-	generation        uint64
-	cancel            context.CancelFunc
-	sources           map[string]source // by machine handle, one per machine read
-	price             priceFold
-}
-
 type source interface{ source() }
 type sourceReading struct{}
 type sourceReady struct{ page api.UsageHistory }
@@ -45,8 +25,8 @@ func (sourceReading) source() {}
 func (sourceReady) source()   {}
 func (sourceFailed) source()  {}
 
-type usageHistoryMsg struct {
-	view       *usageHistoryView
+type spendMsg struct {
+	view       *spendView
 	generation uint64
 	machine    string
 	source     source
@@ -61,10 +41,10 @@ func viewerZone() *time.Location {
 	return time.UTC
 }
 
-// loadUsageHistory reads every machine of the machine filter again. The page
+// loadSpend reads every machine of the machine filter again. The page
 // names the filters and marks each machine reading before any reply.
-func (m *model) loadUsageHistory() tea.Cmd {
-	v := m.fold.usageHistory
+func (m *model) loadSpend() tea.Cmd {
+	v := m.spend
 	if v.cancel != nil {
 		v.cancel()
 	}
@@ -74,22 +54,20 @@ func (m *model) loadUsageHistory() tea.Cmd {
 			machines = []fleetclient.Machine{fallback}
 		}
 	}
-	v.fleet, v.selected = nil, nil
+	v.fleet = nil
 	for _, machine := range machines {
 		if machine.Handle != "" && !slices.ContainsFunc(v.fleet, func(seen fleetclient.Machine) bool { return seen.Handle == machine.Handle }) {
 			v.fleet = append(v.fleet, machine)
 		}
 	}
-	if !slices.ContainsFunc(v.fleet, func(machine fleetclient.Machine) bool { return machine.Handle == v.machine }) {
+	v.selected = v.fleet
+	if at := slices.IndexFunc(v.fleet, func(machine fleetclient.Machine) bool { return machine.Handle == v.machine }); at >= 0 {
+		v.selected = v.fleet[at : at+1]
+	} else {
 		v.machine = ""
 	}
-	for _, machine := range v.fleet {
-		if v.machine == "" || v.machine == machine.Handle {
-			v.selected = append(v.selected, machine)
-		}
-	}
 	if at := slices.IndexFunc(v.selected, func(machine fleetclient.Machine) bool { return machine.Handle == v.account.machine.Handle }); at < 0 {
-		v.account = usageAccount{}
+		v.account = spendAccount{}
 	} else {
 		v.account.machine = v.selected[at]
 	}
@@ -126,7 +104,7 @@ func (m *model) loadUsageHistory() tea.Cmd {
 				q.Del("at")
 				err = read()
 			}
-			msg := usageHistoryMsg{view: v, generation: generation, machine: machine.Handle, source: sourceReady{page}}
+			msg := spendMsg{view: v, generation: generation, machine: machine.Handle, source: sourceReady{page}}
 			if err != nil {
 				msg.source = sourceFailed{err}
 			}
@@ -136,38 +114,34 @@ func (m *model) loadUsageHistory() tea.Cmd {
 	return tea.Batch(commands...)
 }
 
-// acceptUsageHistory takes a reply for the current read. A price fold whose row
+// acceptSpend takes a reply for the current read. A price fold whose row
 // it takes away closes. Once every machine has answered, a cursor whose row did
 // not return takes the first row.
-func (m *model) acceptUsageHistory(message usageHistoryMsg) {
-	v := m.fold.usageHistory
+func (m *model) acceptSpend(message spendMsg) {
+	v := m.pageSpend()
 	if v != message.view || v.generation != message.generation {
 		return
 	}
 	v.sources[message.machine] = message.source
 	rows, at := m.spendRows()
-	if _, closed := v.price.(priceClosed); !closed && (at < 0 || rows[at] != v.cursor) {
+	if _, closed := v.price.(priceClosed); !closed && (at < 0 || rows[at].row != v.cursor) {
 		v.price = priceClosed{}
 	}
-	if !v.settled() {
+	if slices.ContainsFunc(v.selected, func(machine fleetclient.Machine) bool {
+		_, reading := v.sources[machine.Handle].(sourceReading)
+		return reading
+	}) {
 		return
 	}
 	v.cancel()
 	if at >= 0 {
-		v.cursor = rows[at]
+		v.cursor = rows[at].row
 	}
-}
-
-func (v *usageHistoryView) settled() bool {
-	return !slices.ContainsFunc(v.selected, func(machine fleetclient.Machine) bool {
-		_, reading := v.sources[machine.Handle].(sourceReading)
-		return reading
-	})
 }
 
 // counting is the machines the filter counts: an account's machine alone,
 // else every machine read. The others are read so that a can cycle.
-func (v *usageHistoryView) counting() []fleetclient.Machine {
+func (v *spendView) counting() []fleetclient.Machine {
 	if v.account.ID != "" {
 		return []fleetclient.Machine{v.account.machine}
 	}
