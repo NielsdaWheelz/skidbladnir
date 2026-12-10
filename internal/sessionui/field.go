@@ -224,7 +224,7 @@ func (hit fieldHit) same(other fieldHit) bool {
 func (hit fieldHit) press(x, y int, extend bool) {
 	marker := hit.marker
 	f := marker.owner
-	cell := textedit.Cell{Row: marker.cell.Row + y - hit.y, Col: marker.cell.Col + min(marker.width, x-hit.x)}
+	cell := textedit.Cell{Row: marker.cell.Row + y - hit.y, Col: marker.cell.Col + min(marker.width, max(0, x-hit.x))}
 	if f.mode == textedit.Line {
 		cell.Row = 0
 	}
