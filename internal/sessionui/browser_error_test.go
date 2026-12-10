@@ -153,9 +153,17 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 			}
 		})
 	}
+	t.Run("at minimum height", func(t *testing.T) {
+		m, _, _ := closeFixture(t, "host")
+		m.height = minimumHeight
+		m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+		if m.fold.kind != foldKeys {
+			t.Fatal("key map did not open at minimum height")
+		}
+	})
 }
 
-func TestR5GrantAfterRegrow(t *testing.T) {
+func TestRegrowRequiresFreshStatusFrame(t *testing.T) {
 	m := model{width: 80, height: 24, cursor: -1, ctx: t.Context(), ground: ground{noColor: true},
 		client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"})}
 	m.rebuild()
