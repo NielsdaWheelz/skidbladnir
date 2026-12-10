@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type projectActionMenu struct {
@@ -18,6 +19,7 @@ type projectActionMenu struct {
 	selected, scroll int
 	draft            api.ProjectAction
 	previous         *api.ProjectAction
+	name, command    field
 	field            int
 	problem          string
 }
@@ -99,33 +101,44 @@ func (p *passageView) projectActionKey(key tea.KeyPressMsg) tea.Cmd {
 	case "project-wait":
 		return nil
 	case "project-edit":
+		var input *field
+		switch menu.field {
+		case 0:
+			input = &menu.name
+		case 1:
+			input = &menu.command
+		}
 		switch k {
 		case "esc":
-			d.mode = "project"
+			if input == nil || !input.collapse() {
+				d.mode = "project"
+			}
+			return nil
+		case "ctrl+c":
+			if input != nil && input.clear() {
+				p.browser.selectField(nil)
+				p.receipt("cleared · cmd+z restores")
+			} else if menu.name.text() != "" || menu.command.text() != "" {
+				p.receipt("not closed · text remains")
+			} else {
+				d.mode = "project"
+			}
 			return nil
 		case "tab":
 			menu.field = (menu.field + 1) % 6
 		case "shift+tab":
 			menu.field = (menu.field + 5) % 6
 		case "ctrl+s":
-			return p.requestProjectAction("save", menu.draft)
+			draft := menu.draft
+			draft.Name, draft.Command = menu.name.text(), menu.command.text()
+			return p.requestProjectAction("save", draft)
 		default:
-			if menu.field < 2 {
-				target := &menu.draft.Name
-				if menu.field == 1 {
-					target = &menu.draft.Command
+			if input != nil {
+				if menu.field == 1 && k == "enter" {
+					input.paste("\n")
+					return nil
 				}
-				switch {
-				case k == "backspace":
-					r := []rune(*target)
-					if len(r) > 0 {
-						*target = string(r[:len(r)-1])
-					}
-				case menu.field == 1 && k == "enter":
-					*target += "\n"
-				case key.Text != "":
-					*target += key.Text
-				}
+				return p.browser.fieldEffect(input, input.key(tea.Key(key)))
 			} else if k == "space" || k == "enter" {
 				flags := []*bool{&menu.draft.RunOnWorktreeCreate, &menu.draft.Async, &menu.draft.RunOnSettle, &menu.draft.StopOnSettle}
 				flag := flags[menu.field-2]
@@ -153,12 +166,15 @@ func (p *passageView) projectActionKey(key tea.KeyPressMsg) tea.Cmd {
 		return p.requestProjectAction("inspect", row)
 	case "n":
 		menu.draft = api.ProjectAction{Async: true}
+		menu.name, menu.command = readerQuery("", 0), newField("", textedit.Lines, nil)
 		menu.previous = nil
 		menu.field = 0
 		d.mode = "project-edit"
 	case "e":
 		if active {
 			menu.draft = row
+			menu.name, menu.command = readerQuery(row.Name, 0), newField(row.Command, textedit.Lines, nil)
+			menu.draft.Name, menu.draft.Command = "", ""
 			menu.previous = &row
 			menu.field = 0
 			d.mode = "project-edit"
@@ -190,16 +206,26 @@ func (p *passageView) paintProjectActions(line func(int, string), width int) {
 	line(2, menu.view.Project)
 	if d.mode == "project-edit" {
 		labels := []string{"name", "command", "on worktree create", "async setup", "on settle", "stop on settle"}
-		values := []string{menu.draft.Name, strconv.QuoteToASCII(menu.draft.Command)}
-		for _, v := range []bool{menu.draft.RunOnWorktreeCreate, menu.draft.Async, menu.draft.RunOnSettle, menu.draft.StopOnSettle} {
-			values = append(values, strconv.FormatBool(v))
-		}
+		flags := [...]bool{menu.draft.RunOnWorktreeCreate, menu.draft.Async, menu.draft.RunOnSettle, menu.draft.StopOnSettle}
+		y := 4
 		for i, label := range labels {
 			prefix := "  "
 			if i == menu.field {
 				prefix = "› "
 			}
-			line(4+i, prefix+label+" · "+values[i])
+			prefix += label + " · "
+			switch i {
+			case 0:
+				p.paintReaderField(line, y, prefix, &menu.name, 1, menu.field == i, func() { menu.field = i })
+				y++
+			case 1:
+				rows := min(4, max(1, p.height-y-7))
+				p.paintReaderField(line, y, prefix, &menu.command, rows, menu.field == i, func() { menu.field = i })
+				y += rows
+			default:
+				line(y, prefix+strconv.FormatBool(flags[i-2]))
+				y++
+			}
 		}
 		p.keysPaint.words = "tab field · space toggle · ctrl+s save · esc back"
 		return

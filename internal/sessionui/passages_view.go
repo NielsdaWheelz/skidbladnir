@@ -947,9 +947,9 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if d := p.terminalDrawer; d != nil {
 			if d.mode == "project-edit" && d.project.field < 2 {
 				if d.project.field == 0 {
-					d.project.draft.Name += displaytext.SingleLine(event.Content)
+					d.project.name.paste(event.Content)
 				} else {
-					d.project.draft.Command += strings.ReplaceAll(strings.ReplaceAll(event.Content, "\r\n", "\n"), "\r", "\n")
+					d.project.command.paste(event.Content)
 				}
 			} else if d.mode == "live" {
 				if err := d.stage.Paste(d.ctx, event.Content); err != nil {
@@ -986,8 +986,8 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			return p, nil
 		}
 		if picker := p.attachmentPicker; picker != nil {
-			if picker.mime != "" && !picker.loading && !strings.ContainsRune(event.Content, 0) {
-				picker.path += event.Content
+			if picker.mime != "" && !picker.loading {
+				picker.path.paste(event.Content)
 			}
 			return p, nil
 		}

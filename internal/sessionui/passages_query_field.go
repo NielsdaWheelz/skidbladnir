@@ -19,9 +19,13 @@ func readerQuery(value string, maxBytes int) field {
 	})
 }
 
-func (p *passageView) paintReaderField(stage func(int, string), y int, prefix string, input *field, rows int, editable bool) {
+func (p *passageView) paintReaderField(stage func(int, string), y int, prefix string, input *field, rows int, editable bool, onPress ...func()) {
 	width := ansi.StringWidth(prefix)
-	for i, row := range input.paint(p.textW-width, min(rows, p.height-y), editable, nil) {
+	var focus func()
+	if len(onPress) > 0 {
+		focus = onPress[0]
+	}
+	for i, row := range input.paint(p.textW-width, min(rows, p.height-y), editable, focus) {
 		row = append(line{{text: prefix}}, row...)
 		p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, y+i)
 		stage(y+i, p.ground.renderLine(row))

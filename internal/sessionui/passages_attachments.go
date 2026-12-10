@@ -8,14 +8,13 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
-	"github.com/charmbracelet/x/ansi"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageAttachment struct {
@@ -39,7 +38,7 @@ type passageAttachmentPicker struct {
 	note          bool
 	row           int
 	mime          string
-	path          string
+	path          field
 	loading       bool
 	clipboardOnly bool
 	choices       []string
@@ -372,6 +371,20 @@ func (p *passageView) readPickerImage(picker *passageAttachmentPicker) tea.Cmd {
 
 func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.attachmentPicker
+	if picker.mime != "" && !picker.loading {
+		switch key.String() {
+		case "ctrl+c":
+			if picker.path.clear() {
+				p.browser.selectField(nil)
+				p.receipt("cleared · cmd+z restores")
+				return nil
+			}
+		case "esc":
+			if picker.path.collapse() {
+				return nil
+			}
+		}
+	}
 	if (key.String() == attachmentChord || key.String() == "esc" || key.String() == "ctrl+c") && picker.cancelCapture != nil {
 		picker.cancelCapture()
 	}
@@ -382,7 +395,7 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	if key.String() == "esc" {
 		if picker.mime != "" && !picker.loading {
-			picker.mime, picker.path = "", ""
+			picker.mime, picker.path = "", field{}
 		} else {
 			p.attachmentPicker = nil
 		}
@@ -418,6 +431,7 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 					return p.readPickerImage(picker)
 				}
 				picker.mime = picker.choices[picker.row]
+				picker.path = newField("", textedit.Lines, func(s string) bool { return !strings.ContainsRune(s, 0) })
 			} else if index := picker.row - len(picker.choices); index >= 0 && index < len(selected) {
 				return p.previewAttachment(selected[index])
 			} else if index := picker.row - firstRecovery; index >= 0 && index < len(recoveries) {
@@ -449,21 +463,10 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	switch key.String() {
-	case "backspace":
-		_, width := utf8.DecodeLastRuneInString(picker.path)
-		picker.path = picker.path[:len(picker.path)-width]
-	case "enter":
-		if picker.path == "" {
-			return nil
-		}
-		return p.preparePaths(picker, selectedFilePaths(picker.path))
-	default:
-		if !strings.ContainsAny(key.Text, "\x00\r\n") {
-			picker.path += key.Text
-		}
+	if key.String() == "enter" && picker.path.text() != "" {
+		return p.preparePaths(picker, selectedFilePaths(picker.path.text()))
 	}
-	return nil
+	return p.browser.fieldEffect(&picker.path, picker.path.key(tea.Key(key)))
 }
 
 func (p *passageView) preparePaths(picker *passageAttachmentPicker, paths []string) tea.Cmd {
@@ -546,6 +549,11 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 			p.fail("question file limit reached")
 			return nil
 		}
+		if event.pasted && picker.question.ResponseMode != "message" && slices.ContainsFunc(event.files, func(file passageAttachment) bool { return file.FileOnly }) {
+			discard()
+			p.fail("clipboard image could not be prepared for this answer")
+			return nil
+		}
 	} else if picker.queue != nil {
 		if !p.queueFormCurrent(picker.queue) || !p.attachmentsFit("queue", picker.queue.queueFiles(append(slices.Clone(picker.queue.queue.added), event.files...))) {
 			discard()
@@ -619,7 +627,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 		discard()
 		return nil
 	}
-	picker.mime, picker.path = "", ""
+	picker.mime, picker.path = "", field{}
 	picker.row = len(picker.choices) + len(p.selectedPickerFiles(picker)) - 1
 
 	if offer != nil {
@@ -673,11 +681,7 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 	}
 	if picker.mime != "" {
 		stage(3, "local file paths · one per line")
-		path := displaytext.SingleLine(strings.ReplaceAll(picker.path, "\n", " · "))
-		if width := ansi.StringWidth(path); width > p.textW-2 {
-			path = ansi.TruncateLeft(path, width-p.textW+3, "…")
-		}
-		stage(4, "> "+path)
+		p.paintReaderField(stage, 4, "> ", &picker.path, min(6, max(1, p.height-7)), !picker.loading)
 		p.paintModalFooter(stage, "enter attach · esc back")
 	} else {
 		var rows []string
