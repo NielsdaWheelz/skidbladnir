@@ -44,6 +44,7 @@ type launchEcho struct {
 type launchFlight struct {
 	receipt       launchReceipt
 	recall        *recallLaunch
+	parked        *createDraft
 	pending       string
 	busy          bool
 	settled       bool
@@ -274,6 +275,7 @@ func (m *model) submitLaunch(request fleetclient.Request) tea.Cmd {
 	f := &launchFlight{receipt: r, recall: m.captureRecall(request)}
 	m.form.submission = f
 	m.launches = append(m.launches, f)
+	m.rebuild()
 	m.receipt("starting on " + m.form.machine.Label)
 	return m.checkLaunch(f, data)
 }
@@ -562,6 +564,9 @@ func (m *model) updateLaunch(msg tea.Msg) (tea.Cmd, bool) {
 			cmds = append(cmds, m.checkLaunch(f, nil))
 		}
 		m.launches = slices.DeleteFunc(m.launches, m.clearSettledLaunch)
+		if len(v.flights) > 0 {
+			m.rebuild()
+		}
 		return tea.Batch(cmds...), true
 	case launchSettled:
 		return m.settleLaunch(v), true
@@ -588,23 +593,23 @@ func (m *model) settleLaunch(v launchSettled) tea.Cmd {
 	}
 	if v.action == launchUnknown {
 		reason := displaytext.SingleLine(v.reason)
-		if f.pending != reason && !foreground {
-			m.receipt(subject + " · " + reason)
+		if f.pending != reason {
+			if !foreground {
+				m.receipt(subject + " · " + reason)
+			}
+			f.pending = reason
+			m.rebuild()
 		}
-		f.pending = reason
 		return nil
 	}
-	if parked := m.parkedLaunch; parked != nil && parked.submission == f {
-		if v.saveErr != nil || v.keepDraft {
-			parked.submission = nil
-			parked.refusal = displaytext.SingleLine(v.reason)
-			if v.keepDraft && parked.focus != v.field {
-				parked.focus, parked.text, parked.pick.choice = v.field, "", nil
-			}
-		} else {
-			m.parkedLaunch = nil
+	if parked := f.parked; parked != nil && (v.saveErr != nil || v.keepDraft) {
+		parked.refusal = displaytext.SingleLine(v.reason)
+		if v.keepDraft && parked.focus != v.field {
+			parked.focus, parked.text, parked.pick.choice = v.field, "", nil
 		}
+		m.parkedCreates = append(m.parkedCreates, parkedCreate{id: r.Key.ID, form: *parked})
 	}
+	f.parked = nil
 	var command tea.Cmd
 	if v.action == launchAdopt {
 		m.rememberSession(f.recall)
@@ -616,7 +621,6 @@ func (m *model) settleLaunch(v launchSettled) tea.Cmd {
 			command = m.adoptDraftCreated(r.Key, value)
 		} else {
 			m.recordCreated(index, value.Session)
-			m.rebuild()
 			m.receipt(subject + " · created · open it from sessions")
 		}
 	} else {
@@ -643,6 +647,7 @@ func (m *model) settleLaunch(v launchSettled) tea.Cmd {
 	if m.clearSettledLaunch(f) {
 		m.launches = slices.DeleteFunc(m.launches, func(other *launchFlight) bool { return other == f })
 	}
+	m.rebuild()
 	return command
 }
 

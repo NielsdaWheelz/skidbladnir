@@ -197,13 +197,12 @@ func (s *Store) recordRecoveryOpen(ctx context.Context, tx *sql.Tx, id api.Insta
 	}
 	slot, err := scanRecoverySession(tx.QueryRowContext(ctx, selectRecoverySession+" WHERE instance=?", id))
 	if errors.Is(err, sql.ErrNoRows) {
-		if !managed && cwd == "" {
-			return nil // the terminal owner supplies the actual directory in its census
-		}
 		next := recoveryIntent{Kind: "unclassified", CWD: cwd, Server: server, Pane: pane, Reason: "foreground_unverified"}
 		switch {
 		case managed:
 			next.Kind, next.Reason = "managed", "original_launch_settings_unverified"
+		case cwd == "":
+			// A proved pane can open before its launch directory is known.
 		case effect.Receipt.Interface == "":
 			next.Kind, next.Reason = "shell", ""
 		case effect.Conversation != nil && (strings.EqualFold(effect.Conversation.Provider, "Codex") || strings.EqualFold(effect.Conversation.Provider, "Claude")):

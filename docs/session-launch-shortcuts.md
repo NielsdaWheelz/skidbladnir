@@ -6,7 +6,7 @@ applies to the desktop browser and direct `skid enter`, native and managed, incl
 
 | input in work | result |
 |---|---|
-| `ctrl+] n` | open the browser `N` draft with normal remembered defaults. if `N` would recover a parked launch, recover that same launch. bare browser `n` still opens a terminal draft. |
+| `ctrl+] n` | open the browser `N` draft with normal remembered defaults. parked launches stay in the browser’s pending launches section. bare browser `n` still opens a terminal draft. |
 | `ctrl+] c` | open “another like this” from the exact focused session. copy machine, directory, group and terminal or profile + launch mode. the fields remain editable. |
 | `esc` before submission | dismiss the form and return to the same work, caret, draft, scroll and drawer. if the origin ended, stay in browser chrome or return to the direct caller. show “session changed”. |
 | confirm a foreground create | use the existing create operation. once proved ready, visit the new session in the browser's current slot or replace the direct visit. the original process and its draft survive. `ctrl+] d` from the new direct visit returns to the original caller. |

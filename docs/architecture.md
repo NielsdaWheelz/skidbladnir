@@ -2281,7 +2281,9 @@ managed submission resolves the host's defaults revision before assigning
 its launch id. escape cancels a pending revision read and retires its reply.
 claude workspace approval prepares the exact account and folder before
 dispatch. once submitted, checking or parking the launch keeps the original
-request and id. `N` picks up a parked launch or approval. the first confirmed
+request and id. `N` opens a fresh form. the pending launches section has a row for each
+unconfirmed launch or parked workspace approval. enter checks the selected
+launch or resumes the selected approval form. the first confirmed
 creation updates the private recall record, including when the reader open
 remains pending. terminal, retained, forked and process-recovered drafts
 leave recall alone. scratch changes the last

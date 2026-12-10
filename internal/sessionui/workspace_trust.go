@@ -203,7 +203,7 @@ func (m *model) createTrustKeys() []key {
 		{keys: []string{"esc"}, show: "esc", label: escapeLabel, keep: true,
 			act: func(m *model) tea.Cmd {
 				if view.State == "unknown" {
-					return m.parkCreateDraft("approval parked · N checks the same decision")
+					return m.parkCreateDraft()
 				}
 				m.form.trust, m.form.trustOffset = nil, 0
 				return nil
