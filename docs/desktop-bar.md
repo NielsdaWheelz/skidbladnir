@@ -155,6 +155,8 @@ every other key does nothing.
 
 `a` (row actions) and `ctrl+]` are prefixes, not questions. after one, the keys row lists the continuations, for example `a then  r restart  k kill  esc`. the next key acts, and any key that isn't a continuation cancels.
 
+[the bounded prefix model](models/BrowserPrefix.tla) exhausted 26 states with tlc `ee917f6`. the retarget weakening violates `NoPrefixRetarget`, and the replay weakening violates `NoUnknownReplay`. the literal witness deliberately violates `NeverLiteral` by delivering a doubled native `ctrl+]` as one literal prefix byte. this checks ownership and consumption, not terminal timing.
+
 ### 4.5 grant
 
 this is `docs/models/Bar.tla`. enter performs only if all five hold:
