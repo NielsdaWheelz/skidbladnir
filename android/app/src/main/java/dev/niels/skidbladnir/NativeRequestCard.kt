@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -121,10 +122,13 @@ import androidx.compose.ui.unit.dp
         fields.isNotEmpty() && fields.all { field -> answers[field.id]?.let(field::fits) ?: !field.required } -> NativeAnswer.Fields(answers)
         else -> null
     }
-    AlertDialog(onDismissRequest = close, title = { Text(request.display.summary) }, text = {
+    val fullCommand = request.fullCommandLine()
+    val title: (@Composable () -> Unit)? = if (fullCommand == null) ({ Text(request.display.summary) }) else null
+    AlertDialog(onDismissRequest = close, title = title, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (fullCommand != null) SelectionContainer { Text(fullCommand, fontFamily = FontFamily.Monospace) }
             Text(request.display.context, color = Muted)
-            for (line in request.display.preview) Text(line)
+            if (fullCommand == null) for (line in request.display.preview) Text(line)
             if (request.display.details.isNotEmpty()) {
                 TextButton(onClick = { details = !details }) { Text(if (details) "Hide details" else "Details") }
                 if (details) SelectionContainer { Text(request.display.details) }

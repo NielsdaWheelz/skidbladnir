@@ -27,13 +27,15 @@ private val requestId = Regex("[a-zA-Z0-9_.-]{1,64}")
 private val requestNumber = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
 internal val requestJson = Json
 
+private fun displayControl(c: Int) = when (Character.getType(c)) {
+    Character.CONTROL.toInt(), Character.FORMAT.toInt(), Character.LINE_SEPARATOR.toInt(),
+    Character.PARAGRAPH_SEPARATOR.toInt(), Character.SURROGATE.toInt() -> true
+    else -> false
+}
+
 private fun String.displayText(limit: Int, multiline: Boolean = false): Boolean =
     encodeToByteArray().size <= limit && codePoints().allMatch { c ->
-        multiline && (c == '\t'.code || c == '\n'.code) || when (Character.getType(c)) {
-            Character.CONTROL.toInt(), Character.FORMAT.toInt(), Character.LINE_SEPARATOR.toInt(),
-            Character.PARAGRAPH_SEPARATOR.toInt(), Character.SURROGATE.toInt() -> false
-            else -> true
-        }
+        multiline && (c == '\t'.code || c == '\n'.code) || !displayControl(c)
     }
 
 private fun String.displayName() = isNotEmpty() && displayText(256)
@@ -76,6 +78,21 @@ internal sealed interface RequestBody {
 
 @Serializable(with = ReviewRequestCodec::class)
 internal data class ReviewRequest(val handle: String, val requester: Requester, val display: RequestDisplay, val body: RequestBody)
+
+/** Command data may exceed the display summary limit. Bring it into the scrollable card. */
+internal fun ReviewRequest.fullCommandLine(): String? {
+    val op = (body as? RequestBody.Approval)?.operation ?: return null
+    if (op.word("kind") != "command") return null
+    val text = (op.objectAt("command")?.get("text") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+    val line = buildString {
+        append("run ")
+        text.codePoints().forEachOrdered { c ->
+            if (displayControl(c) && c != '\n'.code && c != '\t'.code) append("\\u{").append(c.toString(16)).append('}')
+            else appendCodePoint(c)
+        }
+    }
+    return line.takeUnless { it == display.summary }
+}
 
 @Serializable private data class RequestDocument(val handle: String, val requester: Requester, val display: RequestDisplay,
     val kind: String, val approval: RequestBody.Approval? = null, val question: RequestBody.Question? = null)
