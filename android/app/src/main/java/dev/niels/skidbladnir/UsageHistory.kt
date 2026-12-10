@@ -286,7 +286,7 @@ internal fun UsageHistoryScreen(machines: List<PairedMachine>, controller: Skidb
                     Text(title, style = MaterialTheme.typography.titleMedium)
                     for (row in rows) {
                         Column {
-                            Text(if (row.provider.isEmpty()) row.label else AgentIdentity.model(row.provider, row.label).mark())
+                            Text(AgentIdentity.model(row.provider, row.label).mark())
                             val count = row.totals.tokens.quantity("token")
                             val cost = row.totals.costLabel()
                             Text(when {

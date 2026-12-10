@@ -1,10 +1,9 @@
 package dev.niels.skidbladnir
 
 /**
- * The phone's one owner of how an agent or profile is named (design language §5). [mark] spends one glyph
- * on the provider, for chips, facts and headings; [words] spends one word, for sentences, receipts and the session
- * sheet. Only this file composes a provider with a label, a model or an account state, and only it reads a provider's
- * wire spelling: every factory takes that spelling, "" for none.
+ * The phone's one owner of how an agent or profile is named (design language §5). [mark] spends one glyph on the
+ * provider, for chips, facts and headings; [words] spends one word, for sentences, receipts and the session sheet. Only
+ * it composes a provider with a label, a model or an account state, and only it reads a provider's wire spelling for display.
  */
 internal sealed interface AgentIdentity {
     fun mark(): String = when (this) {
@@ -27,7 +26,7 @@ internal sealed interface AgentIdentity {
     }
 
     companion object {
-        /** A configured profile. One without a provider, or with a provider this build cannot name, is plain. */
+        /** A profile without a provider ("") or with one this build cannot name is plain. */
         fun configured(provider: String, label: String): AgentIdentity = named(provider)?.let { Configured(it, label) } ?: Plain(label)
 
         /**
@@ -43,7 +42,7 @@ internal sealed interface AgentIdentity {
             }
         }
 
-        fun provider(provider: String): AgentIdentity = named(provider)?.let(::BareProvider) ?: Plain(provider)
+        fun provider(provider: String): AgentIdentity = named(provider)?.let(::BareProvider) ?: Plain(provider.lowercase())
 
         fun model(provider: String, model: String): AgentIdentity = named(provider)?.let { Model(it, model) } ?: Plain(model)
     }
@@ -56,7 +55,7 @@ private data object Unverified : AgentIdentity
 private data class BareProvider(val provider: NamedProvider) : AgentIdentity
 private data class Model(val provider: NamedProvider, val model: String) : AgentIdentity
 
-// Marks are text: system font fallback draws them, since the bundled faces carry none of the three (o4).
+// Marks are text: system font fallback draws them, since the bundled faces carry none of the three.
 private enum class NamedProvider(val mark: String, val word: String) {
     Codex("⬡", "codex"), Claude("✻", "claude"), Antigravity("✦", "agy"),
 }
