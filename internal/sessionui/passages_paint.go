@@ -55,6 +55,9 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
 	rows, caret := p.paintRows(width, height, ownsKeys)
+	if ownsKeys && caret == nil {
+		caret = p.ground.fieldCaret(p.panelFieldHits)
+	}
 	if h := p.pointerPress; h.target.kind != 0 && passageHitAt(p.pointerHits, h.x, h.y) != h {
 		p.pointerPressChanged = true
 	}
