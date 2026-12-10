@@ -311,7 +311,16 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		}
 	}
 	if p.canGoLive() && footer != "" {
-		footer = "ctrl+end live · " + footer
+		verb := "live"
+		if r := p.reading; r != nil {
+			switch {
+			case r.newBelow < 0:
+				verb = "new below"
+			case r.newBelow > 0:
+				verb = fmt.Sprintf("%d new below", r.newBelow)
+			}
+		}
+		footer = "ctrl+end " + verb + " · " + footer
 	}
 	if undo := p.triage.caption(); undo != "" && p.terminalDrawer == nil {
 		footer = strings.TrimSuffix("ctrl+z "+undo+" · "+footer, " · ")

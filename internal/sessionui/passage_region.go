@@ -23,6 +23,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		return nil
 	}
 	if r.kind == passageLatest {
+		if !r.page.Unchanged || p.parkedRoot != nil {
+			defer p.countNewBelow()
+		}
 		p.latestReading = false
 		if r.parked {
 			// Keep the original editor and effects bound to their visit. The
@@ -186,6 +189,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			default:
 				p.workCurrent = sameLive && same && wasCurrent
 				p.latest.Revision = ""
+				p.countNewBelow()
 				p.latestFailure, p.sourceProblem = "refreshing", "conversation window changed · refreshing"
 				return tea.Batch(p.read(passageLatest, "", nil), p.pollComposer())
 			}
@@ -299,6 +303,7 @@ func (p *passageView) showPage(page api.ReviewPage) {
 		}
 	}
 	p.book = b
+	p.countNewBelow()
 }
 
 func (p *passageView) highlight(parts []api.ReviewAnchor) bool {
