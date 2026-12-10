@@ -17,7 +17,7 @@ type InventoryCapture struct {
 type InventoryRow struct {
 	ID, Name, PaneID         string
 	PanePID, AttachedClients int
-	Title, CWD, Command      string
+	Title, CWD               string
 	SinglePane, RawAnchor    bool
 	// Format holds the raw #{@skid_…} values as tmux format lookup, and so every
 	// guard, sees them; it is the sample and is never projected. LocalSession
@@ -31,7 +31,7 @@ var metadataOptions = [...]string{"@skid_character", AutoNameOption, GroupOption
 const FamilyOption = "@skid_family_b64"
 
 // Keep field order in sync with parseRow.
-var rowFormat = "S" + inventoryFields("session_id", "session_name", "pane_id", "pane_pid", "session_attached", "pane_title", "pane_current_path", "pane_current_command") +
+var rowFormat = "S" + inventoryFields("session_id", "session_name", "pane_id", "pane_pid", "session_attached", "pane_title", "pane_current_path") +
 	inventoryFields(metadataOptions[:]...) + inventoryFields("session_windows", "window_panes") +
 	"#{m:* terminal-own *,#{pane_start_command}}|"
 
@@ -347,7 +347,7 @@ func parseRow(input []byte) (InventoryRow, []byte, error) {
 	if len(input) == 0 || input[0] != 'S' {
 		return InventoryRow{}, nil, &ProtocolError{Record: "inventory_row", Reason: "unexpected_marker"}
 	}
-	fields, rest, err := parseInventoryFields(input[1:], 17, "inventory_row")
+	fields, rest, err := parseInventoryFields(input[1:], 16, "inventory_row")
 	if err != nil {
 		return InventoryRow{}, nil, err
 	}
@@ -372,9 +372,9 @@ func parseRow(input []byte) (InventoryRow, []byte, error) {
 	}
 	return InventoryRow{
 		ID: fields[0], Name: fields[1], PaneID: fields[2], PanePID: pid, AttachedClients: attached,
-		Title: fields[5], CWD: fields[6], Command: fields[7], SinglePane: fields[14] == "1" && fields[15] == "1",
-		RawAnchor: fields[16] == "1",
-		Format:    SessionMetadata{Character: fields[8], AutoName: fields[9], Group: fields[10], Profile: fields[11], Objective: fields[12], Family: fields[13]},
+		Title: fields[5], CWD: fields[6], SinglePane: fields[13] == "1" && fields[14] == "1",
+		RawAnchor: fields[15] == "1",
+		Format:    SessionMetadata{Character: fields[7], AutoName: fields[8], Group: fields[9], Profile: fields[10], Objective: fields[11], Family: fields[12]},
 	}, rest, nil
 }
 

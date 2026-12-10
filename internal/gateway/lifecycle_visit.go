@@ -266,6 +266,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	var previousError string
 	var recovery sessions.RecoverySelectionBatch
 	var settlements sync.Map
+	var detached map[api.SessionBinding]bool
 	recoveryDue := true
 	for maintain := true; ctx.Err() == nil; {
 		read, cancel := context.WithTimeout(ctx, time.Second)
@@ -280,14 +281,15 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 			recoveryDue = errors.Is(observeErr, lifecycle.ErrCurrentChanged)
 			if observeErr == nil || recoveryDue {
 				recovery = batch
-				detached := make(map[api.SessionBinding]bool)
-				for _, row := range sample.existing {
-					binding, owned := row.Target.Binding.(api.OwnedBinding)
-					if owned && !sample.observed[binding] && batch.OwnsRaw(binding) {
-						detached[binding] = true
+				if err == nil {
+					detached = make(map[api.SessionBinding]bool)
+					for _, row := range sample.existing {
+						binding, owned := row.Target.Binding.(api.OwnedBinding)
+						if owned && !sample.observed[binding] && batch.OwnsRaw(binding) {
+							detached[binding] = true
+						}
 					}
 				}
-				g.current.PublishDetached(detached)
 				for _, job := range jobs {
 					key := job.Ref()
 					if _, active := settlements.LoadOrStore(key, struct{}{}); active {
@@ -304,13 +306,15 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 				g.logger.Debug("Recovery.ObservationFailed", "error", observeErr)
 			}
 		}
-		if err != nil && ctx.Err() == nil {
+		if err == nil {
+			g.current.PublishNative(detached, sample.observed)
+			previousError = ""
+		} else if ctx.Err() == nil {
+			g.current.PublishNative(detached, nil)
 			if message := err.Error(); message != previousError {
 				g.logger.Warn("Current.ReconciliationFailed", "error", message)
 				previousError = message
 			}
-		} else {
-			previousError = ""
 		}
 		if maintain {
 			select {
@@ -354,7 +358,6 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 		return nativeCurrentSample{}, err
 	}
 	inventory, sampleErr := g.sessions.ObserveCurrentNative(ctx)
-	authority := g.lifecycle.Capabilities()
 	var rows []lifecycle.LiveRow
 	sample := nativeCurrentSample{native: inventory, existing: existing, observed: make(map[api.SessionBinding]bool),
 		agy: make(map[api.SessionBinding]sessions.Session), agents: make(map[api.SessionBinding]api.Agent)}
@@ -381,26 +384,37 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 	}
 	probes.Wait()
 	for _, session := range inventory.Sessions {
-		display := apiSession(session, api.ScreenStatusProtocol)
+		open := session.Open()
+		target := api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID, Root: session.ObservedImportedRoot}
+		updateOnly := target.Root != "" && open.Kind != "direct"
+		if updateOnly {
+			// An admitted birth keeps its control surface; a visit rechecks eligibility.
+			open = api.SessionOpen{Kind: "direct", Target: &target}
+			session.Agent, session.Connection = nil, nil
+		}
+		display := apiSession(session, open)
 		row := lifecycle.LiveRow{
-			Target: api.LiveTarget{Address: api.LiveAddress{Enrollment: authority.Enrollment, Host: authority.Host}},
+			UpdateOnly: updateOnly,
 			CurrentRow: api.CurrentRow{
 				Name: display.TmuxName, Group: display.Group, Workspace: display.CWD, Status: &display.TerminalStatus,
 				ObservedAt: inventory.ObservedAt, Display: &display,
 			},
 		}
-		if display.Open.Kind == "direct" && display.Open.Target != nil {
-			owned := api.NewOwnedBinding(*display.Open.Target, "")
-			row.Target.Binding = api.ImportedBinding{Server: owned.Server, Session: owned.Session, Pane: owned.Pane, Birth: display.Open.Target.Root}
-			appendObserved(row, session)
-		}
 		for _, pane := range session.RawPanes {
 			if display.Open.Kind == "managed" && pane.PaneID == session.ActivePaneID {
 				continue
 			}
-			native := row
-			native.Target.Binding = api.NewOwnedBinding(api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: pane.PaneID}, pane.Generation)
-			appendObserved(native, session)
+			row.Target.Binding = api.NewOwnedBinding(api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: pane.PaneID}, pane.Generation)
+			appendObserved(row, session)
+		}
+		if target.Root != "" {
+			owned := api.NewOwnedBinding(target, "")
+			row.Target.Binding = api.ImportedBinding{Server: owned.Server, Session: owned.Session, Pane: owned.Pane, Birth: target.Root}
+			if !row.UpdateOnly || slices.ContainsFunc(existing, func(live lifecycle.LiveRow) bool {
+				return live.Phase == "active" && live.Target.Binding == row.Target.Binding
+			}) {
+				appendObserved(row, session)
+			}
 		}
 	}
 	if sampleErr != nil {
@@ -439,7 +453,7 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 		probes.Go(func() {
 			selection := g.agents.ObserveAgySelection(settings, session)
 			if selection != (sessionselection.Selection{}) {
-				agent := apiSession(session, api.ScreenStatusProtocol).Agent
+				agent := apiSession(session, session.Open()).Agent
 				agent.Selection = selection
 				publish(binding, *agent)
 			}

@@ -43,6 +43,7 @@ type CurrentService struct {
 	durable, revision uint64
 	agents            map[api.SessionBinding]api.Agent
 	detached          map[api.SessionBinding]bool
+	observed          map[api.SessionBinding]bool
 	workspace         WorkspaceCoverage
 	changed           chan struct{}
 }
@@ -72,12 +73,12 @@ func (s *CurrentService) PublishAgents(agents map[api.SessionBinding]api.Agent) 
 	s.publish()
 }
 
-// PublishDetached annotates existing open slots; it cannot admit a target.
-func (s *CurrentService) PublishDetached(detached map[api.SessionBinding]bool) {
+// PublishNative overlays existing open slots. Both maps must remain immutable.
+func (s *CurrentService) PublishNative(detached, observed map[api.SessionBinding]bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !maps.Equal(s.detached, detached) {
-		s.detached = detached
+	if !maps.Equal(s.detached, detached) || !maps.Equal(s.observed, observed) {
+		s.detached, s.observed = detached, observed
 		s.publish()
 	}
 }
@@ -149,7 +150,7 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 		s.mu.Unlock()
 		return api.CurrentPage{}, ErrCurrentCursorExpired
 	}
-	agents, workspace, detached := s.agents, s.workspace, s.detached
+	agents, workspace, detached, observed := s.agents, s.workspace, s.detached, s.observed
 	s.mu.Unlock()
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b api.CurrentRow) int {
@@ -176,9 +177,19 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 		if agent, ok := agents[target.Binding]; ok {
 			if _, managed := target.Binding.(api.ManagedBinding); managed {
 				rows[i].ManagedAgent = &agent
-			} else {
-				rows[i].Display = currentNativeDisplay(row.Display, agent)
+			} else if display := row.Display; display != nil && display.Agent != nil && display.Connection == nil &&
+				display.Agent.PaneID == agent.PaneID && display.Agent.PID == agent.PID &&
+				display.Agent.StartIdentity == agent.StartIdentity && display.Agent.Provider == agent.Provider {
+				enriched, foreground := *display, *display.Agent
+				foreground.Selection = agent.Selection
+				enriched.Agent = &foreground
+				rows[i].Display = &enriched
 			}
+		}
+		if binding, imported := target.Binding.(api.ImportedBinding); imported && !observed[binding] && rows[i].Display != nil {
+			display := *rows[i].Display
+			display.Foreground, display.ForegroundUnknown = "", true
+			rows[i].Display = &display
 		}
 	}
 	now := s.clock().UTC()
@@ -203,18 +214,6 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 	}
 	s.pages[key] = snapshot
 	return page, nil
-}
-
-func currentNativeDisplay(display *api.Session, agent api.Agent) *api.Session {
-	if display == nil || display.Agent == nil || display.Connection != nil ||
-		display.Agent.PaneID != agent.PaneID || display.Agent.PID != agent.PID ||
-		display.Agent.StartIdentity != agent.StartIdentity || display.Agent.Provider != agent.Provider {
-		return display
-	}
-	enriched, foreground := *display, *display.Agent
-	foreground.Selection = agent.Selection
-	enriched.Agent = &foreground
-	return &enriched
 }
 
 func compareCurrentRow(row api.CurrentRow, id string) int {
