@@ -174,14 +174,11 @@ func (m *model) statusPainted() bool {
 
 func (m *model) statusAtFooter() statusForeground {
 	foreground := m.statusForeground()
-	q, ok := foreground.(statusQuestion)
-	if !ok {
-		return foreground
-	}
-	if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
+	if q, ok := foreground.(statusQuestion); ok && m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
 		q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
+		return q
 	}
-	return q
+	return foreground
 }
 
 func (m *model) statusCanConfirm() bool {

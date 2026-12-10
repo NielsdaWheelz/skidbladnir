@@ -40,20 +40,20 @@ type tablePlacement struct {
 // in every layout. The stage ends above it.
 type windowFooter struct{ status, caption, hints int }
 
-// minimumHeight is one body row above the bar. Below it only enlarge paints.
-const minimumHeight = compositor.FooterRows + 1
+func (m *model) footer() windowFooter {
+	return windowFooter{status: m.height - compositor.FooterRows, caption: m.height - 2, hints: m.height - 1}
+}
 
 func (f windowFooter) body() int { return max(0, f.status) }
+
+// minimumHeight is one body row above the bar. Below it only enlarge paints.
+const minimumHeight = compositor.FooterRows + 1
 
 func statusHintRoom(width, count int) int {
 	if count > 0 && width >= len(issuesHint) {
 		return max(0, width-len(issuesHint)-2)
 	}
 	return width
-}
-
-func (m *model) footer() windowFooter {
-	return windowFooter{status: m.height - compositor.FooterRows, caption: m.height - 2, hints: m.height - 1}
 }
 
 func (m *model) inspectionSize() (int, int) {

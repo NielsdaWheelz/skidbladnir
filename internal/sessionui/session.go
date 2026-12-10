@@ -287,7 +287,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 	}
 	// Below the minimum only enlarge is painted. Input would act on nothing seen.
-	if _, height := m.windowSize(); height < minimumHeight {
+	if m.height < minimumHeight {
 		switch message.(type) {
 		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg:
 			return m, nil

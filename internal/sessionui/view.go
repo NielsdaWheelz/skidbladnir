@@ -259,7 +259,7 @@ func (m *model) paint() paintedBrowser {
 		}
 		return l
 	}
-	lines := make([]line, f.footer.hints+1)
+	lines := make([]line, m.height)
 	var y int
 	if f.strip {
 		lines[y] = margin(m.header(f.width))
@@ -334,7 +334,6 @@ func (m *model) View() tea.View {
 		m.chatPaint = stagePaint{}
 	}
 	if small {
-		// Nothing else is painted, so Update drops input that could act on it.
 		lines := make([]line, height)
 		if height > 0 {
 			lines[height-1] = line{{text: ansi.Truncate("enlarge", width, "…"), role: quietRole}}
