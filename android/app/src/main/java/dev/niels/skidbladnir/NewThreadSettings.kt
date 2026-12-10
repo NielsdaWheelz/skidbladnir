@@ -89,7 +89,6 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
     val effective = report.effective
     val active = effective.selection
     if (active != null) {
-        val label = profiles.firstOrNull(active::matches)?.label ?: active.profile
         val model = (form.options?.selection?.model ?: active.model).ifEmpty { "Provider model" }
         val effort = (form.options?.selection?.effort ?: active.effort).ifEmpty { "provider effort" }
         val source = when {
@@ -99,7 +98,7 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
             report.source == "remembered" -> "Last used"
             else -> "Provider default"
         }
-        Text("$source · $label · $model · $effort")
+        Text("$source · ${controller.profileIdentity(handle, active.profile, active.provider).mark()} · $model · $effort")
     } else if (report.unavailable.isNotBlank()) Text(report.unavailable, color = Muted)
     else if (explicitProfile == null) Text("Choose a launch profile or set a default.", color = Muted)
     val access = active?.let { selection -> profiles.singleOrNull(selection::matches) }?.access?.get(LaunchMode.Managed.wire)
@@ -154,7 +153,7 @@ private fun PreferenceEditor(
     val profile = profiles.singleOrNull { choice?.matches(it) == true }
     val editable = enabled && !saving
     val options = listOf(SessionFormChoice<String?>(null, "Inherit", editable)) +
-        profiles.map { SessionFormChoice<String?>(it.key.encoded, it.label, editable) }
+        profiles.map { SessionFormChoice<String?>(it.key.encoded, it.identity.mark(), editable) }
     SessionChoiceField("Profile", options, choice?.profile) { id ->
         selection = profiles.singleOrNull { it.key.encoded == id }?.let {
             if (choice?.matches(it) == true) choice else ThreadSelection(it.key.encoded, requireNotNull(it.provider).name, requireNotNull(it.accountScope))
@@ -327,7 +326,7 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
         title = { Text("Summary window") },
         text = {
             Column {
-                Text(profile.label + (if (profile.label == profileKey) "" else " ($profileKey)") + " · new conversations only")
+                Text("${profile.identity.mark()} · new conversations only")
                 OutlinedTextField(value = text, onValueChange = { text = it; problem = null },
                     label = { Text("Window in tokens") }, placeholder = { Text("Use profile default") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,

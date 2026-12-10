@@ -23,7 +23,7 @@ internal val ForgeFailure.launchRejection: GatewayFailure.Api? get() = when (thi
 
 internal sealed interface ForgeSurface {
     data object Form : ForgeSurface
-    data object Quota : ForgeSurface
+    data class Quota(val provider: AgentProvider) : ForgeSurface
     data object UsageHistory : ForgeSurface
     data class DirectoryPicker(val picker: WorkingDirectoryPickerState) : ForgeSurface
     data class Conversations(
