@@ -103,12 +103,10 @@ func (m *model) newGroup(row fleetclient.Row) *question {
 		switch {
 		case err != nil:
 			f.why = "use up to 64 characters · only interior ordinary spaces, no controls"
+		case label == current.Session.Group && label.IsUnassigned():
+			f.why = "already ungrouped · type a group"
 		case label == current.Session.Group:
-			if label.IsUnassigned() {
-				f.why = "already ungrouped · type a group"
-			} else {
-				f.why = "already in " + label.String() + " · type another group"
-			}
+			f.why = "already in " + label.String() + " · type another group"
 		}
 		return f
 	}

@@ -198,7 +198,9 @@ func TestRegrowRequiresFreshStatusFrame(t *testing.T) {
 			client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"})}
 		m.rebuild()
 		performed := 0
-		m.bar = &question{verb: "use", check: func(*model) barFacts { return barFacts{subject: "a reset"} },
+		m.bar = &question{verb: "use", check: func(*model) barFacts {
+			return barFacts{subject: "a reset", evidence: []string{"account details"}}
+		},
 			perform: func(*model) tea.Cmd { performed++; return nil }}
 		m.settleBar()
 		writeBarFrame(t, &m)
@@ -219,10 +221,43 @@ func TestRegrowRequiresFreshStatusFrame(t *testing.T) {
 		}
 		time.Sleep(enterQuiet)
 		m.Update(enter)
+		if performed != 0 || m.bar == nil || m.bar.said != "" {
+			t.Fatal("the second fresh enter must reveal the required evidence")
+		}
+		if caption := strings.TrimSpace(ansi.Strip(m.renderLine(m.barFrame.lines[1]))); caption != "account details" {
+			t.Fatalf("required evidence was not restored: %q", caption)
+		}
+		writeBarFrame(t, &m)
+		time.Sleep(enterQuiet)
+		m.Update(enter)
 		if performed != 1 || m.bar != nil {
-			t.Fatal("a fresh enter did not perform after the quiet interval")
+			t.Fatal("the third fresh enter did not perform after the evidence was written")
 		}
 	})
+}
+
+func TestParentReadPreservesEarlyPick(t *testing.T) {
+	m, _, _ := closeFixture(t, "host")
+	m.peers[0].Sessions[0].Slot = &api.RecoverySlotRef{SessionID: api.RecoverySessionID(api.NewUUID()), Revision: 1}
+	m.rebuild()
+	child, err := m.exactParentRow(m.selectedRow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	q := m.bar
+	m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	if q == nil || q.slot.selected.key != "top" {
+		t.Fatal("right did not select top level while the read was pending")
+	}
+	_, _, target := closeFixture(t, "host")
+	parent := api.ParentEndpoint{Target: target, SessionID: api.RecoverySessionID(api.NewUUID()), Incarnation: child.Incarnation}
+	m.Update(parentReadMsg{q: q, move: &parentMove{origin: child}, request: api.ReparentRequest{
+		Expected: api.ParentBinding{Child: child, Parent: &parent, Revision: "first"},
+	}})
+	if m.bar != q || q.slot.selected.key != "top" {
+		t.Fatal("the parent read overwrote the pick")
+	}
 }
 
 func TestRefusedEnterCannotStopParentRecovery(t *testing.T) {
@@ -250,6 +285,7 @@ func TestRefusedEnterCannotStopParentRecovery(t *testing.T) {
 		parent := api.ParentEndpoint{Target: target, SessionID: api.RecoverySessionID(api.NewUUID()), Incarnation: child.Incarnation}
 		hub := m.peers[0].LifecycleAuthority.HostIdentity
 		hub.Protocol = api.LifecycleProtocol
+		time.Sleep(enterQuiet / 2)
 		m.Update(parentReadMsg{q: q, move: move, active: &api.ReparentReceipt{
 			Phase: "preparing", Hub: hub, Operation: api.OperationKey{Incarnation: hub.StoreIncarnation, ID: api.NewUUID()},
 			Request: api.ReparentRequest{Hub: hub, Fleet: strings.Repeat("a", 64),
@@ -260,7 +296,7 @@ func TestRefusedEnterCannotStopParentRecovery(t *testing.T) {
 			t.Fatal("parent read did not open an admissible stop question")
 		}
 		writeBarFrame(t, &m)
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(enterQuiet / 2)
 		m.Update(enter)
 		if m.bar != stop || m.busy {
 			t.Fatal("autorepeat from the refused move dispatched stop")

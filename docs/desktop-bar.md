@@ -117,6 +117,12 @@ while asking:
   4. nothing.
 - **keys row**: `enter VERB` first, then `tab next` (only with more than one slot), then `←→ choose` (only on a pick), then `esc cancel` last.
 
+cut 2 supersedes three paint details in `cut2.md`.
+
+- `barClip` clips hints from the right, so `esc cancel` is clipped first (below about 34 columns on the parent pick). esc still cancels.
+- evidence paints as one ink span, including separators and labels.
+- the parent pick paints `‹—›` while checking and before a choice is made.
+
 ### 4.3 material
 
 - the lip in column 0 of the status row is a gold `▌` while the bar holds the keys.
@@ -186,7 +192,8 @@ the bar retires in the same update that dispatches the effect.
   - a visible effect needs no receipt. an invisible one gets a receipt for 1.5 s.
   - a failure stays until the next command.
 - cut 2 reports rejected writes in status. reopening a question for a slot-fixable refusal is deferred to cut 4 (§6.3).
-- a parent read carries its `*question` and lands only while that question is open. a write completes its own status operation after the question retires.
+- a parent read carries its `*question` and lands only while that question is open. it seeds the current parent only if the filter and selection are empty. if the read retires the question, it arms the enter latch. a write completes its own status operation after the question retires.
+- an unconfirmed move says `moving X unconfirmed · press p to check`, superseding `cut2.md:196`. `p` asks the hub for an active grant and may open a fresh pick if the previous move has settled.
 - after a perform, the browser keeps the keys. the owner moves them when the effect settles:
   - close: the list, at the successor.
   - create: the new session, whose opening drops early input (`pane_opening.go:295-303`).

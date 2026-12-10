@@ -4,22 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
-// Keep the sealed hub request and its key until its disposition is known.
 type parentMove struct {
-	request  api.ReparentRequest
-	key      api.OperationKey
-	phase    string
-	stopping bool
-	origin   api.ParentEndpoint
-	opener   string
-	// A delayed reply still names the move as it was presented.
-	subject string
+	request api.ReparentRequest
+	key     api.OperationKey
+	phase   string
+	origin  api.ParentEndpoint
+	opener  string
 }
 
 type parentReadMsg struct {
@@ -32,6 +29,8 @@ type parentReadMsg struct {
 
 type parentWriteMsg struct {
 	move      *parentMove
+	subject   string
+	verb      string
 	operation statusOperation
 	receipt   api.ReparentReceipt
 	rejected  bool
@@ -103,12 +102,13 @@ func (m *model) onParentRead(msg parentReadMsg) {
 	move, r := msg.move, msg.active
 	if msg.err == nil && r == nil {
 		move.request = msg.request
-		if s := msg.q.slot; s.query == "" {
+		if s := msg.q.slot; s.query == "" && s.selected.key == "" {
 			s.selected = m.boundParentOption(msg.request.Expected.Parent)
 		}
 		return
 	}
 	m.bar = nil
+	m.enterUntil = m.now.Add(enterQuiet)
 	switch {
 	case msg.err != nil:
 		m.fail(msg.err.Error())
@@ -122,9 +122,7 @@ func (m *model) onParentRead(msg parentReadMsg) {
 
 func (m *model) sendParent(move *parentMove, verb string) tea.Cmd {
 	m.busy = true
-	move.stopping = verb == "stop"
 	subject := m.boundParentOption(&move.request.Expected.Child).label
-	move.subject = subject
 	var text string
 	switch verb {
 	case "stop":
@@ -138,7 +136,7 @@ func (m *model) sendParent(move *parentMove, verb string) tea.Cmd {
 	client, ctx := m.client, m.ctx
 	request, key := move.request, move.key
 	return func() tea.Msg {
-		msg := parentWriteMsg{move: move, operation: operation}
+		msg := parentWriteMsg{move: move, subject: subject, verb: verb, operation: operation}
 		if verb == "stop" {
 			msg.receipt, msg.err = client.AbortReparent(ctx, key, request)
 		} else {
@@ -160,35 +158,29 @@ func (m *model) sendParent(move *parentMove, verb string) tea.Cmd {
 func (m *model) onParentWrite(msg parentWriteMsg) tea.Cmd {
 	m.busy = false
 	move, r := msg.move, msg.receipt
-	subject := move.subject
+	subject, stopping := msg.subject, msg.verb == "stop"
 	var result statusResult
 	switch {
 	case msg.rejected || msg.err == nil && r.Historical:
 		act := "moving "
-		if move.stopping {
+		if stopping {
 			act = "stopping "
 		}
 		result = statusFailure{"the hub refused " + act + subject + " · press p to check again"}
+	case msg.err != nil && stopping:
+		result = statusUnconfirmed{"stop unconfirmed · press p to check " + subject}
 	case msg.err != nil:
-		if move.stopping {
-			result = statusUnconfirmed{"stop unconfirmed · press p to check " + subject}
-		} else {
-			result = statusUnconfirmed{"moving " + subject + " unconfirmed · press p to finish"}
-		}
+		result = statusUnconfirmed{"moving " + subject + " unconfirmed · press p to check"}
 	case r.Phase == "aborted":
-		if move.stopping || move.phase == "aborting" {
+		if stopping || move.phase == "aborting" {
 			result = statusReceipt{"stopped moving " + subject}
 		} else {
 			result = statusFailure{subject + " didn't move · " + r.Reason}
 		}
 	case r.Phase != "done":
 		result = statusFailure{"moving " + subject + " is " + r.Phase + " · press p to finish"}
-	case move.stopping:
-		dest := "top level"
-		if r.Request.Next != nil {
-			dest = m.parentDestination(r.Request.Next)
-		}
-		result = statusFailure{"too late to stop · " + subject + " is " + dest}
+	case stopping:
+		result = statusFailure{"too late to stop · " + subject + " is " + strings.TrimPrefix(m.parentDestination(r.Request.Next), "to ")}
 	case move.request.Expected.Child != move.origin:
 		result = statusReceipt{subject + "'s move settled · press p for " + move.opener}
 	}

@@ -715,12 +715,10 @@ func (m *model) onAction(msg actionMsg) tea.Cmd {
 		switch request.Operation {
 		case "rename", "group":
 			switch {
+			case failure.Dispatch == "unknown" && request.Operation == "rename":
+				outcome = statusUnconfirmed{"rename of " + subject + " unconfirmed · check its name in the list"}
 			case failure.Dispatch == "unknown":
-				if request.Operation == "rename" {
-					outcome = statusUnconfirmed{"rename of " + subject + " unconfirmed · check its name in the list"}
-				} else {
-					outcome = statusUnconfirmed{"group change for " + subject + " unconfirmed · check the list"}
-				}
+				outcome = statusUnconfirmed{"group change for " + subject + " unconfirmed · check the list"}
 			case failure.Code == "SessionNotFound":
 				outcome = statusReceipt{subject + " is gone"}
 			case failure.Code == "SessionNameChanged":
