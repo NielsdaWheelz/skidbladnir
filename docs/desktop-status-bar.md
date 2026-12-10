@@ -54,7 +54,7 @@ land the window contract first, then cut over actions, reader/checkout and compo
 | code owner | designer | files under `internal/` | acceptance |
 |---|---|---|---|
 | window | status copy | `sessionui/{status,session,view,layout,keys}.go` | shared presenter, issue list, command clearing and interrupt key adapter. literal, monochrome-readable copy. |
-| actions | confirmation copy | `sessionui/{branch,fold,create_worktrees,usage_details,reader,rail}.go` | target and keys visible. reuse `fleetclient.ClosePlan`, `CloseReport` and existing identity checks. |
+| actions | confirmation copy | `sessionui/{branch,fold,create_worktrees,usage_quota,reader,rail}.go` | target and keys visible. reuse `fleetclient.ClosePlan`, `CloseReport` and existing identity checks. |
 | reader/checkout | reading and editing | `sessionui/passages_paint.go`, reader panels, `checkout_diff*.go`, `side*.go` | shared placement in reader, quote editor and base picker. preserve transcript and focus. |
 | compositor | terminal layout | `compositor/{client.go,compositor.conf}`, `sessionui/reader_terminal.go` | predicted and actual pane rectangles agree. shell owns its ordinary keys. |
 

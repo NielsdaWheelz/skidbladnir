@@ -167,7 +167,7 @@ var commandHelp = [...]struct{ name, text string }{
   expand settled for recent settlements. show more opens that group's agent history.
   shift+r opens saved agent history. f filters by lifecycle or closed only.
   / searches, space previews and enter revalidates and opens the selection.
-  shift+u shows usage and its history. click a changed file to read its diff.
+  shift+u shows quota and spend. click a changed file to read its diff.
   e opens the folder in your editor. ctrl+] then d detaches
   and ctrl+] then x reviews closing the viewed session and its descendants.
   from the list, ctrl-d detaches the terminal. ? lists the keys.
