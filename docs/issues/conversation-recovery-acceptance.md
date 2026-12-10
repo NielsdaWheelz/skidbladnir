@@ -22,6 +22,10 @@ on macbook a read-only probe recovered settings for ten running codex processes.
 
 a private stock claude session exercised that choice from the public cli. after terminal loss, choosing the current profile reopened the original thread on the same slot under a new pid. observing the original operation returned its opened receipt. the recovered terminal displayed the original transcript and sent zero model requests. the fixture and checkout were removed. macbook evidence `skid-native-session-recovery-20261210-owner-r2/native-recovery.json` has sha256 `7727492c1d2402d090f7e16961997a2085a21cd3667d585f9c793905cd003f95`.
 
+a private format-4 gateway upgraded with the installed wrappers and retained all three foreground processes. after loss of both private tmux servers, codex and claude reopened their original conversations with fresh pids in the same slots. the duplicate title stayed in the picker. selecting an occupied conversation refused a second writer. quitting claude returned its slot to a ready shell and released the writer. the rehearsal sent zero model requests and removed its private resources. macbook evidence `skid-native-session-recovery-20261210-green-r16/native-recovery.json` has sha256 `20760c308439041274f1d923daee3d9c64d8e4ec9e9bf7985721b1f4b9ba2fe7`.
+
+under heavy host load, initial codex adoption took nearly three minutes. direct title lookups during the same rehearsal finished in about two seconds. the gateway retried and converged without intervention. the cause of the delay is open. a timed gateway observation that accounts for the gap between a live title and its durable id would resolve it.
+
 fleet acceptance remains open until an installed gateway adopts the existing live sessions, ordinary launches on the enrolled hosts supply reproducible settings, and the owner can resolve the old slots without duplicating a writer. the december 10 work authorized a merge only.
 
 ## earlier qualification
