@@ -4,4 +4,8 @@ on december 9, 2026, macbook's older tmux server had dozens of live private shel
 
 registered terminals now use the exact private generation for survival, reattach, and close. losing the outer pane leaves the same terminal open and visibly detached. outer workspace recovery must not spawn a replacement for that generation.
 
-pre-cutover panes that never received a binding remain a separate cleanup. the december 10 utc audit found 63 such shells without child processes and the live codex chat `diagnose test host routing`, root `01a25832-60ae-76e0-ade3-553c7cc4b47e`. none should be guessed into a slot or batch closed. attach to the existing exact private pane for the chat, and review the shell dispositions separately. resolution means each original pane is either reachable by exact identity or deliberately closed without losing saved work.
+the december 10 utc audit found 63 unbound shells without child processes and the live codex chat `diagnose test host routing`, root `01a25832-60ae-76e0-ade3-553c7cc4b47e`. an isolated macbook probe showed that a graceful anchor disconnect can leave the private pane alive while the old hook looks up another session. it did not establish the trigger for every historical pane.
+
+the owner authorized closing the 64 reviewed panes on december 10. all 64 exact panes and their processes exited. both tmux servers kept their identities, every other pane from the before sample remained, and the original codex transcript bytes were unchanged.
+
+close this issue once the fixed gateway and clients are rolled out. the old installed build can still lose an anchor and hide a registered terminal.
