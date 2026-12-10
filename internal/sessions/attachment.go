@@ -69,7 +69,7 @@ func (manager *Manager) observeBoundRawTerminal(ctx context.Context, binding api
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
 		return Session{}, nil, managedworker.ErrSessionProtocol
 	}
-	if session.ForegroundFailed() {
+	if session.ActiveProcessFailed() {
 		return Session{}, nil, ErrTerminalUnavailable
 	}
 	session.activeRawOwner = &raw.RawOwner
@@ -133,7 +133,7 @@ func (manager *Manager) observeTerminalVisit(ctx context.Context, live api.LiveT
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
 		return TerminalVisit{}, Session{}, managedworker.ErrSessionProtocol
 	}
-	if session.ForegroundFailed() {
+	if session.ActiveProcessFailed() {
 		return TerminalVisit{}, Session{}, ErrTerminalUnavailable
 	}
 	visit.rootPID = session.directPID
@@ -165,7 +165,7 @@ func (manager *Manager) observeImportedView(ctx context.Context, server tmuxclie
 	if s.Agent != nil && s.Agent.WorkerSocket != "" {
 		return Session{}, tmuxclient.PaneTarget{}, managedworker.ErrSessionProtocol
 	}
-	if s.ForegroundFailed() {
+	if s.ActiveProcessFailed() {
 		return Session{}, tmuxclient.PaneTarget{}, ErrTerminalUnavailable
 	}
 	if s.directRoot != target.Root || s.Open().Kind != "direct" {

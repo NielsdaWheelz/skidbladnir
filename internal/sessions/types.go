@@ -140,9 +140,9 @@ func (session Session) Open() api.SessionOpen {
 	return open
 }
 
-// ForegroundFailed reports that this sample could not identify the active
-// pane's foreground process. Agent and Connection are then unknown, not absent.
-func (session Session) ForegroundFailed() bool { return session.activeProcessFailed }
+// ActiveProcessFailed reports an error sampling the active pane's foreground
+// process. Agent and Connection are then unknown. A missing leader is not an error.
+func (session Session) ActiveProcessFailed() bool { return session.activeProcessFailed }
 
 type ObservedSession struct {
 	ObservedAt time.Time

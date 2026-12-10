@@ -214,7 +214,8 @@ internal sealed interface TerminalBinding {
     val parentRevision: String? = null,
     val previous: List<SessionLifetime> = emptyList(),
     val cwd: String? = null,
-    @SerialName("foreground") private val directForeground: String? = null,
+    /** The host supplies this for a direct pane. [currentDisplay] sets it from the bound pane for an owned row. */
+    val foreground: String? = null,
     val agent: AgentRuntime? = null,
     val status: StatusPresentation,
     val terminalStatus: TerminalStatus? = null,
@@ -232,8 +233,6 @@ internal sealed interface TerminalBinding {
         terminalStatus.source == "native" && terminalStatus.reason == "recognized" && agent?.provider == AgentProvider.Antigravity
     }
     val parent: SessionLifetime? get() = reportedParent.takeUnless { parentUnresolved }
-    /** The host reports a direct pane's foreground on the session and an owned pane's on that pane; [currentDisplay] narrows a bound row to its one pane. */
-    val foreground: String? get() = directForeground ?: rawPanes.singleOrNull()?.foreground
     val managedLiveTarget: LifecycleLiveTarget? get() = lifecycleTargets.singleOrNull {
         it.binding is LifecycleBinding.Managed && it.binding.conversation == conversationId
     }

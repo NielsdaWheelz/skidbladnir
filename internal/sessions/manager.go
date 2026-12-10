@@ -176,29 +176,24 @@ func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample,
 		return NativeSample{}, err
 	}
 	settings := manager.settings.Load()
-	shellImage, _ := filepath.EvalSymlinks(settings.shellPath)
-	shellName := filepath.Base(shellImage)
+	var shellName string
+	if shellImage, err := filepath.EvalSymlinks(settings.shellPath); err == nil {
+		shellName = filepath.Base(shellImage)
+	}
 	rows := make([]Session, 0, len(capture.Rows))
 	for _, row := range capture.Rows {
 		if ctx.Err() != nil {
 			return NativeSample{}, ctx.Err()
 		}
 		session := enrichOwnedSession(capture.Server, row, settings, owners[row.ID])
-		// One sample per pane, the active pane's reused, and no bracket. The
-		// shell is at its prompt while it leads its tty's foreground group under
-		// its own image name; a path compare would read every shell busy once an
-		// upgrade replaces its file.
+		// Reuse the active pane's sample so its agent and foreground agree.
 		for i, owner := range owners[row.ID] {
 			shell, fg := processinfo.PID(owner.ShellPID), session.activeProcess
 			if session.activeRawOwner == nil || session.activeRawOwner.PaneID != owner.PaneID {
 				fg, _ = paneForeground(shell)
 			}
-			switch {
-			case fg == nil:
-				session.RawPanes[i].ForegroundUnknown = true
-			case fg.PID != shell || imageName(*fg) != shellName:
-				session.RawPanes[i].Foreground = imageName(*fg)
-			}
+			pane := &session.RawPanes[i]
+			pane.Foreground, pane.ForegroundUnknown = classifyForeground(fg, shell, shellName)
 		}
 		session.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
 		rows = append(rows, session)
@@ -206,8 +201,19 @@ func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample,
 	return NativeSample{ObservedAt: time.Now().UTC(), Sessions: rows, capture: capture, owners: owners}, nil
 }
 
-// imageName is o's executable base name without Linux's " (deleted)" mark,
-// which every process still running a file an upgrade replaced carries.
+// shellName is empty when the configured shell path could not be resolved.
+func classifyForeground(fg *processinfo.Observation, shell processinfo.PID, shellName string) (string, bool) {
+	if fg == nil || fg.PID == shell && shellName == "" {
+		return "", true
+	}
+	name := imageName(*fg)
+	if fg.PID == shell && name == shellName {
+		return "", false
+	}
+	return name, false
+}
+
+// Linux marks a running executable's image " (deleted)" when it is unlinked.
 func imageName(o processinfo.Observation) string {
 	return strings.TrimSuffix(o.ExecutableBase(), " (deleted)")
 }
@@ -254,7 +260,7 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 // enrichSession projects one inventory row of server and one foreground sample
 // under one settings snapshot. server must be validated (admitted, or create's
 // validated identity) and the row id came from tmux ingress, so the token needs
-// no validation. A failed sample is recorded by ForegroundFailed; the session
+// no validation. A failed sample is recorded by ActiveProcessFailed; the session
 // remains a terminal.
 func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow, settings *runtimeSettings) Session {
 	character, _ := catalog.Character(row.LocalSession.Character)

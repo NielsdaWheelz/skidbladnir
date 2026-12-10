@@ -49,7 +49,7 @@ func (g *Gateway) startCheckoutAction(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	session, err := g.checkoutSession(ctx, in.Incarnation, in.Target)
-	if err != nil && !errors.Is(err, checkout.ErrChanged) || session.ForegroundFailed() {
+	if err != nil && !errors.Is(err, checkout.ErrChanged) || session.ActiveProcessFailed() {
 		refuse(api.CheckoutReadUnavailable)
 		return
 	}
@@ -80,7 +80,7 @@ func (g *Gateway) startCheckoutAction(w http.ResponseWriter, r *http.Request) {
 		refuse(api.CheckoutReadUnavailable)
 		return
 	}
-	if err != nil || after.CWD != session.CWD || after.Connection != nil || after.ForegroundFailed() ||
+	if err != nil || after.CWD != session.CWD || after.Connection != nil || after.ActiveProcessFailed() ||
 		g.checkoutProfile(after) != profile || report.ReviewCommand == nil || *report.ReviewCommand != request.Review {
 		refuse(api.CheckoutSubjectChanged)
 		return

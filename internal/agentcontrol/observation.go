@@ -16,7 +16,7 @@ import (
 // terminalStatus handles inventory rows that have no local managed worker.
 func terminalStatus(session sessions.Session) (api.TerminalStatus, bool) {
 	switch {
-	case session.ForegroundFailed():
+	case session.ActiveProcessFailed():
 		return api.UnknownStatus(api.ReasonProcessFailed), true
 	case session.Connection != nil:
 		return api.UnknownStatus(api.ReasonRemoteContext), true

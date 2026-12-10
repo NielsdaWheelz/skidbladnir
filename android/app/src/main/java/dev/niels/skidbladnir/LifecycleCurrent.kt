@@ -115,6 +115,7 @@ internal fun currentDisplay(
             val panes = display.rawPanes.filter { it.paneId == binding.pane && it.generation == binding.generation }
             val selected = display.activePaneId == binding.pane
             return withFamily(display.copy(activePaneId = binding.pane, rawPanes = panes,
+                foreground = panes.singleOrNull()?.foreground,
                 agent = display.agent.takeIf { selected }, connection = display.connection.takeIf { selected },
                 open = if (display.open.kind in setOf("choosePane", "terminal")) SessionOpen("terminal", paneId = binding.pane, generation = binding.generation) else display.open))
         }

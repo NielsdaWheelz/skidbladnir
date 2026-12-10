@@ -380,10 +380,11 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 - it lives on the unit a close member names. a member's target is one pane (`OwnedBinding` or `ImportedBinding`), while every pane of a session shares one display. so an owned pane carries it on `api.RawPane.Foreground`, and a direct pane, which has no raw pane, on `api.Session.Foreground`. owned sessions leave the session field empty, so no pane's value can be read as a sibling's. `fleetclient.Session.Foreground` and `ForegroundUnknown` are its row's pane's.
 - terminal-profile panes are nested. the outer `pane_pid` is the `terminal-own` anchor, and the shell is `owner.ShellPID` (`rawForeground`, `sessions/manager.go`).
 - the inventory sample (`ObserveCurrentNative`) reads each pane's foreground group leader `fg` with `process.ObserveForeground(root)`, where root is `owner.ShellPID` for an owned pane and the pane root for a direct one. the active pane reuses the sample its row's agent came from. these read the kernel on darwin and linux.
-- an owned pane's sample has three outcomes. it fails or finds no group leader: `ForegroundUnknown`, never idle (`sudo vim` on linux, whose setuid leader the host cannot read; `cat f | less` once `cat` exits; a program exiting mid-sample). the shell leads its own tty's foreground group under its own image name (`fg.PID == root`, and not `exec vim`): `Foreground = ""`. otherwise `Foreground` is the image name. the shell's name is the base name of the resolved `shellPath`. names, not paths, are compared, and linux's ` (deleted)` mark is dropped, so a package upgrade that replaces the shell's file leaves idle shells idle.
-- a direct row needs a successful sample, and its root must pass `process.InteractiveShellProcess`, so a direct pane is never unknown and `api.Session` has no unknown flag. `Foreground = ""` iff `fg.PID == root`.
+- an owned pane reads `ForegroundUnknown` if the sample fails, finds no group leader, or finds `fg.PID == root` while `shellPath` cannot be resolved. for a readable sample, the pane reads idle when `fg.PID == root` and the image name matches the base name of the resolved `shellPath`. other readable samples carry the image name in `Foreground`. linux's ` (deleted)` suffix is dropped, so an upgrade that replaces the shell's file under the same name leaves idle shells idle on linux once `shellPath` resolves. on darwin, an upgrade that unlinks the running shell's image makes those idle panes read unknown until relaunched.
+- a direct row needs readable foreground and root samples in the same session and on the same tty. a recognized codex or claude foreground qualifies directly. otherwise the root must pass `process.InteractiveShellProcess`. `Foreground` is empty only when the shell qualifies the row and `fg.PID == root`. other direct rows carry the foreground image name. `api.Session` has no unknown flag.
 - the image name is the executable's base name, not the command line, so it may differ by host (`python3 x.py` reads `python3.12` on linux).
-- one sample, no bracket, so a foreground that changes mid-sample reads stale for one tick. the pane's own shell at its prompt never reads busy. a forked child that has not yet exec'd, or a subshell leading a pipeline (`{ a; b } | less`), reads as the shell's name. both are honestly busy.
+- the display classifier adds no bracket, so a foreground that changes mid-sample can read stale for one tick. a forked child before exec, or a subshell leading a pipeline (`{ a; b } | less`), reads as the shell's name. both are busy.
+- known unknown: `sudo vim` on linux, whose setuid leader the host cannot read, and `cat f | less` once `cat` exits. a program exiting mid-sample can also read unknown.
 - known false idle: an owned shell that ran `exec zsh x.sh`, whose image keeps the shell's name.
 - known false busy: an owned pane whose shell's name differs from the configured `shellPath`'s, after a settings change, reads that name until relaunched.
 - no new host-to-host call. the gateway re-samples every 2 s (`lifecycle_visit.go:208`). tmux's `pane-program-status` fires only when a codex status report changes or retires, never on a shell's foreground change. so evidence is up to one tick, plus sample and watch latency, old.
@@ -597,10 +598,11 @@ the owner's rule: live end-to-end journeys first, deleted at the end. so journey
 4. **review**: an adversarial opus reviewer reads the diff cold.
 5. **evidence**: `~/.local/state/dev-server/evidence/skid-bar-<cut>-{red,green}-<sha>`, reopened and hashed. check outcome and cleanup outcome are reported separately.
 
-**kept after cut 15**: the models, plus three unit tests:
+**kept after cut 15**: the models, plus four unit tests:
 - the bar reducer, as a table.
 - slot dependencies.
 - the grant, through `paneOutput.Write` (`pane_opening.go:322-375`). the reducer test can't see the write marker.
+- the foreground classifier.
 
 ### 10.3 lines and arms
 

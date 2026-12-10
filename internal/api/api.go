@@ -124,8 +124,8 @@ type RawPane struct {
 	Command     string `json:"command"` // tmux's pane_current_command
 	// Foreground names the program holding the pane's tty, or "" while the
 	// pane's shell holds it at its prompt (docs/desktop-bar.md §6.4).
-	// ForegroundUnknown marks a sample that failed or found no group leader;
-	// Foreground is then "".
+	// ForegroundUnknown marks a sample that could not identify the foreground
+	// or tell it apart from the shell. Foreground is then "".
 	Foreground        string `json:"foreground,omitempty"`
 	ForegroundUnknown bool   `json:"foregroundUnknown,omitempty"`
 }
