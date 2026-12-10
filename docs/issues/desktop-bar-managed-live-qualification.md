@@ -26,6 +26,15 @@ the removal evidence is `remove-from-source.json`, sha256
 an exact-key observation published no target, `launch-observe-e4a7ced4.json`,
 sha256 `6b02d28d3bb0477f3d1da3d01e4e4589a33e6ac2a967046f1a68f126d619f660`.
 
+separately, the isolated codex fixture reached the private host and
+observed its original launch key on both `0f5ae669` and `e1302d69`. both
+remained `unresolved`. the pinned 0.174.0 app server exited with `EPERM` before
+binding. its unix transport needs the per-uid daemon directory outside the
+fixture's original isolation boundary. the fixtures used no installed
+account, and their checkouts and processes were removed. no close assertion
+ran. mac evidence `skid-bar-managed-admission-e1302d69-26788609/receipt.json`,
+sha256 `4ccc086e7de2e678d3b87bf4655d231303609cbe4ad6d3f5d8db482efa52c0c7`.
+
 resolve by settling the original key, archiving that exact thread and
 removing only its clean registered worktree. then
 qualify the three close origins and create/restore against disposable
