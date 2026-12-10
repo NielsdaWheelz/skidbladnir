@@ -691,38 +691,30 @@ func (e passageStashEntry) text() string {
 	return text.String()
 }
 
-func (p *passageView) paintStash(stage func(int, string)) {
+func (p *passageView) paintStashReview(stage func(int, string)) {
 	picker := p.stashPicker
-	stage(2, fmt.Sprintf("prompt stash · %d/%d", len(picker.entries), promptStashLimit))
-	if picker.confirmation == "review" {
-		entry := picker.entries[picker.row]
-		if entry.Restoring != "" && entry.RestoreEdit == "" {
-			stage(3, "earlier restore has no saved receipt · check the receiving draft before restoring again")
-		} else {
-			stage(3, "review draft for a different workspace")
-		}
-		stage(4, "from "+displaytext.SingleLine(entry.Origin.Environment+" "+entry.Origin.Directory))
-		stage(5, "to   "+displaytext.SingleLine(picker.destination.Environment+" "+picker.destination.Directory))
-		lines := wrapped(entry.text(), max(1, p.textW-2))
-		room := max(1, p.height-10)
-		top := min(picker.top, max(0, len(lines)-room))
-		for i, line := range lines[top:min(len(lines), top+room)] {
-			stage(7+i, displaytext.SingleLine(line))
-		}
-		p.paintModalFooter(stage, "↑↓ review paths")
+	stage(2, "restore prompt stash")
+	entry := picker.entries[picker.row]
+	if entry.Restoring != "" && entry.RestoreEdit == "" {
+		stage(3, "earlier restore has no saved receipt · check the receiving draft before restoring again")
 	} else {
-		room := max(1, p.height-7)
-		top := max(0, picker.row-room+1)
-		for i, e := range picker.entries[top:min(len(picker.entries), top+room)] {
-			prefix := "  "
-			if top+i == picker.row {
-				prefix = "› "
-			}
-			stage(4+i, prefix+displaytext.SingleLine(e.text()))
-		}
-		if len(picker.entries) == 0 {
-			stage(4, "no stashed prompts · ctrl+s saves an unsent draft")
-		}
-		p.paintModalFooter(stage, "↑↓ select · enter restore · d delete · esc close")
+		stage(3, "review draft for a different workspace")
 	}
+	stage(4, "from "+displaytext.SingleLine(entry.Origin.Environment+" "+entry.Origin.Directory))
+	stage(5, "to   "+displaytext.SingleLine(picker.destination.Environment+" "+picker.destination.Directory))
+	lines := wrapped(entry.text(), max(1, p.textW-2))
+	room := max(1, p.height-10)
+	top := min(picker.top, max(0, len(lines)-room))
+	for i, line := range lines[top:min(len(lines), top+room)] {
+		stage(7+i, displaytext.SingleLine(line))
+	}
+	p.keysPaint.words = "↑↓ review paths · esc back"
+}
+
+func (p *passageView) stashPage() pageContent {
+	page := pageContent{title: "prompt stash", empty: "no stashed prompts · ctrl+s saves an unsent draft"}
+	for _, entry := range p.stashPicker.entries {
+		page.rows = append(page.rows, line{{text: displaytext.SingleLine(entry.text())}})
+	}
+	return page
 }

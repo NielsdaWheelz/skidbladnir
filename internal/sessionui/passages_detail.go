@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 	"strings"
@@ -106,47 +107,54 @@ func (p *passageView) detailProblem() string {
 	return ""
 }
 
-func (p *passageView) paintDetail(stage func(int, string)) {
-	detail := p.detail
-	if detail.ledger != nil {
-		p.paintLedgerInspector(p.textW, p.height, stage)
-		return
-	}
-	if detail.plan != nil {
-		p.paintPlan(stage)
-		return
-	}
-	if detail.figure != nil {
-		p.paintFigure(stage)
-		return
-	}
-	if detail.title != "" {
-		stage(2, detail.title)
-	} else {
-		stage(2, "item details")
-	}
-	if p.detailProblem() == "" {
-		if detail.block == nil {
-			stage(4, "opening item details…")
-		} else {
-			p.paintDetailText(detail.block.VisibleText, stage)
+func (p *passageView) detailPage() pageContent {
+	d := p.detail
+	switch {
+	case d.plan != nil:
+		page := pageContent{title: "proposed plan"}
+		if p.detailProblem() == "" {
+			if d.plan.export == nil {
+				page.empty = "opening proposed plan…"
+			} else {
+				page.rows = detailTextRows(d.plan.export.Markdown, p.textW)
+			}
 		}
-	}
-	if detail.block != nil && len(detail.block.Figures) > 0 && p.planCurrent() {
-		p.paintFigureChoice(stage)
-	} else {
-		p.paintModalFooter(stage, "↑↓/pgup/pgdn read · esc back")
+		return page
+	case d.figure != nil:
+		return p.figurePage()
+	default:
+		page := pageContent{title: cmp.Or(d.title, "item details")}
+		if p.detailProblem() == "" {
+			if d.block == nil {
+				page.empty = "opening item details…"
+			} else {
+				page.rows = detailTextRows(d.block.VisibleText, p.textW)
+			}
+		}
+		return page
 	}
 }
 
-func (p *passageView) paintDetailText(text string, stage func(int, string)) {
-	var lines []string
-	for line := range strings.SplitSeq(text, "\n") {
-		lines = append(lines, strings.Split(ansi.Hardwrap(displaytext.SingleLine(line), p.textW, true), "\n")...)
+func detailTextRows(text string, width int) []line {
+	var rows []line
+	for raw := range strings.SplitSeq(text, "\n") {
+		for part := range strings.SplitSeq(ansi.Hardwrap(displaytext.SingleLine(raw), max(1, width-2), true), "\n") {
+			rows = append(rows, line{{text: part}})
+		}
 	}
-	height := max(1, p.height-6)
-	p.detail.top = min(p.detail.top, max(0, len(lines)-height))
-	for i, line := range lines[p.detail.top:min(len(lines), p.detail.top+height)] {
-		stage(4+i, line)
+	return rows
+}
+
+func (p *passageView) scrollDetail(step int) {
+	d := p.detail
+	if d.ledger != nil {
+		d.top = max(0, d.top+step)
+		return
 	}
+	cursor := &d.top
+	if d.figure != nil {
+		cursor = &d.figure.row
+	}
+	last := max(0, len(p.detailPage().rows)-1)
+	*cursor = min(max(0, min(*cursor, last)+step), last)
 }

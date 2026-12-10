@@ -17,6 +17,28 @@ type pageContent struct {
 	focus        map[int]int    // focused field within a row's continuation
 }
 
+func pageTextRows(text []string) []line {
+	rows := make([]line, 0, len(text))
+	for _, part := range text {
+		rows = append(rows, line{{text: part}})
+	}
+	return rows
+}
+
+func pageReadStep(key string, room int) int {
+	switch key {
+	case "up":
+		return -1
+	case "down":
+		return 1
+	case "pgup":
+		return -max(1, room)
+	case "pgdown":
+		return max(1, room)
+	}
+	return 0
+}
+
 type place interface {
 	content() pageContent
 	keys(*model, *page) []key

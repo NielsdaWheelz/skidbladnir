@@ -767,74 +767,71 @@ func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.Revi
 	return p.flushEditor(), true
 }
 
-func (p *passageView) paintAttachments(stage func(int, string)) {
+func (p *passageView) paintAttachmentPath(stage func(int, string)) {
 	picker := p.attachmentPicker
+	stage(2, picker.title())
+	stage(3, "local file paths · one per line")
+	p.paintReaderField(stage, 4, "> ", &picker.path, min(6, max(1, p.height-7)), !picker.loading)
+	p.keysPaint.words = "enter attach · esc back"
+}
+
+func (picker *passageAttachmentPicker) title() string {
 	if picker.question != nil {
-		stage(2, "question files")
-	} else {
-		stage(2, "local attachments")
+		return "question files"
 	}
-	if picker.mime != "" {
-		stage(3, "local file paths · one per line")
-		p.paintReaderField(stage, 4, "> ", &picker.path, min(6, max(1, p.height-7)), !picker.loading)
-		p.paintModalFooter(stage, "enter attach · esc back")
-	} else {
-		var rows []string
-		for _, mime := range picker.choices {
-			if mime == "pasted paths" {
-				rows = append(rows, "attach pasted files")
-			} else if mime == "clipboard" {
-				rows = append(rows, "paste clipboard image")
-			} else if mime == "window" {
-				rows = append(rows, "capture a window")
-			} else {
-				rows = append(rows, "attach file")
-			}
+	return "local attachments"
+}
+
+func (p *passageView) attachmentPage() (pageContent, string) {
+	picker := p.attachmentPicker
+	var rows []string
+	for _, mime := range picker.choices {
+		if mime == "pasted paths" {
+			rows = append(rows, "attach pasted files")
+		} else if mime == "clipboard" {
+			rows = append(rows, "paste clipboard image")
+		} else if mime == "window" {
+			rows = append(rows, "capture a window")
+		} else {
+			rows = append(rows, "attach file")
 		}
-		selected := p.selectedPickerFiles(picker)
-		for i, file := range selected {
-			rows = append(rows, fmt.Sprintf("%d. %s", i+1, selectionLabel(file.Descriptor, file.SourceName, file.FileOnly)))
-		}
-		for _, entry := range p.pickerRecoveries(picker) {
-			var names []string
-			for _, file := range entry.Files {
-				names = append(names, attachmentLabel(file.Descriptor))
-			}
-			if len(entry.ThreadReferences) != 0 {
-				names = append(names, fmt.Sprintf("%d thread references", len(entry.ThreadReferences)))
-			}
-			label := "restore " + strings.Join(names, " + ")
-			if entry.Note != nil {
-				label = "restore recalled note"
-				if entry.Refused {
-					label = "restore refused note"
-				}
-				if len(names) > 0 {
-					label += " · " + strings.Join(names, " + ")
-				}
-			} else if entry.Recalled {
-				label += " · recalled"
-			}
-			rows = append(rows, label)
-		}
-		help := "enter add · esc back"
-		if row := picker.row - len(picker.choices); row >= 0 && row < len(selected) {
-			help = "enter preview · x remove · esc back"
-		} else if row >= len(selected) && len(rows) > picker.row {
-			help = "enter restore · x discard · esc back"
-		}
-		hints := keyHintRows(p.textW, strings.Split(help, " · ")...)
-		visible := max(1, p.height-5-len(hints))
-		first := min(len(rows), max(0, picker.row-visible+1))
-		for i, row := range rows[first:min(len(rows), first+visible)] {
-			marker := "  "
-			if first+i == picker.row {
-				marker = "› "
-			}
-			stage(3+i, marker+displaytext.SingleLine(row))
-		}
-		p.paintModalFooter(stage, hints...)
 	}
+	selected := p.selectedPickerFiles(picker)
+	for i, file := range selected {
+		rows = append(rows, fmt.Sprintf("%d. %s", i+1, selectionLabel(file.Descriptor, file.SourceName, file.FileOnly)))
+	}
+	for _, entry := range p.pickerRecoveries(picker) {
+		var names []string
+		for _, file := range entry.Files {
+			names = append(names, attachmentLabel(file.Descriptor))
+		}
+		if len(entry.ThreadReferences) != 0 {
+			names = append(names, fmt.Sprintf("%d thread references", len(entry.ThreadReferences)))
+		}
+		label := "restore " + strings.Join(names, " + ")
+		if entry.Note != nil {
+			label = "restore recalled note"
+			if entry.Refused {
+				label = "restore refused note"
+			}
+			if len(names) > 0 {
+				label += " · " + strings.Join(names, " + ")
+			}
+		} else if entry.Recalled {
+			label += " · recalled"
+		}
+		rows = append(rows, label)
+	}
+	help := "enter add · esc back"
+	if row := picker.row - len(picker.choices); row >= 0 && row < len(selected) {
+		help = "enter preview · x remove · esc back"
+	} else if row >= len(selected) && len(rows) > picker.row {
+		help = "enter restore · x discard · esc back"
+	}
+	for i := range rows {
+		rows[i] = displaytext.SingleLine(rows[i])
+	}
+	return pageContent{title: picker.title(), empty: "no attachments", rows: pageTextRows(rows)}, help
 }
 
 func (p *passageView) stageAttachments(id string, req *api.ReviewDeliveryRequest, files []passageAttachment) tea.Cmd {

@@ -158,21 +158,26 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		defer func() { p.keysPaint = drawerKeys }()
 	}
 	stage := func(y int, text string) { place(p.startX, y, p.textW, text) }
+	drawPage := func(page pageContent, cursor, top int) {
+		cursor, top = pagePosition(page, cursor, top, height-pageBody)
+		for y, row := range pageFrame(page, cursor, top, p.textW, height) {
+			if len(row) != 0 {
+				p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, y)
+				stage(y, p.ground.renderLine(row))
+			}
+		}
+	}
 	bold := func(text string) string { return p.ground.renderLine(line{{text: text, bold: true}}) }
 	p.paintHeading(place)
 	if v := p.linkedFile; v != nil {
-		stage(2, "linked file · "+displaytext.SingleLine(v.name))
-		for i, line := range v.rows(p.textW, max(1, p.height-4)) {
-			stage(4+i, line)
-		}
-		hint := "↑↓ read · esc back"
+		drawPage(v.page("linked file", p.textW), v.top, v.top)
+		p.keysPaint.words = "↑↓ read · esc back"
 		if v.pagedText() {
-			hint = "←→ page · ↑↓ read · esc back"
+			p.keysPaint.words = "←→ page · ↑↓ read · esc back"
 		}
 		if v.pin != nil {
-			hint = "enter open file · esc back"
+			p.keysPaint.words = "enter open file · esc back"
 		}
-		p.paintModalFooter(stage, hint)
 		return lines, nil
 	}
 	if p.outputActions != nil {
@@ -180,15 +185,18 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		return lines, nil
 	}
 	if v := p.attachmentPreview; v != nil {
-		stage(2, "preview · "+displaytext.SingleLine(v.name))
-		for i, line := range v.rows(p.textW, max(1, p.height-4)) {
-			stage(4+i, line)
-		}
-		p.paintModalFooter(stage, "↑↓ scroll · esc back")
+		drawPage(v.page("preview", p.textW), v.top, v.top)
+		p.keysPaint.words = "↑↓ read · esc back"
 		return lines, nil
 	}
 	if p.attachmentPicker != nil {
-		p.paintAttachments(stage)
+		if p.attachmentPicker.mime != "" {
+			p.paintAttachmentPath(stage)
+		} else {
+			page, keys := p.attachmentPage()
+			p.keysPaint.words = keys
+			drawPage(page, p.attachmentPicker.row, 0)
+		}
 		return lines, nil
 	}
 	if selected := p.promptEdit; selected != nil {
@@ -236,8 +244,25 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		return lines, nil
 	}
 	side := p.ledgerSideWidth()
-	if p.detail != nil && side == 0 {
-		p.paintDetail(stage)
+	if d := p.detail; d != nil && side == 0 {
+		switch {
+		case d.ledger != nil:
+			p.paintLedgerInspector(p.textW, height, stage)
+		case d.plan != nil && d.plan.editing && d.plan.export != nil && p.detailProblem() == "":
+			p.paintPlanEdit(stage)
+		default:
+			cursor := d.top
+			p.keysPaint.words = "↑↓ read · esc back"
+			switch {
+			case d.plan != nil:
+				p.keysPaint.words = p.planKeys()
+			case d.figure != nil:
+				cursor = d.figure.row
+			case d.block != nil && len(d.block.Figures) > 0 && p.planCurrent():
+				p.keysPaint.words = p.figureChoiceKeys()
+			}
+			drawPage(p.detailPage(), cursor, cursor)
+		}
 		return lines, nil
 	}
 	if p.work != nil && p.threadPicker == nil && p.answer == nil {
@@ -250,21 +275,36 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 	if p.inputHistory != nil {
 		page, keys := p.inputHistoryPage()
 		p.keysPaint.words = keys
-		cursor, top := pagePosition(page, p.inputHistory.row, 0, height-pageBody)
-		for y, row := range pageFrame(page, cursor, top, p.textW, height) {
-			if len(row) != 0 {
-				p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, y)
-				stage(y, p.ground.renderLine(row))
-			}
-		}
+		drawPage(page, p.inputHistory.row, 0)
 		return lines, nil
 	}
 	if p.threadPicker != nil {
-		p.paintThreadPicker(stage)
+		picker := p.threadPicker
+		switch {
+		case picker.history != nil:
+			page, keys := p.pullHistoryPage()
+			p.keysPaint.words = keys
+			if picker.history.detail == nil {
+				drawPage(page, picker.history.index, page.lineAt(picker.history.index))
+			} else {
+				drawPage(page, picker.history.scroll, picker.history.scroll)
+			}
+		case picker.watchPull != "":
+			p.paintPullWatchOffer(stage)
+		case picker.pulls != nil:
+			page, keys := p.pullPage()
+			p.keysPaint.words = keys
+			drawPage(page, picker.row, 0)
+		default:
+			drawPage(p.threadReferencePage(), picker.row, 0)
+			p.keysPaint.words = "↑↓ choose · enter search or select · esc back"
+		}
 		return lines, nil
 	}
 	if p.workspacePicker != nil {
-		p.paintWorkspace(stage)
+		page, keys := p.workspacePage()
+		p.keysPaint.words = keys
+		drawPage(page, p.workspacePicker.row, 0)
 		return lines, nil
 	}
 	if p.transcript != nil && p.transcript.mode != "" {
@@ -272,7 +312,12 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		return lines, nil
 	}
 	if p.stashPicker != nil {
-		p.paintStash(stage)
+		if p.stashPicker.confirmation == "review" {
+			p.paintStashReview(stage)
+		} else {
+			drawPage(p.stashPage(), p.stashPicker.row, 0)
+			p.keysPaint.words = "↑↓ choose · enter restore · d delete · esc back"
+		}
 		return lines, nil
 	}
 	if p.child != nil && p.focus == passageEditor && p.commandsMenu == nil && !p.modelOpen() {

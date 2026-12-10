@@ -232,36 +232,24 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) paintPullPicker(stage func(int, string)) {
+func (p *passageView) paintPullWatchOffer(stage func(int, string)) {
 	picker := p.threadPicker
-	if picker.history != nil {
-		p.paintPullHistory(stage)
-		return
-	}
-	if picker.watchPull != "" {
-		stage(2, "watch pull request")
-		stage(3, displaytext.SingleLine(picker.watchPull))
-		stage(5, "1  until checks finish")
-		stage(6, "2  until merged or closed")
-		stage(7, "3  stop watching")
-		p.paintModalFooter(stage, "esc returns")
-		return
-	}
-	heading := "pull requests"
+	stage(2, "watch pull request")
+	stage(3, displaytext.SingleLine(picker.watchPull))
+	stage(5, "1  until checks finish")
+	stage(6, "2  until merged or closed")
+	stage(7, "3  stop watching")
+	p.keysPaint.words = "esc back"
+}
+
+func (p *passageView) pullPage() (pageContent, string) {
+	picker := p.threadPicker
+	page := pageContent{title: "pull requests", empty: "no matching pull requests",
+		lead: readerPageField("search  ", &picker.query, p.textW, true)}
 	if picker.pulls.Repository != "" {
-		heading += " · " + displaytext.SingleLine(picker.pulls.Repository)
+		page.title += " · " + displaytext.SingleLine(picker.pulls.Repository)
 	}
-	stage(2, heading)
-	p.paintReaderField(stage, 3, "search  ", &picker.query, 1, true)
-	rows := pullChoices(picker.pulls, picker.query.text())
-	hints := keyHintRows(p.textW, "enter attach", compactChord+" watch", "ctrl+l link", "ctrl+r comments", "esc back")
-	count := max(1, p.height-5-len(hints))
-	start := min(max(0, picker.row-count+1), len(rows))
-	for i, choice := range rows[start:min(start+count, len(rows))] {
-		focus := " "
-		if start+i == picker.row {
-			focus = ">"
-		}
+	for _, choice := range pullChoices(picker.pulls, picker.query.text()) {
 		title, state := choice.URL, "details unavailable"
 		if pr := choice.Snapshot; pr != nil {
 			title, state = pr.Title, pr.State
@@ -277,9 +265,9 @@ func (p *passageView) paintPullPicker(stage func(int, string)) {
 		} else if slices.ContainsFunc(picker.pulls.Linked, func(link api.ThreadPullRequestLink) bool { return strings.EqualFold(link.URL, choice.URL) }) {
 			state += " · linked"
 		}
-		stage(4+i, fmt.Sprintf("%s #%d · %s · %s", focus, choice.Number, displaytext.SingleLine(title), state))
+		page.rows = append(page.rows, line{{text: fmt.Sprintf("#%d · %s · %s", choice.Number, displaytext.SingleLine(title), state)}})
 	}
-	p.paintModalFooter(stage, hints...)
+	return page, "esc back · enter attach · " + compactChord + " watch · ctrl+l link · ctrl+r comments"
 }
 
 type pullCommentRow struct {
@@ -381,15 +369,12 @@ func (p *passageView) pullHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if pr := h.detail; pr != nil {
+		if step := pageReadStep(key.String(), p.height-pageBody); step != 0 {
+			last := max(0, len(pullCommentLines(pr, p.textW))-1)
+			h.scroll = min(max(0, min(h.scroll, last)+step), last)
+			return nil
+		}
 		switch key.String() {
-		case "up":
-			h.scroll = max(0, h.scroll-1)
-		case "down":
-			h.scroll++
-		case "pgup":
-			h.scroll = max(0, h.scroll-max(1, p.height-7))
-		case "pgdown":
-			h.scroll += max(1, p.height-7)
 		case "y":
 			return terminalClipboard(pr.Remark.Body, p.browser.status.beginEffect(), "comment")
 		case "enter":
@@ -490,9 +475,23 @@ func pullCommentDisplay(text string) string {
 	return out.String()
 }
 
-func (p *passageView) paintPullHistory(stage func(int, string)) {
+func pullCommentLines(pr *api.PullRequestContext, width int) []string {
+	r := pr.Remark
+	detail := pullCommentDisplay(r.At + "\n" + r.URL + "\nversion " + r.Version + "\n\n" + r.Body)
+	return strings.Split(ansi.Hardwrap(detail, max(1, width-2), true), "\n")
+}
+
+func (p *passageView) pullHistoryPage() (pageContent, string) {
 	h := p.threadPicker.history
-	hints := []string{"↑↓ choose", "enter read"}
+	if pr := h.detail; pr != nil {
+		action := "enter select"
+		if h.chosenIndex(h.rows[h.index].key) >= 0 {
+			action = "enter deselect"
+		}
+		return pageContent{title: "comment · " + pullCommentDisplay(pr.Remark.Author),
+			rows: pageTextRows(pullCommentLines(pr, p.textW))}, "↑↓ read · " + action + " · y copy · esc back"
+	}
+	hints := []string{"↑↓ choose", "enter read", "esc back"}
 	if h.next != "" {
 		hints = append(hints, "n more")
 	} else if !h.ready && !h.loading {
@@ -501,55 +500,26 @@ func (p *passageView) paintPullHistory(stage func(int, string)) {
 	if len(h.chosen) > 0 {
 		hints = append(hints, fmt.Sprintf("a add %d to draft", len(h.chosen)))
 	}
-	if h.detail != nil {
-		action := "enter select"
-		if h.chosenIndex(h.rows[h.index].key) >= 0 {
-			action = "enter deselect"
-		}
-		hints = []string{"↑↓ scroll", "y copy body", action}
+	page := pageContent{title: fmt.Sprintf("review comments · %d selected", len(h.chosen)),
+		more: make(map[int][]line, len(h.rows))}
+	if h.ready {
+		page.empty = "no recorded comments"
+	} else if h.loading {
+		page.empty = "reading comments…"
 	}
-	hints = append(hints, "esc back")
-	footer := keyHintRows(p.textW, hints...)
-	bottom := p.paintModalFooter(stage, footer...)
-	if pr := h.detail; pr != nil {
-		r := pr.Remark
-		stage(2, "comment · "+pullCommentDisplay(r.Author))
-		detail := pullCommentDisplay(r.At + "\n" + r.URL + "\nversion " + r.Version + "\n\n" + r.Body)
-		lines := strings.Split(ansi.Hardwrap(detail, p.textW, true), "\n")
-		h.scroll = min(h.scroll, max(0, len(lines)-max(1, bottom-3)))
-		for i, line := range lines[h.scroll:min(len(lines), h.scroll+max(0, bottom-3))] {
-			stage(3+i, line)
-		}
-		return
-	}
-	stage(2, fmt.Sprintf("review comments · %d selected", len(h.chosen)))
-	if len(h.rows) == 0 {
-		if h.ready {
-			stage(4, "no recorded comments")
-		}
-		return
-	}
-	// Keep each preview and its source together, even at phone widths.
-	count := max(1, (bottom-3)/3)
-	start := max(0, h.index-count+1)
-	for i, row := range h.rows[start:min(start+count, len(h.rows))] {
-		marker := "  "
-		if start+i == h.index {
-			marker = "> "
-		}
+	for i, row := range h.rows {
 		repo, number := api.GitHubPullRequest(row.key.URL)
 		r := row.remark
 		mark := ""
 		if j := h.chosenIndex(row.key); j >= 0 {
 			mark = fmt.Sprintf("[%d] ", j+1)
 		}
-		y := 3 + i*3
-		stage(y, fmt.Sprintf("%s%s%s · %s#%d", marker, mark, displaytext.SingleLine(r.Author), repo, number))
-		stage(y+1, displaytext.SingleLine(r.At))
+		page.rows = append(page.rows, line{{text: fmt.Sprintf("%s%s · %s#%d", mark, displaytext.SingleLine(r.Author), repo, number)}})
 		excerpt := r.Excerpt
 		if r.Clipped {
 			excerpt += "…"
 		}
-		stage(y+2, displaytext.SingleLine(excerpt))
+		page.more[i] = []line{{{text: displaytext.SingleLine(r.At)}}, {{text: displaytext.SingleLine(excerpt)}}}
 	}
+	return page, strings.Join(hints, " · ")
 }

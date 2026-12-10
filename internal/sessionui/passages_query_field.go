@@ -19,6 +19,14 @@ func readerQuery(value string, maxBytes int) field {
 	})
 }
 
+func readerPageField(prefix string, input *field, width int, editable bool) line {
+	lead := line{{text: prefix}}
+	if rows := input.paint(width-1-ansi.StringWidth(prefix), 1, editable, nil); len(rows) != 0 {
+		lead = append(lead, rows[0]...)
+	}
+	return lead
+}
+
 func (p *passageView) paintReaderField(stage func(int, string), y int, prefix string, input *field, rows int, editable bool) {
 	p.paintStageField(stage, p.startX, y, p.textW, prefix, input, rows, editable, nil)
 }

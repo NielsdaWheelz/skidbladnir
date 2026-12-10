@@ -225,11 +225,7 @@ func (p *passageView) inputHistoryPage() (pageContent, string) {
 			page.title += " · everywhere"
 		}
 	}
-	const prefix = "search  "
-	page.lead = line{{text: prefix}}
-	if rows := h.query.paint(p.textW-1-len(prefix), 1, !h.saving, nil); len(rows) != 0 {
-		page.lead = append(page.lead, rows[0]...)
-	}
+	page.lead = readerPageField("search  ", &h.query, p.textW, !h.saving)
 	if h.loading {
 		page.empty = "searching…"
 	} else if len(h.list.Entries) == 0 && p.browser.status.result() == nil {
