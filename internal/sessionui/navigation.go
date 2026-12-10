@@ -116,14 +116,31 @@ func (m *model) rebuildRevealing(created fleetclient.Reference) {
 			return
 		}
 	}
-	for _, row := range previousRows[previous+1:] {
+	successor := func(row browserRow) int {
+		if selected.owner != nil && row.key.kind == browserSource {
+			return -1
+		}
 		if i := m.browserKeyIndex(row.key); i >= 0 {
+			return i
+		}
+		if row.key.kind == browserSession && row.key.slot.Valid() {
+			// A refresh may change the open binding while the same session
+			// survives. Selection is not an activation grant.
+			return slices.IndexFunc(m.rows, func(current browserRow) bool {
+				return current.key.kind == browserSession && current.key.slot == row.key.slot &&
+					current.key.ref.Machine == row.key.ref.Machine
+			})
+		}
+		return -1
+	}
+	for _, row := range previousRows[previous+1:] {
+		if i := successor(row); i >= 0 {
 			m.cursor = i
 			return
 		}
 	}
 	for _, row := range slices.Backward(previousRows[:previous]) {
-		if i := m.browserKeyIndex(row.key); i >= 0 {
+		if i := successor(row); i >= 0 {
 			m.cursor = i
 			return
 		}
