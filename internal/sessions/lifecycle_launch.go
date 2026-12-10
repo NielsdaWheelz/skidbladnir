@@ -116,8 +116,8 @@ func (m *Manager) PrepareRecoveryAgent(ctx context.Context, key api.OperationKey
 		if mode != api.LaunchNative || profile.Provider != agentruntime.ProviderCodex || !api.ValidUUID(expectedNative) {
 			return permit, request, ErrRecoveryTitleChanged
 		}
-		resolved, err := m.recoveryCodexTitle(ctx, profile, scope, observedTitle)
-		if err != nil || resolved != expectedNative {
+		resolved, reason := m.recoveryCodexTitle(ctx, profile, scope, observedTitle)
+		if reason != "" || resolved != expectedNative {
 			return permit, request, ErrRecoveryTitleChanged
 		}
 	}

@@ -153,7 +153,7 @@ func allowedEnvironment(contents []byte) (map[string]string, error) {
 		}
 		key := string(name)
 		switch key {
-		case "CODEX_HOME",
+		case "CODEX_HOME", "PWD", "SKID_REPLY_TO",
 			"SKID_NATIVE_WAIT_NONCE", "SKID_NATIVE_WAIT_PARENT", "SKID_NATIVE_RECEIVER_PID", "SKID_NATIVE_ARGV_SHA256", "SKID_NATIVE_PROFILE", "SKID_NATIVE_CWD", "SKID_NATIVE_ACCESS", "CLAUDE_CONFIG_DIR", "HOME", "SKIDBLADNIR_CONNECTION", "SKID_MANAGED_SOCKET", "SKID_MANAGED_PROVIDER", "SKID_LAUNCH_ID", "SKID_RESUME_THREAD":
 		default:
 			continue

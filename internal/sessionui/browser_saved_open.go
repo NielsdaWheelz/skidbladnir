@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -27,7 +28,14 @@ func (m *model) openRecoveryChoice(row browserRow) tea.Cmd {
 	if row.recovery == nil || row.recovery.State.Kind != "choose" || row.recovery.Scope == nil || i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil {
 		return nil
 	}
-	m.savedBrowser.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, m.peers[i].LifecycleAuthority.HostIdentity}
+	choice := &recoveryChoice{slot: row.recovery.Slot, scope: row.key.scope, authority: m.peers[i].LifecycleAuthority.HostIdentity,
+		useProfileSettings: row.recovery.State.Reason == "choose_reopen_settings"}
+	if c := row.recovery.Candidate; c != nil {
+		choice.query = c.NativeThread
+	} else if choice.useProfileSettings {
+		choice.query = strings.ReplaceAll(row.recovery.Name, "-", " ")
+	}
+	m.savedBrowser.recovery = choice
 	return m.openScopedHistory("recent", false, row.key.scope)
 }
 
@@ -36,12 +44,154 @@ type recoverySubmitted struct {
 	err           error
 }
 
-func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation) tea.Cmd {
+func (m *model) currentRecoveryPeer(choice recoveryChoice, discard bool) *fleetclient.Peer {
 	i := m.peerIndex(choice.scope.machine)
-	if i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil || m.peers[i].LifecycleAuthority.HostIdentity != choice.authority ||
-		!slices.ContainsFunc(m.peers[i].Pending, func(r api.CurrentRow) bool {
-			return r.Slot == choice.slot && (c == nil || r.State.Kind == "choose" && c.MatchesAccount(choice.scope.provider, choice.scope.account))
+	if i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil || m.peers[i].LifecycleAuthority.HostIdentity != choice.authority {
+		return nil
+	}
+	for _, r := range m.peers[i].Pending {
+		if r.Slot != choice.slot {
+			continue
+		}
+		if discard {
+			if r.State.Kind == "choose" || r.State.Kind == "blocked" {
+				return &m.peers[i]
+			}
+			return nil
+		}
+		scope := api.RecoveryScope{Profile: choice.scope.profile, Provider: choice.scope.provider, Account: choice.scope.account}
+		if r.State.Kind == "choose" && r.Scope != nil && *r.Scope == scope &&
+			(r.State.Reason == "choose_reopen_settings") == choice.useProfileSettings {
+			return &m.peers[i]
+		}
+	}
+	return nil
+}
+
+func recoveryTerminal(session fleetclient.Session, choice *recoveryChoice, selected api.ReviewConversation) (fleetclient.RawTerminalTarget, bool) {
+	if session.Slot == nil || len(session.LiveTargets) != 1 || session.Scope == nil || session.Candidate == nil ||
+		session.Scope.Profile != choice.scope.profile ||
+		!selected.MatchesAccount(session.Scope.Provider, session.Scope.Account) ||
+		selected.Thread != session.Candidate.Thread && selected.Thread != session.Candidate.NativeThread {
+		return fleetclient.RawTerminalTarget{}, false
+	}
+	live := session.LiveTargets[0]
+	if live.Address.Host != choice.authority.Host || live.Address.Enrollment != choice.authority.Enrollment {
+		return fleetclient.RawTerminalTarget{}, false
+	}
+	return fleetclient.RawTerminalForLive(live)
+}
+
+func (m *model) recoveryPeerFor(choice *recoveryChoice, target retainedSelection) *fleetclient.Peer {
+	if m.view.kind != viewResume || m.savedBrowser.recovery != choice || target.scope != choice.scope ||
+		!target.row.Conversation.MatchesAccount(choice.scope.provider, choice.scope.account) {
+		return nil
+	}
+	current := m.currentSaved(target)
+	if current == nil || current.row.Archived || current.row.Conversation != target.row.Conversation ||
+		current.row.CWD != target.row.CWD || current.row.Name != target.row.Name {
+		return nil
+	}
+	return m.currentRecoveryPeer(*choice, false)
+}
+
+func (m *model) reopenSavedRecovery(row browserRow, choice *recoveryChoice) tea.Cmd {
+	target := *row.saved
+	if target.row.Archived {
+		m.fail("select an active conversation")
+		return nil
+	}
+	peer := m.recoveryPeerFor(choice, target)
+	if peer == nil {
+		m.fail("recovery changed · select the session again")
+		return nil
+	}
+	selected := target.row.Conversation
+	visits := &recoveryVisits{choice: choice, target: target, anchor: row.key}
+	for _, session := range peer.Sessions {
+		if raw, ok := recoveryTerminal(session, choice, selected); ok {
+			label := raw.PaneID + " · #" + shortID(string(raw.Live.Address.Instance)) + " · " + displaytext.SingleLine(session.Name)
+			visits.terminals = append(visits.terminals, recoveryVisit{*session.Slot, *raw.Live, label})
+		}
+	}
+	if len(visits.terminals) != 0 {
+		return m.openPage(&page{place: visits})
+	}
+	settings := "original settings"
+	if choice.useProfileSettings {
+		settings = choice.scope.profile + " current permissions and defaults"
+	}
+	q := &question{verb: "reopen"}
+	q.check = func(m *model) barFacts {
+		peer := m.recoveryPeerFor(choice, target)
+		if r := m.selectedEntry(); r == nil || r.key != row.key || peer == nil {
+			return barFacts{ended: statusFailure{"recovery changed · select the session again"}}
+		}
+		if slices.ContainsFunc(peer.Sessions, func(s fleetclient.Session) bool {
+			_, ok := recoveryTerminal(s, choice, selected)
+			return ok
 		}) {
+			return barFacts{ended: statusFailure{"conversation is now live · choose it again"}}
+		}
+		return barFacts{subject: target.title(), evidence: []string{settings + " · #" + selected.Thread}}
+	}
+	q.perform = func(m *model) tea.Cmd { return m.submitRecovery(*choice, &selected) }
+	m.ask(q)
+	return nil
+}
+
+type recoveryVisit struct {
+	slot  api.RecoverySlotRef
+	live  api.LiveTarget
+	label string
+}
+
+type recoveryVisits struct {
+	choice    *recoveryChoice
+	target    retainedSelection
+	anchor    browserRowKey
+	terminals []recoveryVisit // A refresh cannot change which terminal a row means.
+}
+
+func (v *recoveryVisits) content() pageContent {
+	c := pageContent{title: "recovery · #" + v.target.row.Conversation.Thread + " · " + v.target.title()}
+	for _, terminal := range v.terminals {
+		c.rows = append(c.rows, line{{text: terminal.label}})
+	}
+	return c
+}
+
+func (v *recoveryVisits) keys(_ *model, p *page) []key {
+	return []key{
+		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
+			if i := m.browserKeyIndex(v.anchor); i >= 0 {
+				m.navigateRow(i)
+			}
+			return m.leavePage(p, true)
+		}},
+		{keys: []string{"enter"}, show: "enter", label: "visit terminal", rank: 1, act: func(m *model) tea.Cmd {
+			terminal := v.terminals[p.cursor]
+			if peer := m.recoveryPeerFor(v.choice, v.target); peer != nil {
+				for _, session := range peer.Sessions {
+					raw, ok := recoveryTerminal(session, v.choice, v.target.row.Conversation)
+					if ok && *session.Slot == terminal.slot && *raw.Live == terminal.live {
+						if !m.clearPage(p) {
+							return nil
+						}
+						owner := peer.Row(session)
+						back := m.leaveSavedBrowser()
+						return tea.Batch(back, m.openShellTarget(&owner, raw, 0))
+					}
+				}
+			}
+			m.fail("the selected recovery terminal changed")
+			return nil
+		}},
+	}
+}
+
+func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation) tea.Cmd {
+	if m.currentRecoveryPeer(choice, c == nil) == nil || c != nil && !c.MatchesAccount(choice.scope.provider, choice.scope.account) {
 		m.fail("recovery changed · select the session again")
 		return nil
 	}
@@ -61,7 +211,7 @@ func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation)
 			r, err := client.DiscardRecovery(bounded, choice.authority, key, choice.slot)
 			result.message, result.err = r.Reason, err
 		} else {
-			r, err := client.ResolveRecovery(bounded, choice.authority, key, choice.slot, *c)
+			r, err := client.ResolveRecovery(bounded, choice.authority, key, choice.slot, *c, choice.useProfileSettings)
 			result.message, result.err = r.Reason, err
 			if r.Phase == api.LaunchOpened {
 				result.message = "conversation reopened"

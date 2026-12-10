@@ -128,13 +128,13 @@ type RecoveryCurrentState struct {
 }
 
 func (s RecoveryCurrentState) Valid() bool {
+	reason := validLifecycleField(s.Reason) && !strings.ContainsFunc(s.Reason, displaytext.IsControl)
 	if s.Kind == "open" {
-		return s.Target != nil && s.Target.Valid() && s.Surface.Valid() && s.Readiness.Valid() && s.Operation == nil && s.Reason == ""
+		return s.Target != nil && s.Target.Valid() && s.Surface.Valid() && s.Readiness.Valid() && s.Operation == nil && (s.Reason == "" || s.Readiness != RecoveryReady && reason)
 	}
 	if s.Target != nil || s.Readiness != "" || s.Surface != "" {
 		return false
 	}
-	reason := validLifecycleField(s.Reason) && !strings.ContainsFunc(s.Reason, displaytext.IsControl)
 	switch s.Kind {
 	case "opening":
 		return s.Operation != nil && s.Operation.Valid() && s.Reason == ""
@@ -169,7 +169,8 @@ func (s *RecoveryCurrentState) UnmarshalJSON(data []byte) error {
 	var validFields bool
 	switch tag.Kind {
 	case "open":
-		validFields = len(v) == 3 && strictjson.Decode(v["surface"], &next.Surface) == nil && strictjson.Decode(v["target"], &next.Target) == nil &&
+		hasReason := len(v) == 4 && strictjson.Decode(v["reason"], &next.Reason) == nil && next.Reason != ""
+		validFields = (len(v) == 3 || hasReason) && strictjson.Decode(v["surface"], &next.Surface) == nil && strictjson.Decode(v["target"], &next.Target) == nil &&
 			strictjson.Decode(v["readiness"], &next.Readiness) == nil
 	case "opening":
 		validFields = len(v) == 1 && strictjson.Decode(v["operation"], &next.Operation) == nil

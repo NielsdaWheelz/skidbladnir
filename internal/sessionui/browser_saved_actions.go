@@ -211,11 +211,11 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 		m.fail(problem)
 		return nil
 	}
-	if !preview && m.savedBrowser.recovery != nil {
-		return m.submitRecovery(*m.savedBrowser.recovery, &r.row.Conversation)
-	}
 	if preview {
 		return m.openSavedPreview(row)
+	}
+	if choice := m.savedBrowser.recovery; choice != nil {
+		return m.reopenSavedRecovery(row, choice)
 	}
 	return m.askSavedResume(m.openSavedDetail(&row, "resume"))
 }

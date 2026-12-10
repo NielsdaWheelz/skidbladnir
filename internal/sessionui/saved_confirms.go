@@ -166,7 +166,7 @@ func (m *model) askDiscardRecovery(row browserRow) tea.Cmd {
 		return nil
 	}
 	target := *row.recovery
-	choice := recoveryChoice{target.Slot, row.key.scope, host.authority}
+	choice := recoveryChoice{slot: target.Slot, scope: row.key.scope, authority: host.authority}
 	q := &question{verb: "discard", destructive: true}
 	q.check = func(m *model) barFacts {
 		if why := host.refusal(m); why != "" {

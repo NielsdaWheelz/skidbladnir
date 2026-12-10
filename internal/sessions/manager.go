@@ -26,6 +26,7 @@ import (
 )
 
 type Manager struct {
+	recoveryLookups   chan struct{}
 	codexImages       codexImageCache
 	titleHost         string
 	workerExecutable  string
@@ -56,6 +57,7 @@ func New(config Config) (*Manager, error) {
 		return nil, errors.New("workspace checkpoint configuration is invalid")
 	}
 	manager := &Manager{
+		recoveryLookups:  make(chan struct{}, 2),
 		titleHost:        api.NewUUID(),
 		workerExecutable: config.WorkerExecutable,
 		launchRouter:     config.LaunchRouter,

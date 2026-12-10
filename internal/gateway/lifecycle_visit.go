@@ -216,9 +216,24 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	started := make(chan struct{})
 	changed := make(chan struct{}, 1)
 	maintenance := make(chan nativeCurrentSample, 1)
+	recheck := make(chan struct{}, 1)
 	var workers sync.WaitGroup
 	var opening sync.Map
 	workers.Go(func() { g.sessions.WatchNativePanes(ctx, started, changed) })
+	// A late provider confirmation may need a catalog read and a pane census.
+	// Its time budget is independent of live display and new recovery admissions.
+	workers.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-recheck:
+				if err := g.launches.ObserveRecoveryAttempts(ctx); err != nil && ctx.Err() == nil {
+					g.logger.Debug("Recovery.LaunchObservationDeferred", "error", err)
+				}
+			}
+		}
+	})
 	workers.Go(func() {
 		firstInput := lifecycle.NativeFirstInputService{Store: g.lifecycle, Runtime: g.sessions}
 		for {
@@ -238,7 +253,9 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 						defer opening.Delete(ref)
 						attempt, cancel := context.WithTimeout(ctx, 15*time.Second)
 						defer cancel()
-						_, _ = g.launches.ReopenRecovery(attempt, ref, loss)
+						if _, err := g.launches.ReopenRecovery(attempt, ref, loss); err != nil && ctx.Err() == nil {
+							g.logger.Debug("Recovery.ReopenDeferred", "slot", ref.SessionID, "revision", ref.Revision, "error", err)
+						}
 					})
 				}
 				for _, ref := range native {
@@ -250,9 +267,10 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 				if err := errors.Join(nativeErr, managedErr); err != nil && ctx.Err() == nil {
 					g.logger.Debug("Recovery.ReopenScanFailed", "error", err)
 				}
-				recheck, cancel := context.WithTimeout(ctx, time.Second)
-				_ = g.launches.ObserveRecoveryAttempts(recheck)
-				cancel()
+				select {
+				case recheck <- struct{}{}:
+				default:
+				}
 				if err := errors.Join(g.maintainCurrentNative(ctx, sample), firstInput.Reconcile(ctx)); err != nil && ctx.Err() == nil {
 					g.logger.Debug("Current.MaintenanceFailed", "error", err)
 				}
@@ -270,18 +288,21 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	var settlements sync.Map
 	var detached map[api.SessionBinding]bool
 	recoveryDue := true
+	// These background censuses walk every terminal. The public current view
+	// serves the last committed snapshot while a busy host completes the next.
 	for maintain := true; ctx.Err() == nil; {
-		read, cancel := context.WithTimeout(ctx, time.Second)
+		read, cancel := context.WithTimeout(ctx, 5*time.Second)
 		sample, err := g.reconcileLifecycleCurrent(read)
 		for errors.Is(err, lifecycle.ErrCurrentChanged) && read.Err() == nil {
 			sample, err = g.reconcileLifecycleCurrent(read)
 		}
 		cancel()
 		if recoveryDue {
-			read, cancel := context.WithTimeout(ctx, time.Second)
+			read, cancel := context.WithTimeout(ctx, 5*time.Second)
 			batch, jobs, observeErr := g.lifecycle.ObserveRecovery(read, g.sessions)
-			recoveryDue = errors.Is(observeErr, lifecycle.ErrCurrentChanged)
-			if observeErr == nil || recoveryDue {
+			changedDuringRead := errors.Is(observeErr, lifecycle.ErrCurrentChanged)
+			recoveryDue = changedDuringRead || errors.Is(read.Err(), context.DeadlineExceeded)
+			if observeErr == nil || changedDuringRead {
 				recovery = batch
 				if err == nil {
 					detached = make(map[api.SessionBinding]bool)
@@ -299,7 +320,9 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 					}
 					workers.Go(func() {
 						defer settlements.Delete(key)
-						_ = g.lifecycle.SettleRecovery(ctx, g.sessions, job)
+						if err := g.lifecycle.SettleRecovery(ctx, g.sessions, job); err != nil && ctx.Err() == nil {
+							g.logger.Debug("Recovery.SelectionDeferred", "slot", key.SessionID, "revision", key.Revision, "error", err)
+						}
 					})
 				}
 			}

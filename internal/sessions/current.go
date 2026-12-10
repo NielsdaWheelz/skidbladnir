@@ -172,6 +172,7 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 		case api.OwnedBinding, api.ImportedBinding:
 			if row.State.Readiness == api.RecoveryReady && !workspace.Contains(target.Binding) {
 				rows[i].State.Readiness = api.RecoveryCannotOpen
+				rows[i].State.Reason = "workspace_layout_not_saved"
 			}
 		}
 		if agent, ok := agents[target.Binding]; ok {
