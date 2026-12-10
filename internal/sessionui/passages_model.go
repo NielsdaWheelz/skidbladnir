@@ -62,7 +62,8 @@ func modelChoices(offer *api.ReviewAvailableAction, key, model string) []string 
 	}
 	for _, field := range offer.Forms[0].Fields {
 		if field.Key == key && field.Kind == "choice" {
-			form := passageActionForm{values: map[string]string{"model": model}}
+			var form passageActionForm
+			form.set("model", model)
 			return form.choices(field)
 		}
 	}
@@ -276,7 +277,9 @@ func (p *passageView) modelKey(key tea.KeyPressMsg) tea.Cmd {
 		if offer == nil {
 			return nil
 		}
-		form := passageActionForm{values: map[string]string{"model": k.model, "effort": k.effort}}
+		var form passageActionForm
+		form.set("model", k.model)
+		form.set("effort", k.effort)
 		args, problem := form.arguments(*offer)
 		if problem != "" {
 			k.status, k.statusFailed = problem, true

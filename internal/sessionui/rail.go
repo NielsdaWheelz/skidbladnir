@@ -23,6 +23,9 @@ type rail struct {
 	moving    bool
 	mutations sync.WaitGroup
 	err       error
+	title     string
+	titleBusy bool
+	queued    int
 	// tabs[n] is the session of tab n+1, zero while that number is free.
 	tabs              [9]browserRowKey
 	tabRevision       [9]uint64
@@ -113,6 +116,46 @@ type compositorWake struct{}
 type movementResult struct {
 	attempt *visit
 	err     error
+}
+
+type titleSet struct {
+	title string
+	err   error
+}
+
+func (m *model) updateTitle() tea.Cmd {
+	r := &m.rail
+	if r.client == nil || r.titleBusy {
+		return nil
+	}
+	var parts []string
+	switch r.queued {
+	case 0:
+	case 1:
+		parts = append(parts, "1 needs input")
+	default:
+		parts = append(parts, fmt.Sprintf("%d need input", r.queued))
+	}
+	var name string
+	if p := m.chat(); p != nil {
+		name = p.name
+	} else if v := m.nativeVisit(); v != nil && v.presented && r.state.Live {
+		name = v.name
+	}
+	if name != "" {
+		if node := m.tree[m.shown().ref.SessionRef()]; node != nil {
+			name = node.row.Session.Name
+		}
+		parts = append(parts, displaytext.SingleLine(name))
+	}
+	title := strings.Join(append(parts, "skid"), " · ")
+	if title == r.title {
+		return nil
+	}
+	r.titleBusy = true
+	client, done := r.client, make(chan titleSet, 1)
+	r.mutations.Go(func() { done <- titleSet{title, client.SetTitle(title)} })
+	return func() tea.Msg { return <-done }
 }
 
 func (m *model) waitForCompositor() tea.Cmd {
@@ -435,7 +478,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		}
 	}
 	if state.StageKeys || !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
-		m.bar = nil
+		m.closeBar()
 	}
 	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
 		m.status.inspection = nil
@@ -610,7 +653,14 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	case tea.KeyPressMsg:
 		action = m.onKey(message)
 	case tea.PasteMsg:
-		action = m.editText(message.Content, insertRunes)
+		if field, changed := m.activeBrowserField(); field != nil {
+			if field.paste(message.Content) {
+				m.selectField(field)
+				if changed != nil {
+					action = changed()
+				}
+			}
+		}
 	case tea.MouseMsg:
 		action = m.pointerInput(message, painted)
 	}

@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageSideChat struct {
@@ -257,12 +258,12 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 	p.local.SideChat = nil
 	var clear tea.Cmd
 	current, _ := p.editorText()
-	if pending.Original != nil && pending.Source.ThroughTurn == "" && p.note == pending.Note && p.child == nil && slices.EqualFunc(*current, pending.Original, passageSameSegment) {
+	if pending.Original != nil && pending.Source.ThroughTurn == "" && p.note == pending.Note && p.child == nil && slices.EqualFunc(*current, pending.Original, textedit.SameSegment) {
 		noteThreads := p.local.NoteThreads
 		if p.note {
 			p.local.NoteThreads = nil
 		}
-		clear = p.changeEditor(0, passageDraftSize(*current), nil)
+		clear = p.changeEditor(0, textedit.SegmentsSize(*current), nil)
 		if len(*current) != 0 {
 			p.local.SideChat, p.local.NoteThreads = pending, noteThreads
 			return nil

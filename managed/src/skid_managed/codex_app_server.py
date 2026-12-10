@@ -149,6 +149,7 @@ class CodexStdioEndpoint:
     executable: Path
     environment: Mapping[str, str]
     close_timeout_seconds: float = 2
+    config_overrides: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -474,9 +475,13 @@ class CodexAppServerClient:
                 "proxy": None,
             }
             if isinstance(endpoint, CodexStdioEndpoint):
+                overrides: list[str] = []
+                for override in endpoint.config_overrides:
+                    overrides.extend(("-c", override))
                 self._connection = _StdioConnection(
                     await asyncio.create_subprocess_exec(
                         endpoint.executable,
+                        *overrides,
                         "app-server",
                         "--listen",
                         "stdio://",

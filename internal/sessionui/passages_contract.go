@@ -125,6 +125,9 @@ type composerDraft struct {
 
 func (p *passageView) composerDraft() composerDraft {
 	words, _ := p.editorText()
+	if words == &p.local.FollowUp {
+		return composerDraft{words: *words, files: p.local.FollowAttachments}
+	}
 	if h := p.historyCycle; h != nil && h.draft != nil {
 		// Adopting the preview parks the files and references of the old draft.
 		return composerDraft{words: *words}
@@ -257,7 +260,7 @@ func (p *passageView) deliveryContract(scope draftScope, draft composerDraft) se
 		now := p.now()
 		for _, file := range draft.files {
 			if err := file.stashUsable(p.latest.EnvironmentID, now); err != nil {
-				return blocked(err.Error(), "option+f reattach file")
+				return blocked(err.Error(), ""+attachmentChord+" reattach file")
 			}
 		}
 	}
@@ -332,12 +335,12 @@ func (p *passageView) deliveryContract(scope draftScope, draft composerDraft) se
 	if len(draft.files) != 0 {
 		parts := attachmentDescriptors(draft.files)
 		if problem := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, parts); problem != "" {
-			return blocked(problem, "option+f attachments")
+			return blocked(problem, ""+attachmentChord+" attachments")
 		}
 		direct = direct && p.attachmentsFit("direct", draft.files)
 		queue = queue && p.attachmentsFit("queue", draft.files)
 		if !direct && !queue {
-			return blocked("attachments cannot be sent here", "option+f attachments")
+			return blocked("attachments cannot be sent here", ""+attachmentChord+" attachments")
 		}
 		if !p.note && (p.latest.Editor == nil || p.latest.Editor.Pending != "" || p.latest.Editor.UnknownAction != "") {
 			return blocked("check the current draft delivery before sending", "")

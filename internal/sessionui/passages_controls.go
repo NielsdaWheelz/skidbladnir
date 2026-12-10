@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageControlAnswer struct {
@@ -79,6 +80,7 @@ func (p *passageView) selectAnswer(prompt api.ReviewInteraction) {
 }
 
 func (p *passageView) focusAnswer(prompt api.ReviewInteraction, target api.ReviewTarget, epoch string) {
+	p.browser.selectField(nil)
 	p.answer = &prompt
 	p.answerTop = -1
 	p.noteField = false
@@ -91,7 +93,21 @@ func (p *passageView) focusAnswer(prompt api.ReviewInteraction, target api.Revie
 	}
 	draft := p.questionDraft()
 	p.answerField = min(max(0, draft.Field), max(0, len(prompt.Fields)-1))
-	p.answerText, p.answerChoice, p.answerFeedback = draft.Text, draft.Choice, ""
+	p.answerChoice, p.answerFeedback = draft.Choice, ""
+	if prompt.ResponseMode == "message" {
+		p.answerEditors = make([]field, len(draft.Fields))
+		for i, value := range draft.Fields {
+			p.answerEditors[i] = newField(value.Text, textedit.Lines, validAnswerText)
+		}
+	} else {
+		p.answerEditors = []field{newField(draft.Text, textedit.Line, func(value string) bool {
+			limit := api.ReviewTextLimit
+			if p.editingChoiceNote() {
+				limit -= len(p.answer.Choices[p.answerChoice])
+			}
+			return len(value) <= limit && !strings.ContainsRune(value, 0)
+		})}
+	}
 	if p.answerChoice < 0 && len(prompt.Choices) > 0 {
 		p.answerChoice = 0
 	}
@@ -237,69 +253,79 @@ func (p *passageView) settleAnswer(result passageAnswerResult) {
 
 func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 	prompt := p.answer
-	before, choice := p.answerText, p.answerChoice
-	defer func() {
-		if p.answer == prompt && prompt.ResponseMode != "message" && p.answer.AllowsAttachments && p.answerAttempt() == nil && (choice != p.answerChoice || before != p.answerText) {
-			d := p.questionDraft()
-			d.Text, d.Choice = p.answerText, p.answerChoice
-			if !p.saveQuestion(d) {
-				p.answerText, p.answerChoice = before, choice
-			}
-		}
-	}()
+	if key.String() == "ctrl+c" {
+		p.cancelAnswer()
+		return nil
+	}
 	if p.answerForm != nil {
+		if editor, input := p.answerForm.edit(p.answerFormOffer(), key); editor != nil && input.handled {
+			return p.browser.fieldEffect(editor, input)
+		}
+		p.browser.selectField(nil)
 		switch key.String() {
 		case "esc":
 			p.answerForm = nil
 			return nil
 		case "enter":
 			return p.callbackAnswerKey(key)
-		case "ctrl+n", "alt+i":
+		case "ctrl+n":
 			p.answerForm = nil
 		default:
-			p.answerForm.edit(p.answerFormOffer(), key)
 			return nil
+		}
+	}
+	if prompt.ResponseMode == "message" && key.String() == "esc" && p.messageQuestionWritable() {
+		d := p.questionDraft()
+		if d.Fields[p.answerField].Choice == -1 && p.answerEditor().collapse() {
+			p.browser.selectField(nil)
+			return nil
+		}
+	}
+	if prompt.ResponseMode != "message" && p.editingAnswerText() {
+		if input := p.editAnswerValue(func(f *field) fieldInput { return f.key(tea.Key(key)) }); input.handled {
+			return p.browser.fieldEffect(p.answerEditor(), input)
 		}
 	}
 	if key.String() == "f" && prompt.Form != nil && p.answerManaged && prompt.AnswerUnavailableReason == "" &&
 		p.answerAttempt() == nil && p.answerFeedback == "" && p.answerBusy == "" {
 		if offer := p.answerFormOffer(); actionFormSupported(offer) {
-			p.answerForm = &passageActionForm{values: make(map[string]string)}
+			p.answerForm = &passageActionForm{}
 			for _, field := range prompt.Form.Fields {
 				if len(field.Default) == 0 {
 					continue
 				}
 				value := string(field.Default)
+				if field.Nullable && value == "null" {
+					p.answerForm.slot(field.Key).empty = formNull
+					continue
+				}
 				if field.Kind == "text" || field.Kind == "choice" {
 					if json.Unmarshal(field.Default, &value) != nil {
 						continue
 					}
 				}
-				p.answerForm.values[field.Key] = value
-			}
-			if len(prompt.Form.Fields) > 0 {
-				p.answerForm.caret = len(p.answerForm.values[prompt.Form.Fields[0].Key])
+				p.answerForm.set(field.Key, value)
 			}
 		}
 		return nil
 	}
 	switch key.String() {
-	case "ctrl+v":
-		p.plainPaste = true
-		p.receipt("next paste stays inline")
-	case "alt+f":
-		if p.questionAllowsFiles() && p.answerBusy == "" {
-			picker := &passageAttachmentPicker{question: p.answer, choices: []string{"attach"}, imageReader: viewerImageReader()}
-			if picker.imageReader != "" {
-				picker.choices = append(picker.choices, "clipboard")
-			}
-			p.offerWindowCapture(picker)
-			p.attachmentPicker = picker
-
+	case imagePasteChord, attachmentChord:
+		if problem := p.answerFileProblem(); problem != "" {
+			p.fail(problem)
+			return nil
 		}
-	case "alt+i":
-		p.answer = nil
-		p.answerText, p.answerFeedback = "", ""
+		if key.String() == imagePasteChord {
+			return p.pasteClipboardImage()
+		}
+		picker := &passageAttachmentPicker{question: p.answer, choices: []string{"attach"}, imageReader: viewerImageReader()}
+		if picker.imageReader != "" {
+			picker.choices = append(picker.choices, "clipboard")
+		}
+		p.offerWindowCapture(picker)
+		p.attachmentPicker = picker
+	case "esc":
+		p.closeAnswer()
 	case "r":
 		if attempt := p.answerAttempt(); attempt != nil {
 			return p.checkAnswer(attempt)
@@ -310,7 +336,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 		if p.answer.ResponseMode == "message" {
 			return p.messageQuestionKey(key)
 		}
-		p.insertAnswerText(key.Text)
+		return p.callbackAnswerKey(key)
 	case "ctrl+n":
 		entries := p.waitingRequests()
 		if n := len(entries); n > 0 {
@@ -337,8 +363,8 @@ func (p *passageView) instantChoice(i int) tea.Cmd {
 	if i < 0 || i >= len(p.answer.Choices) || p.answerBusy != "" || p.answerFeedback != "" || p.answerAttempt() != nil {
 		return nil
 	}
-	p.answerChoice, p.answerText, p.noteField = i, "", false
-	return p.callbackAnswerKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	p.answerChoice, p.noteField = i, false
+	return p.confirmAnswer(false)
 }
 
 func (p *passageView) answerFormOffer() api.ReviewAvailableAction {
@@ -351,6 +377,7 @@ func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 	if p.answer.Form == nil && !p.noteField && key.Mod == 0 && key.Code >= '1' && key.Code <= '9' && len(choices) > 0 {
 		return p.instantChoice(int(key.Code - '1'))
 	}
+	prior, focused := p.answerChoice, p.noteField
 	switch key.String() {
 	case "tab":
 		if len(choices) > 0 && (p.answer.AllowsNote || p.answer.Form == nil && p.answer.AllowsText) {
@@ -362,96 +389,111 @@ func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 				p.answerChoice = 0
 			}
 		}
-	case "up":
+	case "up", "down":
 		if len(choices) != 0 {
-			next := max(0, p.answerChoice-1)
-			if next != p.answerChoice {
-				p.answerText, p.answerChoice = "", next
+			if key.String() == "up" {
+				p.answerChoice = max(0, p.answerChoice-1)
+			} else {
+				last := len(choices) - 1
+				if p.answer.AllowsText && p.answer.Form == nil {
+					last++
+				}
+				p.answerChoice = min(last, p.answerChoice+1)
 			}
 		}
-	case "down":
-		if len(choices) != 0 {
-			last := len(choices) - 1
-			if p.answer.AllowsText && p.answer.Form == nil {
-				last++
-			}
-			next := min(last, p.answerChoice+1)
-			if next != p.answerChoice {
-				p.answerText, p.answerChoice = "", next
-			}
-		}
-	case "backspace":
-		if p.editingAnswerText() {
-			p.answerText = p.answerText[:prevByte(p.answerText, len(p.answerText))]
-		}
-	case "enter", "alt+s":
-		if p.answerBusy != "" || p.answerAttempt() != nil || p.answerFeedback != "" {
-			return nil
-		}
-		if !p.workCurrent || p.latest.Target == nil || *p.latest.Target != p.answerTarget || p.latest.Epoch != p.answerEpoch ||
-			p.candidatePage() != p.answerManaged ||
-			!slices.ContainsFunc(p.pageInteractions(), func(prompt api.ReviewInteraction) bool { return reflect.DeepEqual(prompt, *p.answer) }) {
-			p.answer = nil
-			p.fail("request changed · review it again")
-			if p.work != nil {
-				p.workNotice, p.workNoticeFailed = p.resultText()
-			}
-			return nil
-		}
-		if !p.answerManaged || p.answer.AnswerUnavailableReason != "" {
-			return nil
-		}
-		var text, note string
-		if key.String() == "alt+s" {
-			if !p.answer.AllowsSkip {
-				return nil
-			}
-		} else if p.answerForm != nil {
-			args, problem := p.answerForm.arguments(p.answerFormOffer())
-			if problem != "" {
-				p.answerForm.problem = problem
-				return nil
-			}
-			encoded, err := json.Marshal(args)
-			if err != nil || len(encoded) > api.ReviewTextLimit {
-				p.answerForm.problem = "form exceeds answer limit"
-				return nil
-			}
-			text = string(encoded)
-			p.answerForm = nil
-		} else if p.answerChoice >= 0 && p.answerChoice < len(choices) {
-			text = choices[p.answerChoice]
-			if p.answer.AllowsNote {
-				note = p.answerText
-			}
-		} else if p.editingAnswerText() {
-			text = p.answerText
-		}
-		files := p.questionDraft().Files
-		if len(files) != 0 && (key.String() == "alt+s" || !p.questionAllowsFiles() || p.answerChoice >= 0 && p.answerChoice < len(choices)) {
-			p.fail("select custom answer to send the files, or remove them")
-			return nil
-		}
-		if key.String() == "enter" && strings.TrimSpace(text) == "" && len(files) == 0 {
-			return nil
-		}
-		label, _, _ := strings.Cut(p.answer.Message, "\n")
-		attempt := passageAnswerAttempt{
-			InteractionID: p.answer.ID, RequestID: p.answer.RequestID, Label: label, WorkID: p.answer.WorkID,
-			Answer: api.ReviewInteractionAnswer{ActionID: newUUID(), SessionProtocol: api.ManagedSessionProtocol,
-				Target: p.answerTarget, Epoch: p.answerEpoch, Answer: text, Note: note, Interactive: p.answerTarget.Foreground.Provider == "Antigravity"},
-		}
-		if len(files) > 0 {
-			for _, file := range files {
-				attempt.Answer.Attachments = append(attempt.Answer.Attachments, file.Descriptor)
-			}
-			return p.stageQuestion(attempt, p.questionDraft())
-		}
-		return p.sendAnswer(attempt)
+	case "enter":
+		return p.confirmAnswer(false)
 	default:
-		p.insertAnswerText(key.Text)
+		if key.Text != "" && p.focusCallbackText() {
+			input := p.editAnswerValue(func(f *field) fieldInput { return f.key(tea.Key(key)) })
+			if input.changed {
+				return p.browser.fieldEffect(p.answerEditor(), input)
+			}
+			p.answerChoice, p.noteField = prior, focused
+		}
+	}
+	if p.answerChoice != prior && p.answer.AllowsAttachments {
+		d := p.questionDraft()
+		d.Choice = p.answerChoice
+		if !p.saveQuestion(d) {
+			p.answerChoice, p.noteField = prior, focused
+		}
 	}
 	return nil
+}
+
+func (p *passageView) confirmAnswer(skip bool) tea.Cmd {
+	if p.answerBusy != "" || p.answerAttempt() != nil || p.answerFeedback != "" {
+		return nil
+	}
+	if !p.workCurrent || p.latest.Target == nil || *p.latest.Target != p.answerTarget || p.latest.Epoch != p.answerEpoch ||
+		p.candidatePage() != p.answerManaged ||
+		!slices.ContainsFunc(p.pageInteractions(), func(prompt api.ReviewInteraction) bool { return reflect.DeepEqual(prompt, *p.answer) }) {
+		p.closeAnswer()
+		p.fail("request changed · review it again")
+		if p.work != nil {
+			p.workNotice, p.workNoticeFailed = p.resultText()
+		}
+		return nil
+	}
+	if !p.answerManaged || p.answer.AnswerUnavailableReason != "" {
+		return nil
+	}
+	choices := p.answer.Choices
+	files := p.questionDraft().Files
+	var text, note string
+	switch {
+	case skip:
+		if !p.answer.AllowsSkip {
+			return nil
+		}
+		if p.answerForm != nil {
+			p.fail("close the form to skip")
+			return nil
+		}
+		if len(files) != 0 {
+			p.fail("remove the files to skip")
+			return nil
+		}
+	case p.answerForm != nil:
+		args, problem := p.answerForm.arguments(p.answerFormOffer())
+		if problem != "" {
+			p.answerForm.problem = problem
+			return nil
+		}
+		encoded, err := json.Marshal(args)
+		if err != nil || len(encoded) > api.ReviewTextLimit {
+			p.answerForm.problem = "form exceeds answer limit"
+			return nil
+		}
+		text = string(encoded)
+		p.answerForm = nil
+	case p.answerChoice >= 0 && p.answerChoice < len(choices):
+		text = choices[p.answerChoice]
+		if p.answer.AllowsNote {
+			note = p.answerEditor().text()
+		}
+	case p.editingAnswerText():
+		text = p.answerEditor().text()
+	}
+	if len(files) != 0 && (!p.questionAllowsFiles() || p.answerChoice >= 0 && p.answerChoice < len(choices)) {
+		p.fail("select custom answer to send the files, or remove them")
+		return nil
+	}
+	if !skip && strings.TrimSpace(text) == "" && len(files) == 0 {
+		return nil
+	}
+	label, _, _ := strings.Cut(p.answer.Message, "\n")
+	attempt := passageAnswerAttempt{
+		InteractionID: p.answer.ID, RequestID: p.answer.RequestID, Label: label, WorkID: p.answer.WorkID,
+		Answer: api.ReviewInteractionAnswer{ActionID: newUUID(), SessionProtocol: api.ManagedSessionProtocol,
+			Target: p.answerTarget, Epoch: p.answerEpoch, Answer: text, Note: note, Interactive: p.answerTarget.Foreground.Provider == "Antigravity"},
+	}
+	if len(files) > 0 {
+		attempt.Answer.Attachments = attachmentDescriptors(files)
+		return p.stageQuestion(attempt, p.questionDraft())
+	}
+	return p.sendAnswer(attempt)
 }
 
 func (p *passageView) sendAnswer(attempt passageAnswerAttempt) tea.Cmd {
@@ -484,27 +526,6 @@ func (p *passageView) editingAnswerText() bool {
 
 func (p *passageView) editingChoiceNote() bool {
 	return p.answerManaged && p.answer.AllowsNote && p.answerChoice >= 0 && p.answerChoice < len(p.answer.Choices)
-}
-
-func (p *passageView) insertAnswerText(text string) {
-	if text == "" {
-		return
-	}
-	if !p.noteField && len(p.answer.Choices) > 0 {
-		if p.answer.AllowsNote {
-			p.noteField = true
-		} else if p.answer.Form == nil && p.answer.AllowsText {
-			p.noteField = true
-			p.answerChoice = len(p.answer.Choices)
-		}
-	}
-	limit := api.ReviewTextLimit
-	if p.editingChoiceNote() {
-		limit -= len(p.answer.Choices[p.answerChoice])
-	}
-	if p.editingAnswerText() && len(p.answerText)+len(text) <= limit && !strings.ContainsRune(text, 0) {
-		p.answerText += text
-	}
 }
 
 func (p *passageView) cancelPending() tea.Cmd {

@@ -139,7 +139,7 @@ func (p *passageView) reopenScrollFold(pos transcriptPos) (transcriptPos, bool) 
 	if !ok {
 		return pos, false
 	}
-	old, window := p.book, p.window
+	old, window, below := p.book, p.window, p.reading.newBelow
 	p.showPage(page)
 	p.regionRows()
 	if at, ok := p.book.remapPosition(old, pos); ok {
@@ -147,6 +147,6 @@ func (p *passageView) reopenScrollFold(pos transcriptPos) (transcriptPos, bool) 
 		p.reading.top = nil
 		return at, true
 	}
-	p.book, p.window = old, window
+	p.book, p.window, p.reading.newBelow = old, window, below
 	return pos, false
 }

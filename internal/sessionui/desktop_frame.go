@@ -18,7 +18,7 @@ type stagePress struct {
 }
 
 func (p *stagePress) cancel() {
-	p.reader.drag = false
+	p.reader.drag, p.reader.composerDrag = false, false
 	p.reader.pointerPress = passageHit{}
 	p.reader.pressedRead = readingButton{}
 }
@@ -29,6 +29,7 @@ func (m *model) cancelPointer() {
 		press.cancel()
 	}
 	m.chatPress, m.chatMouse, m.chromePress = nil, nil, false
+	m.fieldDrag = nil
 	m.touch = touch{}
 	if p := m.chat(); p != nil {
 		if drawer := p.terminalDrawer; drawer != nil && drawer.mode == "drag" {

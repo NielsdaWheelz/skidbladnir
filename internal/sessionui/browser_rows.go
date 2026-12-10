@@ -114,7 +114,7 @@ func (m *model) appendPendingRows(rows []browserRow) []browserRow {
 			title = "check workspace approval"
 		}
 		rows = append(rows, browserRow{key: browserRowKey{kind: browserCreateDraft, id: saved.id}, section: "pending launches",
-			title: title + " · " + cmp.Or(form.name, "session"), detail: cmp.Or(form.machine.Label, form.machine.Handle) + " · " + form.checkout().path, suffix: "#" + shortID(saved.id)})
+			title: title + " · " + cmp.Or(form.name.text(), "session"), detail: cmp.Or(form.machine.Label, form.machine.Handle) + " · " + form.checkout().path, suffix: "#" + shortID(saved.id)})
 	}
 	for _, change := range m.savedBrowser.pending {
 		q := change.Request

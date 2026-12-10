@@ -12,6 +12,9 @@ import (
 
 // Escape invisible characters without conflating them with spaces or literal escapes.
 func barValue(text string) string {
+	if !strings.ContainsFunc(text, func(r rune) bool { return r == '\\' || displaytext.ReplacedOnDisplay(r) }) {
+		return text
+	}
 	var out strings.Builder
 	for _, r := range text {
 		if r == '\\' || displaytext.ReplacedOnDisplay(r) {
@@ -28,6 +31,7 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 	status := line{{text: "▌", role: goldRole}, {text: q.verb, role: goldRole, bold: true}, {text: " " + barValue(f.subject)}}
 	keys := appendHint(nil, key{show: "enter", label: q.verb})
 	var caption line
+	whole := true
 	if s := q.slot; s != nil {
 		if label := cmp.Or(f.label, s.label); label != "" {
 			status = append(status, span{text: " " + label, role: quietRole})
@@ -42,26 +46,27 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 				value = f.options[at].label
 			}
 			status = append(status, span{text: barValue(value), bold: true})
-			keys = appendHint(keys, key{show: "←→", label: "choose"})
+			keys = appendHint(keys, key{show: "↑↓", label: "choose"})
 		case textSlot:
-			text := []rune(s.text)
-			status = append(status, span{text: barValue(string(text[:s.caret])), bold: true}, span{text: "▏", role: quietRole}, span{text: barValue(string(text[s.caret:])), bold: true})
-			if s.text == "" {
-				status = append(status, span{text: s.placeholder, role: quietRole})
-			}
+			room := width - status.width() - 1
+			need := s.inputWidth(s.placeholder)
+			whole = need <= room
+			status = append(status, s.inputRow(min(room, need), s.placeholder)...)
 		}
 		status = append(status, span{text: "›", role: goldRole})
-		if f.options != nil {
+		if f.options != nil || s.kind == pickSlot {
 			matches := s.ranked(f.options)
 			if s.kind == textSlot && len(matches) > 0 {
 				keys = appendHint(keys, key{show: "↑↓", label: "suggest"})
 			}
-			caption = s.strip(matches, len(f.options), anchor, width)
+			if f.note == "" && q.said == "" {
+				caption = s.strip(matches, len(f.options), anchor, width)
+			}
 		}
 	} else {
 		status = append(status, span{text: "?"})
 	}
-	fits := status.width() <= width
+	fits := whole && status.width() <= width
 	if f.note != "" {
 		caption = line{{text: " " + displaytext.SingleLine(f.note), role: quietRole}}
 	}
@@ -81,14 +86,37 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 	if q.said != "" {
 		caption = line{{text: " " + displaytext.SingleLine(q.said), role: emberRole}}
 	}
+	if s := q.slot; s != nil && s.kind == pickSlot && (f.note != "" || q.said != "") {
+		prefix := append(line{{text: " "}}, s.inputRow(min(width/3, s.inputWidth("")), "")...)
+		caption = append(prefix, caption...)
+	}
 	keys = appendHint(keys, key{show: "esc", label: "cancel"})
 	return [3]line{barClip(status, width).filled(g.raise, width), barClip(caption, width).filled(g.raise, width), barClip(append(line{{text: " "}}, keys...), width)}, fits
 }
 
+func (s *slot) inputWidth(placeholder string) int {
+	return max(ansi.StringWidth(barValue(s.input.text()))+1, ansi.StringWidth(placeholder))
+}
+
+func (s *slot) inputRow(width int, placeholder string) line {
+	row := s.input.appendRow(nil, width, true, nil)
+	if len(row) == 0 {
+		return nil
+	}
+	for i := range row {
+		row[i].bold = true
+	}
+	if len(s.input.doc) == 0 && placeholder != "" {
+		return append(row, span{text: ansi.Truncate(placeholder, width, "…"), role: quietRole})
+	}
+	return row
+}
+
 // Keep the selected option in the strip and give the count its right margin.
-func (s slot) strip(options []barOption, total, anchor, width int) line {
+func (s *slot) strip(options []barOption, total, anchor, width int) line {
+	query := s.filter()
 	count := ""
-	if s.query != "" {
+	if query != "" {
 		count = fmt.Sprintf("%d/%d", len(options), total)
 	}
 	end := width - 1 - len(count)
@@ -97,12 +125,11 @@ func (s slot) strip(options []barOption, total, anchor, width int) line {
 		room = max(0, room-1)
 	}
 	var prefix line
-	if s.kind == pickSlot && s.query != "" {
-		query := barValue(s.query)
-		prefix = line{{text: query, bold: true}, {text: "▏", role: quietRole}}
-	}
-	if len(prefix) != 0 && len(options) == 0 {
-		prefix = append(prefix, span{text: "  no match", role: quietRole})
+	if s.kind == pickSlot {
+		prefix = s.inputRow(min(room, s.inputWidth("")), "")
+		if query != "" && len(options) == 0 {
+			prefix = append(prefix, span{text: "  no match", role: quietRole})
+		}
 	}
 	first, last := 0, len(options)
 	current := s.index(options)
