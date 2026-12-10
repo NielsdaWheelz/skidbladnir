@@ -59,7 +59,9 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 			if s.kind == textSlot && len(matches) > 0 {
 				keys = appendHint(keys, key{show: "↑↓", label: "suggest"})
 			}
-			caption = s.strip(matches, len(f.options), anchor, width)
+			if f.note == "" && q.said == "" {
+				caption = s.strip(matches, len(f.options), anchor, width)
+			}
 		}
 	} else {
 		status = append(status, span{text: "?"})
@@ -83,6 +85,10 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 	}
 	if q.said != "" {
 		caption = line{{text: " " + displaytext.SingleLine(q.said), role: emberRole}}
+	}
+	if s := q.slot; s != nil && s.kind == pickSlot && (f.note != "" || q.said != "") {
+		prefix := append(line{{text: " "}}, s.inputRow(min(width/3, s.inputWidth("")), "")...)
+		caption = append(prefix, caption...)
 	}
 	keys = appendHint(keys, key{show: "esc", label: "cancel"})
 	return [3]line{barClip(status, width).filled(g.raise, width), barClip(caption, width).filled(g.raise, width), barClip(append(line{{text: " "}}, keys...), width)}, fits

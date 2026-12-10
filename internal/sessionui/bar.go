@@ -72,13 +72,13 @@ func enterKey(key string) bool { return key == "enter" || key == "shift+enter" }
 func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	key, pressed := message.(tea.KeyPressMsg)
 	paste, pasted := message.(tea.PasteMsg)
-	_, mouse := message.(tea.MouseMsg)
+	pointer, mouse := message.(tea.MouseMsg)
 	if m.bar == nil || !pressed && !pasted && !mouse {
 		return nil, false
 	}
 	_, clicked := message.(tea.MouseClickMsg)
 	if mouse {
-		point := message.(tea.MouseMsg).Mouse()
+		point := pointer.Mouse()
 		if point.Button != tea.MouseLeft || point.Mod != 0 {
 			return nil, true
 		}
@@ -95,13 +95,13 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 		return observed, true
 	}
 	f := &m.barFrame
-	if input, ok := message.(tea.MouseMsg); ok {
+	if mouse {
 		painted := m.paintedPointer.field
 		if clicked && painted.marker != nil && !m.statusPainted() {
 			m.paintedPointer = pointerHit{}
 			return observed, true
 		}
-		if (painted.marker != nil || m.fieldDrag != nil) && m.fieldPointer(input, painted, f.fieldHits(m.footer().status)) {
+		if (painted.marker != nil || m.fieldDrag != nil) && m.fieldPointer(pointer, painted, f.fieldHits(m.footer().status)) {
 			m.paintedPointer = pointerHit{}
 			return observed, true
 		}
@@ -125,7 +125,7 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 		if s := q.slot; s != nil && s.input.clear() {
 			s.edited(f.facts.options)
 			m.selectField(nil)
-			q.said = "cleared · cmd+z restores"
+			q.said = ""
 			return observed, true
 		}
 		m.closeBar()

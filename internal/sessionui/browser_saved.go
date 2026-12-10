@@ -422,7 +422,7 @@ func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedS
 			}
 		}
 	} else if b.recovery != nil {
-		b.query = b.recovery.query
+		query = b.recovery.query
 	} else if m.view.kind == viewSearch {
 		query = m.view.words
 	}
