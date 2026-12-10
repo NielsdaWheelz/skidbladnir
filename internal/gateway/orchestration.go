@@ -298,7 +298,7 @@ func (g *Gateway) orchestrationAttention(ctx context.Context, subject api.Orches
 		if awaiting, err := g.currentAwaiting(ctx, target, out.Awaiting); err == nil {
 			for _, question := range awaiting.MessageQuestions {
 				if question.WorkID == turn.ReceivingTurn {
-					ref := api.MessageQuestionRef{Conversation: address, WriterEpoch: turn.WriterEpoch, InteractionID: question.ID}
+					ref := api.MessageQuestionRef{Conversation: address, WriterEpoch: turn.WriterEpoch, QuestionID: question.ID}
 					return api.NeedsAnswerWait(subject, api.TurnScope(turn), api.AnswerOffer{
 						Kind: api.OfferMessageQuestion, MessageQuestion: &api.MessageQuestionOffer{Ref: ref, Question: question},
 					}), true

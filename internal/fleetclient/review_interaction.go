@@ -77,7 +77,7 @@ func (s AnswerSession) List(ctx context.Context) (api.AnswerListing, error) {
 	for _, question := range page.Awaiting.MessageQuestions {
 		list.Offers = append(list.Offers, api.AnswerOffer{Kind: api.OfferMessageQuestion,
 			MessageQuestion: &api.MessageQuestionOffer{
-				Ref:      api.MessageQuestionRef{Conversation: saved, WriterEpoch: page.Epoch, InteractionID: question.ID},
+				Ref:      api.MessageQuestionRef{Conversation: saved, WriterEpoch: page.Epoch, QuestionID: question.ID},
 				Question: question,
 			}})
 	}
@@ -148,11 +148,11 @@ func (s AnswerSession) messageQuestionReceipt(ctx context.Context, ref api.Messa
 	if err := s.checkKey(address, key); err != nil {
 		return receipt, err
 	}
-	path := strings.NewReplacer("{session}", r.ConversationID, "{id}", ref.InteractionID).Replace(api.MessageQuestionAnswerPath)
+	path := strings.NewReplacer("{session}", r.ConversationID, "{id}", ref.QuestionID).Replace(api.MessageQuestionAnswerPath)
 	if err := s.client.reviewAt(ctx, s.host, method, path, in, &receipt); err != nil {
 		return api.MessageQuestionReceipt{}, err
 	}
-	if !receipt.Valid() || receipt.ActionID != key.ID || receipt.QuestionID != ref.InteractionID || receipt.Epoch != ref.WriterEpoch {
+	if !receipt.Valid() || receipt.ActionID != key.ID || receipt.QuestionID != ref.QuestionID || receipt.Epoch != ref.WriterEpoch {
 		dispatch := "not_sent"
 		if method == http.MethodPut {
 			dispatch = "unknown"

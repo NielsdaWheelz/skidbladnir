@@ -144,7 +144,7 @@ func parseAnswer(c command, args []string, values optionValues) (answerCommand, 
 			parsed.mode = sendRequestAnswer{key, ref.Handle, selectedLogin, paths}
 		}
 	case strings.HasPrefix(parsed.ref, "question/"):
-		ref, err := api.ParseOrchestrationQuestion(parsed.ref)
+		ref, err := api.ParseMessageQuestionRef(parsed.ref)
 		if err != nil {
 			return parsed, badRef
 		}
@@ -153,13 +153,13 @@ func parseAnswer(c command, args []string, values optionValues) (answerCommand, 
 		}
 		parsed.address = ref.Conversation
 		if observe {
-			parsed.mode = observeQuestionAnswer{key, api.MessageQuestionRef(ref)}
+			parsed.mode = observeQuestionAnswer{key, ref}
 		} else {
 			paths := make([]string, 0, len(c.attachments))
 			for _, part := range c.attachments {
 				paths = append(paths, part.path)
 			}
-			parsed.mode = sendQuestionAnswer{key, api.MessageQuestionRef(ref), paths}
+			parsed.mode = sendQuestionAnswer{key, ref, paths}
 		}
 	default:
 		return parsed, badRef
@@ -521,14 +521,18 @@ func printAnswerListing(out answerOutput, list api.AnswerListing, store api.Stor
 	}
 	for _, offer := range list.Offers {
 		var ref, requester, summary, options string
+		var link string
 		switch offer.Kind {
 		case api.OfferRequest:
 			p := offer.Request
 			ref, _ = p.Ref.Ref()
 			requester, summary, options = p.Request.Requester.Label, p.Request.Display.Summary, optionWords(p.Request)
+			if a := p.Request.Approval; a != nil && a.Operation.URL != nil {
+				link = a.Operation.URL.URL
+			}
 		case api.OfferMessageQuestion:
 			p := offer.MessageQuestion
-			ref, _ = api.OrchestrationQuestion(p.Ref).Ref()
+			ref, _ = p.Ref.Ref()
 			line, _, _ := strings.Cut(p.Question.Message, "\n")
 			requester, summary = "message question", displaytext.SingleLine(line)
 			options = fmt.Sprintf("%d fields", len(p.Question.Fields))
@@ -538,7 +542,11 @@ func printAnswerListing(out answerOutput, list api.AnswerListing, store api.Stor
 		if width > 0 {
 			room = max(12, width-ansi.StringWidth(prefix)-ansi.StringWidth(options)-4)
 		}
-		fmt.Fprintf(out.stdout, "%s  %s  %s\n", prefix, ansi.Truncate(summary, room, "…"), options)
+		summary = ansi.Truncate(summary, room, "…")
+		if link != "" {
+			summary = "open " + link
+		}
+		fmt.Fprintf(out.stdout, "%s  %s  %s\n", prefix, summary, options)
 	}
 	if list.Unshown > 0 {
 		fmt.Fprintf(out.stderr, "a request can't be shown · skid here or on %s may be out of date\n", out.host)
@@ -558,7 +566,11 @@ func printWaitAnswer(w io.Writer, offer api.AnswerOffer) {
 		p := offer.Request
 		ref, _ = p.Ref.Ref()
 		saved = p.Ref.Conversation
-		fmt.Fprintln(w, p.Request.Display.Summary, " ", optionWords(p.Request))
+		summary := p.Request.Display.Summary
+		if a := p.Request.Approval; a != nil && a.Operation.URL != nil {
+			summary = "open " + a.Operation.URL.URL
+		}
+		fmt.Fprintln(w, summary, " ", optionWords(p.Request))
 		for _, line := range append([]string{p.Request.Display.Context}, p.Request.Display.Preview...) {
 			if line != "" {
 				fmt.Fprintln(w, "  "+line)
@@ -569,7 +581,7 @@ func printWaitAnswer(w io.Writer, offer api.AnswerOffer) {
 		}
 	case api.OfferMessageQuestion:
 		p := offer.MessageQuestion
-		ref, _ = api.OrchestrationQuestion(p.Ref).Ref()
+		ref, _ = p.Ref.Ref()
 		saved = p.Ref.Conversation
 		line, rest, multiline := strings.Cut(strings.TrimSuffix(p.Question.Message, "\n"), "\n")
 		fmt.Fprintln(w, displaytext.SingleLine(line))
@@ -691,7 +703,7 @@ func sendMessageQuestion(ctx context.Context, client *fleetclient.Client, sessio
 	if len(files) != len(paths) || !in.Valid() {
 		return receipt, invalid
 	}
-	question := api.AttachmentQuestion{Kind: api.AttachmentMessageQuestion, MessageQuestion: &api.MessageQuestionFile{ID: ref.InteractionID}}
+	question := api.AttachmentQuestion{Kind: api.AttachmentMessageQuestion, MessageQuestion: &api.MessageQuestionFile{ID: ref.QuestionID}}
 	for i, file := range files {
 		if err := client.UploadAnswerAttachment(ctx, in.Target, in.Epoch, in.ActionID, i, question, file); err != nil {
 			return receipt, answerNotSent(err)

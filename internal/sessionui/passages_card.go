@@ -8,6 +8,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -27,6 +28,11 @@ type passageRequestCard struct {
 	locked   bool
 	edit     requestCardEdit
 	form     requestForm
+}
+
+type approvalURLResult struct {
+	operation statusOperation
+	err       error
 }
 
 type requestCardPanel uint8
@@ -152,6 +158,7 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 		}
 	}
 	operation := ""
+	link := c.request.Approval != nil && c.request.Approval.Operation.URL != nil
 	if a := c.request.Approval; a != nil {
 		switch a.Operation.Kind {
 		case api.OperationCommand:
@@ -160,6 +167,8 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 			operation = a.Operation.Stdin.Text
 		case api.OperationNetwork:
 			operation = a.Operation.Network.Command
+		case api.OperationURL:
+			operation = a.Operation.URL.URL
 		}
 	}
 	if input.surface.panel == requestFormPanel {
@@ -208,7 +217,11 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 				addVerbatim(fmt.Sprintf("%d %s", i+1, option.Label), -1)
 			}
 		}
-		hints := keyHintRows(width, "↑↓ line", "pgup/pgdn page", "home/end", "space back", "esc draft")
+		keys := []string{"↑↓ line", "pgup/pgdn page", "home/end", "space back", "esc draft"}
+		if link {
+			keys = append([]string{"o open link", "y copy link"}, keys...)
+		}
+		hints := keyHintRows(width, keys...)
 		hints = hints[:min(len(hints), max(0, height-1))]
 		visible := max(1, height-len(hints))
 		end := max(0, len(rows)-visible)
@@ -250,6 +263,9 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 		focus = len(rows) - 1
 	} else {
 		hints := "↑↓ move · 1–9 pick · space details · esc draft"
+		if link {
+			hints = "o open link · y copy link · " + hints
+		}
 		if choice >= 0 && choice < len(options) {
 			option := options[choice]
 			label := option.Label
@@ -342,6 +358,18 @@ func (c passageRequestCard) key(raw tea.Msg, pick int, input cardInput) (cardEff
 			}
 			return nil
 		}, true
+	}
+	if a := c.request.Approval; a != nil && a.Operation.URL != nil {
+		url := a.Operation.URL.URL
+		switch name {
+		case "o":
+			return func(p *passageView) tea.Cmd {
+				op, ctx := p.browser.status.beginEffect(), p.ctx
+				return func() tea.Msg { return approvalURLResult{op, terminalclient.OpenApplicationURL(ctx, url)} }
+			}, true
+		case "y":
+			return func(p *passageView) tea.Cmd { return p.browser.status.copy(p.ctx, url, "link") }, true
+		}
 	}
 	if name == "space" {
 		return func(p *passageView) tea.Cmd {

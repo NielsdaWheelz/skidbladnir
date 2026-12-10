@@ -64,14 +64,14 @@ func TestOrchestrationCommandSubjects(t *testing.T) {
 	if err != nil || reply.subject == nil || *reply.subject != input || reply.controlKey != key {
 		t.Fatalf("lost inbound origin selection: %v", err)
 	}
-	question := api.OrchestrationQuestion{Conversation: saved, WriterEpoch: string(key.Incarnation), InteractionID: key.ID}
+	question := api.MessageQuestionRef{Conversation: saved, WriterEpoch: string(key.Incarnation), QuestionID: key.ID}
 	questionRef, err := question.Ref()
 	if err != nil {
 		t.Fatal(err)
 	}
 	answer, err := parse([]string{"answer", questionRef, "--id", key.String(), "--stdin"})
 	mode, ok := answer.answer.mode.(sendQuestionAnswer)
-	if err != nil || !ok || mode.ref != api.MessageQuestionRef(question) || mode.key != key {
+	if err != nil || !ok || mode.ref != question || mode.key != key {
 		t.Fatalf("lost question or operation key: %v", err)
 	}
 	for _, target := range []string{inputRef, turnRef} {

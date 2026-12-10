@@ -552,3 +552,26 @@ all builds, tests and live runs happen on macbook, through a skid terminal (`ski
 - `tool_suggestion`'s choices are unverifiable from the repo.
 - which `setMode` suggestions `ExitPlanMode` carries in sdk 0.2.130.
 - whether network and permissions requests can be provoked live.
+
+## cutover notes
+
+- installed stock codex does not offer command-session approval for ordinary
+  commands, and does not reliably expose whether a pending command will run
+  within the sandbox. preserve the native set and do not grant standing
+  command authority from an ambiguous callback. the live file standing
+  grant writes a harness receipt. [ordinary command session choice](issues/codex-ordinary-session-grant.md),
+  [standing command scope](issues/codex-standing-command-scope.md)
+- if the provider offers only standing or opaque choices, the desktop shows
+  the whole set with no enter default. a digit, a pointer hit, or explicit
+  highlight on a painted choice can take it without synthesizing a provider
+  decision. otherwise the first one-shot or stop choice leads.
+- canonical commands and labels are complete within the bounded wire format.
+  supplemental context may be shortened with an omission count. commands and
+  option scope are available in scrollable details; controls are escaped
+  visibly. the wire bound still excludes some otherwise valid native offers.
+  [envelope](issues/approval-request-envelope.md)
+- old answer routes are gone. a worker lacking `requests/1` must restart to
+  answer. already accepted files and message questions retain their custody
+  through private storage normalization; that does not accept old wire calls.
+- the desktop opens an elicitation link only after a key on its painted card
+  and on the viewing desktop. a remote terminal can copy the exact url.

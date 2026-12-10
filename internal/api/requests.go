@@ -1792,12 +1792,18 @@ func validQuestionAnswers(answers []ReviewQuestionAnswer) bool {
 
 // MessageQuestionRef is the question/<saved>/<writerEpoch>/<id> reference
 // that skid answer and skid wait use for a message question, as a JSON string.
-type MessageQuestionRef OrchestrationQuestion
+type MessageQuestionRef struct {
+	Conversation SavedAddress
+	WriterEpoch  string
+	QuestionID   string
+}
 
-func (r MessageQuestionRef) Valid() bool { return OrchestrationQuestion(r).valid() }
+func (r MessageQuestionRef) Valid() bool {
+	return r.Conversation.Valid() && ValidUUID(r.WriterEpoch) && ValidUUID(r.QuestionID)
+}
 
 func (r MessageQuestionRef) MarshalJSON() ([]byte, error) {
-	ref, err := OrchestrationQuestion(r).Ref()
+	ref, err := r.Ref()
 	if err != nil {
 		return nil, err
 	}
@@ -1809,11 +1815,11 @@ func (r *MessageQuestionRef) UnmarshalJSON(data []byte) error {
 	if err := strictjson.Decode(data, &text); err != nil {
 		return err
 	}
-	ref, err := ParseOrchestrationQuestion(text)
+	ref, err := ParseMessageQuestionRef(text)
 	if err != nil {
 		return err
 	}
-	*r = MessageQuestionRef(ref)
+	*r = ref
 	return nil
 }
 
@@ -1949,7 +1955,7 @@ func (o AnswerOffer) Valid() bool {
 		return p != nil && p.Ref.Valid() && p.Request.Valid() && p.Ref.Handle == p.Request.Handle
 	case OfferMessageQuestion:
 		p := o.MessageQuestion
-		return p != nil && p.Ref.Valid() && p.Question.Valid() && p.Ref.InteractionID == p.Question.ID && p.Question.Status == ""
+		return p != nil && p.Ref.Valid() && p.Question.Valid() && p.Ref.QuestionID == p.Question.ID && p.Question.Status == ""
 	default:
 		return false
 	}

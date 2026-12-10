@@ -54,16 +54,6 @@ func (t OrchestrationTurn) Valid() bool {
 		validLifecycleField(t.ReceivingTurn) && ValidReviewWorkID(t.ReceivingTurn)
 }
 
-type OrchestrationQuestion struct {
-	Conversation  SavedAddress `json:"conversation" required:"true"`
-	WriterEpoch   string       `json:"writerEpoch" required:"true"`
-	InteractionID string       `json:"interactionId" required:"true"`
-}
-
-func (q OrchestrationQuestion) valid() bool {
-	return q.Conversation.Valid() && ValidUUID(q.WriterEpoch) && ValidUUID(q.InteractionID)
-}
-
 type inputScopeFields struct {
 	Input OrchestrationSubject `json:"input" required:"true"`
 }
