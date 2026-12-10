@@ -137,6 +137,7 @@ type RawOwner struct {
 	Title                   string // title set by the application in the inner pane
 	Viewers                 int    // attached clients other than the permanent anchor
 	workspaceClients        int
+	serial                  string // sampled when resolving the private pane independently
 	InnerPane, InnerSession string
 	InnerServer             ServerIdentity
 }
@@ -240,7 +241,11 @@ func (client Client) readRawPanes(ctx context.Context, outer ServerIdentity, ses
 }
 
 func (owner RawOwner) shellTarget() PaneTarget {
-	return PaneTarget{Server: owner.InnerServer, SessionID: owner.InnerSession, PaneID: owner.InnerPane, Generation: owner.Generation}
+	target := PaneTarget{Server: owner.InnerServer, SessionID: owner.InnerSession, PaneID: owner.InnerPane, Generation: owner.Generation, spawnSerial: owner.serial}
+	if owner.serial != "" {
+		target.ProcessID = owner.ShellPID
+	}
+	return target
 }
 
 // RunShellCommand uses the new shell's inner PTY and tmux generation guard.
@@ -334,16 +339,6 @@ func (client Client) RetireAssignment(ctx context.Context, owner RawOwner, pid i
 		signal = "KILL"
 	}
 	return client.rawServer().write(ctx, target, commandText("run-shell", "kill -"+signal+" "+strconv.Itoa(pid)))
-}
-
-func (client Client) InterruptLifecycleShell(ctx context.Context, owner RawOwner, incarnation api.StoreIncarnation) error {
-	raw := client.rawServer()
-	target := owner.shellTarget()
-	if err := raw.admitEffectEpoch(ctx, target.Server, string(incarnation)); err != nil {
-		return err
-	}
-	target.StoreIncarnation = string(incarnation)
-	return raw.Keys(ctx, target, []string{"ctrl-c"})
 }
 
 func (client Client) RawKeys(ctx context.Context, owner RawOwner, keys []string) error {

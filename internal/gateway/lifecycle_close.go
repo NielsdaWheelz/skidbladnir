@@ -26,6 +26,7 @@ func (g *Gateway) registerLifecycleClose(host context.Context) {
 	g.routes.HandleFunc("GET /v2/closes/{op}", g.lifecycleClose)
 	g.routes.HandleFunc("PUT /v2/closes/{op}", g.lifecycleClose)
 	g.routes.Handle("GET /v2/family", endpoint{HandlerFunc: g.lifecycleFamily, query: true})
+	g.routes.Handle("GET /v2/family/verified", endpoint{HandlerFunc: g.lifecycleFamily, query: true})
 	g.routes.Handle("GET /v2/plans/{plan}", endpoint{HandlerFunc: g.lifecyclePlan, query: true})
 	g.routes.Handle("GET /v2/plans/{plan}/participants/{instance}", endpoint{HandlerFunc: g.lifecycleParticipant, query: true})
 	g.routes.HandleFunc("PUT /v2/plans/{plan}/participants/{instance}", g.lifecycleParticipant)
@@ -90,7 +91,7 @@ func (g *Gateway) lifecycleClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := g.closes.Put(r.Context(), owner, key, command)
-	if err == nil && command.Kind == "confirm" && result.Phase == "closing" {
+	if err == nil && (command.Kind == "confirm" || command.Kind == api.CloseGroup) && result.Phase == "closing" {
 		select {
 		case g.closeWake <- struct{}{}:
 		default:
@@ -113,7 +114,11 @@ func (g *Gateway) lifecycleFamily(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	result, err := g.closes.Family(r.Context(), slot)
+	read := g.closes.Family
+	if r.URL.Path == "/v2/family/verified" {
+		read = g.closes.VerifiedFamily
+	}
+	result, err := read(r.Context(), slot)
 	replyLifecycle(w, result, err)
 }
 

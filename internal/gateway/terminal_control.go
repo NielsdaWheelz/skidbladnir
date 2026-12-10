@@ -61,7 +61,7 @@ func (input terminalRequest) shaped(operation string) bool {
 		return false
 	}
 	if input.Generation != "" && (!api.ValidUUID(input.Generation) || input.Root != "" ||
-		operation != "grid" && !listeners && operation != "send" && operation != "inspect" && operation != "stop") {
+		operation != "grid" && !listeners && operation != "send" && operation != "inspect" && operation != "stop" && operation != "read") {
 		return false
 	}
 	if operation == "send" && input.Foreground == nil ||
@@ -163,7 +163,20 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 			limit = *input.MaxBytes
 		}
 		var read api.ReadResult
-		_, read, err = gateway.sessions.ReadTerminal(ctx, target, limit)
+		if input.Generation == "" {
+			_, read, err = gateway.sessions.ReadTerminal(ctx, target, limit)
+		} else {
+			binding := api.NewOwnedBinding(api.Target{TmuxID: id, IdentityToken: input.IdentityToken, PaneID: input.PaneID}, input.Generation)
+			active, lookup := gateway.lifecycle.OwnsTerminal(ctx, binding)
+			switch {
+			case lookup != nil:
+				err = lookup
+			case !active:
+				err = sessions.ErrTerminalTargetChanged
+			default:
+				_, read, err = gateway.sessions.ReadOwnedTerminal(ctx, binding, limit)
+			}
+		}
 		if err == nil {
 			writeJSONBytes(writer, http.StatusOK, read.EncodeWithin(int(MaximumBodyBytes), func(r api.ReadResult) any { return r }))
 			return

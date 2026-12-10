@@ -133,6 +133,10 @@ func (c *Client) Family(ctx context.Context, slot api.SessionAddress) (api.Close
 	return lifecycleJSON[api.CloseMember](ctx, c, slot.Host, slot.Enrollment, http.MethodGet, "/v2/family", slot)
 }
 
+func (c *Client) VerifiedFamily(ctx context.Context, slot api.SessionAddress) (api.CloseMember, error) {
+	return lifecycleJSON[api.CloseMember](ctx, c, slot.Host, slot.Enrollment, http.MethodGet, "/v2/family/verified", slot)
+}
+
 func (c *Client) Decision(ctx context.Context, attempt api.CloseAttempt) (api.CloseDecision, error) {
 	return lifecycleJSON[api.CloseDecision](ctx, c, attempt.Root.Host, attempt.Root.Enrollment, http.MethodGet,
 		"/v2/plans/"+attempt.Plan.String(), attempt)

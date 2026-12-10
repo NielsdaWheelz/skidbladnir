@@ -220,6 +220,7 @@ internal sealed interface TerminalBinding {
     val connection: RemoteConnection? = null,
     val open: SessionOpen,
     val rawPanes: List<RawPane> = emptyList(),
+    @kotlinx.serialization.Transient val detached: Boolean = false,
     @kotlinx.serialization.Transient val recoverySlot: RecoverySlot? = null,
     @kotlinx.serialization.Transient val recoverySurface: RecoverySurface? = null,
     @kotlinx.serialization.Transient val recoveryReadiness: RecoveryReadiness? = null,

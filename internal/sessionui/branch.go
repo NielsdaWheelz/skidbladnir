@@ -84,7 +84,6 @@ func (d *branchDialog) here(m *model) bool {
 
 type closeReviewAccepted struct {
 	dialog   *branchDialog
-	plan     *api.ClosePlan
 	key      api.OperationKey
 	origin   navBinding
 	reply    chan<- bool
@@ -110,7 +109,7 @@ func (m *model) acceptCloseReview(review closeReviewAccepted) {
 	case <-review.canceled:
 		return
 	}
-	d.lifecycle.plan, d.lifecycle.key, d.phase = review.plan, review.key, closeSending
+	d.lifecycle.key, d.phase = review.key, closeSending
 	d.operation = m.status.beginEffect()
 	m.closing = d
 	if v := d.native; v != nil && m.nativeVisit() == v {
@@ -139,10 +138,6 @@ func (m *model) previewClose(d *branchDialog) tea.Cmd {
 	input.LeaveWork()
 	ctx, cancel := context.WithCancel(m.ctx)
 	d.cancel, m.closeInput = cancel, d
-	hosts := make(map[string]string, len(m.peers))
-	for _, peer := range m.peers {
-		hosts[peer.Machine] = peer.Label
-	}
 	client, target, key, name := m.client, d.lifecycle.target, d.lifecycle.key, d.name
 	var origin navBinding
 	if d.reader != nil || d.native != nil {
@@ -156,9 +151,9 @@ func (m *model) previewClose(d *branchDialog) tea.Cmd {
 		m.navOutput.preserveFocus.Store(false)
 		result := CloseReviewResult{Err: err}
 		if err == nil {
-			result = reviewTerminalClose(ctx, client, target, key, name, hosts, tty.input, tty.output, input, func(plan *api.ClosePlan, effect api.OperationKey) bool {
+			result = reviewTerminalClose(ctx, client, target, key, name, tty.input, tty.output, input, func(effect api.OperationKey) bool {
 				decision := make(chan bool)
-				tty.program.Send(closeReviewAccepted{dialog: d, plan: plan, key: effect, origin: origin, reply: decision, canceled: ctx.Done()})
+				tty.program.Send(closeReviewAccepted{dialog: d, key: effect, origin: origin, reply: decision, canceled: ctx.Done()})
 				select {
 				case admitted := <-decision:
 					return admitted

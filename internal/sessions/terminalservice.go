@@ -83,3 +83,9 @@ func (manager *Manager) requireManagedLifetime(ctx context.Context, expected tmu
 	}
 	return manager.requireManaged(ctx, observed, present)
 }
+
+// DisableLegacyRawDetachHook separates an old renderer's library lifetime
+// from its outer client before serving native terminal operations.
+func (manager *Manager) DisableLegacyRawDetachHook(ctx context.Context) error {
+	return manager.tmux.DisableLegacyRawDetachHook(ctx)
+}

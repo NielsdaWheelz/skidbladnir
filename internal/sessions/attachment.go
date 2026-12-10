@@ -24,11 +24,57 @@ type TerminalVisit struct {
 	inactiveRaw bool
 	agent       *agentruntime.Agent
 	foreground  *processinfo.Observation
+	raw         *tmuxclient.RawTerminal
 }
 
 func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) (TerminalVisit, error) {
+	if binding, ok := live.Binding.(api.OwnedBinding); ok {
+		session, raw, err := manager.observeBoundRawTerminal(ctx, binding)
+		if err != nil {
+			return TerminalVisit{}, err
+		}
+		target, _ := live.BindingTarget()
+		return TerminalVisit{target: TerminalTargetFrom(target), binding: terminal.OwnedBinding(binding.Generation),
+			panePID: processinfo.PID(raw.ShellPID), cwd: session.CWD, agent: session.Agent, foreground: session.foreground, raw: raw}, nil
+	}
 	visit, _, err := manager.observeTerminalVisit(ctx, live)
 	return visit, err
+}
+
+// ResolveOwnedTerminal inspects an already admitted lifecycle binding, never a
+// generation supplied to the old workspace route by itself.
+func (manager *Manager) ResolveOwnedTerminal(ctx context.Context, binding api.OwnedBinding) (Session, error) {
+	session, _, err := manager.observeBoundRawTerminal(ctx, binding)
+	return session, err
+}
+
+func (manager *Manager) observeBoundRawTerminal(ctx context.Context, binding api.OwnedBinding) (Session, *tmuxclient.RawTerminal, error) {
+	bound, ok := (api.LiveTarget{Binding: binding}).BindingTarget()
+	if !ok {
+		return Session{}, nil, ErrTerminalTargetChanged
+	}
+	raw, err := manager.tmux.ResolveRawTerminal(ctx, binding.Pane, binding.Generation)
+	if err != nil {
+		return Session{}, nil, terminalAdmissionError(err)
+	}
+	if raw == nil {
+		return Session{}, nil, ErrTerminalTargetChanged
+	}
+	server, err := parseLifetime(bound.TmuxID, bound.IdentityToken)
+	if err != nil {
+		return Session{}, nil, err
+	}
+	row := tmuxclient.InventoryRow{ID: bound.TmuxID, PaneID: bound.PaneID, PanePID: raw.ShellPID, CWD: raw.CWD, Command: raw.Command}
+	session := enrichSession(server, row, manager.settings.Load())
+	if session.Agent != nil && session.Agent.WorkerSocket != "" {
+		return Session{}, nil, managedworker.ErrSessionProtocol
+	}
+	if session.ForegroundFailed() {
+		return Session{}, nil, ErrTerminalUnavailable
+	}
+	session.activeRawOwner = &raw.RawOwner
+	session.RawPanes = []api.RawPane{raw.RawPane}
+	return session, raw, nil
 }
 
 // Checkout uses the selected pane's live cwd and requires it to remain active.
@@ -145,16 +191,20 @@ func (manager *Manager) OpenTerminal(lifetime, startup context.Context, visit Te
 	target.ProcessID = visit.rootPID
 	switch selected := visit.binding.(type) {
 	case terminal.OwnedBinding:
-		// The exact outer pane read already proves the server lifetime.
-		// Reuse that observation for native service admission.
-		current, err := manager.tmux.ReadRawPane(startup, target.Server, target.SessionID, target.PaneID, string(selected))
+		current, err := manager.tmux.ResolveRawTerminal(startup, target.PaneID, string(selected))
 		if err != nil {
 			return nil, terminalAdmissionError(err)
 		}
-		if err := manager.requireManaged(startup, tmuxclient.ServerObservation{Identity: target.Server, SessionCount: 1}, true); err != nil {
-			return nil, err
+		if current == nil || visit.raw == nil || !current.SameBinding(*visit.raw) {
+			return nil, ErrTerminalTargetChanged
 		}
-		owner = current
+		owner = &current.RawOwner
+		// Outer presence can improve counts, but it confers no visit authority.
+		if anchor, err := manager.tmux.ReadRawPane(startup, target.Server, target.SessionID, target.PaneID, string(selected)); err == nil &&
+			anchor.InnerServer == owner.InnerServer && anchor.InnerSession == owner.InnerSession &&
+			anchor.InnerPane == owner.InnerPane && anchor.ShellPID == owner.ShellPID {
+			owner.OuterPID = anchor.OuterPID
+		}
 	case terminal.ImportedBinding:
 		if err := manager.requireManagedLifetime(startup, target.Server); err != nil {
 			return nil, err

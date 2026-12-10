@@ -286,6 +286,9 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		operation = "terminal_" + operation
 		switch request.Operation {
 		case "read":
+			if ref.Generation != "" {
+				body["generation"] = ref.Generation
+			}
 			if request.MaxBytes != 0 {
 				body["maxBytes"] = request.MaxBytes
 			}

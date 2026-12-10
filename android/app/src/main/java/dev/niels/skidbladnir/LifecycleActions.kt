@@ -430,7 +430,7 @@ internal suspend fun GatewayClient.runReviewedShell(
         resumePending = { it is ReviewedShell.Status && !it.historical && !it.paused && it.input == "pending" }, request = ::receipt)
 }
 
-internal data class LifecycleCloseSelection(val target: LifecycleLiveTarget, val incarnation: String, val mode: String)
+internal data class LifecycleCloseSelection(val target: LifecycleLiveTarget, val incarnation: String, val mode: String, val group: Boolean = false)
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @JsonClassDiscriminator("kind")
@@ -441,11 +441,17 @@ internal sealed interface LifecycleCloseAuthority {
     data class SelectedLogin(@Required val value: Empty = Empty) : LifecycleCloseAuthority
 }
 
+@Serializable internal data class LifecycleCloseOmission(val at: LifecycleSessionAddress, val reason: String, val count: Int) {
+    init { require(reason in setOf("historical", "unverified") && count > 0) }
+}
+
 @Serializable internal data class LifecycleClosePlan(
     val id: String, val digest: String, val members: List<LifecycleCloseMember>,
     val runAs: LifecycleCloseAuthority? = null,
+    val verifiedOnly: Boolean = false, val omitted: List<LifecycleCloseOmission> = emptyList(),
 ) {
     init {
+        require(verifiedOnly || omitted.isEmpty())
         require(LifecycleOperationKey.parse("$id.$id") != null && digest.matches(Regex("[0-9a-f]{64}")) && members.isNotEmpty())
         require(members.map { it.target.address.instance }.toSet().size == members.size)
         val seen = mutableSetOf<LifecycleLiveTarget>()
@@ -538,29 +544,31 @@ internal class CheckedLifecycleClose private constructor(
             require(receipt.parentCleanup == null || receipt.parentCleanup == "pending")
             if (receipt.phase == LifecycleClosePhase.NeedsConfirmation) {
                 val offered = requireNotNull(receipt.plan)
-                require(plan == null && offered.id == key.id && offered.members.size > 1 &&
+                require(!selection.group && plan == null && offered.id == key.id && offered.members.size > 1 &&
                     offered.members.first().target == target && offered.members.first().incarnation == key.storeIncarnation &&
                     offered.runAs == LifecycleCloseAuthority.SelectedLogin() &&
                     receipt.attempt == null && receipt.effect == null && receipt.members.isEmpty())
                 return CheckedLifecycleClose(receipt)
             }
-            require(receipt.plan == null)
+            val sealed = if (selection.group) receipt.plan else plan
+            require(selection.group || receipt.plan == null)
             val attempt = receipt.attempt
             if (attempt == null) {
-                require(plan == null && receipt.members.isEmpty())
+                require(sealed == null && receipt.members.isEmpty())
                 checkEffect(receipt.effect, receipt.phase.effectPhase, target)
                 return CheckedLifecycleClose(receipt,
                     ended = if (receipt.phase == LifecycleClosePhase.Closed) setOf(target) else emptySet(),
                     terminalOnly = if (terminalExit(receipt.effect, target)) setOf(target) else emptySet(),
                 )
             }
-            require(plan != null && plan.members.size > 1 && plan.members.first().target == target &&
-                plan.members.first().incarnation == key.storeIncarnation && receipt.effect == null &&
+            require(sealed != null && sealed.verifiedOnly == selection.group && (selection.group || sealed.members.size > 1) &&
+                (!selection.group || sealed.id == key.id) && sealed.members.first().target == target &&
+                sealed.members.first().incarnation == key.storeIncarnation && receipt.effect == null &&
                 attempt.root == target.address && attempt.id == key.id &&
-                attempt.plan == LifecycleOperationKey(key.storeIncarnation, plan.id) && attempt.digest == plan.digest)
+                attempt.plan == LifecycleOperationKey(key.storeIncarnation, sealed.id) && attempt.digest == sealed.digest)
 
-            val expected = plan.members.associateBy { LifecycleParticipant(attempt, it.target.address.instance, it.incarnation) }.toMutableMap()
-            require(expected.size == plan.members.size)
+            val expected = sealed.members.associateBy { LifecycleParticipant(attempt, it.target.address.instance, it.incarnation) }.toMutableMap()
+            require(expected.size == sealed.members.size)
             val members = mutableMapOf<LifecycleLiveTarget, LifecycleCloseMemberReceipt>()
             val ended = mutableSetOf<LifecycleLiveTarget>()
             val terminalOnly = mutableSetOf<LifecycleLiveTarget>()
@@ -572,7 +580,7 @@ internal class CheckedLifecycleClose private constructor(
                 if (member.phase == LifecycleCloseMemberPhase.Closed) ended += original
                 if (terminalExit(member.effect, original)) terminalOnly += original
             }
-            if (receipt.phase == LifecycleClosePhase.Closed) require(ended.size == plan.members.size)
+            if (receipt.phase == LifecycleClosePhase.Closed) require(ended.size == sealed.members.size)
             if (receipt.phase == LifecycleClosePhase.Refused) require(receipt.members.isEmpty())
             return CheckedLifecycleClose(receipt, ended, terminalOnly, members)
         }
@@ -606,9 +614,10 @@ internal suspend fun GatewayClient.executeLifecycleClose(
         return GatewayResult.Failure(gatewayApiFailure("CloseChanged", "Close plan changed · review again", MutationDispatch.NotSent))
     }
     val command = if (observe) null else buildJsonObject {
-        put("runAs", productJson.encodeToJsonElement(LifecycleCloseAuthority.serializer(), authority))
+        val native = selection.target.binding !is LifecycleBinding.Managed
+        if (!native || plan != null) put("runAs", productJson.encodeToJsonElement(LifecycleCloseAuthority.serializer(), authority))
         if (plan == null) {
-            put("kind", "leaf")
+            put("kind", if (selection.group) "group" else if (native) "single" else "leaf")
             put("target", productJson.encodeToJsonElement(LifecycleLiveTarget.serializer(), selection.target))
             put("mode", selection.mode)
         } else {

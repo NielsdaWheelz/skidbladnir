@@ -1,7 +1,6 @@
 package agentcli
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"errors"
@@ -17,7 +16,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
-	"github.com/muesli/cancelreader"
 )
 
 func lifecycleCLIshell(ctx context.Context, client *fleetclient.Client, command command, stdout, stderr io.Writer) int {
@@ -95,10 +93,10 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 		if result.RestoreErr == nil && errors.Is(result.Err, terminalclient.ErrCloseRequested) {
 			key := api.OperationKey{Incarnation: command.closeIncarnation, ID: api.NewUUID()}
 			if !key.Valid() {
-				fmt.Fprintln(stderr, "close preview unavailable · session changed")
+				fmt.Fprintln(stderr, "close unavailable · session changed")
 				continue
 			}
-			review := sessionui.ReviewTerminalClose(ctx, client, *command.live, key, name, hosts, input, output, result.ReviewInput)
+			review := sessionui.ReviewTerminalClose(ctx, client, *command.live, key, name, input, output, result.ReviewInput)
 			if review.RestoreErr != nil {
 				fmt.Fprintln(stderr, "terminal restoration failed")
 			}
@@ -141,8 +139,11 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 			proved := review.Receipt.Closed()
 			if proved {
 				fmt.Fprintln(output, "closed "+displaytext.SingleLine(name))
+				if omitted := review.Plan.OmittedCount(); omitted != 0 {
+					fmt.Fprintf(output, "%d unresolved family links left alone\n", omitted)
+				}
 				if review.Receipt.Result().ParentCleanup == "" {
-					if review.RestoreErr != nil {
+					if review.RestoreErr != nil || !review.Receipt.Complete() {
 						return directVisit{}, 1
 					}
 					return directVisit{}, 0
@@ -179,7 +180,7 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 	}
 }
 
-func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command command, stdin io.Reader, stdout, stderr io.Writer) int {
+func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command command, stdout, stderr io.Writer) int {
 	target := *command.live
 	reply := func(receipt fleetclient.CloseReceipt, key api.OperationKey, err error) int {
 		op := ""
@@ -215,55 +216,16 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 	}
 	mode := "terminal"
 	if _, managed := target.Binding.(api.ManagedBinding); managed {
+		if command.request.TerminalOnly {
+			return reply(fleetclient.CloseReceipt{}, api.OperationKey{}, errors.New("select an actual terminal for --terminal-only"))
+		}
 		mode = "managed"
-	} else if !command.request.TerminalOnly {
-		mode = "interrupt"
 	}
-	selection := fleetclient.CloseSelection{Target: target, Key: key}
+	selection := fleetclient.CloseSelection{Target: target, Key: key, Group: command.closeGroup}
 	r, err := client.LifecycleClose(request, selection, mode, runAs)
-	cancel()
-	plan := r.Result().Plan
-	if err != nil || plan == nil || r.Result().Historical || command.json {
-		return reply(r, key, err)
+	if err == nil && !r.Result().Historical && r.Result().Phase == api.CloseNeedsConfirmation {
+		err = errors.New("this conversation has descendants · use skid close group explicitly")
 	}
-	for _, member := range plan.Members {
-		host := member.Target.Address.Host
-		for _, machine := range command.machines {
-			if machine.Handle == host {
-				host = machine.Label
-				break
-			}
-		}
-		name := displaytext.SingleLine(member.Name)
-		if name == "" {
-			name = string(member.Target.Address.Instance)
-		}
-		fmt.Fprintf(stderr, "  %s on %s\n", name, displaytext.SingleLine(host))
-	}
-	if terminalFile(stdin) == nil || terminalFile(stdout) == nil {
-		return reply(r, key, err)
-	}
-	reader, err := cancelreader.NewReader(stdin)
-	if err != nil {
-		return reply(r, key, err)
-	}
-	fmt.Fprintf(stderr, "close all %d sessions? unfinished work may be lost. affected codex builds can stop another program. type yes to confirm: ", len(plan.Members))
-	done := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { reader.Cancel(); close(done) })
-	answer, err := bufio.NewReader(io.LimitReader(reader, 32)).ReadString('\n')
-	if !stop() {
-		<-done
-	}
-	_ = reader.Close()
-	if ctx.Err() != nil || err != nil || strings.TrimSpace(answer) != "yes" {
-		return reply(r, key, errors.New("cancelled"))
-	}
-	key.ID = api.NewUUID()
-	fmt.Fprintf(stderr, "closing branch · check with --id %s --observe\n", key.String())
-	confirmed, cancelConfirm := context.WithTimeout(ctx, fleetclient.Timeout)
-	defer cancelConfirm()
-	selection.Key, selection.Plan = key, plan
-	r, err = client.LifecycleClose(confirmed, selection, mode, runAs)
 	return reply(r, key, err)
 }
 
@@ -303,6 +265,9 @@ func lifecycleCLIreply(command command, stdout, stderr io.Writer, ok bool, value
 			}
 			if close.ParentCleanup == "pending" {
 				message += " · parent cleanup pending"
+			}
+			if omitted := close.Plan.OmittedCount(); omitted != 0 {
+				message += fmt.Sprintf(" · %d unresolved family links left alone", omitted)
 			}
 		}
 	} else if close, valid := value.(api.LifecycleCloseResult); valid && failure == nil {

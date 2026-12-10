@@ -399,7 +399,19 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 	cancelPermit := false
 	restoreID = api.NewUUID()
 	var err error
-	adjudicated, err = lifecycle.BeginWorkspaceRestore(restore, restoreID, workspacePaneSources(recipe))
+	sources := workspacePaneSources(recipe)
+	raw, err := manager.tmux.ListRawTerminals(restore)
+	if err != nil {
+		manager.failRecovery(tmuxFailure(restore, api.RecoveryPhaseRestore, "raw_census", err), api.RecoveryDelayed)
+		return
+	}
+	for _, row := range raw {
+		if source, ok := sources[row.PaneID]; ok && source.Owned {
+			source.RawGenerations = append(source.RawGenerations, row.Generation)
+			sources[row.PaneID] = source
+		}
+	}
+	adjudicated, err = lifecycle.BeginWorkspaceRestore(restore, restoreID, sources)
 	if err != nil {
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseUnavailable, operation: "lifecycle_restore: " + err.Error()}, api.RecoveryDelayed)
 		return

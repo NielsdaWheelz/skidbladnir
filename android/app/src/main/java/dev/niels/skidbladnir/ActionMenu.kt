@@ -88,6 +88,11 @@ internal fun SessionControlRows(
         ActionRow(CLOSE_SESSION_ACTION, dismiss, canInterrupt && !controller.closeActions.pending, destructive = true) {
             controller.requestClose(target)
         }
+        if (session.parentUnresolved || session.recoveryFamily?.children?.isNotEmpty() == true) {
+            ActionRow("close verified family", dismiss, canInterrupt && !controller.closeActions.pending, destructive = true) {
+                controller.requestClose(target, group = true)
+            }
+        }
     }
 }
 

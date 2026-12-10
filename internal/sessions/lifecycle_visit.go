@@ -127,6 +127,11 @@ func (m *Manager) ObserveNativeExit(ctx context.Context, binding api.SessionBind
 			}
 			return "", err
 		}
+		// A disconnected outer anchor is not an exit witness for its private tty.
+		raw, err := m.tmux.ResolveRawTerminal(ctx, owned.Pane, owned.Generation)
+		if err != nil || raw != nil {
+			return "", err
+		}
 	}
 	expected, err := parseLifetime(target.TmuxID, target.IdentityToken)
 	if err != nil {

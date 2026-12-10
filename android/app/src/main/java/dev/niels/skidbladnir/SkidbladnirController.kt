@@ -2537,7 +2537,7 @@ internal class SkidbladnirController(
     fun canOpenClose(target: SessionTarget): Boolean = !closeActions.pending &&
         machines.canMutate(target.machineHandle) && target.lifecycleTarget() != null
 
-    fun requestClose(target: SessionTarget) {
+    fun requestClose(target: SessionTarget, group: Boolean = false) {
         val machine = machines[target.machineHandle] ?: return
         val observed = machine.inventory.observedSession(target.session) ?: return
         if (closeActions.pending || observed.openNotice != null) return
@@ -2549,9 +2549,9 @@ internal class SkidbladnirController(
             notificationFailure("The exact close target changed. Choose an active session again.")
             return
         }
-        val mode = if (exact.binding is LifecycleBinding.Managed) "managed" else "interrupt"
+        val mode = if (exact.binding is LifecycleBinding.Managed) "managed" else "terminal"
         val close = closeActions.outstanding[exact]?.copy(machine = machine.machine, target = target)
-            ?: CloseState(machine.machine, target, false, LifecycleCloseSelection(exact, authority.storeIncarnation, mode))
+            ?: CloseState(machine.machine, target, false, LifecycleCloseSelection(exact, authority.storeIncarnation, mode, group))
         state = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> if (machine.canMutate && current.groupEditor == null && current.close == null && current.stop == null) current.copy(close = close) else return
             is SkidbladnirUiState.Terminal ->
@@ -2567,7 +2567,7 @@ internal class SkidbladnirController(
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> return
         }
         claimNavigation()
-
+        if (close.operation == null && (group || exact.binding !is LifecycleBinding.Managed)) confirmClose()
     }
 
     fun dismissClose() {
@@ -2614,14 +2614,16 @@ internal class SkidbladnirController(
             val summaries = mutableListOf<String>()
             receipt?.effect?.describe()?.takeIf(String::isNotBlank)?.let(summaries::add)
             receipt?.parentCleanup?.takeIf { it == "pending" }?.let { summaries += "parent link cleanup pending" }
-            for (member in close.plan?.members.orEmpty()) {
+            val completedPlan = receipt?.plan?.takeIf { it.verifiedOnly } ?: close.plan
+            for (entry in completedPlan?.omitted.orEmpty()) summaries += "${entry.count} ${entry.reason} member(s) skipped"
+            for (member in completedPlan?.members.orEmpty()) {
                 val observed = checked?.members?.get(member.target)
                 summaries += listOfNotNull(member.name + " on " + closeHostName(member.target.address.host),
                     observed?.phase?.name?.lowercase() ?: "unconfirmed",
                     observed?.effect?.describe()?.takeIf(String::isNotBlank)).joinToString(" · ")
             }
             retired.forEach(machines::forget)
-            val plan = receipt?.takeUnless { it.historical }?.plan
+            val plan = receipt?.takeIf { !it.historical && it.phase == LifecycleClosePhase.NeedsConfirmation }?.plan
             val definite = result is GatewayResult.Failure && gatewayRefusedBeforeDispatch(result.failure)
             when {
                 receipt?.historical == true -> {
@@ -2638,6 +2640,7 @@ internal class SkidbladnirController(
                 receipt?.phase == LifecycleClosePhase.Closed -> {
                     closeActions.outstanding.remove(close.exact.target)
                     showClose(pending, null)
+                    if (completedPlan?.omitted?.isNotEmpty() == true) closeActions.recordExact(close, summaries)
                 }
                 receipt?.phase == LifecycleClosePhase.Refused || definite && close.operation == null -> {
                     closeActions.outstanding.remove(close.exact.target)

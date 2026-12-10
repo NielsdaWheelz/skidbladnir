@@ -35,6 +35,7 @@ type Session struct {
 	Readiness        api.RecoveryReadiness `json:"readiness,omitempty"`
 	Scope            *api.RecoveryScope    `json:"scope,omitempty"`
 	Family           *api.CurrentFamily    `json:"-"`
+	Detached         bool                  `json:"-"`
 	unqualifiedAgent bool
 	LiveTargets      []api.LiveTarget   `json:"liveTargets,omitempty"`
 	Open             api.SessionOpen    `json:"open"`

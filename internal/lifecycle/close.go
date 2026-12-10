@@ -14,6 +14,11 @@ import (
 
 func validClose(c api.CloseCommand) bool {
 	switch c.Kind {
+	case api.CloseSingle:
+		return c.Target != nil && c.Target.Valid() && closeMode(*c.Target) == "terminal" && c.Mode == "terminal" &&
+			c.Pending == nil && c.Plan == "" && c.Digest == "" && c.RunAs != api.CloseSelectedLogin
+	case api.CloseGroup:
+		return c.Target != nil && c.Target.Valid() && validCloseMode(*c.Target, c.Mode) && c.Pending == nil && c.Plan == "" && c.Digest == ""
 	case "leaf", "preview":
 		return (c.Kind == "leaf" || c.RunAs == api.CloseSelectedLogin) &&
 			c.Target != nil && c.Target.Valid() && validCloseMode(*c.Target, c.Mode) && c.Plan == "" && c.Digest == ""
@@ -124,6 +129,9 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 	if err != nil {
 		return r, err
 	}
+	if cmd.Kind == api.CloseGroup {
+		return s.putGroup(ctx, owner, key, cmd, request)
+	}
 	var preview *api.CloseMember
 	var dispatch, replay, confirmedPreview bool
 	defer func() {
@@ -172,10 +180,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			return updateClose(ctx, tx, key, r)
 		}
 		id := cmd.Target.Address.Instance
-		node, err := s.family(ctx, tx, *cmd.Target)
-		if err == nil {
-			err = checkUnfenced(ctx, tx, id)
-		}
+		node, err := s.closeFamily(ctx, tx, *cmd.Target, cmd.Kind != api.CloseSingle)
 		switch {
 		case errors.Is(err, ErrFamilyPending):
 			r = api.LifecycleCloseResult{Phase: "refused", Reason: "pending_family"}
@@ -183,7 +188,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			r = api.LifecycleCloseResult{Phase: "refused", Reason: "target_changed"}
 		case err != nil:
 			return err
-		case cmd.Kind == "preview" || len(node.Membership.Children) > 0:
+		case cmd.Kind != api.CloseSingle && (cmd.Kind == "preview" || len(node.Membership.Children) > 0):
 			node.Mode = cmd.Mode
 			preview = &node
 			r = api.LifecycleCloseResult{Phase: "closing", Reason: "checking_family"}
@@ -226,7 +231,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		s.store.publishCurrent(ctx)
 	}
 	if preview != nil {
-		plan, previewErr := s.preview(ctx, key, *preview, cmd.RunAs)
+		plan, previewErr := s.preview(ctx, key, *preview, cmd.RunAs, false)
 		ctx = context.WithoutCancel(ctx)
 		err = closeTx(ctx, s.store.db, func(tx *sql.Tx) error {
 			prior, err := readClose(tx.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, request)
@@ -254,20 +259,14 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		return r, err
 	}
 	if confirmedPreview {
-		// The root already owns the operation. Wait briefly for its receipt;
-		// maintenance resumes unfinished work after a timeout or disconnect.
-		wait, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
-		defer cancel()
-		select {
-		case <-s.driveFamily(s.host, owner, *r.Attempt):
-			return s.Get(ctx, owner, key)
-		case <-wait.Done():
-			return r, nil
-		}
+		return s.waitFamily(ctx, owner, key, r)
 	}
 	if !dispatch {
 		if replay {
 			return s.Get(ctx, owner, key)
+		}
+		if cmd.Target != nil {
+			r.Root = cmd.Target.Address
 		}
 		return r, nil
 	}
@@ -299,6 +298,18 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		s.store.publishCurrent(ctx)
 	}
 	return
+}
+
+// The root already owns the operation. Maintenance resumes it after a disconnect.
+func (s *CloseService) waitFamily(ctx context.Context, owner string, key api.OperationKey, r api.LifecycleCloseResult) (api.LifecycleCloseResult, error) {
+	wait, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	select {
+	case <-s.driveFamily(s.host, owner, *r.Attempt):
+		return s.Get(ctx, owner, key)
+	case <-wait.Done():
+		return r, nil
+	}
 }
 
 // Leaving the client does not cancel an already authorized dispatch. A slow

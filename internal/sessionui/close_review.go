@@ -68,13 +68,13 @@ type CloseReviewResult struct {
 	RestoreErr error
 }
 
-// ReviewTerminalClose owns a tty from checking the named scope through submitting
-// an exact attempt. The caller has already joined the previous input owner.
-func ReviewTerminalClose(ctx context.Context, client *fleetclient.Client, target api.LiveTarget, proposal api.OperationKey, name string, hosts map[string]string, tty *os.File, out io.Writer, input *terminalclient.ReviewInput) CloseReviewResult {
-	return reviewTerminalClose(ctx, client, target, proposal, name, hosts, tty, out, input, nil)
+// ReviewTerminalClose owns the tty until one explicit scope is sent or canceled.
+// The caller has already joined the previous input owner.
+func ReviewTerminalClose(ctx context.Context, client *fleetclient.Client, target api.LiveTarget, proposal api.OperationKey, name string, tty *os.File, out io.Writer, input *terminalclient.ReviewInput) CloseReviewResult {
+	return reviewTerminalClose(ctx, client, target, proposal, name, tty, out, input, nil)
 }
 
-func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target api.LiveTarget, proposal api.OperationKey, name string, hosts map[string]string, tty *os.File, out io.Writer, input *terminalclient.ReviewInput, accepted func(*api.ClosePlan, api.OperationKey) bool) (result CloseReviewResult) {
+func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target api.LiveTarget, proposal api.OperationKey, name string, tty *os.File, out io.Writer, input *terminalclient.ReviewInput, accepted func(api.OperationKey) bool) (result CloseReviewResult) {
 	if input == nil {
 		input = new(terminalclient.ReviewInput)
 	}
@@ -90,8 +90,7 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 	if input.EarlyConfirmation() {
 		return CloseReviewResult{Err: input.Read(ctx, tty, nil, func(terminalclient.ReviewStroke) {})}
 	}
-	if _, err = io.WriteString(out, ansi.SetModeBracketedPaste+ansi.SetModeFocusEvent+
-		"checking sessions under "+displaytext.SingleLine(name)+"…\r\n"); err != nil {
+	if _, err = io.WriteString(out, ansi.SetModeBracketedPaste+ansi.SetModeFocusEvent); err != nil {
 		return CloseReviewResult{Err: err}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -110,49 +109,13 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 			<-stopped
 		}
 	}()
-	mode := "interrupt"
+	mode := "terminal"
+	kind := "this terminal"
 	if _, managed := target.Binding.(api.ManagedBinding); managed {
-		mode = "managed"
+		mode, kind = "managed", "this conversation"
 	}
-	type previewResult struct {
-		plan *api.ClosePlan
-		err  error
-	}
-	previewed := make(chan previewResult, 1)
-	go func() {
-		preview, release := context.WithTimeout(ctx, fleetclient.Timeout)
-		defer release()
-		plan, err := client.PreviewClose(preview, target, proposal, mode, api.CloseSelectedLogin)
-		previewed <- previewResult{plan, err}
-	}()
-	focused := true
-	var plan *api.ClosePlan
-	for plan == nil {
-		select {
-		case <-ctx.Done():
-			return CloseReviewResult{Err: ctx.Err()}
-		case err := <-stopped:
-			stopped = nil
-			return CloseReviewResult{Err: err}
-		case stroke := <-strokes:
-			switch stroke.Key {
-			case "blur":
-				focused = false
-			case "focus":
-				focused = true
-			case "n", "esc":
-				return CloseReviewResult{}
-			}
-		case response := <-previewed:
-			if response.err != nil {
-				return CloseReviewResult{Err: fmt.Errorf("close preview unavailable · %w", response.err)}
-			}
-			plan = response.plan
-		}
-	}
-	view := describeClose(plan, hosts)
+	focused, group := true, false
 	var question uint64
-	offset, page := 0, 1
 	resize := make(chan os.Signal, 1)
 	signal.Notify(resize, syscall.SIGWINCH)
 	defer signal.Stop(resize)
@@ -171,18 +134,20 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 			return err
 		}
 		width := max(1, columns-1)
-		lines := wrappedParagraphs([]string{view.title, closeConsequence(plan)}, width)
-		members := wrappedParagraphs(view.members, width)
-		hints := keyHintRows(width, "y close", "n cancel")
-		if len(lines)+len(members)+len(hints) > rows {
-			hints = keyHintRows(width, "y close", "n cancel", "↑↓ scroll")
+		selected := []string{"› " + kind, "  verified group"}
+		if group {
+			selected = []string{"  " + kind, "› verified group"}
 		}
-		page = rows - len(lines) - len(hints)
-		if page > 0 {
-			offset = min(max(0, offset), max(0, len(members)-page))
-			lines = append(lines, members[offset:min(len(members), offset+page)]...)
-			lines = append(lines, hints...)
-		} else {
+		detail := "unfinished work may be lost"
+		if group {
+			detail = closeConsequence(&api.ClosePlan{Members: []api.CloseMember{{Target: target}}})
+			detail += " · unverified descendants are left alone"
+		}
+		lines := wrappedParagraphs([]string{"close " + displaytext.SingleLine(name) + "?", detail}, width)
+		lines = append(lines, wrappedParagraphs(selected, width)...)
+		lines = append(lines, keyHintRows(width, "↑↓ scope", "y close", "n cancel")...)
+		fits := len(lines) <= rows
+		if !fits {
 			lines = wrapped("enlarge to review · n cancel", width)
 			lines = lines[:min(len(lines), max(0, rows))]
 		}
@@ -191,7 +156,7 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 		if err == nil && n != len(frame) {
 			err = io.ErrShortWrite
 		}
-		if err == nil && focused && page > 0 {
+		if err == nil && focused && fits {
 			setGrant(question)
 		}
 		return err
@@ -224,7 +189,7 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 				if err := ctx.Err(); err != nil {
 					return CloseReviewResult{Err: err}
 				}
-				key := api.OperationKey{Incarnation: proposal.Incarnation, ID: api.NewUUID()}
+				key := proposal
 				_, err = fmt.Fprintf(out, "\r\nclosing %s…\r\n", displaytext.SingleLine(name))
 				if err != nil {
 					break
@@ -232,29 +197,25 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 				if err := ctx.Err(); err != nil {
 					return CloseReviewResult{Err: err}
 				}
-				if accepted != nil && !accepted(plan, key) {
+				if accepted != nil && !accepted(key) {
 					return CloseReviewResult{Err: errors.New("session changed")}
 				}
 				// A proved exit can remove the row while this request is
 				// still returning. Losing the view must not cancel its receipt.
 				bounded, finish := context.WithTimeout(context.WithoutCancel(ctx), fleetclient.Timeout)
-				receipt, err := client.LifecycleClose(bounded, fleetclient.CloseSelection{Target: target, Key: key, Plan: plan}, mode, api.CloseSelectedLogin)
+				receipt, err := client.LifecycleClose(bounded, fleetclient.CloseSelection{Target: target, Key: key, Group: group}, mode, api.CloseSelectedLogin)
 				finish()
-				return CloseReviewResult{Plan: plan, Effect: key, Receipt: receipt, Err: err}
+				if err == nil && receipt.Result().Phase == api.CloseNeedsConfirmation {
+					err = fleetclient.Failed("select verified group explicitly", "not_sent").Error
+				}
+				return CloseReviewResult{Plan: receipt.Result().Plan, Effect: key, Receipt: receipt, Err: err}
 			case "n", "esc":
 				return CloseReviewResult{}
-			case "up", "down", "pgup", "pgdown":
-				switch stroke.Key {
-				case "up":
-					offset--
-				case "down":
-					offset++
-				case "pgup":
-					offset -= page
-				case "pgdown":
-					offset += page
+			case "up", "down":
+				if next := stroke.Key == "down"; focused && stroke.Question == question && next != group {
+					group = next
+					err = repaint()
 				}
-				err = repaint()
 			}
 		}
 	}
@@ -280,6 +241,10 @@ func CloseReviewProgress(review CloseReviewResult, hosts map[string]string) []st
 			}
 		}
 		lines[i] += " · " + state
+	}
+	for _, omitted := range review.Plan.Omitted {
+		host := displaytext.SingleLine(cmp.Or(hosts[omitted.At.Host], omitted.At.Host))
+		lines = append(lines, fmt.Sprintf("%s · %d unresolved family links left alone", host, omitted.Count))
 	}
 	return lines
 }

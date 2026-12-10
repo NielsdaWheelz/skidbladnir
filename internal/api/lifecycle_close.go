@@ -52,7 +52,11 @@ type pendingRecoveryClose struct {
 	ExpectedRevision int64             `json:"expectedRevision" required:"true"`
 }
 
-const DiscardRecovery = "discard_recovery"
+const (
+	CloseSingle     = "single"
+	CloseGroup      = "group"
+	DiscardRecovery = "discard_recovery"
+)
 
 func (c CloseCommand) MarshalJSON() ([]byte, error) {
 	if c.Kind != DiscardRecovery && c.Pending == nil {
@@ -76,7 +80,7 @@ func (c *CloseCommand) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch tag.Kind {
-	case "leaf", "preview":
+	case "leaf", "preview", CloseSingle, CloseGroup:
 		var v struct {
 			Kind   string         `json:"kind" required:"true"`
 			Target LiveTarget     `json:"target" required:"true"`
@@ -88,6 +92,9 @@ func (c *CloseCommand) UnmarshalJSON(data []byte) error {
 		}
 		if v.Kind == "preview" && v.RunAs != CloseSelectedLogin {
 			return errors.New("preview requires explicit selected login")
+		}
+		if v.Kind == CloseSingle && (v.Mode != "terminal" || v.RunAs == CloseSelectedLogin) {
+			return errors.New("single close requires terminal mode")
 		}
 		*c = CloseCommand{Kind: v.Kind, Target: &v.Target, Mode: v.Mode, RunAs: v.RunAs}
 	case "confirm":
@@ -159,13 +166,38 @@ type CloseMembership struct {
 	Parent         *FamilyLink    `json:"parent,omitempty"`
 	ParentRevision string         `json:"parentRevision"`
 	Children       []FamilyLink   `json:"children,omitempty"`
+	Historical     int            `json:"historical,omitempty"`
+}
+
+type CloseOmissionReason string
+
+const (
+	HistoricalFamily CloseOmissionReason = "historical"
+	UnverifiedFamily CloseOmissionReason = "unverified"
+)
+
+type CloseOmission struct {
+	At     SessionAddress      `json:"at"`
+	Reason CloseOmissionReason `json:"reason"`
+	Count  int                 `json:"count"`
 }
 
 type ClosePlan struct {
-	ID      string         `json:"id"`
-	Digest  string         `json:"digest"`
-	Members []CloseMember  `json:"members"` // parent first
-	RunAs   CloseAuthority `json:"runAs,omitempty"`
+	ID           string          `json:"id"`
+	Digest       string          `json:"digest"`
+	Members      []CloseMember   `json:"members"` // parent first
+	RunAs        CloseAuthority  `json:"runAs,omitempty"`
+	VerifiedOnly bool            `json:"verifiedOnly,omitempty"`
+	Omitted      []CloseOmission `json:"omitted,omitempty"`
+}
+
+func (p *ClosePlan) OmittedCount() (count int) {
+	if p != nil {
+		for _, item := range p.Omitted {
+			count += item.Count
+		}
+	}
+	return count
 }
 
 // ScopeDigest binds the displayed members, their exact lifetimes and edges, the
