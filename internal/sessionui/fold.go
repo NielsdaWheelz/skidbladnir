@@ -240,8 +240,9 @@ func (m *model) formCondition() statusCondition {
 		return problem(m.form.refusal)
 	case foldUsage:
 		if v := m.pageSpend(); v != nil {
-			editing, _ := v.price.(priceEditing)
-			return problem(editing.draft.error)
+			if editing, ok := v.price.(priceEditing); ok {
+				return problem(editing.draft.error)
+			}
 		}
 	}
 	return nil

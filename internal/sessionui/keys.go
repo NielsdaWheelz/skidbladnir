@@ -5,59 +5,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
-
-type fieldEdit int
-
-const (
-	insertRunes fieldEdit = iota
-	eraseLast
-)
-
-func (m *model) backspace() tea.Cmd {
-	return m.editText("", eraseLast)
-}
-
-// editText changes the active field. Erasing is a key action, so an empty
-// insertion leaves even an accepted parent and its candidate alone.
-func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
-	erase := edit == eraseLast
-	if !erase && text == "" {
-		return nil
-	}
-	change := func(previous string) string {
-		if erase {
-			_, size := utf8.DecodeLastRuneInString(previous)
-			return previous[:len(previous)-size]
-		}
-		return previous + text
-	}
-	switch {
-	case m.fold.usage.spendEntered:
-		// A switch case cannot bind pageSpend's result.
-		// A `mixed` or `unread` field holds no value, so the first character
-		// replaces it.
-		editing, ok := m.spend.price.(priceEditing)
-		if !ok || strings.Trim(text, "0123456789.,") != "" {
-			return nil
-		}
-		d := &editing.draft
-		if next := change(d.fields[d.field]); next != d.fields[d.field] {
-			d.fields[d.field], d.touched[d.field], d.error = next, true, ""
-			m.spend.price = editing
-		}
-	case m.busy:
-	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
-		return nil
-	}
-	return nil
-}
 
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
@@ -120,7 +73,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		m.closeFold()
 		return nil
 	}
-	return m.editText(message.Text, insertRunes)
+	return nil
 }
 
 func (m *model) quitOnCancel() tea.Cmd {

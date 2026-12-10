@@ -657,8 +657,6 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 					action = changed()
 				}
 			}
-		} else {
-			action = m.editText(message.Content, insertRunes)
 		}
 	case tea.MouseMsg:
 		action = m.pointerInput(message, painted)

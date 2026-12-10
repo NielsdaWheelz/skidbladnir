@@ -323,6 +323,10 @@ func (m *model) activeBrowserField() (*field, func() tea.Cmd) {
 		if m.form.fieldPresent(m.createWorld(), m.form.focus) {
 			return m.form.input(), m.createInputChanged
 		}
+	case m.fold.usage.spendEntered && m.spend != nil:
+		if editing, ok := m.spend.price.(priceEditing); ok {
+			return &editing.draft.fields[editing.draft.field], editing.draft.fieldChanged
+		}
 	}
 	return nil, nil
 }
