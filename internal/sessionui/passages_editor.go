@@ -103,6 +103,7 @@ type passageEditorState struct {
 	Child                *passageChildDraft         `json:"child,omitempty"`
 	Delivery             *api.ReviewDeliveryRequest `json:"delivery,omitempty"`
 	MainAttachments      []passageAttachment        `json:"mainAttachments,omitempty"`
+	FollowAttachments    []passageAttachment        `json:"followAttachments,omitempty"`
 	NoteAttachments      []passageAttachment        `json:"noteAttachments,omitempty"`
 	HandledRecalledNotes []string                   `json:"handledRecalledNotes,omitempty"`
 	QueuedAttachments    []passageQueuedAttachments `json:"queuedAttachments,omitempty"`
@@ -281,7 +282,7 @@ func (p *passageView) readLocal() {
 		}
 		// Older journals were indexed by session alone. The worker's durable
 		// editor id proves which conversation owns an established draft.
-		if err == nil && saved.Store == "" && saved.Recipient == nil && (saved.ID != "" || len(saved.Draft)+len(saved.Note)+len(saved.MainAttachments)+len(saved.NoteAttachments) > 0) {
+		if err == nil && saved.Store == "" && saved.Recipient == nil && (saved.ID != "" || len(saved.Draft)+len(saved.Note)+len(saved.MainAttachments)+len(saved.NoteAttachments) > 0 || saved.hasFollowUp()) {
 			if p.latest.Editor == nil {
 				waitForEditor = true
 			}
@@ -367,6 +368,17 @@ func (s *passageEditorState) adoptDraft(segments []api.ReviewSegment) {
 	}
 }
 
+func (s *passageEditorState) hasFollowUp() bool {
+	return len(s.FollowUp)+len(s.FollowAttachments) != 0
+}
+
+func (s *passageEditorState) promoteFollowFiles() {
+	if len(s.FollowAttachments) != 0 {
+		s.MainAttachments = slices.Concat(s.MainAttachments, s.FollowAttachments)
+		s.FollowAttachments = nil
+	}
+}
+
 func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 	if editor == nil || p.local.Edit != nil || p.local.Delivery != nil {
 		return
@@ -383,6 +395,7 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		if editor.Revision <= p.local.WaitRevision {
 			return
 		}
+		previous := p.local
 		p.local.WaitRevision, p.local.WaitUnknown = 0, false
 		p.local.ID, p.local.Revision = editor.ID, editor.Revision
 		p.local.Base = slices.Clone(editor.Segments)
@@ -391,7 +404,10 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		p.local.Draft = textedit.JoinSegments(append(slices.Clone(editor.Segments), p.local.FollowUp...))
 		p.local.Dirty = len(p.local.FollowUp) != 0
 		p.local.FollowUp, p.local.FollowCaret = nil, 0
-		p.persist()
+		p.local.promoteFollowFiles()
+		if !p.persist() {
+			p.local = previous
+		}
 		return
 	}
 	if p.local.Dirty {
@@ -900,6 +916,9 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			if command && !resolve && !p.keepRejectedCommand(msg.action, delivery.Segments) {
 				return
 			}
+			if p.local.hasFollowUp() {
+				p.appendResult(" · use /restore-words to recover your follow-up")
+			}
 			p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
 			p.persist()
 		} else {
@@ -974,8 +993,8 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		if command && !resolve && !p.keepRejectedCommand(msg.action, delivery.Segments) {
 			return
 		}
-		if len(p.local.FollowUp) > 0 {
-			p.appendResult(" · use /restore-words to add your new words")
+		if p.local.hasFollowUp() {
+			p.appendResult(" · use /restore-words to recover your follow-up")
 		}
 	case "unknown":
 		if command {
@@ -1017,32 +1036,46 @@ func (p *passageView) canStartFreshDraft() bool {
 
 func (p *passageView) freshDraft() tea.Cmd {
 	editor, local := p.latest.Editor, &p.local
+	previous := *local
 	local.WaitUnknown, local.WaitRevision = false, 0
 	local.Base, local.Revision = slices.Clone(editor.Segments), editor.Revision
 	local.MainThreads = nil
 	local.Draft, local.Caret = local.FollowUp, local.FollowCaret
 	local.FollowUp, local.FollowCaret = nil, 0
+	local.promoteFollowFiles()
 	local.Dirty = true
 	if !p.persist() {
+		*local = previous
 		return nil
 	}
 	return p.flushEditor()
 }
 
+func (p *passageView) canRestoreFollowUp() bool {
+	return p.local.hasFollowUp() && !p.note && p.child == nil && p.historyCycle == nil &&
+		p.local.WaitRevision == 0 && p.local.Delivery == nil &&
+		(p.latest.Editor == nil || !p.latest.Editor.PendingClaimed)
+}
+
 func (p *passageView) restoreFollowUp() tea.Cmd {
-	segments, _ := p.editorText()
-	size := textedit.SegmentsSize(*segments)
-	if len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil {
-		tail, caret := p.local.FollowUp, p.local.FollowCaret
-		expected := textedit.JoinSegments(slices.Concat(*segments, tail))
-		p.local.FollowUp, p.local.FollowCaret = nil, 0
-		cmd := p.changeEditor(size, size, tail)
-		if !slices.EqualFunc(*segments, expected, textedit.SameSegment) {
-			p.local.FollowUp, p.local.FollowCaret = tail, caret
-		}
-		return cmd
+	if !p.canRestoreFollowUp() {
+		return nil
 	}
-	return nil
+	previous := p.local
+	p.local.FollowUp, p.local.FollowCaret = nil, 0
+	p.local.promoteFollowFiles()
+	if textedit.SegmentsSize(previous.FollowUp) == 0 {
+		if !p.persist() {
+			p.local = previous
+		}
+		return nil
+	}
+	size := textedit.SegmentsSize(p.local.Draft)
+	cmd, saved := p.replaceEditor(size, size, previous.FollowUp)
+	if !saved {
+		p.local = previous
+	}
+	return cmd
 }
 
 func (p *passageView) openFeedback(offer api.ReviewAvailableAction, reason string, source *passageFeedbackDraft) tea.Cmd {

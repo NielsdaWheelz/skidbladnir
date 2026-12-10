@@ -147,7 +147,7 @@ func (p *passageView) commands() []passageCommand {
 		check("check-side", "check side chat", side.ID, func() tea.Cmd { return p.checkSideChat(false) })
 	}
 	add("restore-edit", "reapply conflicting edit", p.canReapplyEditor(), p.reapplyEditor)
-	add("restore-words", "restore pending words", editable && len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil, p.restoreFollowUp)
+	add("restore-words", "restore pending follow-up", editable && p.canRestoreFollowUp(), p.restoreFollowUp)
 	add("selections", "held selections", len(p.shelf) > 0, func() tea.Cmd { p.focus = passageShelf; return nil })
 	add("withdraw", "withdraw pending draft", main && p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed, p.cancelPending)
 	add("detach", "detach", true, p.detach)

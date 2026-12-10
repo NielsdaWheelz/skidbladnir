@@ -125,6 +125,9 @@ type composerDraft struct {
 
 func (p *passageView) composerDraft() composerDraft {
 	words, _ := p.editorText()
+	if words == &p.local.FollowUp {
+		return composerDraft{words: *words, files: p.local.FollowAttachments}
+	}
 	if h := p.historyCycle; h != nil && h.draft != nil {
 		// Adopting the preview parks the files and references of the old draft.
 		return composerDraft{words: *words}

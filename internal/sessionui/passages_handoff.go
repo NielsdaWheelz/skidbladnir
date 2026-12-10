@@ -224,14 +224,15 @@ func (next *passageView) receiveSwitch(id string, p *passageView) error {
 		return errors.New("local draft unavailable")
 	}
 	if next.local.Dirty || next.local.Edit != nil || len(next.local.Note) != 0 ||
-		len(next.local.MainAttachments) != 0 || len(next.local.NoteAttachments) != 0 {
+		len(next.local.MainAttachments) != 0 || len(next.local.NoteAttachments) != 0 || next.local.hasFollowUp() {
 		return errors.New("existing local drafts kept in both panes")
 	}
 	if p.local.Edit != nil || p.local.Delivery != nil || p.local.Conflict ||
+		p.local.WaitRevision != 0 && p.local.hasFollowUp() ||
 		p.local.Dirty && (next.latest.Editor == nil || !slices.EqualFunc(p.local.Base, next.latest.Editor.Segments, textedit.SameSegment)) {
 		return errors.New("an unresolved draft remains in the original pane")
 	}
-	for _, group := range [][]passageAttachment{p.local.MainAttachments, p.local.NoteAttachments} {
+	for _, group := range [][]passageAttachment{p.local.MainAttachments, p.local.NoteAttachments, p.local.FollowAttachments} {
 		for _, file := range group {
 			if file.CacheID == "" {
 				continue
@@ -267,6 +268,8 @@ func (next *passageView) receiveSwitch(id string, p *passageView) error {
 	next.local.Note, next.local.NoteCaret = slices.Clone(p.local.Note), p.local.NoteCaret
 	next.local.NoteThreads = slices.Clone(p.local.NoteThreads)
 	next.local.NoteAttachments = slices.Clone(p.local.NoteAttachments)
+	next.local.FollowUp, next.local.FollowCaret = slices.Clone(p.local.FollowUp), p.local.FollowCaret
+	next.local.FollowAttachments = slices.Clone(p.local.FollowAttachments)
 	next.local.ReceivedSwitch = id
 	if !next.persist() {
 		next.local = previous
@@ -317,7 +320,7 @@ func (p *passageView) receiveWorktreeDraft(page *api.ReviewPage) {
 				return
 			}
 			hasSelection := len(local.MainAttachments)+len(local.NoteAttachments)+len(local.NoteThreads)+len(local.MainThreads) > 0
-			hasText := local.Dirty || local.Edit != nil || local.Caret != 0 || len(local.Note) > 0
+			hasText := local.Dirty || local.Edit != nil || local.Caret != 0 || len(local.Note) > 0 || local.hasFollowUp()
 			if local.ID != move.EditorID || (!hasSelection && !hasText) {
 				continue
 			}

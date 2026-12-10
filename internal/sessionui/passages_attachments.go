@@ -89,7 +89,7 @@ func (p *passageView) pruneAttachmentCache() {
 		return
 	}
 	var retained = make(map[string]bool)
-	for _, files := range [][]passageAttachment{p.local.MainAttachments, p.local.NoteAttachments} {
+	for _, files := range [][]passageAttachment{p.local.MainAttachments, p.local.NoteAttachments, p.local.FollowAttachments} {
 		for _, file := range files {
 			if file.StashExpires != 0 && file.StashExpires <= time.Now().Unix() {
 				continue
@@ -181,8 +181,11 @@ func (p *passageView) attachmentTypes(mode string) []string {
 }
 
 func (p *passageView) composerAttachmentTypes() []string {
+	return p.composerAttachmentTypesFor(*p.composerAttachments(p.note))
+}
+
+func (p *passageView) composerAttachmentTypesFor(files []passageAttachment) []string {
 	var types []string
-	files := *p.composerAttachments(p.note)
 	for _, mode := range []string{"direct", "queue"} {
 		if !p.attachmentsFit(mode, files) {
 			continue

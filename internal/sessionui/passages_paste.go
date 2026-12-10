@@ -189,27 +189,42 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 		return p.insertText(text)
 	}
 
+	follow := current == &p.local.FollowUp
 	files := p.composerAttachments(p.note)
+	if follow {
+		files = &p.local.FollowAttachments
+	}
 	priorFiles := *files
 	preview := p.historyCycle != nil && p.historyCycle.draft != nil
 	if preview {
 		priorFiles = nil
 	}
-	if current == &p.local.FollowUp || p.local.Delivery != nil || p.sending || p.local.Conflict ||
-		len(text) > api.ReviewFileLimit || len(priorFiles) >= api.ReviewAttachmentCount ||
-		!slices.Contains(p.composerAttachmentTypes(), "application/octet-stream") {
+	const textFile = "application/octet-stream"
+	var available bool
+	if follow {
+		// The file belongs to a later send, not the running turn.
+		available = p.workCurrent && p.candidatePage() && p.latest.Target != nil &&
+			(slices.Contains(p.latest.AttachmentTypes["send"], textFile) ||
+				slices.Contains(p.latest.AttachmentTypes["queue"], textFile))
+	} else {
+		available = p.local.Delivery == nil && !p.sending &&
+			slices.Contains(p.composerAttachmentTypesFor(priorFiles), textFile)
+	}
+	if !available || p.local.Conflict || len(text) > api.ReviewFileLimit || len(priorFiles) >= api.ReviewAttachmentCount {
 		p.fail("pasted text needs an available file attachment · draft kept")
 		return nil
 	}
-	target := "main"
+	target, names := "main", priorFiles
 	if p.note {
 		target = "note"
+	} else if follow {
+		target, names = "follow-up", slices.Concat(p.local.MainAttachments, priorFiles)
 	}
 	if preview && p.historyCycle.sealed != nil {
 		p.fail("finish replacing the parked draft's files before adding a pasted file")
 		return nil
 	}
-	part := p.pastedTextFile(text, target, priorFiles)
+	part := p.pastedTextFile(text, target, names)
 	if err := privatefile.WriteFile(p.attachmentPath(part), []byte(text)); err != nil {
 		p.fail("could not save pasted text · draft kept")
 		return nil
@@ -220,7 +235,7 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 		}
 		return nil
 	}
-	awaitingSend := !p.note && p.sendAfterEdit != nil
+	awaitingSend := !p.note && !follow && p.sendAfterEdit != nil
 	previous := *files
 	*files = append(slices.Clone(previous), part)
 	var cmd tea.Cmd
