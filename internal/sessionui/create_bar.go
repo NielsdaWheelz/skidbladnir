@@ -37,7 +37,7 @@ func (d *createDraft) facts(m *model, q *question) barFacts {
 		return barFacts{subject: "· checking session setup…", why: "checking session setup"}
 	}
 	if d.target == nil {
-		return barFacts{why: d.refusal}
+		return barFacts{note: d.refusal, why: d.refusal}
 	}
 	w := m.createWorld()
 	f, choiceProblem := d.settled(m)

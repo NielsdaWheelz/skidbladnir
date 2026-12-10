@@ -100,6 +100,10 @@ func (g *Gateway) admitLifecycleVisit(w http.ResponseWriter, r *http.Request) (a
 			return api.LiveTarget{}, false
 		}
 	}
+	return g.admitLifecycleTarget(w, r)
+}
+
+func (g *Gateway) admitLifecycleTarget(w http.ResponseWriter, r *http.Request) (api.LiveTarget, bool) {
 	headers := r.Header.Values(terminal.TargetHeader)
 	if len(headers) != 1 {
 		writeError(w, errorInvalidRequest)
