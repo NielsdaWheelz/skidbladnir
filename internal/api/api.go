@@ -158,8 +158,11 @@ type Session struct {
 	ParentUnresolved bool           `json:"parentUnresolved,omitempty"`
 	Previous         []SessionRef   `json:"previous,omitempty"`
 	CWD              string         `json:"cwd,omitempty"`
-	Foreground       string         `json:"foreground,omitempty"` // a direct pane's, as RawPane.Foreground; empty for owned panes
 	AttachedClients  int            `json:"attachedClients"`
+
+	// Imported panes report their foreground here. Owned panes report it on RawPane.
+	Foreground        string `json:"foreground,omitempty"`
+	ForegroundUnknown bool   `json:"foregroundUnknown,omitempty"`
 
 	// Status is the host's copy of TerminalStatus, PresentStatus, for the phone; go clients
 	// render it themselves.

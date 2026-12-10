@@ -13,9 +13,10 @@ var ErrCurrentChanged = errors.New("current inventory changed during observation
 
 type LiveRow struct {
 	api.CurrentRow
-	Target    api.LiveTarget
-	Phase     string
-	SessionID api.RecoverySessionID
+	Target     api.LiveTarget
+	Phase      string
+	SessionID  api.RecoverySessionID
+	UpdateOnly bool // refresh the exact binding without admitting a new instance
 }
 
 // ReconcileCurrentNative publishes exact observed rows from one uninterrupted
@@ -33,32 +34,21 @@ func (s *Store) ReconcileCurrentNative(ctx context.Context, previous uint64, obs
 			return err
 		}
 		for _, row := range observations {
-			binding, err := api.EncodeSessionBinding(row.Target.Binding)
-			if err != nil {
-				return err
-			}
-			status, err := api.EncodeJSON(row.Status)
-			if err != nil {
-				return err
-			}
-			display, err := api.EncodeJSON(row.Display)
-			if err != nil {
+			binding, bindingErr := api.EncodeSessionBinding(row.Target.Binding)
+			status, statusErr := api.EncodeJSON(row.Status)
+			display, displayErr := api.EncodeJSON(row.Display)
+			if err := errors.Join(bindingErr, statusErr, displayErr); err != nil {
 				return err
 			}
 			observed := row.ObservedAt.UnixMilli()
-			updated, err := tx.ExecContext(ctx, `UPDATE instance SET name=?,group_name=?,workspace=?,status=?,display=?,observed_at=?
-				WHERE binding=? AND phase IN ('active','closing') AND
+			if _, err := tx.ExecContext(ctx, `UPDATE instance SET name=?,group_name=?,workspace=?,status=?,display=?,observed_at=?
+				WHERE binding=? AND (phase='active' OR phase='closing' AND NOT ?) AND
 				(name!=? OR group_name!=? OR workspace!=? OR status IS NOT ? OR display IS NOT ? OR observed_at<?)`,
-				row.Name, row.Group, row.Workspace, status, display, observed, binding,
-				row.Name, row.Group, row.Workspace, status, display, observed-30_000)
-			if err != nil {
+				row.Name, row.Group, row.Workspace, status, display, observed, binding, row.UpdateOnly,
+				row.Name, row.Group, row.Workspace, status, display, observed-30_000); err != nil {
 				return err
 			}
-			count, err := updated.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if _, imported := row.Target.Binding.(api.ImportedBinding); count != 0 || !imported {
+			if _, imported := row.Target.Binding.(api.ImportedBinding); !imported || row.UpdateOnly {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO instance(id,phase,binding,name,group_name,workspace,status,display,observed_at)

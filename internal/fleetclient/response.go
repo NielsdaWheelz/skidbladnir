@@ -229,7 +229,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 		}
 		unsupported = true
 	}
-	row := Session{Open: open, TerminalStatus: wire.TerminalStatus, ActivePaneID: wire.ActivePaneID, RawPanes: wire.RawPanes, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, Foreground: wire.Foreground, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
+	row := Session{Open: open, TerminalStatus: wire.TerminalStatus, ActivePaneID: wire.ActivePaneID, RawPanes: wire.RawPanes, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, Foreground: wire.Foreground, ForegroundUnknown: wire.ForegroundUnknown, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
 	if unsupported {
 		if a := wire.Agent; a != nil && (a.Provider == "" || a.PaneID != wire.ActivePaneID || !(api.PeerForeground{PID: a.PID, StartIdentity: a.StartIdentity}).ValidProcess() || wire.Connection != nil) {
 			return Session{}, false

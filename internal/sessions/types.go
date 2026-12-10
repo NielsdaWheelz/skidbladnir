@@ -105,12 +105,15 @@ type Session struct {
 	Group               group.Label
 	Character           catalog.Entry
 	CWD                 string
-	Foreground          string // a direct pane's api.RawPane.Foreground; owned panes carry theirs in RawPanes
 	AttachedClients     int
 	Parent              *api.SessionRef
 	ParentRevision      string
 	ParentUnresolved    bool
 	Previous            []api.SessionRef
+
+	ObservedImportedRoot string // birth root of an observed ordinary pane, independent of Open
+	Foreground           string // the imported pane's api.RawPane.Foreground
+	ForegroundUnknown    bool
 }
 
 // Open describes the surface this captured session owns. An identified agent

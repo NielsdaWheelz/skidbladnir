@@ -136,9 +136,11 @@ func apiSession(session sessions.Session, statusProtocol string) api.Session {
 		Objective:       session.Objective,
 		Group:           session.Group.String(),
 		CWD:             session.CWD,
-		Foreground:      session.Foreground,
 		AttachedClients: session.AttachedClients,
 		Status:          api.PresentStatus(status, session.Agent != nil, open, time.Time{}),
+
+		Foreground:        session.Foreground,
+		ForegroundUnknown: session.ForegroundUnknown,
 	}
 	if agent := session.Agent; agent != nil {
 		wire.Agent = &api.Agent{PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}

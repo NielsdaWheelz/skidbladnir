@@ -1,6 +1,5 @@
-# jarvis must accept `foreground` and `foregroundUnknown` before any skid release carries them
+# coordinate the jarvis and skid foreground cutover
 
-- problem: skid's inventory rows replaced `activeCommand` with `foreground` and added `foregroundUnknown`, on the row (`fleetclient.Session`) and on each `rawPanes` entry (`api.RawPane`). jarvis validates `skid ... --json` rows with closed pydantic models (`extra="forbid"`): `AgentTerminal` (which declares `activeCommand`) and `_RawPane` (only `command`) in `src/jarvis/agent_tools.py`.
-- impact: the first row or pane with a running program or a failed sample fails validation on every jarvis inventory read. the keys are omitted when empty, so the failure is intermittent. skid's release process publishes current `main`, so ANY release cut after desktop-bar cut 3 merges ships the fields, not only cut 16's.
-- fix: the companion patch renames `activeCommand` on `AgentTerminal` to `foreground` and adds both new fields to `_RawPane`. both models accept `foregroundUnknown`. merge the jarvis patch before the first skid release carrying cut 3 (O19) and deploy them together.
-- resolved when: jarvis on every host carries the patch, and `skid list --json` parses both a pane running `sleep 600` and a pane with `foregroundUnknown`.
+- skid inventory rows replace `activeCommand` with `foreground` and add `foregroundUnknown` on the row and each raw pane. released jarvis rejects the new fields in its strict `AgentTerminal` and `_RawPane` models. patched jarvis rejects `activeCommand` from released skid. omitted fields make both failures depend on the row's contents.
+- merge the companion in cut 16's release window and deploy both together. each host must receive the skid release carrying cut 3 before starting the patched jarvis. [jarvis draft pr #422](https://github.com/NielsdaWheelz/jarvis/pull/422)
+- resolved when jarvis on each host parses `skid list --json` with a pane running `sleep 600` and with `foregroundUnknown`, including unknown evidence on a direct row.

@@ -9,6 +9,51 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
+func TestImportedObservationUpdatesWithoutAdmission(t *testing.T) {
+	ctx := t.Context()
+	host, enrollment := "mh-"+strings.Repeat("a", 32), "d-"+strings.Repeat("b", 32)
+	store, err := Create(ctx, t.TempDir(), host, enrollment, api.NewUUID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.db.ExecContext(ctx, "UPDATE meta SET gated=0"); err != nil {
+		t.Fatal(err)
+	}
+	server := "v1-" + strings.Repeat("a", 32) + ".42.84"
+	binding := api.ImportedBinding{Server: server, Session: server + ".1", Pane: "%1", Birth: "42.68"}
+	row := LiveRow{UpdateOnly: true, Target: api.LiveTarget{Binding: binding}}
+	sample := func(want int) []LiveRow {
+		t.Helper()
+		revision, _, err := store.ReadLiveRows(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ReconcileCurrentNative(ctx, revision, []LiveRow{row}); err != nil {
+			t.Fatal(err)
+		}
+		_, rows, err := store.ReadLiveRows(ctx)
+		if err != nil || len(rows) != want {
+			t.Fatalf("rows = %+v, err = %v, want %d rows", rows, err, want)
+		}
+		return rows
+	}
+	sample(0)
+	row.UpdateOnly = false
+	admitted := sample(1)[0]
+	row.UpdateOnly = true
+	row.Display = &api.Session{ForegroundUnknown: true, Open: api.SessionOpen{Kind: "external"}}
+	binding.Birth = "42.69"
+	row.Target.Binding = binding
+	if wrong := sample(1)[0]; wrong.Display != nil {
+		t.Fatal("an observation from another birth updated the admitted row")
+	}
+	row.Target.Binding = admitted.Target.Binding
+	if updated := sample(1)[0]; updated.Target != admitted.Target || updated.Display == nil || !updated.Display.ForegroundUnknown {
+		t.Fatalf("updated row = %+v", updated)
+	}
+}
+
 type delayedCloseExit struct {
 	dispatches, observations int
 	first, next              api.CloseEffect

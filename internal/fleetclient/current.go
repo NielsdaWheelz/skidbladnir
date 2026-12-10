@@ -244,6 +244,10 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 			return Session{}, false
 		}
 		if native, ok := RawTerminalForLive(target); ok {
+			if native.Root != "" && session.Open.Kind == "external" {
+				session.Ref.Root = native.Root
+				return session, session.Ref.Reference == native.Reference && len(session.RawPanes) == 0
+			}
 			if !session.HasTerminal(native) {
 				return Session{}, false
 			}
@@ -274,13 +278,13 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 	}
 	session := Session{Name: row.Name, NameMode: string(api.NameAutomatic), CWD: row.Workspace, Group: label, TerminalStatus: status}
 	if native, ok := RawTerminalForLive(target); ok {
-		session.Ref, session.ActivePaneID = native.cliRef(), native.PaneID
+		session.Ref, session.ActivePaneID, session.ForegroundUnknown = native.cliRef(), native.PaneID, true
 		if native.Root != "" {
 			target := native.Reference.Target()
 			session.Open = api.SessionOpen{Kind: "direct", Target: &target}
 		} else {
 			session.Open = api.SessionOpen{Kind: "terminal", PaneID: native.PaneID, Generation: native.Generation}
-			session.RawPanes = []api.RawPane{{PaneID: native.PaneID, Generation: native.Generation, CWD: row.Workspace}}
+			session.RawPanes = []api.RawPane{{PaneID: native.PaneID, Generation: native.Generation, CWD: row.Workspace, ForegroundUnknown: true}}
 		}
 	} else if managed, ok := target.Binding.(api.ManagedBinding); ok {
 		session.Ref = Ref{Reference{Machine: target.Address.Host, ConversationID: managed.Conversation}}

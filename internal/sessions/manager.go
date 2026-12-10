@@ -206,16 +206,17 @@ func classifyForeground(fg *processinfo.Observation, shell processinfo.PID, shel
 	if fg == nil || fg.PID == shell && shellName == "" {
 		return "", true
 	}
-	name := imageName(*fg)
+	if agent, recognized := agentruntime.Classify(*fg); recognized {
+		return map[agentruntime.Provider]string{
+			agentruntime.ProviderCodex: "codex", agentruntime.ProviderClaude: "claude", agentruntime.ProviderAntigravity: "agy",
+		}[agent.Provider], false
+	}
+	// Linux marks a running executable's image " (deleted)" when it is unlinked.
+	name := strings.TrimSuffix(fg.ExecutableBase(), " (deleted)")
 	if fg.PID == shell && name == shellName {
 		return "", false
 	}
 	return name, false
-}
-
-// Linux marks a running executable's image " (deleted)" when it is unlinked.
-func imageName(o processinfo.Observation) string {
-	return strings.TrimSuffix(o.ExecutableBase(), " (deleted)")
 }
 
 // A workspace pane runs the anchor client. Read foreground and cwd from the
@@ -235,17 +236,20 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 	row, active := rawForeground(row, owners)
 	session := enrichSession(server, row, settings)
 	session.activeRawOwner = active
-	if len(owners) == 0 && (session.Agent == nil || session.Agent.WorkerSocket == "" && session.Agent.Provider != agentruntime.ProviderAntigravity) && session.Connection == nil && session.activeProcess != nil {
+	if len(owners) == 0 {
 		root, err := processinfo.Observe(processinfo.PID(row.PanePID))
-		foreground := *session.activeProcess
-		if err == nil && foreground.SessionID == root.SessionID && foreground.TerminalDevice == root.TerminalDevice {
-			native, recognized := agentruntime.Classify(foreground)
-			agent := recognized && (native.Provider == agentruntime.ProviderCodex || native.Provider == agentruntime.ProviderClaude)
-			if agent || processinfo.InteractiveShellProcess(root, settings.shellPath) {
-				session.directPID = row.PanePID
-				session.directRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
-				if agent || foreground.PID != root.PID {
-					session.Foreground = imageName(foreground)
+		if err == nil && root.TerminalDevice != 0 {
+			fg := session.activeProcess
+			if fg != nil && (fg.SessionID != root.SessionID || fg.TerminalDevice != root.TerminalDevice) {
+				fg, session.activeProcess, session.activeProcessFailed, session.Agent, session.Connection = nil, nil, true, nil, nil
+			}
+			agent := session.Agent
+			directAgent := agent != nil && agent.WorkerSocket == "" && (agent.Provider == agentruntime.ProviderCodex || agent.Provider == agentruntime.ProviderClaude)
+			if fg != nil && directAgent || processinfo.InteractiveShellProcess(root, settings.shellPath) {
+				session.ObservedImportedRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
+				session.Foreground, session.ForegroundUnknown = classifyForeground(fg, root.PID, root.ExecutableBase())
+				if fg != nil && session.Connection == nil && (agent == nil || directAgent) {
+					session.directPID, session.directRoot = row.PanePID, session.ObservedImportedRoot
 				}
 			}
 		}

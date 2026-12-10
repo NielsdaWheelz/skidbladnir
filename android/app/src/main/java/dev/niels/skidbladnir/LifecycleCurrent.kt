@@ -107,15 +107,16 @@ internal fun currentDisplay(
             is LifecycleBinding.Owned -> display.identityToken == binding.session &&
                 display.rawPanes.any { it.paneId == binding.pane && it.generation == binding.generation }
             is LifecycleBinding.Imported -> display.identityToken == binding.session && display.activePaneId == binding.pane &&
-                display.open.target?.root == binding.birth
+                (display.open.target?.root == binding.birth || display.open.kind == "external" && display.rawPanes.isEmpty())
             is LifecycleBinding.Managed -> display.conversationId == binding.conversation
         }
         if (!matches) return null
         if (binding is LifecycleBinding.Owned) {
             val panes = display.rawPanes.filter { it.paneId == binding.pane && it.generation == binding.generation }
+            val pane = panes.singleOrNull()
             val selected = display.activePaneId == binding.pane
             return withFamily(display.copy(activePaneId = binding.pane, rawPanes = panes,
-                foreground = panes.singleOrNull()?.foreground,
+                foreground = pane?.foreground, foregroundUnknown = pane?.foregroundUnknown ?: true,
                 agent = display.agent.takeIf { selected }, connection = display.connection.takeIf { selected },
                 open = if (display.open.kind in setOf("choosePane", "terminal")) SessionOpen("terminal", paneId = binding.pane, generation = binding.generation) else display.open))
         }
@@ -126,11 +127,11 @@ internal fun currentDisplay(
         group = group?.let(::groupLabelOf), cwd = workspace, status = unavailable, open = SessionOpen("unsupported"))
     return withFamily(when (binding) {
         is LifecycleBinding.Owned -> shell.copy(tmuxId = "$" + binding.session.substringAfterLast('.'), identityToken = binding.session,
-            activePaneId = binding.pane, open = SessionOpen("terminal", paneId = binding.pane, generation = binding.generation),
-            rawPanes = listOf(RawPane(binding.pane, binding.generation, "", 0, 0, "", "")))
+            activePaneId = binding.pane, foregroundUnknown = true, open = SessionOpen("terminal", paneId = binding.pane, generation = binding.generation),
+            rawPanes = listOf(RawPane(binding.pane, binding.generation, "", 0, 0, "", "", foregroundUnknown = true)))
         is LifecycleBinding.Imported -> {
             val id = "$" + binding.session.substringAfterLast('.')
-            shell.copy(tmuxId = id, identityToken = binding.session, activePaneId = binding.pane,
+            shell.copy(tmuxId = id, identityToken = binding.session, activePaneId = binding.pane, foregroundUnknown = true,
                 open = SessionOpen("direct", BranchTarget(id, binding.session, binding.pane, binding.birth)))
         }
         is LifecycleBinding.Managed -> shell.copy(open = SessionOpen("managed", BranchTarget(conversationId = binding.conversation)))

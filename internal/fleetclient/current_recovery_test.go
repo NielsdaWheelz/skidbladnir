@@ -11,6 +11,24 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 )
 
+func TestCurrentImportedDisplayKeepsObservationWithoutDirectOpen(t *testing.T) {
+	const server = "v1-0123456789abcdef0123456789abcdef.42.84"
+	binding := api.ImportedBinding{Server: server, Session: server + ".1", Pane: "%1", Birth: "42.68"}
+	target := api.LiveTarget{Address: api.LiveAddress{Host: "mh-0123456789abcdef0123456789abcdef",
+		Enrollment: "d-0123456789abcdef0123456789abcdef", Instance: api.InstanceID(api.NewUUID())}, Binding: binding}
+	display := api.Session{TmuxID: "$1", ActivePaneID: binding.Pane, IdentityToken: binding.Session, NameMode: api.NameAutomatic,
+		Open: api.SessionOpen{Kind: "external"}, TerminalStatus: api.UnknownStatus(api.ReasonProcessFailed), ForegroundUnknown: true}
+	row := api.CurrentRow{Display: &display}
+	session, ok := decodeCurrentDisplay(row, target)
+	if !ok || !session.ForegroundUnknown || session.Open.Kind != "external" || session.Ref.Root != binding.Birth {
+		t.Fatalf("imported display = %+v, ok = %t", session, ok)
+	}
+	display.ActivePaneID = "%2"
+	if _, ok := decodeCurrentDisplay(row, target); ok {
+		t.Fatal("accepted a display for another pane")
+	}
+}
+
 func TestCurrentRecoveryKeepsCheckoutAuthoritySeparate(t *testing.T) {
 	caps := api.HostCapabilities{
 		Host: "mh-0123456789abcdef0123456789abcdef", Enrollment: "d-0123456789abcdef0123456789abcdef",

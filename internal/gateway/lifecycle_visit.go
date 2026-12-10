@@ -381,6 +381,9 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 	}
 	probes.Wait()
 	for _, session := range inventory.Sessions {
+		if session.ObservedImportedRoot != "" && session.Open().Kind != "direct" {
+			session.Agent = nil // the imported row grants no agent surface
+		}
 		display := apiSession(session, api.ScreenStatusProtocol)
 		row := lifecycle.LiveRow{
 			Target: api.LiveTarget{Address: api.LiveAddress{Enrollment: authority.Enrollment, Host: authority.Host}},
@@ -389,18 +392,22 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 				ObservedAt: inventory.ObservedAt, Display: &display,
 			},
 		}
-		if display.Open.Kind == "direct" && display.Open.Target != nil {
-			owned := api.NewOwnedBinding(*display.Open.Target, "")
-			row.Target.Binding = api.ImportedBinding{Server: owned.Server, Session: owned.Session, Pane: owned.Pane, Birth: display.Open.Target.Root}
-			appendObserved(row, session)
-		}
 		for _, pane := range session.RawPanes {
 			if display.Open.Kind == "managed" && pane.PaneID == session.ActivePaneID {
 				continue
 			}
-			native := row
-			native.Target.Binding = api.NewOwnedBinding(api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: pane.PaneID}, pane.Generation)
-			appendObserved(native, session)
+			row.Target.Binding = api.NewOwnedBinding(api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: pane.PaneID}, pane.Generation)
+			appendObserved(row, session)
+		}
+		if session.ObservedImportedRoot != "" {
+			owned := api.NewOwnedBinding(api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}, "")
+			row.Target.Binding = api.ImportedBinding{Server: owned.Server, Session: owned.Session, Pane: owned.Pane, Birth: session.ObservedImportedRoot}
+			row.UpdateOnly = display.Open.Kind != "direct"
+			if !row.UpdateOnly || slices.ContainsFunc(existing, func(live lifecycle.LiveRow) bool {
+				return live.Phase == "active" && live.Target.Binding == row.Target.Binding
+			}) {
+				appendObserved(row, session)
+			}
 		}
 	}
 	if sampleErr != nil {
