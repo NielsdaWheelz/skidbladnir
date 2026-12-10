@@ -174,8 +174,8 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		}
 		rows := peer.Sessions[:0]
 		for _, row := range peer.Sessions {
-			if updated, keep := row.WithoutClosedTargets(retired); keep {
-				rows = append(rows, updated)
+			if !slices.ContainsFunc(row.LiveTargets, func(t api.LiveTarget) bool { return slices.Contains(retired, t) }) {
+				rows = append(rows, row)
 			}
 		}
 		peer.Sessions = rows

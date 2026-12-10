@@ -35,7 +35,7 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) 
 		}
 		target, _ := live.BindingTarget()
 		return TerminalVisit{target: TerminalTargetFrom(target), binding: terminal.OwnedBinding(binding.Generation),
-			panePID: processinfo.PID(raw.ShellPID), cwd: session.CWD, agent: session.Agent, foreground: session.foreground, raw: raw}, nil
+			panePID: processinfo.PID(raw.ShellPID), cwd: session.CWD, agent: session.Agent, foreground: session.sample, raw: raw}, nil
 	}
 	visit, _, err := manager.observeTerminalVisit(ctx, live)
 	return visit, err
@@ -124,7 +124,7 @@ func (manager *Manager) observeTerminalVisit(ctx context.Context, live api.LiveT
 		if session.Open().Kind != "direct" || session.directRoot != bound.Root {
 			return visit, Session{}, nil
 		}
-		visit.cwd, visit.agent, visit.foreground = row.CWD, session.Agent, session.foreground
+		visit.cwd, visit.agent, visit.foreground = row.CWD, session.Agent, session.sample
 		return visit, session, nil
 	default:
 		return TerminalVisit{}, Session{}, ErrTerminalTargetChanged
@@ -137,7 +137,7 @@ func (manager *Manager) observeTerminalVisit(ctx context.Context, live api.LiveT
 		return TerminalVisit{}, Session{}, ErrTerminalUnavailable
 	}
 	visit.rootPID = session.directPID
-	visit.agent, visit.foreground = session.Agent, session.foreground
+	visit.agent, visit.foreground = session.Agent, session.sample
 	return visit, session, nil
 }
 
@@ -171,9 +171,9 @@ func (manager *Manager) observeImportedView(ctx context.Context, server tmuxclie
 	if s.directRoot != target.Root || s.Open().Kind != "direct" {
 		root, err := processinfo.Observe(processinfo.PID(row.PanePID))
 		if err != nil || target.Root != strconv.Itoa(row.PanePID)+"."+string(root.StartIdentity) ||
-			s.Agent != nil || s.Connection != nil || s.foreground == nil ||
+			s.Agent != nil || s.Connection != nil || s.sample == nil ||
 			(root.ExecutableBase() != "bash" && root.ExecutableBase() != "zsh") ||
-			s.foreground.SessionID != root.SessionID || s.foreground.TerminalDevice != root.TerminalDevice ||
+			s.sample.SessionID != root.SessionID || s.sample.TerminalDevice != root.TerminalDevice ||
 			!processinfo.InteractiveShellProcess(root, root.Executable) {
 			return Session{}, tmuxclient.PaneTarget{}, ErrTerminalTargetChanged
 		}

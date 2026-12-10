@@ -293,54 +293,6 @@ func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, b
 	return session, true
 }
 
-// WithoutClosedTargets removes only the bindings proved gone by a receipt.
-// The next host observation supplies current display metadata for survivors.
-func (row Session) WithoutClosedTargets(closed []api.LiveTarget) (Session, bool) {
-	if !slices.ContainsFunc(row.LiveTargets, func(t api.LiveTarget) bool { return slices.Contains(closed, t) }) {
-		return row, true
-	}
-	var terminals []RawTerminalTarget
-	row.LiveTargets = slices.DeleteFunc(slices.Clone(row.LiveTargets), func(t api.LiveTarget) bool {
-		if !slices.Contains(closed, t) {
-			return false
-		}
-		if native, ok := RawTerminalForLive(t); ok {
-			terminals = append(terminals, native)
-		}
-		return true
-	})
-	if len(row.LiveTargets) == 0 {
-		return Session{}, false
-	}
-	row.CloseRef = ""
-	active := RawTerminalTarget{Reference: row.Ref.Reference, Generation: row.Ref.Generation}
-	if active.Generation == "" {
-		if row.Open.PaneID == active.PaneID {
-			active.Generation = row.Open.Generation
-		} else if i := slices.IndexFunc(row.RawPanes, func(p api.RawPane) bool { return p.PaneID == active.PaneID }); i >= 0 {
-			active.Generation = row.RawPanes[i].Generation
-		}
-	}
-	row.RawPanes = slices.DeleteFunc(slices.Clone(row.RawPanes), func(p api.RawPane) bool {
-		target := row.RawTerminal(p)
-		return slices.ContainsFunc(terminals, target.RefersTo)
-	})
-	if slices.ContainsFunc(terminals, active.RefersTo) {
-		next, ok := decodeCurrentDisplay(api.CurrentRow{}, row.LiveTargets[0])
-		if ok {
-			row.Ref, row.Open, row.ActivePaneID, row.TerminalHandle = next.Ref, next.Open, next.ActivePaneID, next.TerminalHandle
-			row.Agent, row.unqualifiedAgent, row.Selection, row.TerminalStatus = nil, false, next.Selection, next.TerminalStatus
-			if pane := slices.IndexFunc(row.RawPanes, func(p api.RawPane) bool { return p.PaneID == next.ActivePaneID }); pane >= 0 {
-				row.CWD, row.Foreground = row.RawPanes[pane].CWD, row.RawPanes[pane].Foreground
-			} else {
-				row.RawPanes = append(row.RawPanes, next.RawPanes...)
-				row.CWD, row.Foreground = "", ""
-			}
-		}
-	}
-	return row, true
-}
-
 // ManagedLiveTarget identifies an application conversation already admitted by
 // the current registry. A reader still needs its worker's epoch and peer proof.
 func (row Session) ManagedLiveTarget() (api.LiveTarget, bool) {

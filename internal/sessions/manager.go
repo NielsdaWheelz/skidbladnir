@@ -175,12 +175,24 @@ func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample,
 		return NativeSample{}, err
 	}
 	settings := manager.settings.Load()
+	shellImage, _ := filepath.EvalSymlinks(settings.shellPath)
 	rows := make([]Session, 0, len(capture.Rows))
 	for _, row := range capture.Rows {
 		if ctx.Err() != nil {
 			return NativeSample{}, ctx.Err()
 		}
 		session := enrichOwnedSession(capture.Server, row, settings, owners[row.ID])
+		// One sample per pane, the active pane's reused, and no bracket: a
+		// failed or racing sample reads as idle, never as the shell's name.
+		for i, owner := range owners[row.ID] {
+			shell, fg := processinfo.PID(owner.ShellPID), session.sample
+			if session.activeRawOwner == nil || session.activeRawOwner.PaneID != owner.PaneID {
+				fg, _ = paneForeground(shell)
+			}
+			if fg != nil && (fg.PID != shell || fg.Executable != shellImage) {
+				session.RawPanes[i].Foreground = fg.ExecutableBase()
+			}
+		}
 		session.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
 		rows = append(rows, session)
 	}
@@ -204,27 +216,23 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 	row, active := rawForeground(row, owners)
 	session := enrichSession(server, row, settings)
 	session.activeRawOwner = active
-	if len(owners) == 0 && (session.Agent == nil || session.Agent.WorkerSocket == "" && session.Agent.Provider != agentruntime.ProviderAntigravity) && session.Connection == nil && session.foreground != nil {
+	if len(owners) == 0 && (session.Agent == nil || session.Agent.WorkerSocket == "" && session.Agent.Provider != agentruntime.ProviderAntigravity) && session.Connection == nil && session.sample != nil {
 		root, err := processinfo.Observe(processinfo.PID(row.PanePID))
-		foreground := *session.foreground
+		foreground := *session.sample
 		if err == nil && foreground.SessionID == root.SessionID && foreground.TerminalDevice == root.TerminalDevice {
 			native, recognized := agentruntime.Classify(foreground)
-			if (recognized && (native.Provider == agentruntime.ProviderCodex || native.Provider == agentruntime.ProviderClaude)) ||
-				processinfo.InteractiveShellProcess(root, settings.shellPath) {
+			agent := recognized && (native.Provider == agentruntime.ProviderCodex || native.Provider == agentruntime.ProviderClaude)
+			if agent || processinfo.InteractiveShellProcess(root, settings.shellPath) {
 				session.directPID = row.PanePID
 				session.directRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
-				if !processinfo.InteractiveRootShell(root.PID, foreground, settings.shellPath) {
+				if agent || foreground.PID != root.PID {
 					session.Foreground = foreground.ExecutableBase()
 				}
 			}
 		}
 	}
 	for _, owner := range owners {
-		pane, shell := owner.RawPane, processinfo.PID(owner.ShellPID)
-		if fg, err := paneForeground(shell); err == nil && fg != nil && !processinfo.InteractiveRootShell(shell, *fg, settings.shellPath) {
-			pane.Foreground = fg.ExecutableBase()
-		}
-		session.RawPanes = append(session.RawPanes, pane)
+		session.RawPanes = append(session.RawPanes, owner.RawPane)
 		session.AttachedClients += owner.Viewers
 	}
 	return session
@@ -256,14 +264,14 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 		}
 	}
 	var foregroundErr error
-	session.Agent, session.foreground, foregroundErr = observeAgent(panePID, settings.profiles, launchProfile.Provider != "")
-	session.foregroundFailed = foregroundErr != nil
-	if session.foreground != nil {
-		foreground := *session.foreground
+	session.Agent, session.sample, foregroundErr = observeAgent(panePID, settings.profiles, launchProfile.Provider != "")
+	session.sampleFailed = foregroundErr != nil
+	if session.sample != nil {
+		foreground := *session.sample
 		if transport := connectionTransport(foreground); transport != "" {
 			environment, err := processinfo.ObserveForegroundEnvironment(panePID, foreground)
 			if errors.Is(err, processinfo.ErrForegroundMismatch) {
-				session.Agent, session.foreground, session.foregroundFailed = nil, nil, true
+				session.Agent, session.sample, session.sampleFailed = nil, nil, true
 				return session
 			}
 			session.Connection = &api.Connection{Transport: transport, ID: connectionID(environment)}

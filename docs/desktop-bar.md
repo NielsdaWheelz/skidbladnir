@@ -281,7 +281,7 @@ copy is illustrative. each feature's designer finalises it (§8).
 | askers | one operation's domain rules: subject, options, evidence, refusal, perform | close: `lifecycle_close.go`, `branch.go`. create: `create.go`, `create_form.go`. rename and group: `metadata.go`. parent: `parent.go`. chat: their `passages_*` owners |
 | page frame | title, body, scroll, keys for every place | `sessionui/place.go` (new) |
 | launch receipt | durable custody of one launch key, and recovery | `sessionui/launch_receipt.go` (new; replaces `create_shell.go` and the receipt half of `create_background.go`), `fleetclient/start.go` |
-| foreground | the precise foreground program of a terminal pane | `sessions/manager.go`, `api/api.go`, `gateway/sessions.go`, `fleetclient/{response,current}.go`; reuses `process` |
+| foreground | the precise foreground program of a terminal pane | `sessions/{manager,types,attachment}.go`, `tmux/inventory.go`, `api/api.go`, `gateway/sessions.go`, `fleetclient/{response,current}.go`, the phone's `Sessions.kt` and `ProductModel.kt`; reuses `process` |
 
 construction runs one way, with no cycles: launchers (`rail`, `enter`) → `model` → {bar, places} → askers → `fleetclient` → gateway. an asker is a constructor. it captures its client and bound subject when it builds the question, and receives the current `world` as an argument. askers depend on `model` only through `perform`, which is shell code in the same package.
 
@@ -378,10 +378,11 @@ func paintBar(q *question, w world, width int) (status, caption, keys line) // p
 
 - `Foreground string` holds the program in the foreground of a terminal pane when that program is not the pane's interactive shell, and is empty when the shell is at its prompt. hard cut: no `ActiveCommand` remains, on the host, the desktop or the phone. raw-pane `Command` (tmux's `pane_current_command`) is a separate concept and stays.
 - it lives on the unit a close member names. a member's target is one pane (`OwnedBinding` or `ImportedBinding`), while every pane of a session shares one display. so an owned pane carries it on `api.RawPane.Foreground`, and a direct pane, which has no raw pane, on `api.Session.Foreground`. owned sessions leave the session field empty, so no pane's value can be read as a sibling's. `fleetclient.Session.Foreground` is its row's pane's.
-- terminal-profile panes are nested. the outer `pane_pid` is the `terminal-own` anchor, and the shell is `owner.ShellPID` (`sessions/manager.go:190-199`).
-- the host samples every pane with `process.ObserveForeground(root)` and `process.InteractiveRootShell` (`process/process.go:50-68`), where root is `owner.ShellPID` for an owned pane and the pane root for a direct one. these read the foreground group from the kernel on darwin and linux, and tell a shell at its prompt apart from `exec vim` or a running script.
-- `Foreground = ""` iff the sample fails, finds no group leader, or `InteractiveRootShell(root, fg, shellPath)`. otherwise it is `fg.ExecutableBase()`: the image's base name, not the command line. `python3 x.py` reads `python3.12`, and claude reads its version directory's name.
-- known false idles: a pipeline whose group leader exited (`cat f | less`), and a foreground the host cannot read (`sudo` on linux).
+- terminal-profile panes are nested. the outer `pane_pid` is the `terminal-own` anchor, and the shell is `owner.ShellPID` (`rawForeground`, `sessions/manager.go`).
+- the inventory sample (`ObserveCurrentNative`) reads each pane's foreground group leader `fg` with `process.ObserveForeground(root)`, where root is `owner.ShellPID` for an owned pane and the pane root for a direct one. the active pane reuses the sample its row's agent came from. these read the kernel on darwin and linux.
+- `Foreground = ""` iff the sample fails, finds no group leader, or the shell leads its own tty's foreground group: `fg.PID == root`, and the image is still the shell's, not `exec vim`. an owned pane's shell image is the resolved `shellPath`. a direct pane's root must already pass `process.InteractiveShellProcess` for the row to be direct. one sample, no bracket: a foreground that changes mid-sample reads stale, never as the shell's name. otherwise it is `fg.ExecutableBase()`: the resolved image's base name, not the command line, so it may differ by host (`python3 x.py` reads `python3.12` on linux).
+- known false idles: a pipeline whose group leader exited (`cat f | less`), a foreground the host cannot read (`sudo` on linux), and an owned shell that ran `exec zsh x.sh`.
+- known false busy: an owned pane whose shell is no longer the configured `shellPath`, after a settings change, reads its shell's name until relaunched.
 - no new host-to-host call. the gateway re-samples every 2 s (`lifecycle_visit.go:208`). tmux's `pane-program-status` fires only when a codex status report changes or retires, never on a shell's foreground change. so evidence is up to one tick, plus sample and watch latency, old.
 
 ### 6.5 create
@@ -611,7 +612,7 @@ counted as nonblank, noncomment production lines plus decision arms (`if`, `for`
 
 \*create's arms likely floor near 250 (1/4). see §13.
 
-new code counts against its scope: the foreground field and the defaults and worktrees places.
+new code counts against its scope: the defaults and worktrees places. the foreground field has no scope row; cut 3 pays for it within its own diff.
 
 ## 11. acceptance
 
@@ -654,7 +655,7 @@ new code counts against its scope: the foreground field and the defaults and wor
 
 ## 12. non-goals
 
-- the phone.
+- the phone, beyond the minimal `foreground` rename cut 3's wire hard cut forces.
 - CLI prompts and verbs.
 - provider approvals and questions.
 - redesigning the list, sidebar, tabs, palette or idle footer content.

@@ -88,8 +88,8 @@ type Session struct {
 	directPID           int // observed root of an ordinary pane on the admitted tmux server
 	activeRawOwner      *tmuxclient.RawOwner
 	RawPanes            []api.RawPane
-	foreground          *processinfo.Observation
-	foregroundFailed    bool
+	sample              *processinfo.Observation // the active pane's foreground process
+	sampleFailed        bool
 	TmuxID              string
 	ActivePaneID        string
 	TmuxName            string
@@ -142,7 +142,7 @@ func (session Session) Open() api.SessionOpen {
 
 // ForegroundFailed reports that this sample could not identify the pane's
 // foreground process. Agent and Connection are then unknown, not absent.
-func (session Session) ForegroundFailed() bool { return session.foregroundFailed }
+func (session Session) ForegroundFailed() bool { return session.sampleFailed }
 
 type ObservedSession struct {
 	ObservedAt time.Time

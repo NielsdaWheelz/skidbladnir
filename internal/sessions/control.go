@@ -250,10 +250,10 @@ func sameForeground(left, right Session) bool {
 	if (l == nil) != (r == nil) || l != nil && (l.Generation != r.Generation || l.InnerServer != r.InnerServer) {
 		return false
 	}
-	if left.foreground == nil || right.foreground == nil {
-		return left.foreground == nil && right.foreground == nil
+	if left.sample == nil || right.sample == nil {
+		return left.sample == nil && right.sample == nil
 	}
-	return *left.foreground == *right.foreground
+	return *left.sample == *right.sample
 }
 
 func (manager *Manager) Profile(key agentruntime.ProfileKey) (agentruntime.Profile, bool) {

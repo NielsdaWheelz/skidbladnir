@@ -233,7 +233,7 @@ internal sealed interface TerminalBinding {
     }
     val parent: SessionLifetime? get() = reportedParent.takeUnless { parentUnresolved }
     /** The host reports a direct pane's foreground on the session and an owned pane's on that pane. */
-    val foreground: String? get() = directForeground ?: rawPanes.singleOrNull()?.foreground
+    val foreground: String? get() = directForeground ?: terminalPane?.foreground
     val managedLiveTarget: LifecycleLiveTarget? get() = lifecycleTargets.singleOrNull {
         it.binding is LifecycleBinding.Managed && it.binding.conversation == conversationId
     }
