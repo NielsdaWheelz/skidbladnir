@@ -247,6 +247,7 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 			notice = statusFailure{"can't close " + d.name + " · " + strings.ReplaceAll(cmp.Or(reason, "refused"), "_", " ")}
 		}
 	}
+	returnFromList := m.closing == d && !msg.observation && msg.receipt.Closed()
 	m.finishClose(d, notice, retired)
 	for i := range m.peers {
 		peer := &m.peers[i]
@@ -292,6 +293,18 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 			}
 		}
 		m.rebuild()
+		if returnFromList {
+			for _, next := range d.returnRows {
+				if i := slices.IndexFunc(m.rows, func(row browserRow) bool {
+					return row.key == next || next.kind == browserSession && next.slot.Valid() &&
+						row.key.kind == next.kind && row.key.slot == next.slot && row.key.ref.Machine == next.ref.Machine
+				}); i >= 0 {
+					m.selectRow(i)
+					m.activationDisarmed = true
+					break
+				}
+			}
+		}
 	}
 	if v := m.nativeVisit(); v != nil && v.live != nil && slices.Contains(terminalOnly, *v.live) {
 		// Keep a returning attachment or its delayed disconnect associated
