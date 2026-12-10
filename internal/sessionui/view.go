@@ -62,7 +62,6 @@ const (
 	pointerAttachPasted
 	pointerTab
 	pointerCloseTab
-	pointerBarOption
 )
 
 type pointerTarget struct {
@@ -85,7 +84,6 @@ type pointerTarget struct {
 }
 
 type pointerHit struct {
-	version uint64
 	target  pointerTarget
 	first   int // the index in its line of the span that carries the control
 	preview *branchDialog
@@ -224,11 +222,9 @@ const (
 type windowScreen struct {
 	kind   screenKind
 	status statusPresentation
-	layout *frame // measured when the caption needs the count of hidden list rows
 }
 
 type paintedBrowser struct {
-	version         uint64
 	lines           []line
 	width, rowWidth int
 	selection       selectionPanel
@@ -249,7 +245,7 @@ func (p paintedBrowser) at(x, y int) pointerHit {
 			return pointerHit{preview: part.preview}
 		}
 		if c := part.pointer; c != nil && x >= left && x < left+c.cells {
-			return pointerHit{target: c.target, first: index, version: p.version}
+			return pointerHit{target: c.target, first: index}
 		}
 		left += ansi.StringWidth(part.text)
 	}
@@ -260,24 +256,21 @@ func (m *model) currentPointer(x, y int) pointerHit {
 	if m.height < minimumHeight {
 		return pointerHit{}
 	}
-	painted := m.paintBody(nil)
+	painted := m.paintBody()
 	if p := m.chat(); p != nil {
 		painted.selection = m.narrowSelections(p)
 	}
 	return painted.at(x, y)
 }
 
-func (m *model) paintBody(f *frame) paintedBrowser {
+func (m *model) paintBody() paintedBrowser {
 	lines := make([]line, m.height)
-	painted := paintedBrowser{lines: lines, width: m.width, footer: m.footer(), version: m.status.version}
+	painted := paintedBrowser{lines: lines, width: m.width, footer: m.footer()}
 	copy(lines[painted.footer.status:], m.barFrame.lines[:])
 	if m.standalone {
 		return painted
 	}
-	if f == nil {
-		layout := m.frame()
-		f = &layout
-	}
+	f := m.frame()
 	margin := func(l line) line {
 		if m.width >= 4 {
 			return append(line{{text: " "}}, l...)
@@ -296,7 +289,7 @@ func (m *model) paintBody(f *frame) paintedBrowser {
 	if f.blank {
 		y++
 	}
-	body := m.tableLines(*f)
+	body := m.tableLines(f)
 	if len(m.rows) == 0 && len(body) > 0 {
 		body[0] = margin(line{{text: ansi.Truncate(m.emptyTable(), f.width, "…")}})
 	}
@@ -317,37 +310,26 @@ func (m *model) paintBody(f *frame) paintedBrowser {
 	return painted
 }
 
-func (m *model) footerHints(shown statusPresentation, width int) line {
-	count := 0
-	if m.ownsStatusKeys() {
-		count = shown.issueCount
-	}
-	switch {
-	case m.side.popup == popupShown:
-		return statusLine("esc back", quietRole, width)
-	case m.status.inspection != nil:
-		return shown.inspectionHints
-	case m.chat() != nil && m.keysOwner() == keysTenant:
-		return nil // The reader paints its hints with its active panel.
-	default:
-		return statusHints(m.keyHints(statusHintRoom(width, count)), count, width)
-	}
-}
-
 func (m *model) settleBar() {
 	width, height := m.windowSize()
 	p := m.chat()
-	if q := m.bar; q != nil && (q.place != m.fold.kind || !m.barOwnsKeys()) {
+	if q := m.bar; q != nil && (q.place != m.fold.kind || m.keysOwner() != keysList || !m.outerFocused() ||
+		m.rail.err != nil || m.status.inspection != nil || m.launchVisit != nil || m.side.popup != popupNone ||
+		m.navOpening != nil || m.rail.waitingReader != nil || p != nil && p.diff != nil) {
 		m.bar = nil
 	}
 	var next barFrame
-	var facts barFacts
 	if q := m.bar; q != nil {
-		facts = q.check(m)
+		facts := q.check(m)
 		if facts.ended != nil {
 			m.bar = nil
 			m.enterUntil = m.now.Add(enterQuiet)
 			m.status.publish(facts.ended)
+		} else {
+			next.facts = facts
+			if q.said == m.barFrame.facts.why && q.said != facts.why {
+				q.said = ""
+			}
 		}
 	}
 	var screen windowScreen
@@ -366,55 +348,27 @@ func (m *model) settleBar() {
 		screen.kind = screenBrowser
 		screen.status = m.statusPresentation()
 		if q := m.bar; q != nil {
-			next.facts = facts
-			next.lines, next.fits = q.paint(facts, width, &m.ground)
+			next.lines, next.fits = q.paint(next.facts, width, &m.ground)
 		} else {
 			next.lines[0] = screen.status.row
-			next.lines[1], screen.layout = m.caption()
-			next.lines[2] = m.footerHints(screen.status, width)
+			next.lines[1] = m.caption()
+			switch {
+			case m.side.popup == popupShown:
+				next.lines[2] = statusLine("esc back", quietRole, width)
+			case m.status.inspection != nil:
+				next.lines[2] = screen.status.inspectionHints
+			case p == nil || m.keysOwner() != keysTenant:
+				count := 0
+				if m.ownsStatusKeys() {
+					count = screen.status.issueCount
+				}
+				next.lines[2] = statusHints(m.keyHints(statusHintRoom(width, count)), count, width)
+			}
 		}
 	}
 	m.status.record(screen.status, !reflect.DeepEqual(m.barFrame, next))
 	m.screen = screen
 	m.barFrame = next
-}
-
-func (m *model) paintControls(painted paintedBrowser) {
-	frame := m.paintPaneFrame(painted)
-	m.updatePaneFrame(frame)
-	if region, choice, active := m.paneFocus(); active {
-		m.markPaneFrame(painted, region, choice)
-		count := 0
-		if m.ownsStatusKeys() {
-			count = m.screen.status.issueCount
-		}
-		hint := m.paneHint(region, statusHintRoom(painted.width, count))
-		painted.lines[painted.footer.hints] = statusHints(hint, count, painted.width)
-	} else if m.chat() == nil && m.keysOwner() == keysTenant && frame.canBegin(m.currentPaneBinding()) {
-		hint := appendHint(nil, key{show: "ctrl+]", label: "panes"})
-		if hint.width()+len("  ctrl+] d detach") <= painted.width {
-			hint = appendHint(hint, key{show: "ctrl+] d", label: "detach"})
-		}
-		painted.lines[painted.footer.hints] = hint
-	}
-	// A listing that moved under a still pointer underlines and fills nothing.
-	// A cell with an underline of its own keeps it. The others take the ink
-	// role's, which has no pigment, so no underline colour is written: Mosh
-	// misreads one. A press on the sidebar fills its control until release.
-	hit := painted.at(m.touch.x, m.touch.y)
-	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x, m.touch.y)
-	if hit.target.kind != 0 && !painted.selection.contains(m.touch.x, m.touch.y) && (fill || hit.target == m.touch.hovered) {
-		l := slices.Clone(painted.lines[m.touch.y])
-		painted.lines[m.touch.y] = l
-		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
-			if fill {
-				l[index].background, l[index].inverse = m.ground.raise, m.ground.raise == nil
-			} else if l[index].under == ansi.UnderlineNone && !l[index].bare {
-				l[index].under = ansi.UnderlineSingle
-			}
-			cells -= ansi.StringWidth(l[index].text)
-		}
-	}
 }
 
 func (m *model) View() tea.View {
@@ -475,7 +429,7 @@ func (m *model) View() tea.View {
 			scope = p.displayedFocusTarget()
 		}
 	}
-	painted := m.paintBody(m.screen.layout)
+	painted := m.paintBody()
 	if p != nil && m.keysOwner() == keysTenant && m.status.inspection == nil && m.side.popup != popupShown {
 		count := 0
 		if m.ownsStatusKeys() {
@@ -483,7 +437,41 @@ func (m *model) View() tea.View {
 		}
 		painted.lines[painted.footer.hints] = p.keysLine(painted.width, count)
 	}
-	m.paintControls(painted)
+	frame := m.paintPaneFrame(painted)
+	m.updatePaneFrame(frame)
+	if region, choice, active := m.paneFocus(); active {
+		m.markPaneFrame(painted, region, choice)
+		count := 0
+		if m.ownsStatusKeys() {
+			count = m.screen.status.issueCount
+		}
+		hint := m.paneHint(region, statusHintRoom(painted.width, count))
+		painted.lines[painted.footer.hints] = statusHints(hint, count, painted.width)
+	} else if m.chat() == nil && m.keysOwner() == keysTenant && frame.canBegin(m.currentPaneBinding()) {
+		hint := appendHint(nil, key{show: "ctrl+]", label: "panes"})
+		if hint.width()+len("  ctrl+] d detach") <= painted.width {
+			hint = appendHint(hint, key{show: "ctrl+] d", label: "detach"})
+		}
+		painted.lines[painted.footer.hints] = hint
+	}
+	// A listing that moved under a still pointer underlines and fills nothing.
+	// A cell with an underline of its own keeps it. The others take the ink
+	// role's, which has no pigment, so no underline colour is written: Mosh
+	// misreads one. A press on the sidebar fills its control until release.
+	hit := painted.at(m.touch.x, m.touch.y)
+	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x, m.touch.y)
+	if hit.target.kind != 0 && !painted.selection.contains(m.touch.x, m.touch.y) && (fill || hit.target == m.touch.hovered) {
+		l := slices.Clone(painted.lines[m.touch.y])
+		painted.lines[m.touch.y] = l
+		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
+			if fill {
+				l[index].background, l[index].inverse = m.ground.raise, m.ground.raise == nil
+			} else if l[index].under == ansi.UnderlineNone && !l[index].bare {
+				l[index].under = ansi.UnderlineSingle
+			}
+			cells -= ansi.StringWidth(l[index].text)
+		}
+	}
 	chat := m.chatPaint
 	if p != nil && m.status.inspection != nil {
 		chat = stagePaint{rows: make([]string, max(0, stageHeight))}

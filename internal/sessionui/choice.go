@@ -103,7 +103,6 @@ type slot struct {
 	query              string // last typed filter, unchanged while cycling suggestions
 	before             string // text to restore after the last suggestion
 	selected           barOption
-	set                bool
 }
 
 func (s *slot) ranked(options []barOption) []barOption {
@@ -115,9 +114,6 @@ func (s slot) index(options []barOption) int {
 }
 
 func (s *slot) choose(o barOption) {
-	if o.refusal != "" {
-		return
-	}
 	if s.kind == textSlot {
 		if s.selected.key == "" {
 			s.before = s.text
@@ -128,7 +124,7 @@ func (s *slot) choose(o barOption) {
 		}
 		s.caret = utf8.RuneCountInString(s.text)
 	}
-	s.selected, s.set = o, true
+	s.selected = o
 }
 
 func (q *question) edit(pressed, insert string, facts barFacts) {
@@ -193,7 +189,7 @@ func (q *question) edit(pressed, insert string, facts barFacts) {
 		return
 	}
 	s.query = edited
-	s.caret, s.selected, s.set = start+utf8.RuneCountInString(insert), barOption{}, true
+	s.caret, s.selected = start+utf8.RuneCountInString(insert), barOption{}
 	if s.kind == textSlot {
 		s.text = s.query
 		return

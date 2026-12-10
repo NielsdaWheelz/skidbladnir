@@ -192,8 +192,7 @@ func (m *model) frame() frame {
 // caption is the bar's middle row, across the window. While the list is drawn
 // it describes the selected row. A stage at column 0 covers the list, so the
 // caption describes the shown session with every fact a list would carry.
-func (m *model) caption() (line, *frame) {
-	var layout *frame
+func (m *model) caption() line {
 	width, margin := m.statusWidth(), line(nil)
 	if width >= 4 {
 		width, margin = width-2, line{{text: " "}}
@@ -229,7 +228,6 @@ func (m *model) caption() (line, *frame) {
 		var f frame
 		if entry != nil && entry.key.kind == browserSession {
 			f = m.frame()
-			layout = &f
 		}
 		caption = m.tableCaption(entry, f, true, room)
 	}
@@ -240,7 +238,7 @@ func (m *model) caption() (line, *frame) {
 		}
 		caption = append(rule, span{text: strings.Repeat("─", max(0, width-rule.width())), role: quietRole})
 	}
-	return append(margin, caption...), layout
+	return append(margin, caption...)
 }
 
 // Section decoration uses spare lines, never the last line for a row.

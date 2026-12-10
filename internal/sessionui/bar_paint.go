@@ -27,7 +27,6 @@ func barValue(text string) string {
 func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 	status := line{{text: "▌", role: goldRole}, {text: q.verb, role: goldRole, bold: true}, {text: " " + barValue(f.subject)}}
 	keys := appendHint(nil, key{show: "enter", label: q.verb})
-	middle := keys
 	var caption line
 	if s := q.slot; s != nil {
 		if label := cmp.Or(f.label, s.label); label != "" {
@@ -43,7 +42,7 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 				value = f.options[at].label
 			}
 			status = append(status, span{text: barValue(value), bold: true})
-			middle = appendHint(middle, key{show: "←→", label: "choose"})
+			keys = appendHint(keys, key{show: "←→", label: "choose"})
 		case textSlot:
 			text := []rune(s.text)
 			status = append(status, span{text: barValue(string(text[:s.caret])), bold: true}, span{text: "▏", role: quietRole}, span{text: barValue(string(text[s.caret:])), bold: true})
@@ -55,7 +54,7 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 		if f.options != nil {
 			matches := s.ranked(f.options)
 			if s.kind == textSlot && len(matches) > 0 {
-				middle = appendHint(middle, key{show: "↑↓", label: "suggest"})
+				keys = appendHint(keys, key{show: "↑↓", label: "suggest"})
 			}
 			caption = s.strip(matches, len(f.options), anchor, width)
 		}
@@ -76,24 +75,13 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 		}
 		fits = fits && ansi.StringWidth(evidence) <= width-2
 		if len(caption) == 0 && evidence != "" {
-			caption = line{{text: " "}}
-			for i, part := range strings.Split(evidence, " · ") {
-				if i != 0 {
-					caption = append(caption, span{text: " · ", role: quietRole})
-				}
-				caption = append(caption, span{text: part})
-			}
+			caption = line{{text: " " + evidence}}
 		}
 	}
 	if q.said != "" {
 		caption = line{{text: " " + displaytext.SingleLine(q.said), role: emberRole}}
 	}
-	cancel := key{show: "esc", label: "cancel"}
-	if full := appendHint(middle, cancel); full.width() < width {
-		keys = full
-	} else {
-		keys = appendHint(keys, cancel)
-	}
+	keys = appendHint(keys, key{show: "esc", label: "cancel"})
 	return [3]line{barClip(status, width).filled(g.raise, width), barClip(caption, width).filled(g.raise, width), barClip(append(line{{text: " "}}, keys...), width)}, fits
 }
 
@@ -148,12 +136,10 @@ func (s slot) strip(options []barOption, total, anchor, width int) line {
 	}
 	row := prefix
 	for i := first; i < last; i++ {
-		item := items[i]
-		item.mark(pointerTarget{kind: pointerBarOption, value: options[i].key})
 		if len(row) > 0 {
 			row = append(row, span{text: "  "})
 		}
-		row = append(row, item...)
+		row = append(row, items[i]...)
 	}
 	row = barClip(row, room)
 	start := max(1, min(anchor, end-row.width()))
@@ -174,9 +160,6 @@ func barClip(row line, width int) line {
 	left := width - 1
 	out := make(line, 0, len(row))
 	for _, part := range row {
-		if p := part.pointer; p != nil && p.cells > left {
-			part.pointer = nil
-		}
 		w := ansi.StringWidth(part.text)
 		if w > left {
 			part.text = ansi.Truncate(part.text, left, "") + "…"

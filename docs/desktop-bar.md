@@ -57,13 +57,13 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 | D11 | the CLI's prompts (`skid close` asks for `yes`) are out of scope. |
 | D12 | every enter the browser reads arms the latch. while it is armed, enters are ignored. any other key disarms it, and so does 750 ms without an enter. tmux's `csi-u` keys carry no event types, so `IsRepeat` never fires in `%0` (`compositor.conf:4-5`). the latch assumes the keyboard's delay before its first autorepeat is under 750 ms (x11's default is 660 ms). `BarSlowRepeatWeak` shows what fails if it isn't. |
 | D13 | "focus" means the outer client's focus (`State.Focused`, `@skid_focus`). bubble tea's pane focus events don't count: every `select-pane` fires them. |
-| D14 | on a text slot, ↑ and ↓ cycle its suggestions into the text, ranked by the text as last typed. enter always performs; it never accepts a suggestion. |
+| D14 | on a text slot, ↑ and ↓ cycle its suggestions into the text, ranked by the text as last typed. cycling past the last suggestion restores that text. enter always performs; it never accepts a suggestion. |
 | D15 | an empty rename means the automatic title. |
 | D16 | `p` on a session whose move is in flight asks `stop moving A under B?` while it prepares, and `finish moving A under B?` when it awaits reconcile. plain tone: both are reversible. |
 | D17 | the lost-draft machinery dies in cut 2. a vanished subject ends the question with a receipt, `A is gone`. "details" in §4.8 is the saved preview. |
 | D18 | a click on the stage while asking hands the keys to the guest, and the question cancels: the keys left the bar (§4.6). one custody rule. |
 | D19 | the enter latch lives in the model, not the question. it gates every enter-family key (enter, shift+enter) at the list and in the bar, and outlives the question it retires. |
-| D20 | the bar's three lines and lips are computed once at the end of every Update, and View paints those lines. the counter also covers the f2 inspector until cut 10. |
+| D20 | while asking, the browser computes the three bar lines at the end of each Update and View paints them. ember lips are deferred to cut 4. the counter also covers the f2 inspector until cut 10. |
 | D21 | a group close that leaves verified family links alone gets a receipt: an invisible effect (§8 rule 6). |
 | D22 | the browser half of the conversation lifecycle menu moves in cut 10, with agent history's other folds. |
 | D23 | the new-thread defaults write has no compare-and-set. cut 9 records it as an issue rather than changing the wire. |
@@ -122,7 +122,7 @@ while asking:
 - the lip in column 0 of the status row is a gold `▌` while the bar holds the keys.
 - status and caption rows use the `forge` fill for `new`, `resume` and `restore`, and `raise` for everything else.
 - the verb is gold bold. destructive verbs (close, delete, remove, stop, discard) are ember bold.
-- while a destructive question asks, every list row it affects shows an ember lip.
+- ember lips on the list rows affected by a destructive close are deferred to cut 4.
 - slot values are ink and prepositions quiet. the focused value is bold inside gold `‹ ›`. typed text is bold.
 - one glyph per job:
   - `▏` is the caret.
@@ -139,10 +139,11 @@ while asking:
 | ←, → | on a pick, the previous or next option. on text, move the caret. |
 | printable | on a pick, filters (ranked by `choice.go`). on text, inserts. |
 | backspace, ctrl+w, ctrl+u | delete a character, a word, or all. |
-| click on a caption option | picks it and focuses its slot. |
-| f2, or a click anywhere else in `%0` | cancels the question, then acts as usual. |
+| f2, or a left click anywhere in `%0` | cancels the question, then acts as usual. |
 | ↑, ↓ | on a text slot, cycle its suggestions (D14). |
 | a click on the stage | the guest gets it and the keys follow, so the question cancels (D18). |
+
+the cut 2 strip keeps the selected option in view. a left click on a suggestion ends the question silently and sends nothing. this supersedes the caption-click rule in the cut 2 design note (`cut2.md:143`).
 
 every other key does nothing.
 
@@ -156,9 +157,8 @@ this is `docs/models/Bar.tla`. enter performs only if all five hold:
 2. the latch was disarmed before this press. every enter the browser reads arms the latch (D12). pastes never produce enter.
 3. the last frame written whole to the tty carries the current version (`statusFrame == version`, recorded by `paneOutput.Write`, `pane_opening.go:359-365`). the version rules:
    - there is one window-global counter, and it is never reset.
-   - at the end of every Update, the browser computes the three bar lines and the set of ember lips. both are pure functions of the model, and View paints exactly those lines. if either differs from the last Update's, the counter bumps. bumping in View would be wrong: two Updates between Views would let a changed question be granted against a frame of its old text.
+   - while asking, each Update settles the three lines. View paints those lines. a change to the facts, fit or lines bumps the counter. coverage of affected rows is deferred to cut 4. bumping in View would be wrong: two Updates between Views would let a changed question be granted against a frame of its old text.
    - the frame marker (`paneFrameTitle` + `n<version>`) is emitted on every frame while asking.
-   - today `record` bumps only when the `statusQuestion` struct changes, and `panePaint` marks frames only while a question is up (`status.go:362-370`, `pane_opening.go:381-392`). both change.
 4. the verb, subject with its counts, slot labels and values (including all typed text), and a confirmation's evidence at its designed degradation level (§8) must be wholly visible for enter to perform, or enter refuses with `widen to VERB`.
 5. the owner's refusal is empty.
 
@@ -185,12 +185,11 @@ the bar retires in the same update that dispatches the effect.
   - the status row shows the pending line (`closing atlas…`) after 150 ms.
   - a visible effect needs no receipt. an invisible one gets a receipt for 1.5 s.
   - a failure stays until the next command.
-- a refusal that a slot can fix reopens the same question with that slot focused, but only if the bar is empty. otherwise it goes to status as a failure.
-- async replies carry their `*question`. a reply is dropped unless `m.bar` or `m.parked` still points to that question.
+- cut 2 reports rejected writes in status. reopening a question for a slot-fixable refusal is deferred to cut 4 (§6.3).
+- a parent read carries its `*question` and lands only while that question is open. a write completes its own status operation after the question retires.
 - after a perform, the browser keeps the keys. the owner moves them when the effect settles:
   - close: the list, at the successor.
   - create: the new session, whose opening drops early input (`pane_opening.go:295-303`).
-  - refusal: the reopened question.
 - only cancel returns keys to the origin, and only if its visit is still live. otherwise they go to the list. esc ends any enter hold.
 - a visit can retire mid-question: the window is too small (`compositor.conf:49`), the pane dies, the session closes itself, or a page opens.
 - `m.parked` holds at most one question, and only create uses it, while the worktrees place is open (§6.5). a question asked inside that place uses `m.bar` as usual.
@@ -294,43 +293,11 @@ construction runs one way, with no cycles: launchers (`rail`, `enter`) → `mode
 
 ### 6.2 types
 
-```go
-// bar.go
-type question struct {
-	verb     string // also enter's label
-	tone     tone   // plain | create | destructive
-	subject  line
-	slots    []slot
-	focus    int
-	visit    string                  // stage visit that gets the keys back; "" = list or chat
-	affected []fleetclient.Reference // rows painted with ember lips
-	check    func(w world, q *question) (evidence line, slot int, why string) // pure; why == "" means enter may perform
-	perform  func(m *model) tea.Cmd  // shell; captures client and bound subject
-}
+cut 2 has one optional `*slot` per question. its `check` projects the bound subject, options, evidence and refusal from the current model. its `perform` sends the checked effect. a pick retains the option's identity. a text slot retains the last typed filter while cycling suggestions.
 
-type slot struct {
-	label    string // preposition: "on", "in", "group"; "" right after the verb
-	kind     slotKind
-	text     string // typed text; for a pick, the filter
-	pick     string // key of the current option; "" for none
-	optional bool   // hidden until focused or set
-	set      bool   // edited by the user: dependents never overwrite it
-	options  func(w world, q *question) []option // pure; nil for free text
-}
+tone and affected rows are deferred to cut 4 for close. cut 2 has no slot list or focus index. multi-slot focus belongs with the first asker that needs it.
 
-type slotKind int // pick | text
-type tone int
-
-type option struct {
-	key, label, note string // note: caption detail for the current option
-	refusal          string // non-empty: listed faint, cannot be picked
-}
-
-type outcome int // stay | perform | cancel
-
-func (q *question) key(k tea.KeyPressMsg, w world) outcome                   // pure
-func paintBar(q *question, w world, width int) (status, caption, keys line) // pure
-```
+the remaining migrations are planned as follows.
 
 - `m.bar *question` replaces several things:
   - `fold.kind` for questions
@@ -494,28 +461,28 @@ the model's state:
 | config | result |
 |---|---|
 | `Bar.cfg` | no error, 9,096 distinct states |
-| `BarStaleGrantWeak` | `AffirmSeen` violated, trace 6. grant by any written frame |
-| `BarRenderGrantWeak` | `AffirmSeen` violated, trace 4. grant at render, not at write |
-| `BarResetVersionWeak` | `AffirmSeen` violated, trace 7. a per-question version lets the last question's frame grant the next one |
-| `BarIgnoredEnterWeak` | `FreshOnly` violated, trace 6. a held enter ignored before the write performs after it |
-| `BarNoLatchWeak` | `FreshOnly` violated, trace 5. a held opening enter performs |
-| `BarSlowRepeatWeak` | `FreshOnly` violated, trace 6. the keyboard's first repeat comes after the quiet interval |
-| `BarLateRetireWeak` | `AtMostOnce` violated, trace 7. retire on reply, not on dispatch |
-| `BarReturnOnPerformWeak` | `NoSpill` violated, trace 8. a perform hands keys straight back to the stage |
-| `BarReplyFirstWeak` | `NoLeak` violated, trace 5. reply before moving the keys |
-| `BarReplayTailWeak` | `NoLeak` violated, trace 5. resume replays the held tail |
-| `BarDeadOriginWeak` | `KeysLive` violated, trace 5. cancel returns keys to a retired visit |
-| `BarWitness` | `NoStagePerform` violated, trace 7. expected: a stage-chord question can perform |
-| `BarBesideWitness` | `NoBesidePerform` violated, trace 5. expected: a list question can perform beside a live stage |
+| `BarStaleGrantWeak` | `AffirmSeen` violated |
+| `BarRenderGrantWeak` | `AffirmSeen` violated |
+| `BarResetVersionWeak` | `AffirmSeen` violated |
+| `BarIgnoredEnterWeak` | `FreshOnly` violated |
+| `BarNoLatchWeak` | `FreshOnly` violated |
+| `BarSlowRepeatWeak` | `FreshOnly` violated |
+| `BarLateRetireWeak` | `AtMostOnce` violated |
+| `BarReturnOnPerformWeak` | `NoSpill` violated |
+| `BarReplyFirstWeak` | `NoLeak` violated |
+| `BarReplayTailWeak` | `NoLeak` violated |
+| `BarDeadOriginWeak` | `KeysLive` violated |
+| `BarWitness` | `NoStagePerform` violated |
+| `BarBesideWitness` | `NoBesidePerform` violated |
 
 `KeysOwned` holds in the strong model.
 
 **not modelled**: that the stage is never parked or resized. nothing in the design touches the stage while asking. the SIGWINCH journey checks it.
 
-run from `docs/models`:
+the strong run used one worker, with `docs/models` mounted at `/models` and the tlc jar at `/t.jar` in the container. the weak and witness runs used the same command with their own config. worker scheduling can change the reported counterexample length.
 
-```
-java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -deadlock -config BarXWeak.cfg Bar.tla
+```sh
+java -XX:+UseParallelGC -cp /t.jar tlc2.TLC -workers 1 -deadlock -metadir /tmp/tlcmeta -config /models/Bar.cfg /models/Bar.tla
 ```
 
 **by construction**, checked in review rather than by a model:
@@ -706,8 +673,8 @@ new code counts against its scope: the defaults and worktrees places. the foregr
 ## 13. trade-offs taken
 
 - narrow layouts with a stage lose one row permanently (O9). in exchange: one geometry, and no resize when a question opens.
-- a burst enter typed before the paint is dropped, not queued. it is safe, but very fast typists will sometimes press enter twice.
-- a second deliberate enter within 750 ms of an ignored enter is dropped unless another key intervenes. the same delay applies after opening or performing a question with enter.
+- an enter before the current frame is written shows `enter ignored · not yet shown`. if the notice covers required evidence, as on quota, the next fresh enter reveals it. a third fresh press performs after the evidence frame is written.
+- every enter or shift+enter the browser reads arms the 750 ms latch, including in create, workspace trust and saved recovery. a second deliberate press inside that interval is dropped and restarts the interval. another key disarms it.
 - a click on the stage while asking hands the keys to the guest and cancels the question. you cannot click into the guest to look while keeping a question open (D18).
 - opening a browser place retires a native visit, and coming back reattaches it. the guest is not resized, but you see a reopen.
 - esc on create drops a typed name. recall keeps the rest.
@@ -725,4 +692,5 @@ new code counts against its scope: the defaults and worktrees places. the foregr
 - two claims need a journey: that a same-size `resize-pane` is a tmux no-op, and that no SIGWINCH fires on an unchanged pty size.
 - how a new claude worktree root gets trusted is unclear (`sessions/agent_launch.go:996-1006`). cut 7's red run must show the trust slot covering new roots, or file an issue.
 - the 750 ms latch assumes the delay before the first autorepeat is under 750 ms. x11's default is 660 ms. idk macOS's default, and its slower settings exceed 750 ms. a slower setting re-opens the held-enter hazard (`BarSlowRepeatWeak`).
+- the quiet interval runs between processing times in `Update`. a stalled update loop can stretch or compress the measured gap between key arrivals.
 - the inventory watch's `pane-program-status` hint (`status_watch.go:49`) fires only on codex status reports (dev-server's `lib/tmux-3.8-skid4.patch`, `input_codex_clear` and `input_osc_7501`). a shell's foreground change waits for the gateway's 2 s tick. a tighter bound needs a tmux patch that fires on a tpgid change, and idk how to detect one without polling.

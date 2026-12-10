@@ -107,7 +107,6 @@ type model struct {
 	parkedLaunch          *createDraft
 	worktreeRemoval       *worktreeRemoval
 	view                  selectedView
-	parkedParents         map[api.SessionRef]*parentMove
 	top                   int
 	searchRevision        int
 	searchCancel          context.CancelFunc
@@ -623,7 +622,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 		command = tea.Batch(command, m.onAction(message))
 	case parentReadMsg:
-		command = m.onParentRead(message)
+		m.onParentRead(message)
 	case parentWriteMsg:
 		command = m.onParentWrite(message)
 	case exactCloseMsg:
@@ -715,7 +714,31 @@ func (m *model) onAction(msg actionMsg) tea.Cmd {
 		text := fleetview.ErrorMessage(*failure, request)
 		switch request.Operation {
 		case "rename", "group":
-			outcome = m.metadataFailure(msg, index)
+			switch {
+			case failure.Dispatch == "unknown":
+				if request.Operation == "rename" {
+					outcome = statusUnconfirmed{"rename of " + subject + " unconfirmed · check its name in the list"}
+				} else {
+					outcome = statusUnconfirmed{"group change for " + subject + " unconfirmed · check the list"}
+				}
+			case failure.Code == "SessionNotFound":
+				outcome = statusReceipt{subject + " is gone"}
+			case failure.Code == "SessionNameChanged":
+				outcome = statusFailure{subject + " was renamed meanwhile · press r to try again"}
+			default:
+				verb := "move"
+				if request.Operation == "rename" {
+					verb = "rename"
+				}
+				if failure.Code == "SessionNameConflict" {
+					label := request.Ref.Machine
+					if index >= 0 {
+						label = m.peers[index].Label
+					}
+					text = label + " already has " + request.Naming.Name
+				}
+				outcome = statusFailure{"can't " + verb + " " + subject + " · " + text}
+			}
 		case "stop":
 			if failure.Dispatch == "unknown" {
 				m.interruptUnconfirmed(request.Ref, subject)

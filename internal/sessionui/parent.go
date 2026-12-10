@@ -1,8 +1,6 @@
 package sessionui
 
 import (
-	"cmp"
-
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -76,38 +74,21 @@ func (m *model) openParent() tea.Cmd {
 		m.fail(subject + " changed · press p again")
 		return nil
 	}
-	move := m.parkedParents[id]
-	if move != nil && move.origin != child {
-		delete(m.parkedParents, id)
-		move = nil
-	}
-	if move == nil {
-		if row.Session.ParentUnresolved {
-			m.fail(subject + "'s parent is unresolved · parent changes are off")
-			return nil
-		}
-		move = &parentMove{origin: child, opener: subject}
-	}
+	move := &parentMove{origin: child, opener: subject}
 	top := m.boundParentOption(nil)
-	selected := top
-	if parent := row.Session.Parent; parent != nil {
-		selected = barOption{key: parent.Handle(), label: parent.Handle()}
-		if node := m.tree[*parent]; node != nil {
-			selected, _ = m.parentOption(node.row)
-		}
-	}
-	q := &question{verb: "move", slot: &slot{kind: pickSlot, label: "under", selected: selected}}
+	q := &question{verb: "move", slot: &slot{kind: pickSlot, label: "under"}}
+	var picked *api.ParentEndpoint
 	s := q.slot
 	q.check = func(m *model) barFacts {
 		facts := m.parentSubject(child, subject)
 		facts.options = []barOption{top}
 		expected := move.request.Expected
-		alreadyUnder := false
+		picked = nil
 		for _, node := range m.nodes {
 			if !m.parentMoveExcluded(node.row.Session.Ref.SessionRef(), id) {
 				option, endpoint := m.parentOption(node.row)
-				if expected.Parent != nil && option.key == s.selected.key && expected.Parent.Session() == endpoint.Session() {
-					alreadyUnder = true
+				if option.key == s.selected.key && option.refusal == "" {
+					picked = &endpoint
 				}
 				facts.options = append(facts.options, option)
 			}
@@ -120,7 +101,7 @@ func (m *model) openParent() tea.Cmd {
 		}
 		at := s.index(facts.options)
 		switch {
-		case move.key.Valid() || expected.Revision == "":
+		case expected.Revision == "":
 			facts.note, facts.why = "checking "+facts.subject+"'s parent…", "checking the current parent · wait a moment"
 		case s.selected.key == "":
 			facts.why = "nothing matches '" + s.query + "' · backspace to widen"
@@ -131,48 +112,31 @@ func (m *model) openParent() tea.Cmd {
 			facts.note = facts.why
 		case s.selected.key == top.key && expected.Parent == nil:
 			facts.why = "already top level · pick a parent"
-		case alreadyUnder:
+		case picked != nil && expected.Parent != nil && picked.Session() == expected.Parent.Session():
 			facts.why = "already under " + facts.options[at].label + " · pick another parent"
 		}
 		return facts
 	}
 	q.perform = func(m *model) tea.Cmd {
-		move.request.Next = nil
-		if s.selected.key != top.key {
-			for _, node := range m.nodes {
-				option, endpoint := m.parentOption(node.row)
-				if option.key == s.selected.key && option.refusal == "" {
-					move.request.Next = &endpoint
-					break
-				}
-			}
-			if move.request.Next == nil {
-				m.fail(s.selected.label + " is gone · pick another parent")
-				return nil
-			}
-		}
+		move.request.Next = picked
 		move.key = api.OperationKey{Incarnation: move.request.Hub.StoreIncarnation, ID: api.NewUUID()}
 		return m.sendParent(move, q.verb)
 	}
 	m.ask(q)
-	return m.readParent(q, move)
+	return m.readParent(q, move, row.Session.ParentUnresolved)
 }
 
 func (m *model) askParentRecovery(move *parentMove) {
 	r := move.request
 	child := r.Expected.Child
 	subject := m.boundParentOption(&child).label
-	move.subject = subject
 	hadChild := m.parentSubject(child, subject).ended == nil
 	q := &question{verb: "finish"}
-	phase := cmp.Or(move.phase, "unconfirmed")
+	phase := move.phase
 	evidence := "an earlier move is " + phase
-	switch {
-	case phase == "checking" || phase == "preparing":
+	if phase == "checking" || phase == "preparing" {
 		q.verb = "stop"
 		evidence += " · nothing has moved yet"
-	case move.phase == "" && move.stopping:
-		q.verb = "stop"
 	}
 	if child != move.origin {
 		evidence = phase + " · blocks moving " + move.opener

@@ -238,7 +238,7 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 			grants, why := m.quotaGrants()
 			facts := barFacts{subject: "a banked reset for " + profile, evidence: evidence, why: why}
 			// Preparation is suspended while asking. Replacing the route retires its offer.
-			if m.fold.kind != foldQuota || d.key != key || d.preparation.Route != route || why == "" && !slices.ContainsFunc(grants, input.Grant.Equal) ||
+			if d.key != key || d.preparation.Route != route || why == "" && !slices.ContainsFunc(grants, input.Grant.Equal) ||
 				input.Grant.ExpiresAt != nil && !input.Grant.ExpiresAt.After(m.now) ||
 				m.quotaName(*m.quotaProfile(key)) != profile {
 				facts.ended = statusFailure{"reset offer for " + profile + " changed · review it again"}

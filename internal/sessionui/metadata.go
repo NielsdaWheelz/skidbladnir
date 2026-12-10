@@ -1,14 +1,12 @@
 package sessionui
 
 import (
-	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 )
 
@@ -46,6 +44,7 @@ func (m *model) newRename(row fleetclient.Row) *question {
 		if current == nil || f.why != "" {
 			return f
 		}
+		const alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 		name := q.slot.text
 		switch {
 		case expected != current.Session.Naming():
@@ -54,22 +53,8 @@ func (m *model) newRename(row fleetclient.Row) *question {
 			f.why = "already automatic · type a name"
 		case name != "" && name == expected.Name:
 			f.why = "already named " + name + " · type a new name"
-		case utf8.RuneCountInString(name) > 64:
-			f.why = "64 characters at most · shorten it"
-		default:
-			for i, c := range name {
-				if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
-					continue
-				}
-				if i == 0 {
-					f.why = "start with a letter or digit"
-					break
-				}
-				if c != '-' && c != '_' {
-					f.why = fmt.Sprintf("%q isn't allowed · use letters, digits, - or _", c)
-					break
-				}
-			}
+		case name != "" && (len(name) > 64 || strings.IndexByte(alnum, name[0]) < 0 || strings.Trim(name, alnum+"-_") != ""):
+			f.why = "use 1–64 ascii letters, digits, - or _ · start with a letter or digit"
 		}
 		return f
 	}
@@ -117,14 +102,7 @@ func (m *model) newGroup(row fleetclient.Row) *question {
 		}
 		switch {
 		case err != nil:
-			switch {
-			case utf8.RuneCountInString(text) > 64:
-				f.why = "64 characters at most · shorten it"
-			case strings.HasPrefix(text, " ") || strings.HasSuffix(text, " "):
-				f.why = "no space at the start or end · trim it"
-			default:
-				f.why = "only plain spaces · remove tabs and controls"
-			}
+			f.why = "use up to 64 characters · only interior ordinary spaces, no controls"
 		case label == current.Session.Group:
 			if label.IsUnassigned() {
 				f.why = "already ungrouped · type a group"
@@ -145,32 +123,4 @@ func (m *model) newGroup(row fleetclient.Row) *question {
 		return m.execute(request, subject, pending)
 	}
 	return q
-}
-
-func (m *model) metadataFailure(msg actionMsg, host int) statusResult {
-	r, subject, failure := msg.request, msg.subject, msg.result.Error
-	if failure.Dispatch == "unknown" {
-		if r.Operation == "rename" {
-			return statusUnconfirmed{"rename of " + subject + " unconfirmed · check its name in the list"}
-		}
-		return statusUnconfirmed{"group change for " + subject + " unconfirmed · check the list"}
-	}
-	problem := fleetview.ErrorMessage(*failure, r)
-	verb := "move"
-	if r.Operation == "rename" {
-		verb = "rename"
-	}
-	switch failure.Code {
-	case "SessionNotFound":
-		return statusReceipt{subject + " is gone"}
-	case "SessionNameChanged":
-		return statusFailure{subject + " was renamed meanwhile · press r to try again"}
-	case "SessionNameConflict":
-		label := r.Ref.Machine
-		if host >= 0 {
-			label = m.peers[host].Label
-		}
-		problem = label + " already has " + r.Naming.Name
-	}
-	return statusFailure{"can't " + verb + " " + subject + " · " + problem}
 }

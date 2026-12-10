@@ -43,13 +43,6 @@ func (m *model) outerFocused() bool {
 	return !m.blurred && (m.chat() == nil || !m.chat().blurred)
 }
 
-func (m *model) barOwnsKeys() bool {
-	p := m.chat()
-	return m.keysOwner() == keysList && m.outerFocused() && m.rail.err == nil &&
-		m.status.inspection == nil && m.launchVisit == nil && m.side.popup == popupNone &&
-		m.navOpening == nil && m.rail.waitingReader == nil && (p == nil || p.diff == nil)
-}
-
 const enterQuiet = 750 * time.Millisecond
 
 func enterKey(key string) bool { return key == "enter" || key == "shift+enter" }
@@ -75,10 +68,7 @@ func (m *model) barInput(message tea.Msg) (tea.Cmd, bool) {
 	if q == nil || m.rail.moving || m.height < minimumHeight {
 		return observed, true
 	}
-	if clicked && m.paintedPointer.target.kind != pointerBarOption || k == "f2" {
-		if _, stage := m.chatMouse.(tea.MouseClickMsg); clicked && stage {
-			m.listKeys = false
-		}
+	if clicked || k == "f2" {
 		m.bar = nil
 		return observed, false
 	}
@@ -88,21 +78,6 @@ func (m *model) barInput(message tea.Msg) (tea.Cmd, bool) {
 	}
 	f := &m.barFrame
 	facts := f.facts
-	if clicked {
-		t := m.paintedPointer.target
-		footer := paintedBrowser{lines: f.lines[:], width: m.statusWidth()}
-		if m.navOutput != nil && m.paintedPointer.version == m.status.version &&
-			m.statusPainted() && footer.at(click.X, click.Y-m.footer().status).target == t {
-			for _, o := range facts.options {
-				if o.key == t.value && o.refusal == "" {
-					q.slot.choose(o)
-					q.said = ""
-					break
-				}
-			}
-		}
-		return observed, true
-	}
 	if pasted || !enterKey(k) {
 		q.said = ""
 		if pasted {
@@ -121,7 +96,7 @@ func (m *model) barInput(message tea.Msg) (tea.Cmd, bool) {
 		q.said = facts.why
 	default:
 		if q.said != "" && len(facts.evidence) > 0 && facts.evidence[len(facts.evidence)-1] != "" {
-			// A refusal covered the required evidence. Reveal it before accepting.
+			// A notice covered the required evidence. Reveal it before accepting.
 			q.said = ""
 			break
 		}

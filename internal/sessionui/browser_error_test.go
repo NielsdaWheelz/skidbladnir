@@ -235,7 +235,6 @@ func TestRefusedEnterCannotStopParentRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		move := &parentMove{origin: child, opener: m.barSubject(*m.selectedRow())}
-		m.parkedParents = map[api.SessionRef]*parentMove{endpointRef(child): move}
 		m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 		q := m.bar
 		if q == nil {
@@ -244,8 +243,8 @@ func TestRefusedEnterCannotStopParentRecovery(t *testing.T) {
 		writeBarFrame(t, &m)
 		enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 		m.Update(enter)
-		if q.said != "checking the current parent · wait a moment" {
-			t.Fatalf("expected a parent-read refusal, got %q", q.said)
+		if caption := ansi.Strip(m.renderLine(m.barFrame.lines[1])); !strings.Contains(caption, "checking the current parent · wait a moment") {
+			t.Fatalf("expected a parent-read refusal, got %q", caption)
 		}
 		_, _, target := closeFixture(t, "host")
 		parent := api.ParentEndpoint{Target: target, SessionID: api.RecoverySessionID(api.NewUUID()), Incarnation: child.Incarnation}
@@ -284,7 +283,9 @@ func TestEnlargeMarksLaunchFrame(t *testing.T) {
 
 func TestBarKeepsMouseFromTheList(t *testing.T) {
 	m := model{client: &fleetclient.Client{}, width: 80, height: 24, rows: []browserRow{{title: "first"}, {title: "second"}}}
-	q := &question{verb: "move", check: func(*model) barFacts { return barFacts{subject: "first"} }}
+	q := &question{verb: "move", slot: &slot{kind: textSlot}, check: func(*model) barFacts {
+		return barFacts{subject: "first", options: []barOption{{key: "item", label: "item"}}}
+	}}
 	m.ask(q)
 	for _, msg := range []tea.MouseMsg{
 		tea.MouseWheelMsg{Button: tea.MouseWheelDown}, tea.MouseClickMsg{Button: tea.MouseRight},
@@ -295,9 +296,15 @@ func TestBarKeepsMouseFromTheList(t *testing.T) {
 			t.Fatalf("%T dismissed the question or moved the list", msg)
 		}
 	}
-	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft})
-	if m.bar != nil {
-		t.Fatal("left click outside the strip did not dismiss the question")
+	m.settleBar()
+	click := tea.MouseClickMsg{Button: tea.MouseLeft, X: strings.Index(ansi.Strip(m.renderLine(m.barFrame.lines[1])), "item"), Y: m.footer().caption}
+	if click.X < 0 {
+		t.Fatal("missing option")
+	}
+	m.View().OnMouse(click)
+	m.Update(click)
+	if m.bar != nil || q.slot.text != "" {
+		t.Fatal("option click must dismiss the question without selecting or performing")
 	}
 }
 
@@ -315,8 +322,15 @@ func TestBarEnterRefusals(t *testing.T) {
 		m.settleBar()
 		writeBarFrame(t, &m)
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-		if m.bar != q || q.said != tc.want {
-			t.Errorf("got %q, want %q", q.said, tc.want)
+		if got := strings.TrimSpace(ansi.Strip(m.renderLine(m.barFrame.lines[1]))); m.bar != q || got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+		if tc.why != "" {
+			tc.why = ""
+			m.settleBar()
+			if got := strings.TrimSpace(ansi.Strip(m.renderLine(m.barFrame.lines[1]))); got != "" {
+				t.Errorf("resolved refusal still covers the caption: %q", got)
+			}
 		}
 	}
 }
