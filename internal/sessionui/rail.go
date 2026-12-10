@@ -608,9 +608,6 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	}
 	switch message := message.(type) {
 	case tea.KeyPressMsg:
-		if p := m.form.send; p != nil && p.plainPaste {
-			p.plainPaste = false
-		}
 		action = m.onKey(message)
 	case tea.PasteMsg:
 		action = m.editText(message.Content, insertPaste)

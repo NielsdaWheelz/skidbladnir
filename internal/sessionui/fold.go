@@ -226,9 +226,6 @@ func (m *model) formCondition() statusCondition {
 	case foldConversations:
 		p := m.fold.conversations
 		if p.worktrees != nil {
-			if cmds := p.layoutCommands; cmds != nil {
-				return problem(cmp.Or(cmds.problem, cmds.layout.Problem))
-			}
 			if attempt := m.worktreeRemoval; attempt != nil && !attempt.running {
 				return problem("worktree removal unconfirmed · " + attempt.input.Root)
 			}
@@ -259,15 +256,6 @@ func (m *model) formCondition() statusCondition {
 	case foldDraft:
 		if v := m.form.defaults; v != nil {
 			return problem(v.problem)
-		}
-		if p := m.form.send; p != nil && p.open {
-			if p.preview != nil {
-				return problem(p.preview.problem)
-			}
-			if p.waiting || p.plainPaste {
-				return nil
-			}
-			return problem(p.notice)
 		}
 		if f := m.form.createForm; m.form.refusal != "" && f.text != "" {
 			w := m.createWorld()
@@ -447,9 +435,6 @@ func (m *model) createLines(capacity, width int) []line {
 	}
 	if v := m.form.defaults; v != nil && v.editor != nil {
 		return m.newThreadEditorLines(width)
-	}
-	if p := m.form.send; p != nil && p.open {
-		return m.initialPromptLines(capacity, width)
 	}
 	return paintCreate(m.form.createForm, m.createWorld(), width, m.form.refusal, m.form.retained)
 }

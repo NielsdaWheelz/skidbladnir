@@ -82,7 +82,7 @@ func (m *model) newThreadProfileLabel(key string) string {
 
 func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 	v := m.form.defaults
-	if m.fold.kind != foldDraft || m.form.trust != nil || m.form.send != nil && m.form.send.open || v == nil || r.owner != v ||
+	if m.fold.kind != foldDraft || m.form.trust != nil || v == nil || r.owner != v ||
 		v.host != m.form.machine.Handle || v.profile != m.form.agent().profile || v.cwd != m.newThreadCWD() {
 		return nil
 	}

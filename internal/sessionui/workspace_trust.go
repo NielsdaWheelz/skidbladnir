@@ -187,17 +187,6 @@ func (m *model) createTrustKeys() []key {
 		return nil
 	}
 	scopeCheck := func(m *model) string {
-		if p := m.form.send; p != nil && p.open && p.next < len(p.requests) && p.requests[p.next].ID == attempt.request.ID {
-			peer := m.draftPeer()
-			if peer != nil && peer.OK && peer.Machine == attempt.request.MachineID.String() {
-				for _, profile := range peer.Profiles {
-					if profile.Supports(api.LaunchManaged) && profile.Provider == "Claude" && profile.Key == view.Target.Profile && profile.AccountScope == view.Target.Account {
-						return ""
-					}
-				}
-			}
-			return "the selected Claude account changed · choose it again"
-		}
 		scope, refusal := m.retainedScope()
 		if refusal != "" {
 			return refusal
@@ -246,14 +235,8 @@ func (m *model) createTrustKeys() []key {
 				if !request.Scratch {
 					request.CWD = view.Target.CWD
 				}
-				if p := m.form.send; p != nil && p.open && p.next < len(p.requests) && p.requests[p.next].ID == request.ID {
-					p.requests[p.next] = request
-					p.next++
-					m.form.trust = nil
-					return m.checkNextDraftWorkspace()
-				}
 				m.form.trust = nil
-				return m.submitDraftLaunches([]fleetclient.Request{request}, "", nil, false, m.captureRecall(request))
+				return m.submitDraftLaunch(request, m.captureRecall(request))
 			}})
 	}
 	return keys

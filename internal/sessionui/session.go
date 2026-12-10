@@ -440,9 +440,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		r.apply()
 		return m, nil
 	}
-	if r, ok := message.(draftPromptRead); ok {
-		return m, m.acceptDraftPrompt(r)
-	}
 	if cmd, handled := m.updateDraftLaunch(message); handled {
 		if v := m.launchVisit; v != nil && v.recall && m.shellReceipts != nil {
 			cmd = tea.Batch(cmd, m.openVisitDraft(v))
@@ -598,8 +595,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.onSearch(message)
 	case createTrustResponse:
 		m.settleCreateWorkspace(message)
-	case layoutCommandMsg:
-		m.settleLayoutCommand(message)
 	case worktreeRemovalMsg:
 		command = m.settleWorktreeRemoval(message)
 	case triageBatch:
@@ -706,10 +701,6 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	}
 	switch operation {
 	case "start", "shell":
-		if m.fold.kind == foldDraft && m.form.send != nil {
-			m.form.send.releaseFiles()
-			m.form.send = nil
-		}
 		m.fold = fold{}
 		m.clearDirectorySearch()
 		value := result.Value.(fleetclient.ObservedSession)
