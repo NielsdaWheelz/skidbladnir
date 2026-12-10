@@ -297,11 +297,11 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 		editor := m.metadata
 		editing := !m.busy && !editor.checking && !editor.saveFocused
 		label, room := "name  ", width-6
-		var focus func()
+		var focus func() bool
 		if dialog.kind == foldGroup {
 			label, room = "group  ", (width-7)/2
 			if !m.busy && !editor.checking {
-				focus = func() { editor.saveFocused = false }
+				focus = func() bool { editor.saveFocused = false; return true }
 			}
 		}
 		row := line{{text: label, role: quietRole}}

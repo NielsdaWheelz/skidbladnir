@@ -81,6 +81,9 @@ func (f *field) apply(memory textedit.Memory, result textedit.Result) fieldInput
 		f.memory, f.at = memory, result.To
 		return input
 	case textedit.Copied:
+		if f.masked {
+			return input
+		}
 		f.memory = memory
 		input.copy = result.Text.String(nil)
 		return input
@@ -93,6 +96,9 @@ func (f *field) apply(memory textedit.Memory, result textedit.Result) fieldInput
 	case textedit.Edited:
 		edit = result
 	case textedit.Cut:
+		if f.masked {
+			return input
+		}
 		edit, input.copy = result.Edited, result.Text.String(nil)
 	}
 	doc := f.doc.Replace(edit.Start, edit.End, edit.Insert)
@@ -146,12 +152,12 @@ func fieldCell(raw string) byte {
 // is relative to the document. The row's terminal origin comes from the frame.
 type fieldMarker struct {
 	owner                  *field
-	focus                  func()
+	focus                  func() bool
 	cell                   textedit.Cell
 	width, hitWidth, caret int
 }
 
-func (f *field) paint(width, rows int, focused bool, focus func()) []line {
+func (f *field) paint(width, rows int, focused bool, focus func() bool) []line {
 	if width < 1 || rows < 1 {
 		return nil
 	}

@@ -199,12 +199,17 @@ func (p *passageView) messageQuestionPanel() *passagePanel {
 				label = "  › write  "
 				selected = len(rows)
 			}
-			rows = appendAnswerRows(rows, p.answerEditor(), label, p.textW, max(1, p.height/4), v.Choice == -1, func() {
+			rows = appendAnswerRows(rows, p.answerEditor(), label, p.textW, max(1, p.height/4), v.Choice == -1, func() bool {
 				draft := p.questionDraft()
-				draft.Fields[p.answerField].Choice = -1
-				if p.saveQuestion(draft) {
-					p.answerTop = -1
+				if draft.Fields[p.answerField].Choice == -1 {
+					return true
 				}
+				draft.Fields[p.answerField].Choice = -1
+				if !p.saveQuestion(draft) {
+					return false
+				}
+				p.answerTop = -1
+				return true
 			})
 			if v.Choice == -1 {
 				for i := selected; i < len(rows); i++ {

@@ -168,8 +168,8 @@ func (m *model) fieldPointer(message tea.MouseMsg, painted fieldHit, fields []fi
 		}
 		current := hitField(fields, point.X, point.Y)
 		if current.same(painted) {
-			if focus := current.marker.focus; focus != nil {
-				focus()
+			if focus := current.marker.focus; focus != nil && !focus() {
+				return true
 			}
 			current.press(point.X, point.Y, false)
 			m.fieldDrag = current.marker.owner

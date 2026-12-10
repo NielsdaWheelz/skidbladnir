@@ -120,9 +120,9 @@ func (p *passageView) bottomPanel() *passagePanel {
 			lead = "› "
 			panel.cursor = len(panel.rows)
 		}
-		var focus func()
+		var focus func() bool
 		if writable {
-			focus = func() { p.focusCallbackText() }
+			focus = p.focusCallbackText
 		}
 		panel.rows = appendAnswerRows(panel.rows, p.answerEditor(), lead+label+"  ", p.textW, 1, writable && p.editingAnswerText(), focus)
 	}

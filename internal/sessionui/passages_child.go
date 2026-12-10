@@ -792,9 +792,9 @@ func (p *passageView) childFormRows() []line {
 			if focused {
 				prefix = "› " + pair[0] + "  "
 			}
-			var focus func()
+			var focus func() bool
 			if c.editable() {
-				focus = func() { c.field = index }
+				focus = func() bool { c.field = index; return true }
 			}
 			rows = appendAnswerRows(rows, f, prefix, p.textW, 1, focused && c.editable(), focus)
 			if index == childModel && len(rows) != 0 {

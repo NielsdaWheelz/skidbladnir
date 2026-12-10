@@ -122,7 +122,7 @@ func (p *passageView) answerFileProblem() string {
 	return ""
 }
 
-func appendAnswerRows(rows []line, f *field, label string, width, height int, focused bool, focus func()) []line {
+func appendAnswerRows(rows []line, f *field, label string, width, height int, focused bool, focus func() bool) []line {
 	prefix, indent := label, ansi.StringWidth(label)
 	for _, row := range f.paint(width-indent, height, focused, focus) {
 		rows = append(rows, append(line{{text: prefix, role: quietRole}}, row...))

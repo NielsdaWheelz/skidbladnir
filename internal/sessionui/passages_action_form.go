@@ -31,13 +31,16 @@ const (
 )
 
 type actionFormValue struct {
-	input    field
-	presence formPresence
+	input field
+	empty formPresence
 }
 
 func (f *passageActionForm) value(key string) (string, formPresence) {
 	if v := f.drafts[f.variant][key]; v != nil {
-		return v.input.text(), v.presence
+		if len(v.input.doc) != 0 {
+			return v.input.text(), formPresent
+		}
+		return "", v.empty
 	}
 	return "", formUnset
 }
@@ -50,7 +53,7 @@ func (f *passageActionForm) text(key string) string {
 func (f *passageActionForm) set(key, value string) {
 	v := f.slot(key)
 	v.input = newField(value, textedit.Line, nil)
-	v.presence = formPresent
+	v.empty = formPresent
 }
 
 func (f *passageActionForm) slot(key string) *actionFormValue {
@@ -110,11 +113,8 @@ func (f *passageActionForm) hasText(offer api.ReviewAvailableAction) bool {
 }
 
 func (f *passageActionForm) clearText(offer api.ReviewAvailableAction) bool {
-	if v := f.currentTextSlot(offer); v != nil && v.input.clear() {
-		v.presence = formPresent
-		return true
-	}
-	return false
+	v := f.currentTextSlot(offer)
+	return v != nil && v.input.clear()
 }
 
 func actionOfferLabel(offer api.ReviewAvailableAction) string {
@@ -172,11 +172,22 @@ func (f *passageActionForm) choices(field api.ReviewActionField) []string {
 
 func (f *passageActionForm) insert(offer api.ReviewAvailableAction, text string) bool {
 	f.problem = ""
-	if v := f.currentTextSlot(offer); v != nil && v.input.paste(text) {
-		v.presence = formPresent
-		return true
+	v := f.currentTextSlot(offer)
+	return v != nil && v.input.paste(text)
+}
+
+func nextFormPresence(offer api.ReviewAvailableAction, spec api.ReviewActionField, current formPresence) (formPresence, string) {
+	optionalText := offer.Operation == "" && spec.Kind == "text" && !spec.Required
+	switch {
+	case optionalText && current == formUnset:
+		return formPresent, "set empty string"
+	case spec.Nullable && current != formNull:
+		return formNull, "set null"
+	case optionalText || spec.Nullable:
+		return formUnset, "unset"
+	default:
+		return current, ""
 	}
-	return false
 }
 
 func (f *passageActionForm) edit(offer api.ReviewAvailableAction, event tea.KeyPressMsg) (*field, fieldInput) {
@@ -199,21 +210,16 @@ func (f *passageActionForm) edit(offer api.ReviewAvailableAction, event tea.KeyP
 		return nil, fieldInput{}
 	}
 	spec := fields[f.field]
-	if key == "ctrl+l" && (spec.Nullable || offer.Operation == "" && spec.Kind == "text" && !spec.Required) {
-		v := f.slot(spec.Key)
-		if spec.Nullable && v.presence != formNull {
-			*v = actionFormValue{presence: formNull}
-		} else {
-			*v = actionFormValue{}
+	if key == "ctrl+l" {
+		_, current := f.value(spec.Key)
+		if next, hint := nextFormPresence(offer, spec, current); hint != "" {
+			*f.slot(spec.Key) = actionFormValue{empty: next}
+			return nil, fieldInput{}
 		}
-		return nil, fieldInput{}
 	}
 	if formTextField(spec) {
 		v := f.textSlot(offer, spec)
 		input := v.input.key(tea.Key(event))
-		if input.changed {
-			v.presence = formPresent
-		}
 		if input.handled && input.edge == 0 {
 			return &v.input, input
 		}
@@ -337,7 +343,7 @@ func (f *passageActionForm) panel(offer api.ReviewAvailableAction, width int) *p
 		value, presence := f.value(field.Key)
 		placeholder := ""
 		if presence == formNull {
-			placeholder = "(unset)"
+			placeholder = "(null)"
 		} else if offer.Operation == "" && field.Kind == "text" && !field.Required && value == "" {
 			placeholder = "(unset)"
 			if presence == formPresent {
@@ -363,7 +369,7 @@ func (f *passageActionForm) panel(offer api.ReviewAvailableAction, width int) *p
 			continue
 		}
 		v := f.textSlot(offer, field)
-		rows := appendAnswerRows(nil, &v.input, prefix, width, 3, focused, func() { f.field = i })
+		rows := appendAnswerRows(nil, &v.input, prefix, width, 3, focused, func() bool { f.field = i; return true })
 		for _, row := range rows {
 			for _, span := range row {
 				if span.field != nil && span.field.caret >= 0 {
@@ -392,8 +398,9 @@ func (f *passageActionForm) panel(offer api.ReviewAvailableAction, width int) *p
 		if field.Kind == "choice" || field.Kind == "boolean" {
 			help = "←/→ choose · " + help
 		}
-		if field.Nullable || offer.Operation == "" && field.Kind == "text" && !field.Required {
-			help = "ctrl+l unset · " + help
+		_, current := f.value(field.Key)
+		if _, hint := nextFormPresence(offer, field, current); hint != "" {
+			help = "ctrl+l " + hint + " · " + help
 		}
 		if len(form.Fields) > 1 {
 			help = "tab next field · " + help

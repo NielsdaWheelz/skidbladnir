@@ -295,6 +295,10 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 					continue
 				}
 				value := string(field.Default)
+				if field.Nullable && value == "null" {
+					p.answerForm.slot(field.Key).empty = formNull
+					continue
+				}
 				if field.Kind == "text" || field.Kind == "choice" {
 					if json.Unmarshal(field.Default, &value) != nil {
 						continue
