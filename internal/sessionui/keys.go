@@ -55,10 +55,6 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 	case m.busy:
 	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
 		return nil
-	case m.fold.kind == foldDraft && m.form.defaults != nil:
-		if m.form.defaults.editor != nil {
-			m.editDefaultsText(change)
-		}
 	}
 	return nil
 }

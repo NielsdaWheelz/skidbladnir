@@ -316,7 +316,10 @@ func (m *model) activeBrowserField() (*field, func() tea.Cmd) {
 			m.editSearch(m.sessionSearch.input.text())
 			return nil
 		}
-	case m.fold.kind == foldDraft && m.form.trust == nil && m.form.submission == nil && m.form.defaults == nil:
+	case m.fold.kind == foldDraft && m.form.trust == nil && m.form.submission == nil:
+		if m.form.defaults != nil {
+			return m.newThreadField()
+		}
 		if m.form.fieldPresent(m.createWorld(), m.form.focus) {
 			return m.form.input(), m.createInputChanged
 		}

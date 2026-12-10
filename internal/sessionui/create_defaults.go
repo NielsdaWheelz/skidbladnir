@@ -15,6 +15,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type reviewedLaunchOptions struct {
@@ -30,21 +31,22 @@ type draftDefaults struct {
 }
 
 type newThreadEditor struct {
-	modelNotice                                 string
-	modelRead                                   int
-	scope, field                                int
-	profile, account, model, effort, permission string
-	suggestedPrompts                            bool
-	waiting                                     bool
-	models                                      []string
-	window                                      *compactionEditor
+	modelNotice                  string
+	modelRead                    int
+	scope, field                 int
+	profile, account, permission string
+	model, effort                field
+	suggestedPrompts             bool
+	waiting                      bool
+	models                       []string
+	window                       *compactionEditor
 }
 
 type compactionEditor struct {
 	open, loading, reselect bool
 	profile, account        string
 	check                   bool
-	text                    string
+	text                    field
 	saved                   *api.ClaudeCompactionWindow
 }
 
@@ -178,9 +180,10 @@ func (m *model) seedDefaultEditor() {
 	case 2:
 		prefs = v.page.Environment
 	}
-	e.profile, e.account, e.model, e.effort, e.models = "", "", "", "", nil
+	e.profile, e.account, e.model, e.effort, e.models = "", "", field{}, field{}, nil
 	if s := prefs.Selection; s != nil {
-		e.profile, e.account, e.model, e.effort = s.Profile, s.Account, s.Model, s.Effort
+		e.profile, e.account = s.Profile, s.Account
+		e.model, e.effort = newField(s.Model, textedit.Line, nil), newField(s.Effort, textedit.Line, nil)
 	}
 	if e.scope == 0 && e.profile == "" {
 		p := m.draftProfile()
@@ -189,36 +192,38 @@ func (m *model) seedDefaultEditor() {
 	e.permission = prefs.Permission
 	e.suggestedPrompts = v.page.Environment.PromptSuggestionsEnabled != nil && *v.page.Environment.PromptSuggestionsEnabled
 	if options := m.form.options; e.scope == 0 && options != nil && e.profile == options.Profile && e.account == options.Account {
-		e.model, e.effort = options.Model, options.Effort
+		e.model, e.effort = newField(options.Model, textedit.Line, nil), newField(options.Effort, textedit.Line, nil)
 	}
 }
 
-func (v *draftDefaults) chooseModel(model string) {
+func (v *draftDefaults) modelChanged() tea.Cmd {
 	e := v.editor
-	e.model, e.effort = model, ""
+	e.effort = field{}
 	if s := v.page.Effective.Selection; s != nil && s.Profile == e.profile && s.Account == e.account {
-		e.effort = v.page.ModelEfforts[model]
+		e.effort = newField(v.page.ModelEfforts[e.model.text()], textedit.Line, nil)
 	}
+	return nil
 }
 
-func (m *model) editDefaultsText(change func(string) string) {
-	e := m.form.defaults.editor
-	if e.waiting {
-		return
+func (m *model) newThreadField() (*field, func() tea.Cmd) {
+	v := m.form.defaults
+	e := v.editor
+	if e == nil || e.waiting {
+		return nil, nil
 	}
 	if w := e.window; w != nil && w.open {
-		if w.saved != nil && !w.loading {
-			w.text = change(w.text)
-			m.form.defaults.problem = ""
+		if w.saved != nil && !w.loading && !w.reselect {
+			return &w.text, func() tea.Cmd { v.problem = ""; return nil }
 		}
-		return
+		return nil, nil
 	}
 	switch e.field {
 	case 2:
-		m.form.defaults.chooseModel(change(e.model))
+		return &e.model, v.modelChanged
 	case 3:
-		e.effort = change(e.effort)
+		return &e.effort, nil
 	}
+	return nil, nil
 }
 
 func (m *model) changeDefaultOption(dir int) tea.Cmd {
@@ -254,11 +259,12 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 				e.account = p.AccountScope
 			}
 		}
-		e.model, e.effort, e.models = "", "", nil
+		e.model, e.effort, e.models = field{}, field{}, nil
 		return m.previewCompaction()
 	case 2:
 		if len(e.models) > 0 {
-			v.chooseModel(cycleChoice(append([]string{""}, e.models...), e.model, dir))
+			e.model.replace(cycleChoice(append([]string{""}, e.models...), e.model.text(), dir))
+			return v.modelChanged()
 		}
 	case 4:
 		e.permission = cycleChoice(append([]string{""}, m.editorProfile().Access[api.LaunchManaged].Levels()...), e.permission, dir)
@@ -280,14 +286,14 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 		}
 		for _, p := range peer.Profiles {
 			if p.Key == e.profile && p.Supports(api.LaunchManaged) && p.AccountScope == e.account && api.ValidSHA256(e.account) {
-				s = &api.NewThreadSelection{Profile: p.Key, Provider: p.Provider, Account: p.AccountScope, Model: e.model, Effort: e.effort}
+				s = &api.NewThreadSelection{Profile: p.Key, Provider: p.Provider, Account: p.AccountScope, Model: e.model.text(), Effort: e.effort.text()}
 			}
 		}
 		if s == nil {
 			v.problem = "account changed · select a profile"
 			return nil
 		}
-	} else if e.model != "" || e.effort != "" {
+	} else if e.model.text() != "" || e.effort.text() != "" {
 		v.problem = "choose a profile for these options"
 		return nil
 	}
@@ -381,9 +387,9 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 	}
 	v.status = ""
 	previous := w.text
-	w.saved, w.text = r.window, ""
+	w.saved, w.text = r.window, field{}
 	if n := r.window.AutoCompactWindow; n != nil {
-		w.text = strconv.Itoa(*n)
+		w.text = newField(strconv.Itoa(*n), textedit.Line, nil)
 	}
 	if !w.open && !r.saved {
 		return
@@ -396,7 +402,7 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 	if w.check {
 		v.status = "saved window · " + value
 		attempted := "profile default"
-		if n, err := strconv.Atoi(strings.TrimSpace(previous)); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(previous.text())); err == nil {
 			attempted = groupedDigits(n)
 		}
 		if attempted != value {
@@ -471,7 +477,7 @@ func (m *model) compactionWindow(save bool) tea.Cmd {
 			return nil
 		}
 		var value *int
-		if raw := strings.TrimSpace(w.text); raw != "" {
+		if raw := strings.TrimSpace(w.text.text()); raw != "" {
 			n, err := strconv.Atoi(raw)
 			if err != nil || strings.Trim(raw, "0123456789") != "" || !api.ValidClaudeCompactionWindow(n) {
 				v.problem = "enter 100,000–1,000,000 tokens using digits, or leave blank."
@@ -528,13 +534,12 @@ func (m *model) newThreadEditorKeys() []key {
 		}
 		keys = append(keys, key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "reload", rank: 2, act: func(*model) tea.Cmd { return m.compactionWindow(false) }})
 		if w.saved != nil {
-			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "save", keep: true, act: func(*model) tea.Cmd { return m.compactionWindow(true) }},
-				key{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
-				key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 1, act: func(*model) tea.Cmd { m.editDefaultsText(func(string) string { return "" }); return nil }})
+			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "save", keep: true, act: func(*model) tea.Cmd { return m.compactionWindow(true) }})
 		}
 		return keys
 	}
 	step := func(delta int) tea.Cmd {
+		m.selectField(nil)
 		for {
 			order := defaultEditorOrder
 			e.field = order[(slices.Index(order, e.field)+len(order)+delta)%len(order)]
@@ -557,19 +562,15 @@ func (m *model) newThreadEditorKeys() []key {
 	}
 	keys := []key{
 		back,
-		{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next", rank: 1, act: func(*model) tea.Cmd { return step(1) }},
-		{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return step(-1) }},
+		{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "next", rank: 1, act: func(*model) tea.Cmd { return step(1) }},
+		{keys: []string{"shift+tab"}, keepsResult: true, act: func(*model) tea.Cmd { return step(-1) }},
 		apply,
-		{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 	}
 	if e.field == 0 || e.field == 1 || e.field == 4 || e.field == 5 || (e.field == 2 && len(e.models) > 0) {
 		keys = append(keys,
-			key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "choose", rank: 2, act: func(*model) tea.Cmd { return m.changeDefaultOption(-1) }},
-			key{keys: []string{"right"}, keepsResult: true, act: func(*model) tea.Cmd { return m.changeDefaultOption(1) }},
+			key{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "choose", rank: 2, act: func(*model) tea.Cmd { return m.changeDefaultOption(-1) }},
+			key{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { return m.changeDefaultOption(1) }},
 		)
-	}
-	if e.field == 2 || e.field == 3 {
-		keys = append(keys, key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 3, act: func(*model) tea.Cmd { m.editDefaultsText(func(string) string { return "" }); return nil }})
 	}
 	if e.field == 2 && e.profile != "" {
 		keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "list models", rank: 2, act: func(*model) tea.Cmd {
@@ -604,12 +605,14 @@ func (m *model) newThreadEditorLines(width int) []line {
 		return []line{{{text: "reading new-thread settings…", role: quietRole}}}
 	}
 	if w := e.window; w != nil && w.open {
-		value := cmp.Or(w.text, "use profile default")
-		if w.saved == nil && !w.check {
-			value = "—"
+		value := line{{text: "tokens  ", role: quietRole}}
+		if w.saved != nil && !w.loading && !w.reselect {
+			value = settingsField("tokens", &w.text, "use profile default", width, true, nil)
+		} else {
+			value = append(value, span{text: cmp.Or(w.text.text(), "—")})
 		}
 		rows := []line{{{text: "summary window · " + m.newThreadProfileLabel(e.profile), bold: true}}, {{text: "new conversations only", role: quietRole}},
-			sessionFormField("tokens", value, width, true, false, true)}
+			value}
 		info := "100,000–1,000,000 tokens. blank uses the profile default. claude sets the actual threshold. it may be lower."
 		if w.loading {
 			info = "waiting for machine…"
@@ -624,7 +627,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 	if e.suggestedPrompts {
 		suggestion = "on"
 	}
-	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), suggestion, "new conversations", ""}
+	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model.text(), "provider default"), cmp.Or(e.effort.text(), "provider default"), cmp.Or(e.permission, "inherit"), suggestion, "new conversations", ""}
 	rows := []line{{{text: "new-thread settings", bold: true}}}
 	access := m.editorProfile().Access[api.LaunchManaged]
 	for _, i := range defaultEditorOrder {
@@ -665,7 +668,15 @@ func (m *model) newThreadEditorLines(width int) []line {
 			rows = append(rows, line{{text: text, bold: e.field == i}})
 			continue
 		}
-		rows = append(rows, sessionFormField(label, displaytext.SingleLine(values[i]), width, e.field == i, i == 0 || i == 1 || i == 4 || i == 5, i == 2 || i == 3))
+		if !e.waiting && (i == 2 || i == 3) {
+			input := &e.model
+			if i == 3 {
+				input = &e.effort
+			}
+			rows = append(rows, settingsField(label, input, "provider default", width, e.field == i, func() { e.field = i }))
+			continue
+		}
+		rows = append(rows, sessionFormField(label, displaytext.SingleLine(values[i]), width, e.field == i, i == 0 || i == 1 || i == 4 || i == 5, false))
 	}
 	if e.field == 2 {
 		rows = append(rows, line{{text: cmp.Or(e.modelNotice, "type a model id or use ctrl-l for available models"), role: quietRole}})
@@ -680,4 +691,15 @@ func (m *model) newThreadEditorLines(width int) []line {
 		rows = append(rows, line{{text: "waiting for machine…", role: quietRole}})
 	}
 	return rows
+}
+
+func settingsField(label string, f *field, placeholder string, width int, focused bool, focus func()) line {
+	row := line{{text: label + "  ", role: quietRole}}
+	if fields := f.paint(width-row.width(), 1, focused, focus); len(fields) > 0 {
+		row = append(row, fields[0]...)
+	}
+	if f.text() == "" {
+		row = append(row, span{text: placeholder, role: quietRole})
+	}
+	return row
 }

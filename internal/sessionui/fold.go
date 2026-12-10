@@ -421,7 +421,14 @@ func (m *model) createLines(capacity, width int) []line {
 		return result
 	}
 	if v := m.form.defaults; v != nil && v.editor != nil {
-		return m.newThreadEditorLines(width)
+		rows := m.newThreadEditorLines(width)
+		for y, row := range rows[min(capacity, len(rows)):] {
+			if slices.ContainsFunc(row, func(part span) bool { return part.field != nil && part.field.caret >= 0 }) {
+				end := capacity + y + 1
+				return rows[end-capacity : end]
+			}
+		}
+		return rows
 	}
 	if f := m.form.submission; f != nil {
 		return []line{{{text: "launch on " + f.receipt.Host}}, {{text: displaytext.SingleLine(f.receipt.Echo.CWD)}}, {{text: cmp.Or(f.pending, "checking launch…")}}}
