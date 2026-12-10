@@ -500,9 +500,14 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, tea.Batch(command, m.followSide())
 	}
 	if m.standalone && m.bar == nil && m.page() == nil {
-		switch message.(type) {
+		switch input := message.(type) {
 		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg, exactCloseMsg,
 			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
+		case tea.MouseMsg:
+			if painted.target.kind != 0 || m.touch.pressed.kind != 0 {
+				return m, m.pointerInput(input, painted)
+			}
+			return m, nil
 		default:
 			return m, nil
 		}
