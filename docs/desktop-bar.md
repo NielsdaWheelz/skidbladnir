@@ -585,7 +585,7 @@ each cut is one PR to `main`, small, and net negative in lines except cut 0. not
 |---|---|---|---|---|
 | 0 | `harness`: the journey harness and the fixture gateway, outside the repo (§10.2) | evidence dir | — | — |
 | 1 | `bar-rows`: three rows always; diff popup on the stage rect | compositor, `layout.go`, `rail.go` | `@skid_caption`, footer branches | 0 |
-| 2 | `bar`: component, `choice.go`, the global version, the latch; rename, group, parent, parent-cancel, interrupt (`close_status.go:115`), quota (`:142`) | bar, `metadata.go`, `parent.go`, `lifecycle_parent.go`, `close_status.go`, `usage_details.go` | the metadata, parent and confirm folds; those `statusQuestion` producers | 1 |
+| 2 | `bar`: component, `choice.go`, the global version, the latch; rename, group, parent, parent-cancel, interrupt (`close_status.go:114`), quota (`:144`) | bar, `metadata.go`, `parent.go`, `lifecycle_parent.go`, `close_status.go`, `usage_quota.go` | the metadata, parent and confirm folds; those `statusQuestion` producers | 1 |
 | 3 | `foreground`: host field | host files of §6.1 | `ActiveCommand` | 0 |
 | 4 | `close` in the bar: list, stage chord, chat and drawer chords, managed direct. direct native keeps `d`; its `x`, `n` and `c` go. the provider-binary pin (O17) | `branch.go`, `lifecycle_close.go`, `close_review.go`, `pane_input.go`, `terminalclient/*`, `agentcli/lifecycle.go`, `sessions/lifecycle_close.go`, compositor | raw review, the y grant, the close arms of the browser park, `closed N` | 2, 3 |
 | 5 | `create-trim`: drop the prompt, attachments, fan-out, base, layout approval, window capture. adds `docs/issues/layout-approval-desktop.md` and `docs/issues/attachments-at-birth.md` | `create_*` | `create_prompt.go`, `create_layout_commands.go` | 0 |

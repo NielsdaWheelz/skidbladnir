@@ -135,15 +135,15 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 		t.Fatal("enlarge edited the search or moved the hidden cursor")
 	}
 	for _, state := range []struct {
-		name    string
-		busy    bool
-		pending *quotaConfirmation
-	}{{name: "idle"}, {name: "busy", busy: true}, {name: "quota pending", pending: &quotaConfirmation{}}} {
+		name   string
+		busy   bool
+		review quotaReview
+	}{{name: "idle", review: reviewNone{}}, {name: "busy", busy: true, review: reviewNone{}}, {name: "quota sending", review: reviewSending{}}} {
 		t.Run(state.name, func(t *testing.T) {
-			m.busy, m.quotaDetails.pending = state.busy, state.pending
+			m.busy, m.quotaDetails.review = state.busy, state.review
 			for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
 				_, cmd := m.Update(key)
-				if state.busy || state.pending != nil {
+				if _, sending := state.review.(reviewSending); state.busy || sending {
 					if cmd != nil {
 						t.Fatalf("enlarge acted on %s during a write", key)
 					}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"reflect"
@@ -18,135 +17,111 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/charmbracelet/x/ansi"
 )
 
-var usageDecimal = regexp.MustCompile(`(?i)^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?$`)
+var priceDecimal = regexp.MustCompile(`(?i)^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?$`)
 
-var usagePriceFields = [5]string{"model", "input", "output", "cache read (optional)", "cache write (optional)"}
+var priceFields = [4]string{"input", "output", "cache read", "cache write"}
 
-type usagePriceDraft struct {
-	fields          [5]string
-	touched         [5]bool
-	mixed           [4]bool
-	field           int
-	existing, clear bool
-	targets         []fleetclient.Machine
-	originals       map[string]map[string]api.UsagePrice // captured when the editor opened
-	note, error     string
+type priceFold interface{ priceFold() }
+type priceClosed struct{}
+type priceEditing struct{ draft priceDraft }
+type priceWriting struct{ save *priceSave } // in flight, saved or failed per machine
+
+func (priceClosed) priceFold()  {}
+func (priceEditing) priceFold() {}
+func (priceWriting) priceFold() {}
+
+type priceDraft struct {
+	model     string
+	fields    [4]string
+	touched   [4]bool
+	mixed     [4]bool
+	field     int
+	clear     bool
+	targets   []fleetclient.Machine
+	originals map[string]map[string]api.UsagePrice // captured when the fold opened
+	error     string
 }
-type usagePriceSave struct {
-	draft    usagePriceDraft
-	edits    api.UsagePrice
+type priceSave struct {
+	draft    priceDraft
+	edits    [4]*float64
 	prepared map[string]api.UsagePriceChange // retain the exact request after dispatch
 	results  map[string]error                // absent while a machine is in flight
 }
-type usagePriceMsg struct {
-	save     *usagePriceSave
+type priceMsg struct {
+	save     *priceSave
 	machine  fleetclient.Machine
 	prepared *api.UsagePriceChange
 	err      error
 }
 
-func (v *usageHistoryView) priceModels() []string {
-	names := map[string]bool{}
-	for _, m := range v.selected {
-		source, ok := v.sources[m.Handle]
-		if !ok || source.err != nil {
-			continue
-		}
-		s := source.page
-		for name := range s.PriceOverrides {
-			names[name] = true
-		}
-		for _, row := range s.Models {
-			names[row.Label] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(names))
+func priceRates(p *api.UsagePrice) [4]**float64 {
+	return [4]**float64{&p.Input, &p.Output, &p.CacheRead, &p.CacheWrite}
 }
 
-func priceFields(price api.UsagePrice) [4]string {
-	var fields [4]string
-	for i, r := range []*float64{price.Input, price.Output, price.CacheRead, price.CacheWrite} {
-		if r != nil {
-			fields[i] = strconv.FormatFloat(*r, 'g', -1, 64)
-		}
-	}
-	return fields
-}
-
-func (v *usageHistoryView) editPrice(name string) {
-	d := &usagePriceDraft{existing: name != "", targets: slices.Clone(v.selected), originals: make(map[string]map[string]api.UsagePrice)}
-	d.fields[0] = name
+// editPrice opens the fold on the model's price as the filter's machines hold
+// it: a field shows the value they share, and stays empty where they differ or
+// one was not read.
+func (v *spendView) editPrice(model string) {
+	d := priceDraft{model: model, targets: slices.Clone(v.selected), originals: make(map[string]map[string]api.UsagePrice)}
 	var first [4]string
 	for i, machine := range d.targets {
-		s, ok := v.sources[machine.Handle]
-		if !ok || s.err != nil {
-			d.note = "some prices unavailable · each machine keeps its untouched rates"
+		s, ok := v.sources[machine.Handle].(sourceReady)
+		if !ok {
 			continue
 		}
 		d.originals[machine.Handle] = s.page.PriceOverrides
-		rates := priceFields(s.page.PriceOverrides[name])
-		if i == 0 {
-			first = rates
-		}
-		for j := range rates {
-			d.mixed[j] = d.mixed[j] || first[j] != rates[j]
-		}
-	}
-	if d.existing {
-		d.field = 1
-		for i, value := range first {
-			if !d.mixed[i] && len(d.originals) == len(d.targets) {
-				d.fields[i+1] = value
+		price := s.page.PriceOverrides[model]
+		for j, field := range priceRates(&price) {
+			rate := ""
+			if r := *field; r != nil {
+				rate = strconv.FormatFloat(*r, 'g', -1, 64)
 			}
+			if i == 0 {
+				first[j] = rate
+			}
+			d.mixed[j] = d.mixed[j] || first[j] != rate
 		}
 	}
-	v.draft = d
-	v.priceScreen = "edit"
-	v.offset = 0
+	for i, value := range first {
+		if !d.mixed[i] && len(d.originals) == len(d.targets) {
+			d.fields[i] = value
+		}
+	}
+	v.price = priceEditing{d}
 }
 
-func (d *usagePriceDraft) parseEdits() (api.UsagePrice, error) {
-	var edits api.UsagePrice
-	if strings.TrimSpace(d.fields[0]) == "" || strings.ContainsFunc(d.fields[0], displaytext.IsControl) {
-		return edits, errors.New("enter an exact model name")
-	}
-	fields := []**float64{&edits.Input, &edits.Output, &edits.CacheRead, &edits.CacheWrite}
-	for i, p := range fields {
-		if !d.touched[i+1] {
+func (d priceDraft) parseEdits() ([4]*float64, error) {
+	var edits [4]*float64
+	for i, touched := range d.touched {
+		if !touched {
 			continue
 		}
-		raw := strings.TrimSpace(d.fields[i+1])
+		raw := strings.TrimSpace(d.fields[i])
 		if raw == "" && i >= 2 {
 			continue
 		}
 		raw = strings.Replace(raw, ",", ".", 1)
 		n, err := strconv.ParseFloat(raw, 64)
-		if !usageDecimal.MatchString(raw) || err != nil || math.IsInf(n, 0) {
-			return edits, fmt.Errorf("%s needs a nonnegative price", usagePriceFields[i+1])
+		if !priceDecimal.MatchString(raw) || err != nil || math.IsInf(n, 0) {
+			return edits, fmt.Errorf("%s needs a nonnegative price", priceFields[i])
 		}
-		*p = &n
+		edits[i] = &n
 	}
 	return edits, nil
 }
 
-func (s *usagePriceSave) change(original api.UsagePrice) (api.UsagePriceChange, error) {
-	change := api.UsagePriceChange{Model: strings.TrimSpace(s.draft.fields[0])}
+func (s *priceSave) change(original api.UsagePrice) (api.UsagePriceChange, error) {
+	change := api.UsagePriceChange{Model: s.draft.model}
 	if s.draft.clear {
 		return change, nil
 	}
-	if s.draft.touched[1] {
-		original.Input = s.edits.Input
-	}
-	if s.draft.touched[2] {
-		original.Output = s.edits.Output
-	}
-	if s.draft.touched[3] {
-		original.CacheRead = s.edits.CacheRead
-	}
-	if s.draft.touched[4] {
-		original.CacheWrite = s.edits.CacheWrite
+	for i, field := range priceRates(&original) {
+		if s.draft.touched[i] {
+			*field = s.edits[i]
+		}
 	}
 	if original.Input == nil {
 		return change, errors.New("input needs a nonnegative price")
@@ -158,36 +133,25 @@ func (s *usagePriceSave) change(original api.UsagePrice) (api.UsagePriceChange, 
 	return change, nil
 }
 
-func (s *usagePriceSave) matches(d *usagePriceDraft) bool {
-	return s != nil && d != nil && s.draft.fields == d.fields && s.draft.touched == d.touched && s.draft.clear == d.clear && slices.Equal(s.draft.targets, d.targets) && reflect.DeepEqual(s.draft.originals, d.originals)
-}
-
-func (m *model) saveUsagePrice(d *usagePriceDraft) tea.Cmd {
-	v := m.fold.usageHistory
-	if len(d.targets) == 0 {
-		d.error = "select at least one machine"
+// savePrice writes the draft to its targets, or refuses it on the fold's
+// problem line.
+func (m *model) savePrice(d priceDraft) tea.Cmd {
+	v := m.spend
+	edits, err := d.parseEdits()
+	if err != nil {
+		d.error = err.Error()
+		v.price = priceEditing{d}
 		return nil
 	}
-	if !v.save.matches(d) {
-		edits, err := d.parseEdits()
-		if err != nil {
-			d.error = err.Error()
-			return nil
-		}
-		v.save = &usagePriceSave{draft: *d, edits: edits, prepared: make(map[string]api.UsagePriceChange), results: make(map[string]error)}
-	}
-	return m.writeUsagePrices(false)
+	save := &priceSave{draft: d, edits: edits, prepared: make(map[string]api.UsagePriceChange), results: make(map[string]error)}
+	v.price = priceWriting{save}
+	return m.writePrices(save)
 }
 
-func (m *model) writeUsagePrices(retry bool) tea.Cmd {
-	v := m.fold.usageHistory
-	save := v.save
-	v.priceScreen = "results"
-	v.offset = 0
+func (m *model) writePrices(save *priceSave) tea.Cmd {
 	var commands []tea.Cmd
 	for _, machine := range save.draft.targets {
-		err, done := save.results[machine.Handle]
-		if done && err == nil || retry && !done {
+		if err, done := save.results[machine.Handle]; done && err == nil {
 			continue
 		}
 		delete(save.results, machine.Handle)
@@ -197,7 +161,7 @@ func (m *model) writeUsagePrices(retry bool) tea.Cmd {
 		commands = append(commands, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			msg := usagePriceMsg{save: save, machine: machine}
+			msg := priceMsg{save: save, machine: machine}
 			if !wasSent {
 				if !known && !save.draft.clear {
 					var page api.UsageHistory
@@ -207,7 +171,7 @@ func (m *model) writeUsagePrices(retry bool) tea.Cmd {
 					}
 					originals = page.PriceOverrides
 				}
-				original, exists := originals[strings.TrimSpace(save.draft.fields[0])]
+				original, exists := originals[save.draft.model]
 				var err error
 				prepared, err = save.change(original)
 				if err != nil {
@@ -230,12 +194,19 @@ func (m *model) writeUsagePrices(retry bool) tea.Cmd {
 	return tea.Batch(commands...)
 }
 
-func (m *model) acceptUsagePrice(msg usagePriceMsg) tea.Cmd {
-	v := m.usageHistory
-	if v == nil || v.save != msg.save {
+// acceptPrice takes a reply for the save the fold shows. Once every
+// machine has saved, the fold closes and the page reads again; a failure keeps
+// the fold on its lines and the page as it was read.
+func (m *model) acceptPrice(msg priceMsg) tea.Cmd {
+	v := m.pageSpend()
+	if v == nil {
 		return nil
 	}
-	save := v.save
+	writing, ok := v.price.(priceWriting)
+	if !ok || writing.save != msg.save {
+		return nil
+	}
+	save := writing.save
 	if msg.prepared != nil {
 		save.prepared[msg.machine.Handle] = *msg.prepared
 	}
@@ -243,223 +214,150 @@ func (m *model) acceptUsagePrice(msg usagePriceMsg) tea.Cmd {
 	if len(save.results) != len(save.draft.targets) {
 		return nil
 	}
-	complete := true
 	for _, err := range save.results {
 		if err != nil {
-			complete = false
-			break
+			return nil
 		}
 	}
-	if complete {
-		v.save = nil
-		if save.matches(v.draft) {
-			v.draft = nil
-		}
-		name := strings.TrimSpace(save.draft.fields[0])
-		v.priceModel.choice = &name
-		if v.priceScreen == "results" {
-			v.priceScreen = "list"
-		}
+	v.price = priceClosed{}
+	text := "price saved · "
+	if save.draft.clear {
+		text = "price cleared · "
 	}
-
-	if m.fold.usageHistory == v {
-		return m.loadUsageHistory()
-	}
-	return nil
+	m.receipt(text + save.draft.model)
+	return m.loadSpend()
 }
 
-func (s *usagePriceSave) failure(machine fleetclient.Machine) string {
+// failure is a failed machine's outcome and its reason, "" while the machine
+// is in flight or saved.
+func (s *priceSave) failure(machine fleetclient.Machine) (outcome, reason string) {
 	err := s.results[machine.Handle]
 	if err == nil {
-		return ""
+		return "", ""
 	}
-	status := "price change unconfirmed"
+	outcome = "unconfirmed"
 	var f *fleetclient.Failure
 	_, prepared := s.prepared[machine.Handle]
 	switch {
 	case errors.As(err, &f) && f.Dispatch == "not_sent" && f.HTTPStatus >= 400:
-		status = "price change rejected"
+		outcome = "rejected"
 	case !prepared || f != nil && f.Dispatch == "not_sent":
-		status = "price change not sent"
+		outcome = "not sent"
 	}
-	return machine.Label + " · " + status + " · " + reviewError(err)
+	return outcome, reviewError(err)
 }
 
-func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow) {
-	title := "custom model prices"
-	var text []string
-	switch v.priceScreen {
-	case "edit":
-		var names []string
-		for _, machine := range v.draft.targets {
-			names = append(names, displaytext.SingleLine(machine.Label))
-		}
-		text = append(text, "usd per million tokens · tab field · ctrl-s save · esc back", "machines · "+strings.Join(names, ", "), "without a cache rate, each machine uses its input rate")
-		if !v.draft.existing && slices.ContainsFunc(v.draft.targets, func(m fleetclient.Machine) bool {
-			_, exists := v.draft.originals[m.Handle][strings.TrimSpace(v.draft.fields[0])]
-			return exists
-		}) {
-			text = append(text, "existing model · untouched fields keep their per-machine rates")
-		}
-		if v.draft.note != "" {
-			text = append(text, v.draft.note)
-		}
-		for i, label := range usagePriceFields {
-			cursor := "  "
-			if v.draft.field == i {
-				cursor = "› "
-			}
-			value := v.draft.fields[i]
-			if i > 0 && v.draft.existing && !v.draft.touched[i] {
-				if len(v.draft.originals) < len(v.draft.targets) {
-					value = "unavailable · keep per machine"
-				} else if v.draft.mixed[i-1] {
-					value = "mixed · keep per machine"
-				}
-			}
-			if i >= 3 && v.draft.touched[i] && value == "" {
-				value = "clear · use each machine’s input rate"
-			}
-			text = append(text, cursor+label+"  "+displaytext.SingleLine(value))
-		}
-	case "results":
-		title = "saving custom price · " + displaytext.SingleLine(v.save.draft.fields[0])
-		text = append(text, "r retry remaining machines · esc back")
-		for _, m := range v.save.draft.targets {
-			status := "saving…"
-			if err, done := v.save.results[m.Handle]; done {
-				status = "saved"
-				if err != nil {
-					continue // Display the failed write above the footer.
-				}
-			}
-			text = append(text, displaytext.SingleLine(m.Label)+" · "+status)
-		}
+// priceLines paints the price fold under its model row: the head, then the
+// four fields while editing, or a line per machine while writing. Wide, it
+// indents as the row grammar; narrow, it starts at the body's first cell. focus
+// is the line a short body keeps in view: the focused field, else the last.
+func priceLines(p priceFold, width int, wide bool) (lines []line, focus int) {
+	var d priceDraft
+	switch p := p.(type) {
+	case priceEditing:
+		d = p.draft
+	case priceWriting:
+		d = p.save.draft
 	default:
-		if len(v.selected) == 0 {
-			text = append(text, "select machines to add, edit or clear a price · esc back")
-		} else {
-			text = append(text, "n add · enter edit · x clear · esc back")
-		}
-		if v.draft != nil {
-			text = append(text, "e resume draft")
-		}
-		if v.save != nil {
-			text = append(text, "r view write results")
-		}
-		models := v.priceModels()
-		_, index, _ := v.priceModel.current(models)
-		for i, name := range models {
-			cursor := "  "
-			if i == index {
-				cursor = "› "
-			}
-			text = append(text, cursor+displaytext.SingleLine(name))
-			if i != index {
-				continue
-			}
-			for _, m := range v.selected {
-				s, ok := v.sources[m.Handle]
-				status := "default"
-				if !ok || s.err != nil {
-					status = "unavailable"
-				} else if price, ok := s.page.PriceOverrides[name]; ok {
-					rates := priceFields(price)
-					status = "input " + rates[0] + " · output " + rates[1]
-					if rates[2] != "" {
-						status += " · cache read " + rates[2]
-					}
-					if rates[3] != "" {
-						status += " · cache write " + rates[3]
-					}
-				}
-				text = append(text, "  "+displaytext.SingleLine(m.Label)+" · "+status)
-			}
-		}
-		if len(models) == 0 {
-			text = append(text, "no models listed")
-		}
+		return nil, 0
 	}
-	return usageWindowLines(title, text, capacity, width, v)
+	pad := ""
+	if wide {
+		pad = "  "
+	}
+	var names []string
+	for _, machine := range d.targets {
+		names = append(names, machine.Label)
+	}
+	head := [][]span{{{text: "price", bold: true}}, usageWords("usd per million tokens", quietRole), usageWords("saves to "+strings.Join(names, ", "), quietRole)}
+	if d.clear {
+		head = [][]span{{{text: "clear", bold: true}, {text: "price", bold: true}}, head[2]}
+	}
+	lines = appendUsagePacked(nil, head, width, pad)
+	// The gap after the bold title is the head's, quiet.
+	if at := slices.IndexFunc(lines[0], func(s span) bool { return s.text == " · " }); at >= 0 {
+		lines[0][at] = span{text: " · ", role: quietRole}
+	}
+
+	indent := pad + pad
+	if writing, ok := p.(priceWriting); ok {
+		for _, machine := range d.targets {
+			_, done := writing.save.results[machine.Handle]
+			outcome, reason := writing.save.failure(machine)
+			status := span{text: "saved"}
+			switch {
+			case !done:
+				status = span{text: "saving…", role: quietRole}
+			case outcome != "":
+				status = span{text: outcome, role: emberRole}
+			}
+			label := ansi.Truncate(displaytext.SingleLine(machine.Label), width-len(indent)-2-ansi.StringWidth(status.text), "…")
+			lines = append(lines, spendRowNote(line{{text: indent + label + "  "}, status}, width, wide, " · ", indent+"  ", span{text: reason, role: emberRole})...)
+		}
+		return lines, len(lines) - 1
+	}
+	for i, label := range priceFields {
+		focused := i == d.field
+		value, note := span{text: d.fields[i], bold: focused}, ""
+		switch {
+		case !d.touched[i] && len(d.originals) < len(d.targets):
+			value = span{text: "unread", role: quietRole, bold: focused}
+		case !d.touched[i] && d.mixed[i]:
+			value = span{text: "mixed", role: quietRole, bold: focused}
+		case d.fields[i] == "":
+			if !focused {
+				value.text, value.role = "—", quietRole
+			}
+			if i >= 2 {
+				note = "uses the input price"
+			}
+		}
+		room := width - len(indent) - 13
+		if focused {
+			room--
+		}
+		value.text = trimField(value.text, room, focused)
+		l := line{{text: indent}, {text: cell(label, 13), role: quietRole, bold: focused}, value}
+		if focused {
+			l, focus = append(l, span{text: "▏", role: quietRole}), len(lines)
+		}
+		lines = append(lines, spendRowNote(l, width, wide, "  ", indent+"  ", span{text: note, role: faintRole})...)
+	}
+	return lines, focus
 }
 
-func (m *model) usagePriceKeys() []key {
-	v := m.fold.usageHistory
-	back := key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd {
-		if v.priceScreen == "list" {
-			v.priceScreen = ""
-		} else {
-			v.priceScreen = "list"
+// priceKeys are the fold's keys, the only keys while it is open. Typing
+// reaches the focused field through editText.
+func (m *model) priceKeys() []key {
+	v := m.spend
+	// Unbound, ctrl-r would fall through to the browser's refresh.
+	keys := []key{{keys: []string{"ctrl+r"}, keepsResult: true, act: func(*model) tea.Cmd { return nil }}}
+	if writing, ok := v.price.(priceWriting); ok {
+		save := writing.save
+		keys = append(keys, key{keys: []string{"esc"}, show: "esc", label: "close", keep: true, act: func(m *model) tea.Cmd {
+			v.price = priceClosed{}
+			return m.loadSpend()
+		}})
+		if len(save.results) == len(save.draft.targets) {
+			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "retry", rank: 1, act: func(m *model) tea.Cmd { return m.writePrices(save) }})
 		}
-		v.offset = 0
+		return keys
+	}
+	d := v.price.(priceEditing).draft
+	move := func(step int) tea.Cmd {
+		d.field = (d.field + step + len(d.fields)) % len(d.fields)
+		v.price = priceEditing{d}
 		return nil
-	}}
-	switch v.priceScreen {
-	case "results":
-		keys := []key{back}
-		if len(v.save.results) == len(v.save.draft.targets) {
-			keys = append(keys, key{keys: []string{"r"}, show: "r", label: "retry remaining machines", act: func(m *model) tea.Cmd { return m.writeUsagePrices(true) }})
-		}
-		return keys
-	case "edit":
-		d := v.draft
-		move := func(step int) tea.Cmd {
-			first := 0
-			if d.existing {
-				first = 1
-			}
-			count := len(d.fields) - first
-			d.field = first + (d.field-first+count+step)%count
+	}
+	return append(keys,
+		key{keys: []string{"enter"}, show: "enter", label: "save", rank: 1, act: func(m *model) tea.Cmd { return m.savePrice(d) }},
+		key{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next field", rank: 2, act: func(*model) tea.Cmd { return move(1) }},
+		key{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return move(-1) }},
+		key{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
+		key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear field", rank: 3, act: func(*model) tea.Cmd {
+			d.fields[d.field], d.touched[d.field], d.error = "", true, ""
+			v.price = priceEditing{d}
 			return nil
-		}
-		return []key{back,
-			{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next field", act: func(*model) tea.Cmd { return move(1) }},
-			{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return move(-1) }},
-			{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
-			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear field", act: func(*model) tea.Cmd { d.fields[d.field] = ""; d.touched[d.field] = true; d.error = ""; return nil }},
-			{keys: []string{"ctrl+s"}, show: "ctrl-s", label: "save", keep: true, act: func(m *model) tea.Cmd {
-				return m.saveUsagePrice(d)
-			}},
-		}
-	}
-	keys := []key{back}
-	if v.save != nil {
-		keys = append(keys, key{keys: []string{"r"}, show: "r", label: "write results", act: func(*model) tea.Cmd { v.priceScreen = "results"; v.offset = 0; return nil }})
-		if len(v.save.results) < len(v.save.draft.targets) {
-			return keys
-		}
-	}
-	if v.draft != nil {
-		keys = append(keys, key{keys: []string{"e"}, show: "e", label: "resume draft", act: func(*model) tea.Cmd { v.priceScreen = "edit"; v.offset = 0; return nil }})
-	}
-	if len(v.selected) == 0 {
-		return keys
-	}
-	keys = append(keys, key{keys: []string{"n"}, show: "n", label: "add", act: func(*model) tea.Cmd { v.editPrice(""); return nil }})
-	models := v.priceModels()
-	if len(models) == 0 {
-		return keys
-	}
-	if _, _, ok := v.priceModel.current(models); !ok && (v.priceModel.choice == nil || len(v.sources) == len(v.selected)) {
-		v.priceModel.choice = &models[0]
-	}
-	for _, nav := range []struct {
-		keys     []string
-		previous bool
-	}{{[]string{"up", "k"}, true}, {[]string{"down", "j"}, false}} {
-		keys = append(keys, key{keys: nav.keys, act: func(*model) tea.Cmd {
-			v.priceModel.cycle(models, nav.previous)
-			_, index, _ := v.priceModel.current(models)
-			v.offset = max(0, index-2)
-			return nil
-		}})
-	}
-	name, _, ok := v.priceModel.current(models)
-	if !ok {
-		return keys
-	}
-	return append(keys, key{keys: []string{"enter"}, show: "enter", label: "edit", act: func(*model) tea.Cmd { v.editPrice(name); return nil }},
-		key{keys: []string{"x"}, show: "x", label: "clear", act: func(m *model) tea.Cmd {
-			return m.saveUsagePrice(&usagePriceDraft{fields: [5]string{name}, clear: true, targets: slices.Clone(v.selected)})
-		}})
+		}},
+		key{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(*model) tea.Cmd { v.price = priceClosed{}; return nil }})
 }
