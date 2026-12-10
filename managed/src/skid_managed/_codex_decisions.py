@@ -1,258 +1,491 @@
-"""Decisions offered by the Codex keyboard client for its native callback types."""
+"""Translate native callback values once and keep their exact reply behind each option."""
 
 from __future__ import annotations
 
-import math
+import json
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 
-from ._action_forms import field
-from ._structured_output import OutputSchemaMismatch, parse_structured_output
-from ._value_types import thaw_json_value
-from .errors import ProtocolDefect
+from ._input_attachments import file_lines
+from ._request_forms import parse_form
+from ._requests import (
+    LINE_LIMIT,
+    Answer,
+    Answered,
+    Approval,
+    Choice,
+    ChoiceAnswer,
+    ChoiceField,
+    CommandOperation,
+    Display,
+    Field,
+    FileChange,
+    FilesOperation,
+    MCPToolOperation,
+    NetworkOperation,
+    Option,
+    OptionAnswer,
+    OptionKind,
+    PermissionPath,
+    Permissions,
+    PermissionsOperation,
+    Question,
+    RawJSON,
+    StdinOperation,
+    TextAnswer,
+    TextField,
+    UnknownOperation,
+    URLOperation,
+    single_line,
+    valid_request_id,
+)
+from ._review_items import visible_text
 
-
-def policy_effect(decision: object) -> str:
-    """Identify choices that change more than the immediate tool decision."""
-    match decision:
-        case "acceptForSession" | "approved_for_session" | "session":
-            return "session"
-        case "strict":
-            return "strict-review"
-        case {"_meta": {"persist": ("session" | "always") as scope}}:
-            return scope
-        case {"acceptWithExecpolicyAmendment": _}:
-            return "command-rule"
-        case {"applyNetworkPolicyAmendment": {"network_policy_amendment": {"action": str(action)}}}:
-            return f"network-rule-{action}"
-    return ""
-
-
-def mcp_family(params: dict[str, Any]) -> str:
-    mode = params.get("mode")
-    if not isinstance(params.get("serverName"), str) or not params["serverName"]:
-        return ""
-    if mode == "url":
-        return "mcp-unfillable"
-    meta = params.get("_meta") or {}
-    if not isinstance(meta, dict):
-        return ""
-    schema = params.get("requestedSchema")
-    if mode != "form" or not isinstance(schema, dict) or schema.get("type") != "object":
-        return ""
-    fields = schema.get("properties")
-    if not isinstance(fields, dict):
-        return ""
-    if not fields and schema.get("required"):
-        return "mcp-unfillable"
-    if kind := meta.get("codex_approval_kind"):
-        return "mcp-permission" if kind == "mcp_tool_call" and not fields else ""
-    if not fields:
-        return "mcp-confirm"
-    return "mcp-form"
+if TYPE_CHECKING:
+    from ._requests import Operation
+    from .codex_app_server import CodexServerRequest
 
 
-@dataclass
-class ElicitationForm:
-    fields: list[dict[str, Any]]
-    valid_content: Callable[[dict[str, Any]], bool]
-
-    def response(self, answer: str) -> dict[str, Any] | None:
-        if answer in ("decline", "cancel"):
-            return {"action": answer, "content": None}
-        try:
-            content = thaw_json_value(parse_structured_output(answer))
-        except OutputSchemaMismatch:
-            return None
-        if isinstance(content, dict) and self.valid_content(content):
-            return {"action": "accept", "content": content}
-        return None
+@dataclass(frozen=True, slots=True)
+class Offer:
+    display: Display
+    body: Approval | Question
+    respond: Callable[[Answered], dict[str, object]]
+    check: Callable[[Answer], str | None] | None = None
 
 
-def _elicitation_field(key: str, definition: object, required: bool) -> dict[str, Any] | None:
-    if not isinstance(definition, dict) or not key:
-        return None
-    match definition.get("type"):
-        case "string":
-            kind = "text"
-        case "integer" | "boolean" as kind:
-            pass
-        case _:
-            return None
-    title = definition.get("title")
-    row = field(key, title if isinstance(title, str) and title else key, kind, required=required)
-    if "oneOf" in definition:
-        options = definition["oneOf"]
-        if not isinstance(options, list) or not all(
-            isinstance(option, dict) and isinstance(option.get("const"), str) for option in options
-        ):
-            return None
-        values = [option["const"] for option in options]
-        names = [option.get("title") for option in options]
-    else:
-        values = definition.get("enum")
-        names = definition.get("enumNames")
-    if values is not None:
-        if (
-            kind != "text"
-            or not isinstance(values, list)
-            or not values
-            or not all(isinstance(value, str) for value in values)
-        ):
-            return None
-        row.update(kind="choice", choices=values)
-        if isinstance(names, list):
-            labels = {
-                value: label
-                for value, label in zip(values, names, strict=False)
-                if isinstance(label, str) and label and label != value
-            }
-            if labels:
-                row["choiceLabels"] = labels
-    hints = []
-    if kind == "text":
-        formats = {"email": "email address", "uri": "absolute URI", "date": "date (YYYY-MM-DD)",
-                   "date-time": "date and time with a time zone"}
-        if isinstance(name := definition.get("format"), str) and name in formats:
-            hints.append(formats[name])
-        for keyword, qualifier in (("minLength", "at least"), ("maxLength", "at most")):
-            if type(length := definition.get(keyword)) is int:
-                hints.append(f"{qualifier} {length} characters")
-    elif kind == "integer":
-        for keyword, qualifier in (("minimum", "at least"), ("maximum", "at most")):
-            if (bound := definition.get(keyword)) is None:
-                continue
-            if type(bound) not in (int, float) or type(bound) is float and not math.isfinite(bound):
-                return None
-            limit = math.ceil(bound) if keyword == "minimum" else math.floor(bound)
-            if keyword == "minimum" and limit >= 2**63 or keyword == "maximum" and limit < -(2**63):
-                return None  # No value this integer editor can send satisfies the bound.
-            if -(2**63) <= limit < 2**63:
-                if keyword == "minimum":
-                    row["min"] = limit
-                hints.append(f"{qualifier} {limit}")
-    if isinstance(description := definition.get("description"), str) and description:
-        hints.append(description)
-    if hints:
-        row["description"] = " · ".join(hints)
-    return row
+def _clip(value: str, limit: int) -> tuple[str, int]:
+    raw = value.encode("utf-8", errors="replace")
+    if len(raw) <= limit:
+        return value, 0
+    prefix = raw[: limit - 36].decode("utf-8", errors="ignore")
+    return prefix, len(raw) - len(prefix.encode())
 
 
-def elicitation_form(schema: dict[str, Any]) -> ElicitationForm | None:
-    """Describe the native fields, or return None when required information cannot be entered."""
-    from jsonschema import Draft202012Validator
+def _shown(text: str, limit: int = LINE_LIMIT, *, multiline: bool = False) -> str:
+    value, omitted = _clip(visible_text(text) if multiline else single_line(text), limit)
+    return f"{value}… {omitted} bytes omitted" if omitted else value
 
-    properties = schema["properties"]
-    required = schema.get("required", [])
-    if not isinstance(required, list) or any(
-        not isinstance(key, str) or key not in properties for key in required
-    ):
-        return None
-    result = []
-    for key, definition in properties.items():
-        row = _elicitation_field(key, definition, key in required)
-        if row is None:
-            if key in required:
-                return None
-            continue
-        default = definition.get("default")
-        if row["kind"] == "integer" and default is not None:
-            if type(default) is float and default.is_integer():
-                default = int(default)
-            if type(default) is not int or not -(2**63) <= default < 2**63:
-                default = None
-        if default is not None and Draft202012Validator(
-            definition, format_checker=Draft202012Validator.FORMAT_CHECKER
-        ).is_valid(default):
-            row["default"] = default
-        result.append(row)
-    # Only displayed keys may travel back, even if a server offered other optional fields.
-    validator = Draft202012Validator(
-        {
-            **schema,
-            "properties": {row["key"]: properties[row["key"]] for row in result},
-            "additionalProperties": False,
-        },
-        format_checker=Draft202012Validator.FORMAT_CHECKER,
+
+def _json(value: object) -> str:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     )
-    return ElicitationForm(result, validator.is_valid)
 
 
-def mcp_choices(family: str, params: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    allow: dict[str, Any] = {"action": "accept", "content": None}
-    decline = {"action": "decline", "content": None}
-    cancel: dict[str, Any] = {"action": "cancel", "content": None}
-    choices = {"allow once": allow}
-    if family in ("mcp-confirm", "mcp-permission"):
-        persistence = (params.get("_meta") or {}).get("persist", [])
-        if isinstance(persistence, str):
-            persistence = [persistence]
-        subject = "this tool" if family == "mcp-permission" else "this request"
-        for value, label in (
-            ("session", f"allow {subject} for this session"),
-            ("always", f"always allow {subject}"),
-        ):
-            if isinstance(persistence, list) and value in persistence:
-                choices[label] = {**allow, "_meta": {"persist": value}}
-    if family == "mcp-permission":
-        cancel["_meta"] = {"codex_approval_cancellation_reason": "user"}
-    else:
-        choices["decline"] = decline
-    choices["cancel"] = cancel
-    return choices
+def _display(summary: str, context: str, detail: str, previews: tuple[str, ...] = ()) -> Display:
+    return Display(
+        _shown(summary) or "codex request",
+        _shown(context),
+        tuple(_shown(row) for row in previews if row)[:3],
+        details=_shown(detail, 13_000, multiline=True),
+    )
 
 
-def command_choices(params: dict[str, Any]) -> dict[str, Any]:
-    offered = params.get("availableDecisions")
-    if offered is None:
-        # Match the TUI's default_exec_approval_decisions when the optional list is absent.
-        defaults: list[Any] = ["accept"]
-        if params.get("networkApprovalContext") is not None:
-            defaults.append("acceptForSession")
-            for rule in params.get("proposedNetworkPolicyAmendments") or []:
-                if rule.get("action") == "allow":
-                    defaults.append(
-                        {"applyNetworkPolicyAmendment": {"network_policy_amendment": rule}}
+def _permission_part(value: object) -> Permissions | None:
+    if not isinstance(value, dict):
+        return None
+    native = cast(dict[str, Any], value)
+    filesystem, network = native.get("fileSystem") or {}, native.get("network") or {}
+    paths = []
+    for entry in filesystem.get("entries") or ():
+        match entry:
+            case {
+                "path": {"type": ("path" | "glob" | "special") as kind, "value": path},
+                "access": ("read" | "write" | "deny") as access,
+            }:
+                text = path if isinstance(path, str) else _json(path)
+                paths.append(PermissionPath(kind, text, access))
+    if not paths:
+        for access in ("read", "write"):
+            paths.extend(
+                PermissionPath("path", p, access)
+                for p in filesystem.get(access) or ()
+                if isinstance(p, str) and p
+            )
+    network_enabled = network.get("enabled") is True
+    return Permissions(tuple(paths), network=network_enabled) if paths or network_enabled else None
+
+
+def _files(raw: object) -> tuple[FileChange, ...]:
+    if not isinstance(raw, list):
+        return ()
+    result = []
+    for change in raw:
+        match change:
+            case {
+                "path": str(path),
+                "kind": {"type": ("add" | "delete" | "update") as kind, **parts},
+                "diff": str(diff),
+            } if path:
+                content, omitted = _clip(diff, max(1300, 28_000 // len(raw)))
+                counts = (
+                    sum(
+                        line.startswith("+") and not line.startswith("+++")
+                        for line in diff.splitlines()
+                    ),
+                    sum(
+                        line.startswith("-") and not line.startswith("---")
+                        for line in diff.splitlines()
+                    ),
+                )
+                action = {"add": "create", "update": "edit", "delete": "delete"}[kind]
+                result.append(
+                    FileChange(
+                        path,
+                        str(parts.get("move_path") or ""),
+                        change=action,
+                        added=counts[0],
+                        removed=counts[1],
+                        diff=content,
+                        omitted=omitted,
                     )
-                    break
-        elif params.get("additionalPermissions") is None and (
-            prefix := params.get("proposedExecpolicyAmendment")
+                )
+    return tuple(result)
+
+
+def _option_choice(decision: object, session_effect: str) -> tuple[OptionKind, str]:
+    match decision:
+        case "accept" | "approved":
+            return "allow_once", "allow once"
+        case "acceptForSession" | "approved_for_session":
+            return "allow_always", f"{session_effect} · this session"
+        case "decline" | "denied":
+            return "reject_once", "deny"
+        case "cancel" | "abort":
+            return "stop", "deny and stop the turn"
+        case {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": list(prefix)}} if all(
+            isinstance(part, str) for part in prefix
         ):
+            return (
+                "allow_always",
+                f"allow commands starting with {shlex.join(prefix)} · saved to codex rules",
+            )
+        case {
+            "applyNetworkPolicyAmendment": {
+                "network_policy_amendment": {
+                    "host": str(host),
+                    "action": ("allow" | "deny") as action,
+                }
+            }
+        }:
+            return (
+                "allow_always" if action == "allow" else "reject_always"
+            ), f"{action} {host} · saved to codex rules"
+        case _:
+            return "other", f"{_json(decision)} (codex's words)"
+
+
+def _approval(
+    operation: Operation, display: Display, choices: list[tuple[OptionKind, str, dict[str, object]]]
+) -> Offer:
+    # The first highlighted choice can only affect this request. Otherwise
+    # preserve Codex's order, using position, never a human label, as identity.
+    for i, (kind, _, _) in enumerate(choices):
+        if kind in ("allow_once", "reject_once", "stop"):
+            choices.insert(0, choices.pop(i))
+            break
+    options = tuple(
+        Option(f"o{i}", kind, single_line(label), False) for i, (kind, label, _) in enumerate(choices, 1)
+    )
+    native = {option.id: choice[2] for option, choice in zip(options, choices, strict=True)}
+
+    def reply(answered: Answered) -> dict[str, object]:
+        answer = answered.answer.body
+        assert isinstance(answer, OptionAnswer)
+        return native[answer.id]
+
+    return Offer(display, Approval(operation, options), reply)
+
+
+def _command(params: dict[str, Any], context: str, detail: str) -> Offer:
+    command = params.get("command") or ""
+    cwd, reason = params.get("cwd") or "", params.get("reason") or ""
+    permissions = _permission_part(params.get("additionalPermissions"))
+    session_effect = "allow this command"
+    offered = params.get("availableDecisions")
+    if network := params.get("networkApprovalContext"):
+        host, protocol = network["host"], network["protocol"]
+        operation: Operation = NetworkOperation(host, protocol, command)
+        summary = f"connect to {host}"
+        session_effect = f"allow {host}"
+        defaults: list[object] = ["accept", "acceptForSession"]
+        for rule in params.get("proposedNetworkPolicyAmendments") or ():
+            if rule.get("action") == "allow":
+                defaults.append({"applyNetworkPolicyAmendment": {"network_policy_amendment": rule}})
+                break
+        defaults.append("cancel")
+    elif params.get("kind") == "writeStdin":
+        operation = StdinOperation(str(params.get("itemId") or "terminal"), command, permissions)
+        summary, defaults = "type into the running terminal", ["accept", "cancel"]
+    else:
+        summary = f"run {command}"
+        if not command or len(summary.encode()) > LINE_LIMIT or "\n" in command or "\r" in command:
+            summary = "run the requested command"
+        operation = (
+            CommandOperation(command, cwd, reason, permissions)
+            if command
+            else UnknownOperation("command", _shown(detail, 8000, multiline=True))
+        )
+        defaults = ["accept"]
+        if params.get("kind") == "humanCommand":
+            defaults.append("decline")
+        elif permissions is None and (prefix := params.get("proposedExecpolicyAmendment")):
             defaults.append({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": prefix}})
         defaults.append("cancel")
-        offered = defaults
-    if not isinstance(offered, list):
-        raise ProtocolDefect("Codex returned invalid approval choices")
-    choices: dict[str, Any] = {}
-    labels = {
-        "accept": "allow once",
-        "acceptForSession": "allow this session",
-        "decline": "deny and continue",
-        "cancel": "cancel turn",
-    }
-    for decision in offered:
-        match decision:
-            case str() if decision in labels:
-                label = labels[decision]
-            case {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": list(prefix)}}:
-                if not prefix or not all(isinstance(part, str) for part in prefix):
-                    continue
-                command = shlex.join(prefix)
-                if "\n" in command or "\r" in command:
-                    continue
-                label = f"allow future commands starting with {command}"
-            case {
-                "applyNetworkPolicyAmendment": {
-                    "network_policy_amendment": {
-                        "host": str(host),
-                        "action": ("allow" | "deny") as action,
-                    }
-                }
-            }:
-                label = f"{action} future network access to {host}"
-            case _:
-                continue
-        choices[label] = decision
-    return choices
+    display = _display(summary, context, detail)
+    return _approval(
+        operation,
+        display,
+        [
+            (*_option_choice(decision, session_effect), {"decision": decision})
+            for decision in (offered if isinstance(offered, list) and offered else defaults)
+        ],
+    )
+
+
+def _user_input(params: dict[str, Any], context: str, has_turn: bool) -> Offer:
+    fields, native = [], {}
+    questions = params.get("questions") or ()
+    known_ids = {str(question["id"]) for question in questions}
+    for index, question in enumerate(questions, 1):
+        original = str(question["id"])
+        ident = original
+        if not valid_request_id(ident) or ident in native:
+            ident = f"field-{index}"
+            while ident in known_ids or ident in native:
+                ident += "-"
+        options = question.get("options") or ()
+        by_id = {f"c{i}": v["label"] for i, v in enumerate(options, 1)}
+        other = bool(by_id) and question.get("isOther") is True
+        secret = question.get("isSecret") is True
+        prompt = _shown(question["question"], 5000, multiline=True)
+        if by_id:
+            choices = tuple(
+                Choice(
+                    k,
+                    single_line(v["label"]) or '""',
+                    _shown(v.get("description") or "", 5000, multiline=True),
+                )
+                for k, v in zip(by_id, options, strict=True)
+            )
+            body = ChoiceField(choices, False, other, secret and other, True, other and has_turn)
+        else:
+            body = TextField(secret, has_turn)
+        fields.append(Field(ident, prompt or "provide an answer", True, body))
+        native[ident] = original, by_id
+    if not fields:
+        return _approval(
+            UnknownOperation("item/tool/requestUserInput", ""),
+            _display("answer an empty question", context, ""),
+            [
+                ("reject_once", "skip", {"answers": {}}),
+            ],
+        )
+    skip = Option("skip", "reject_once", "skip", False)
+
+    def reply(answered: Answered) -> dict[str, object]:
+        answer = answered.answer.body
+        if isinstance(answer, OptionAnswer):
+            return {"answers": {}}
+        answers = {}
+        for field, (original, labels) in native.items():
+            part = answer.values[field]
+            files = file_lines(answered.files.get(field, ()))
+            if isinstance(part, ChoiceAnswer):
+                items = [labels[ident] for ident in part.chosen]
+                if part.other:
+                    items.append("None of the above")
+                note = "\n".join(text for text in (part.other, part.note, files) if text)
+            else:
+                assert isinstance(part, TextAnswer)
+                items = []
+                note = "\n".join(text for text in (part.value, files) if text)
+            if note:
+                items.append(f"user_note: {note}")
+            answers[original] = {"answers": items}
+        return {"answers": answers}
+
+    summary = "answer " + (fields[0].prompt if len(fields) == 1 else f"{len(fields)} questions")
+    return Offer(_display(summary, context, ""), Question(tuple(fields), (skip,)), reply)
+
+
+def _elicitation(params: dict[str, Any], context: str, detail: str, *, root_tool: bool) -> Offer:
+    server = str(params.get("serverName") or "mcp")
+    raw_meta = params.get("_meta")
+    meta = raw_meta if isinstance(raw_meta, dict) else {}
+    message = str(params.get("message") or params.get("title") or "requested information")
+    decline = {"action": "decline", "content": None}
+    cancel: dict[str, object] = {"action": "cancel", "content": None}
+    accept = {"action": "accept", "content": None}
+    mode = params.get("mode")
+    if mode == "url":
+        url = params.get("url") or ""
+        return _approval(
+            URLOperation(server, url),
+            _display(f"open {url}", context, detail),
+            [
+                ("allow_once", "continue after opening the url", accept),
+                ("reject_once", "decline", decline),
+                ("stop", "cancel", cancel),
+            ],
+        )
+    schema = params.get("requestedSchema")
+    if (
+        mode in ("form", "openai/form", "openaiForm")
+        and isinstance(schema, dict)
+        and schema.get("properties")
+    ):
+        exits = (
+            Option("decline", "reject_once", "decline", False),
+            Option("cancel", "stop", "cancel", False),
+        )
+        try:
+            form = parse_form(schema, exits)
+        except ValueError:
+            return _approval(
+                UnknownOperation("mcp form", _shown(detail, 8000, multiline=True)),
+                _display(f"respond to {server} · unsupported form", context, detail),
+                [("reject_once", "decline", decline), ("stop", "cancel", cancel)],
+            )
+
+        def reply(answered: Answered) -> dict[str, object]:
+            answer = answered.answer.body
+            if isinstance(answer, OptionAnswer):
+                return decline if answer.id == "decline" else cancel
+            return {"action": "accept", "content": form.content(answer)}
+
+        return Offer(
+            _display(f"answer {server} · {message}", context, detail),
+            Question(form.fields, exits),
+            reply,
+            form.check,
+        )
+
+    kind, tool = meta.get("codex_approval_kind"), str(meta.get("tool_name") or "")
+    if kind == "tool_suggestion":
+        # Codex's app-link UI does the external setup separately before it
+        # resolves the callback. Do not impersonate an install or a login.
+        return _approval(
+            UnknownOperation("tool_suggestion", _shown(detail, 8000, multiline=True)),
+            _display(f"configure {server} · {message}", context, detail),
+            [
+                ("other", "accept · after setup", accept),
+                ("other", "decline", decline),
+                ("other", "cancel", cancel),
+            ],
+        )
+    subject = f"{server} · {tool}" if tool else server
+    operation = (
+        MCPToolOperation(
+            server,
+            tool,
+            RawJSON(_json(meta["tool_params"]))
+            if isinstance(meta.get("tool_params"), dict)
+            and len(_json(meta["tool_params"]).encode()) <= 26_000
+            else None,
+        )
+        if tool
+        else UnknownOperation("mcp confirmation", _shown(detail, 8000, multiline=True))
+    )
+    is_tool = kind == "mcp_tool_call"
+    choices: list[tuple[OptionKind, str, dict[str, object]]] = [
+        ("allow_once", "allow once", accept)
+    ]
+    if not root_tool:
+        persistence = meta.get("persist") or ()
+        for scope, label in (
+            ("session", f"allow {subject} · this session"),
+            ("always", f"allow {subject} · always"),
+        ):
+            if scope in persistence:
+                choices.append(("allow_always", label, {**accept, "_meta": {"persist": scope}}))
+    if is_tool:
+        cancel["_meta"] = {"codex_approval_cancellation_reason": "user"}
+    else:
+        choices.append(("reject_once", "decline", decline))
+    choices.append(("stop", "cancel", cancel))
+    return _approval(operation, _display(f"call {subject} · {message}", context, detail), choices)
+
+
+def offer(
+    request: CodexServerRequest, context: str, detail: str, changes: object, *, root_tool: bool
+) -> Offer:
+    params = request.params
+    method = request.method
+    if method == "item/commandExecution/requestApproval":
+        return _command(params, context, detail)
+    if method == "item/tool/requestUserInput":
+        return _user_input(params, context, isinstance(params.get("turnId"), str))
+    if method == "mcpServer/elicitation/request":
+        return _elicitation(params, context, detail, root_tool=root_tool)
+    if method == "item/permissions/requestApproval":
+        native = params.get("permissions") or {}
+        permissions = _permission_part(native)
+        operation = (
+            PermissionsOperation(
+                permissions.paths,
+                network=permissions.network,
+                cwd=str(params.get("cwd") or ""),
+                reason=str(params.get("reason") or ""),
+            )
+            if permissions
+            else UnknownOperation(method, _shown(detail, 8000, multiline=True))
+        )
+        return _approval(
+            operation,
+            _display("grant sandbox permissions", context, detail),
+            [
+                (
+                    "allow_always",
+                    "allow these permissions · this turn",
+                    {"permissions": native, "scope": "turn"},
+                ),
+                (
+                    "allow_always",
+                    "allow these permissions · this turn, strict automatic review",
+                    {"permissions": native, "scope": "turn", "strictAutoReview": True},
+                ),
+                (
+                    "allow_always",
+                    "allow these permissions · this session",
+                    {"permissions": native, "scope": "session"},
+                ),
+                ("reject_once", "deny", {"permissions": {}, "scope": "turn"}),
+            ],
+        )
+    if method == "item/fileChange/requestApproval":
+        files = _files(changes)
+        grant = str(params.get("grantRoot") or "")
+        operation = (
+            FilesOperation(files, str(params.get("reason") or ""), grant)
+            if files
+            else UnknownOperation(method, _shown(detail, 8000, multiline=True))
+        )
+        summary = (
+            f"edit {Path(files[0].path).name}" if files else "edit files · changes not available"
+        )
+        return _approval(
+            operation,
+            _display(summary, context, detail),
+            [
+                (
+                    *_option_choice(
+                        choice, f"allow edits under {grant}" if grant else "allow these file edits"
+                    ),
+                    {"decision": choice},
+                )
+                for choice in ("accept", "acceptForSession", "decline", "cancel")
+            ],
+        )
+    return _approval(
+        UnknownOperation(method, _shown(detail, 8000, multiline=True)),
+        _display("decide on the native request", context, detail),
+        [
+            (*_option_choice(choice, "allow this operation"), {"decision": choice})
+            for choice in ("approved", "approved_for_session", "denied", "abort")
+        ],
+    )
