@@ -111,7 +111,6 @@ type passageView struct {
 	composerDrag                     bool
 	outputActions                    *passageOutputActions
 	linkedFile                       *linkedFileView
-	promptEdit                       *selectedPrompt
 	shellHit                         shellViewport
 	terminalDrawer                   *passageTerminal
 	lifecycle                        *lifecycleMenu
@@ -145,8 +144,6 @@ type passageView struct {
 	workBusy                         bool
 	sideChatBusy                     bool
 	switchBusy                       bool
-	switchChoices                    []api.Profile
-	switchRow                        int
 	workNotice                       string
 	workNoticeFailed                 bool
 	editorResult                     *passageWorkReceipt
@@ -1007,11 +1004,9 @@ const (
 	commandsOverlay
 	modelOverlay
 	outputOverlay
-	promptEditOverlay
 	lifecycleOverlay
 	stashOverlay
 	detailOverlay
-	switchOverlay
 	threadPickerOverlay
 	inputHistoryOverlay
 	workspaceOverlay
@@ -1038,16 +1033,12 @@ func (p *passageView) activeOverlay() passageOverlay {
 		return modelOverlay
 	case p.outputActions != nil:
 		return outputOverlay
-	case p.promptEdit != nil:
-		return promptEditOverlay
 	case p.lifecycle != nil:
 		return lifecycleOverlay
 	case p.stashPicker != nil:
 		return stashOverlay
 	case p.detail != nil:
 		return detailOverlay
-	case len(p.switchChoices) != 0:
-		return switchOverlay
 	case p.threadPicker != nil:
 		return threadPickerOverlay
 	case p.inputHistory != nil:
@@ -1136,8 +1127,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case outputOverlay:
 		return p.outputActionKey(key.String())
-	case promptEditOverlay:
-		return p.confirmPromptEdit(key.String())
 	case terminalOverlay:
 		return p.terminalKey(key)
 	case lifecycleOverlay:
@@ -1167,12 +1156,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			p.scrollDetail(step)
 		}
 		return nil
-	case switchOverlay:
-		cmd := p.switchKey(key.String())
-		if p.local.Switch != nil {
-			p.painted = nil
-		}
-		return cmd
 	case threadPickerOverlay:
 		return p.threadPickerKey(key)
 	case inputHistoryOverlay:

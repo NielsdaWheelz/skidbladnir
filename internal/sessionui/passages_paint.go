@@ -230,23 +230,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 			drawPage(page, p.attachmentPicker.row, 0)
 		}
 		return lines, nil
-	case promptEditOverlay:
-		selected := p.promptEdit
-		stage(2, bold("edit from here?"))
-		row := 4
-		choices := []string{"rewind chat to before this message. its prompt and attachments return to your draft.", "enter  rewind chat and keep files"}
-		if selected.restoreFiles {
-			choices = append(choices, "r  restore files too, including your edits. restored changes become unstaged.")
-		}
-		for _, line := range choices {
-			for _, part := range wrapped(line, max(1, p.textW)) {
-				stage(row, part)
-				row++
-			}
-			row++
-		}
-		p.keysPaint.words = "esc cancel"
-		return lines, nil
 	case lifecycleOverlay:
 		content := p.lifecycle.lines(p.textW)
 		for i, row := range content[:min(len(content)-1, max(0, height-4))] {
@@ -257,20 +240,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		if ownsKeys {
 			return lines, p.ground.fieldCaret(p.panelFieldHits)
 		}
-		return lines, nil
-	case switchOverlay:
-		stage(2, bold("switch provider"))
-		stage(3, "keep this conversation and draft")
-		room := max(1, p.height-5)
-		first := max(0, p.switchRow-room+1)
-		for i, profile := range p.switchChoices[first:min(len(p.switchChoices), first+room)] {
-			label := identity.Configured(profile.Provider, profile.Label).Mark()
-			if first+i == p.switchRow {
-				label = "› " + label
-			}
-			stage(5+i, label)
-		}
-		p.keysPaint.words = "↑↓ profile · enter switch · esc cancel"
 		return lines, nil
 	case detailOverlay:
 		side = p.ledgerSideWidth()
