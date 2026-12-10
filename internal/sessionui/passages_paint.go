@@ -53,7 +53,8 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	p.figureButton = passageFigureButton{}
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
-	rows, caret := p.paintRows(width, height, ownsKeys)
+	overlay := p.activeOverlay()
+	rows, caret := p.paintRows(width, height, ownsKeys, overlay)
 	if h := p.pointerPress; h.target.kind != 0 && passageHitAt(p.pointerHits, h.x, h.y) != h {
 		p.pointerPressChanged = true
 	}
@@ -82,7 +83,7 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 		mouse := msg.Mouse()
 		cell := image.Pt(mouse.X, mouse.Y)
 		_, wheel := msg.(tea.MouseWheelMsg)
-		p.wheelTranscript = wheel && cell.In(transcript) && cell.In(p.transcriptRect()) && scope == p.readingScope()
+		p.wheelTranscript = wheel && overlay == p.activeOverlay() && cell.In(transcript) && cell.In(p.transcriptRect()) && scope == p.readingScope()
 		p.clickedRead = readingButtonAt(readButtons, mouse.X, mouse.Y)
 		p.pointerPainted = passageHitAt(hits, mouse.X, mouse.Y)
 		click, ok := msg.(tea.MouseClickMsg)
@@ -107,7 +108,7 @@ const readerRows, readerColumns = 6, 12
 
 func (p *passageView) fitsStage() bool { return p.width >= readerColumns && p.height >= readerRows }
 
-func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *tea.Cursor) {
+func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passageOverlay) ([]string, *tea.Cursor) {
 	transcriptHeight := 0
 	defer func() { p.setTranscriptHeight(transcriptHeight) }()
 	p.panelHits = nil
@@ -144,13 +145,18 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 	}
 	if p.terminalDrawer != nil {
 		p.paintTerminal(place, p.width-rail, rail-1)
-		drawerKeys := p.keysPaint
-		defer func() { p.keysPaint = drawerKeys }()
+		if overlay == terminalOverlay {
+			drawerKeys := p.keysPaint
+			defer func() { p.keysPaint = drawerKeys }()
+		}
 	}
 	stage := func(y int, text string) { place(p.startX, y, p.textW, text) }
 	bold := func(text string) string { return p.ground.renderLine(line{{text: text, bold: true}}) }
 	p.paintHeading(place)
-	if v := p.linkedFile; v != nil {
+	side := 0
+	switch overlay {
+	case linkedFileOverlay:
+		v := p.linkedFile
 		stage(2, "linked file · "+displaytext.SingleLine(v.name))
 		for i, line := range v.rows(p.textW, max(1, p.height-4)) {
 			stage(4+i, line)
@@ -164,24 +170,22 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		}
 		p.paintModalFooter(stage, hint)
 		return lines, nil
-	}
-	if p.outputActions != nil {
+	case outputOverlay:
 		p.paintOutputActions(stage)
 		return lines, nil
-	}
-	if v := p.attachmentPreview; v != nil {
+	case attachmentPreviewOverlay:
+		v := p.attachmentPreview
 		stage(2, "preview · "+displaytext.SingleLine(v.name))
 		for i, line := range v.rows(p.textW, max(1, p.height-4)) {
 			stage(4+i, line)
 		}
 		p.paintModalFooter(stage, "↑↓ scroll · esc back")
 		return lines, nil
-	}
-	if p.attachmentPicker != nil {
+	case attachmentPickerOverlay:
 		p.paintAttachments(stage)
 		return lines, nil
-	}
-	if selected := p.promptEdit; selected != nil {
+	case promptEditOverlay:
+		selected := p.promptEdit
 		stage(2, bold("edit from here?"))
 		row := 4
 		choices := []string{"rewind chat to before this message. its prompt and attachments return to your draft.", "enter  rewind chat and keep files"}
@@ -197,16 +201,14 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		}
 		p.paintModalFooter(stage, "esc cancel")
 		return lines, nil
-	}
-	if p.lifecycle != nil {
+	case lifecycleOverlay:
 		content := p.lifecycle.lines()
 		for i, v := range content[:len(content)-1] {
 			stage(2+i, v)
 		}
 		p.paintModalFooter(stage, content[len(content)-1])
 		return lines, nil
-	}
-	if len(p.switchChoices) != 0 {
+	case switchOverlay:
 		stage(2, bold("switch provider"))
 		stage(3, "keep this conversation and draft")
 		room := max(1, p.height-5)
@@ -220,37 +222,32 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		}
 		p.paintModalFooter(stage, "↑↓ profile · enter switch · esc cancel")
 		return lines, nil
-	}
-	side := p.ledgerSideWidth()
-	if p.detail != nil && side == 0 {
-		p.paintDetail(stage)
-		return lines, nil
-	}
-	if p.work != nil && p.threadPicker == nil && p.answer == nil {
+	case detailOverlay:
+		side = p.ledgerSideWidth()
+		if side == 0 {
+			p.paintDetail(stage)
+			return lines, nil
+		}
+	case workOverlay:
 		p.paintWork(stage)
 		return lines, nil
-	}
-	if p.inputHistory != nil {
+	case inputHistoryOverlay:
 		p.paintInputHistory(stage)
 		return lines, nil
-	}
-	if p.threadPicker != nil {
+	case threadPickerOverlay:
 		p.paintThreadPicker(stage)
 		return lines, nil
-	}
-	if p.workspacePicker != nil {
+	case workspaceOverlay:
 		p.paintWorkspace(stage)
 		return lines, nil
-	}
-	if p.transcript != nil && p.transcript.mode != "" {
+	case transcriptOverlay:
 		p.paintTranscript(stage)
 		return lines, nil
-	}
-	if p.stashPicker != nil {
+	case stashOverlay:
 		p.paintStash(stage)
 		return lines, nil
 	}
-	if p.child != nil && p.focus == passageEditor && p.commandsMenu == nil && !p.modelOpen() {
+	if p.child != nil && p.focus == passageEditor && overlay == noOverlay {
 		stage(2, bold("new session"))
 		child := p.childLines()
 		if p.child.preview || p.child.Trust != nil {
@@ -267,16 +264,19 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			stage(4+i, displaytext.SingleLine(text))
 		}
 	}
-	panel := p.bottomPanel()
+	var panel *passagePanel
+	if overlay == commandsOverlay || overlay == messageQuestionOverlay {
+		panel = p.bottomPanel()
+	}
 	bottom := height
 	var caret *tea.Cursor
 	var footer, right string
-	draftKeys := ownsKeys && p.focus == passageEditor && p.terminalDrawer == nil && !p.readerModal() && !p.editorTransferPending()
+	draftKeys := ownsKeys && p.focus == passageEditor && overlay == noOverlay && !p.editorTransferPending()
 	typing := draftKeys && p.local.Switch == nil &&
 		(p.child == nil || p.child.field == childQuestion && !p.child.busy() && !p.child.Confirmed)
 	if panel != nil {
 		bottom, footer = p.paintPanel(panel, bottom, stage)
-		if p.commandsMenu == nil && p.answer != nil {
+		if overlay == messageQuestionOverlay {
 			draft := p.composerDraft()
 			if len(draft.words)+len(draft.files)+len(draft.refs) != 0 {
 				n := 1
@@ -318,7 +318,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 	if p.canGoLive() && footer != "" {
 		footer += " · ctrl+end live"
 	}
-	if undo := p.triage.caption(); undo != "" && p.terminalDrawer == nil && p.local.Switch == nil {
+	if undo := p.triage.caption(); undo != "" && (overlay == noOverlay || overlay == messageQuestionOverlay) && p.terminalDrawer == nil && p.local.Switch == nil {
 		footer = strings.TrimSuffix("ctrl+z "+undo+" · "+footer, " · ")
 	}
 	p.keysPaint = passageKeys{words: footer, right: right, rank: draftKeys && p.child == nil}
@@ -335,7 +335,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		stage(bottom, p.ground.renderLine(frameLine(live, stop, p.textW)))
 	}
 	if p.child == nil || p.focus != passageEditor {
-		if p.answer == nil && p.commandsMenu == nil && !p.modelOpen() && p.window.WorkInspection == nil {
+		if overlay != commandsOverlay && overlay != modelOverlay && overlay != messageQuestionOverlay && p.window.WorkInspection == nil {
 			bottom = p.paintReadingActions(bottom, stage)
 		}
 		if p.window.OmittedBefore {
@@ -361,7 +361,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			}
 		} else if height > 0 {
 			transcriptHeight = height
-			p.paintRegion(height, ownsKeys && p.detail == nil, place)
+			p.paintRegion(height, ownsKeys && overlay != detailOverlay, place)
 		}
 	}
 	if side > 0 {

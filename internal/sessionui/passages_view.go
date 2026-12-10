@@ -491,7 +491,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 	}
-	if p.diff != nil {
+	if p.activeOverlay() == diffOverlay {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
 			if value.String() == "ctrl+c" {
@@ -838,9 +838,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, nil
 	case tea.MouseMsg:
+		overlay := p.activeOverlay()
 		panel := p.clickedAnswer
 		p.clickedAnswer = answerHit{}
-		if p.readerModal() {
+		if overlay != noOverlay {
 			p.pointerPress, p.pressedRead, p.drag = passageHit{}, readingButton{}, false
 		}
 		defer func() {
@@ -857,23 +858,17 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return p, p.scroll(3)
 			}
 		}
-		if p.commandsMenu != nil {
+		switch overlay {
+		case commandsOverlay:
 			if left && panel.menu == p.commandsMenu && panel.command != "" {
 				return p, p.runCommand(panel.command, panel.nativeOffer)
 			}
 			return p, nil
-		}
-		if p.modelOpen() {
-			return p, nil
-		}
-		if p.terminalDrawer != nil {
+		case terminalOverlay:
 			p.shellPointer(event, p.shellHit)
 			return p, nil
-		}
-		if p.stashPicker != nil || p.outputActions != nil || p.linkedFile != nil {
-			return p, nil
-		}
-		if detail := p.detail; detail != nil {
+		case detailOverlay:
+			detail := p.detail
 			if wheel, ok := event.(tea.MouseWheelMsg); ok {
 				switch wheel.Button {
 				case tea.MouseWheelUp:
@@ -883,18 +878,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			return p, nil
-		}
-		if p.inputHistory != nil || p.workspacePicker != nil || p.threadPicker != nil || p.attachmentPicker != nil || p.transcript != nil && p.transcript.mode != "" {
-			return p, nil
-		}
-
-		if p.answer != nil {
-			return p, nil
-		}
-		if p.work != nil {
+		case workOverlay:
 			return p, p.workPointer(event)
-		}
-		if p.readerModal() {
+		case noOverlay:
+		default:
 			return p, nil
 		}
 		if cmd, handled := p.pendingInput(event); handled {
@@ -905,19 +892,14 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
-		if m := p.commandsMenu; m != nil {
-			m.query += displaytext.SingleLine(event.Content)
+		plain := p.takePlainPaste()
+		switch p.activeOverlay() {
+		case commandsOverlay:
+			p.commandsMenu.query += displaytext.SingleLine(event.Content)
 			p.chooseCommand()
 			return p, nil
-		}
-		if p.modelOpen() {
-			return p, nil
-		}
-		if p.attachmentPreview != nil {
-			return p, nil
-		}
-		plain := p.takePlainPaste()
-		if d := p.terminalDrawer; d != nil {
+		case terminalOverlay:
+			d := p.terminalDrawer
 			if d.mode == "project-edit" && d.project.field < 2 {
 				if d.project.field == 0 {
 					d.project.draft.Name += displaytext.SingleLine(event.Content)
@@ -930,57 +912,45 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			return p, nil
-		}
-		if p.stashPicker != nil || p.outputActions != nil || p.linkedFile != nil {
-			return p, nil
-		}
-		if p.detail != nil {
+		case detailOverlay:
 			if plan := p.detail.plan; plan != nil && plan.editing {
 				plan.typePath(event.Content)
 			}
 			return p, nil
-		}
-		if p.threadPicker != nil {
-			if picker := p.threadPicker; picker.pulls != nil {
+		case threadPickerOverlay:
+			if p.threadPicker.pulls != nil {
 				return p, p.editPullQuery(event.Content, false)
 			}
 			p.threadPickerText(event.Content)
 			return p, nil
-		}
-		if p.inputHistory != nil {
+		case inputHistoryOverlay:
 			return p, p.typeInputHistory(event.Content)
-		}
-		if p.workspacePicker != nil {
+		case workspaceOverlay:
 			p.workspaceType(event.Content)
 			return p, nil
-		}
-		if p.transcript != nil && p.transcript.mode != "" {
+		case transcriptOverlay:
 			p.transcriptInsert(event.Content)
 			return p, nil
-		}
-		if picker := p.attachmentPicker; picker != nil {
+		case attachmentPickerOverlay:
+			picker := p.attachmentPicker
 			if picker.mime != "" && !picker.loading && !strings.ContainsRune(event.Content, 0) {
 				picker.path += event.Content
 			}
 			return p, nil
-		}
-
-		if p.answer != nil {
+		case messageQuestionOverlay:
 			p.pasteAnswer(event.Content, plain)
 			return p, nil
-		}
-		if p.work != nil && p.work.confirm != nil {
-			confirm := p.work.confirm
-			if (confirm.offer.Operation != "queue.edit" || confirm.queueBase != "") && (confirm.queue == nil || !confirm.queue.staging) {
+		case workOverlay:
+			if confirm := p.work.confirm; confirm != nil && (confirm.offer.Operation != "queue.edit" || confirm.queueBase != "") && (confirm.queue == nil || !confirm.queue.staging) {
 				confirm.form.insert(confirm.inputOffer(), event.Content)
 			}
+			return p, nil
+		case noOverlay:
+		default:
 			return p, nil
 		}
 		if cmd, handled := p.pendingInput(event); handled {
 			return p, cmd
-		}
-		if p.readerModal() {
-			return p, nil
 		}
 		if p.local.Switch != nil {
 			p.fail(p.switchNotice())
@@ -995,6 +965,78 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return p, nil
 }
 
+type passageOverlay uint8
+
+const (
+	noOverlay passageOverlay = iota
+	diffOverlay
+	linkedFileOverlay
+	attachmentPreviewOverlay
+	commandsOverlay
+	modelOverlay
+	outputOverlay
+	promptEditOverlay
+	lifecycleOverlay
+	stashOverlay
+	detailOverlay
+	switchOverlay
+	threadPickerOverlay
+	inputHistoryOverlay
+	workspaceOverlay
+	transcriptOverlay
+	attachmentPickerOverlay
+	messageQuestionOverlay
+	workOverlay
+	terminalOverlay
+)
+
+// Pickers and previews can leave their origin intact. Only the visible
+// owner receives modal input. A terminal drawer occupies its own rail.
+func (p *passageView) activeOverlay() passageOverlay {
+	switch {
+	case p.diff != nil:
+		return diffOverlay
+	case p.linkedFile != nil:
+		return linkedFileOverlay
+	case p.attachmentPreview != nil:
+		return attachmentPreviewOverlay
+	case p.commandsMenu != nil:
+		return commandsOverlay
+	case p.modelOpen():
+		return modelOverlay
+	case p.outputActions != nil:
+		return outputOverlay
+	case p.promptEdit != nil:
+		return promptEditOverlay
+	case p.lifecycle != nil:
+		return lifecycleOverlay
+	case p.stashPicker != nil:
+		return stashOverlay
+	case p.detail != nil:
+		return detailOverlay
+	case len(p.switchChoices) != 0:
+		return switchOverlay
+	case p.threadPicker != nil:
+		return threadPickerOverlay
+	case p.inputHistory != nil:
+		return inputHistoryOverlay
+	case p.workspacePicker != nil:
+		return workspaceOverlay
+	case p.transcript != nil && p.transcript.mode != "":
+		return transcriptOverlay
+	case p.attachmentPicker != nil:
+		return attachmentPickerOverlay
+	case p.answer != nil:
+		return messageQuestionOverlay
+	case p.work != nil:
+		return workOverlay
+	case p.terminalDrawer != nil:
+		return terminalOverlay
+	default:
+		return noOverlay
+	}
+}
+
 func (p *passageView) takePlainPaste() bool {
 	plain := p.plainPaste
 	p.plainPaste = false
@@ -1002,10 +1044,13 @@ func (p *passageView) takePlainPaste() bool {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
-	if cmd, handled := p.pendingInput(key); handled {
-		return cmd
+	overlay := p.activeOverlay()
+	if overlay == noOverlay {
+		if cmd, handled := p.pendingInput(key); handled {
+			return cmd
+		}
 	}
-	if p.local.Switch != nil && !p.readerModal() {
+	if p.local.Switch != nil && overlay == noOverlay {
 		switch key.String() {
 		case "shift+tab", "esc", "ctrl+g", "ctrl+f":
 		case "up", "down":
@@ -1023,20 +1068,24 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 	}
-	if p.commandsMenu != nil {
-		return p.actionPanelKey(key)
-	}
-	if p.modelOpen() {
-		return p.modelKey(key)
-	}
 	// Each overlay handles escape at its own depth. A live raw terminal receives
 	// the original key. Only a cancel that reaches the composer may stop a turn.
-	cancel := key.String() == "ctrl+c" && (p.terminalDrawer == nil || p.terminalDrawer.mode != "live")
+	cancel := key.String() == "ctrl+c" && (overlay != terminalOverlay || p.terminalDrawer.mode != "live")
 	if cancel {
 		key = tea.KeyPressMsg{Code: tea.KeyEscape}
 	}
+	p.takePlainPaste()
+	if key.String() == "ctrl+z" && (overlay == noOverlay || overlay == messageQuestionOverlay) && p.triage.caption() != "" && p.terminalDrawer == nil && p.local.Switch == nil {
+		return p.triage.reverse(p.ctx, p.client)
+	}
 
-	if v := p.linkedFile; v != nil {
+	switch overlay {
+	case commandsOverlay:
+		return p.actionPanelKey(key)
+	case modelOverlay:
+		return p.modelKey(key)
+	case linkedFileOverlay:
+		v := p.linkedFile
 		switch key.String() {
 		case "esc":
 			v.cancel()
@@ -1056,8 +1105,8 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			v.scroll(key.String(), max(1, p.height-4))
 		}
 		return nil
-	}
-	if v := p.attachmentPreview; v != nil {
+	case attachmentPreviewOverlay:
+		v := p.attachmentPreview
 		if key.String() == "esc" {
 			v.cancel()
 			p.attachmentPreview = nil
@@ -1065,32 +1114,22 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			v.scroll(key.String(), max(1, p.height-4))
 		}
 		return nil
-	}
-	p.takePlainPaste()
-	if p.outputActions != nil {
+	case outputOverlay:
 		return p.outputActionKey(key.String())
-	}
-	if key.String() == "ctrl+z" && p.triage.caption() != "" && p.terminalDrawer == nil && p.lifecycle == nil {
-		return p.triage.reverse(p.ctx, p.client)
-	}
-	if p.promptEdit != nil {
+	case promptEditOverlay:
 		return p.confirmPromptEdit(key.String())
-	}
-	if p.terminalDrawer != nil {
+	case terminalOverlay:
 		return p.terminalKey(key)
-	}
-	if p.lifecycle != nil {
+	case lifecycleOverlay:
 		cmd, back := p.lifecycle.key(key, p.browser.statusCanConfirm())
 		if back {
 			p.lifecycle = nil
 		}
 		return cmd
-	}
-	if p.stashPicker != nil {
+	case stashOverlay:
 		return p.stashKey(key.String())
-	}
-
-	if detail := p.detail; detail != nil {
+	case detailOverlay:
+		detail := p.detail
 		if detail.ledger != nil {
 			return p.ledgerDetailKey(key)
 		}
@@ -1115,34 +1154,32 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			detail.top += max(1, p.height-5)
 		}
 		return nil
-	}
-	if len(p.switchChoices) > 0 {
+	case switchOverlay:
 		cmd := p.switchKey(key.String())
 		if p.local.Switch != nil {
 			p.painted = nil
 		}
 		return cmd
-	}
-	if p.threadPicker != nil {
+	case threadPickerOverlay:
 		return p.threadPickerKey(key)
-	}
-	if p.inputHistory != nil {
+	case inputHistoryOverlay:
 		return p.inputHistoryKey(key)
-	}
-	if p.workspacePicker != nil {
+	case workspaceOverlay:
 		return p.workspaceKey(key)
-	}
-	if p.transcript != nil && p.transcript.mode != "" {
+	case transcriptOverlay:
 		return p.transcriptKey(key)
-	}
-	if p.attachmentPicker != nil {
+	case attachmentPickerOverlay:
 		return p.attachmentKey(key)
-	}
-	if p.answer != nil && key.String() != "ctrl+g" && key.String() != "ctrl+c" {
+	case messageQuestionOverlay:
+		if key.String() == "ctrl+g" {
+			return p.openCommands()
+		}
 		return p.answerKey(key)
-	}
-	if p.work != nil && p.answer == nil {
+	case workOverlay:
 		return p.workKey(key)
+	case noOverlay:
+	default:
+		return nil
 	}
 	if cancel && p.child == nil && !p.note && p.focus == passageEditor && p.seekCancel == nil && p.reveal == nil {
 		p.sendAfterEdit = nil
@@ -1153,9 +1190,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	if handled, cmd := p.shortcut(key); handled {
 		return cmd
-	}
-	if p.readerModal() {
-		return nil
 	}
 	if p.focus == passagePending {
 		if p.item == (pendingID{}) {
