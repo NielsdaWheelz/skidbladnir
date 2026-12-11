@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -92,7 +93,7 @@ const (
 )
 
 type barOption struct {
-	key, label, refusal string
+	key, label, refusal, search string
 }
 
 type slot struct {
@@ -116,7 +117,7 @@ func (s *slot) editor() *field {
 func (s *slot) text() string { return s.editor().text() }
 
 func (s *slot) ranked(options []barOption) []barOption {
-	return rankChoices(s.query, options, func(o barOption) string { return o.label })
+	return rankChoices(s.query, options, func(o barOption) string { return cmp.Or(o.search, o.label) })
 }
 
 func (s slot) index(options []barOption) int {

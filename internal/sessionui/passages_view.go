@@ -88,8 +88,6 @@ type passageView struct {
 	clockTicking    bool
 	stoppedRoot     string
 	stopID          string
-	panelHits       map[int]answerHit
-	clickedAnswer   answerHit
 	clickedWork     func() tea.Cmd
 	wheelTranscript bool
 
@@ -114,7 +112,6 @@ type passageView struct {
 	shellHit                         shellViewport
 	terminalDrawer                   *passageTerminal
 	lifecycle                        *lifecycleMenu
-	commandsMenu                     *passageCommandMenu
 	modelPicker                      *passageModelPicker
 	historyCycle                     *passageHistoryCycle
 	historyHint                      *passageHistoryHint
@@ -841,8 +838,6 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return p, nil
 	case tea.MouseMsg:
 		overlay := p.activeOverlay()
-		panel := p.clickedAnswer
-		p.clickedAnswer = answerHit{}
 		if overlay != noOverlay {
 			p.pointerPress, p.pressedRead, p.drag = passageHit{}, readingButton{}, false
 		}
@@ -861,11 +856,6 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			}
 		}
 		switch overlay {
-		case commandsOverlay:
-			if left && panel.menu == p.commandsMenu && panel.command != "" {
-				return p, p.runCommand(panel.command, panel.nativeOffer)
-			}
-			return p, nil
 		case terminalOverlay:
 			p.shellPointer(event, p.shellHit)
 			return p, nil
@@ -897,11 +887,6 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return p, p.pointer(event)
 	case tea.PasteMsg:
 		switch p.activeOverlay() {
-		case commandsOverlay:
-			if p.commandsMenu.query.paste(event.Content) {
-				p.chooseCommand()
-			}
-			return p, nil
 		case lifecycleOverlay:
 			l := p.lifecycle
 			if l.custom && !l.busy && (l.undo == nil || !l.undo.busy) && l.date.paste(event.Content) {
@@ -1001,7 +986,6 @@ const (
 	diffOverlay
 	linkedFileOverlay
 	attachmentPreviewOverlay
-	commandsOverlay
 	modelOverlay
 	outputOverlay
 	lifecycleOverlay
@@ -1027,8 +1011,6 @@ func (p *passageView) activeOverlay() passageOverlay {
 		return linkedFileOverlay
 	case p.attachmentPreview != nil:
 		return attachmentPreviewOverlay
-	case p.commandsMenu != nil:
-		return commandsOverlay
 	case p.modelOpen():
 		return modelOverlay
 	case p.outputActions != nil:
@@ -1091,8 +1073,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 
 	switch overlay {
-	case commandsOverlay:
-		return p.actionPanelKey(key)
 	case modelOverlay:
 		return p.modelKey(key)
 	case linkedFileOverlay:
