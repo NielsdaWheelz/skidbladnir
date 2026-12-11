@@ -34,7 +34,7 @@ def save(worker: Worker, request: dict[str, Any], entry: dict[str, Any]) -> None
         worker.inputs.settle(action, "refused", reason="workspace_unavailable")
         return
     try:
-        block = worker.view.history.item_detail(detail)
+        block = worker.view.history.item_detail(detail, require_current=True)
         if block is None:
             raise ValueError("missing plan")
         _, markdown = export_plan(block, detail)

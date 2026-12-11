@@ -869,9 +869,6 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			}
 			return p, nil
 		case detailOverlay:
-			if plan := p.detail.plan; plan != nil && plan.editing {
-				plan.path.paste(event.Content)
-			}
 			return p, nil
 		case threadPickerOverlay:
 			picker := p.threadPicker

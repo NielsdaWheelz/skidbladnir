@@ -237,8 +237,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 			page, keys := p.ledgerPage(p.textW)
 			p.keysPaint.words = keys
 			drawPage(page, d.top, d.top)
-		case d.plan != nil && d.plan.editing && d.plan.export != nil && p.detailProblem() == "":
-			p.paintPlanEdit(stage)
 		default:
 			cursor := d.top
 			p.keysPaint.words = "↑↓ read · esc back"
