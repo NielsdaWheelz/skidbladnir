@@ -315,12 +315,8 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		p.paintTranscript(stage)
 		return lines, nil
 	case stashOverlay:
-		if p.stashPicker.confirmation == "review" {
-			p.paintStashReview(stage)
-		} else {
-			drawPage(p.stashPage(), p.stashPicker.row, 0)
-			p.keysPaint.words = "↑↓ choose · enter restore · d delete · esc back"
-		}
+		drawPage(p.stashPage(), p.stashPicker.row, 0)
+		p.keysPaint.words = "↑↓ choose · enter restore · d delete · esc back"
 		return lines, nil
 	}
 	if p.child != nil && p.focus == passageEditor && overlay == noOverlay {

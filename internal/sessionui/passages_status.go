@@ -9,9 +9,6 @@ import (
 func (s statusOperation) receiptOperation() statusOperation { return s }
 
 func (p *passageView) leaveStatusQuestion() {
-	if p.stashPicker != nil {
-		p.stashPicker.confirmation = ""
-	}
 	if d := p.terminalDrawer; d != nil && d.mode == "listener-confirm" {
 		d.mode = "listeners"
 	}
@@ -32,12 +29,6 @@ func (p *passageView) statusForeground() statusForeground {
 		case "listener-wait":
 			return statusWorking{"checking terminal listeners…"}
 		}
-	}
-	if s := p.stashPicker; s != nil && s.confirmation != "" {
-		if s.confirmation == "review" {
-			return statusQuestion{text: "restore this stash here?", yes: "enter", bodyFits: p.height >= 10}
-		}
-		return statusQuestion{text: fmt.Sprintf("delete stash %d?", s.row+1), yes: "enter", bodyFits: p.height >= readerRows}
 	}
 	if p.diff != nil {
 		return p.diff.statusForeground()
