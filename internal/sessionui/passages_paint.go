@@ -209,11 +209,14 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		return lines, nil
 	case outputOverlay:
 		a := p.outputActions
-		page, keys := p.outputActionPage()
+		page, keys := p.outputActionPage(p.textW, height)
 		p.keysPaint.words = keys
 		room := max(1, height-pageBody)
 		offset := min(a.top, max(0, len(page.more[a.row])+1-room))
 		top := pageTop(page, page.lineAt(a.row)+offset, room)
+		if _, command := a.shell(); command && p.browser.bar != nil {
+			top = page.lineAt(a.row)
+		}
 		drawRows(pageFrame(page, a.row, top, p.textW, height))
 		return lines, nil
 	case attachmentPreviewOverlay:

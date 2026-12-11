@@ -8,12 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Keep the displayed offer fixed until the user chooses it, even if a page refresh arrives.
@@ -37,35 +40,47 @@ func (a *passageOutputActions) count() int {
 	return len(a.block.Templates) + len(a.block.ShellCommands) + len(a.block.LinkedFiles)
 }
 
-func (p *passageView) outputActionPage() (pageContent, string) {
+func (a *passageOutputActions) shell() (api.ReviewShellCommand, bool) {
+	i := a.row - len(a.block.Templates)
+	if i < 0 || i >= len(a.block.ShellCommands) {
+		return api.ReviewShellCommand{}, false
+	}
+	return a.block.ShellCommands[i], true
+}
+
+func (p *passageView) outputActionPage(width, height int) (pageContent, string) {
 	a := p.outputActions
 	page := pageContent{title: "output actions", more: make(map[int][]line, 1)}
 	keys := "esc back"
-	add := func(label, detail, action string) {
+	add := func(label, action string, detail func() []string) {
 		at := len(page.rows)
 		page.rows = append(page.rows, line{{text: displaytext.SingleLine(label)}})
 		if at == a.row {
-			paragraphs := []string{detail}
-			if notice := a.block.LinkedFileNotice; notice != "" {
-				paragraphs = append(paragraphs, "", notice)
-			}
-			page.more[at] = pageTextRows(wrappedParagraphs(paragraphs, p.textW-2))
+			page.more[at] = pageTextRows(detail())
 			keys = action + " · esc back"
 		}
 	}
 	for _, template := range a.block.Templates {
-		add(template.Label, template.Text, "ctrl+y use template")
+		add(template.Label, "ctrl+y use template", func() []string { return wrapped(template.Text, width-2) })
 	}
 	for _, command := range a.block.ShellCommands {
-		add("terminal command · "+command.Checkout, command.Command, "enter run in terminal")
+		add("terminal command · "+command.Checkout, "enter review run", func() []string {
+			return strings.Split(ansi.Hardwrap(strconv.Quote(command.Command), max(1, width-2), true), "\n")
+		})
 	}
 	for _, link := range a.block.LinkedFiles {
-		add("linked file", link.Label, "enter inspect file")
+		add("linked file", "enter inspect file", func() []string {
+			paragraphs := []string{link.Label}
+			if notice := a.block.LinkedFileNotice; notice != "" {
+				paragraphs = append(paragraphs, "", notice)
+			}
+			return wrappedParagraphs(paragraphs, width-2)
+		})
 	}
 	if a.count() > 1 {
 		keys += " · ↑↓ choose"
 	}
-	if len(page.more[a.row])+1 > p.height-pageBody {
+	if len(page.more[a.row])+1 > height-pageBody {
 		keys += " · pgup/pgdn read"
 	}
 	return page, keys
@@ -83,7 +98,7 @@ func (p *passageView) outputActionKey(key string) tea.Cmd {
 		}
 		a.row, a.top = max(0, min(a.count()-1, a.row+step)), 0
 	case "pgup", "pgdown":
-		page, _ := p.outputActionPage()
+		page, _ := p.outputActionPage(p.textW, p.height)
 		room := max(1, p.height-pageBody)
 		last := max(0, len(page.more[a.row])+1-room)
 		a.top = min(max(0, min(a.top, last)+pageReadStep(key, room)), last)
@@ -91,6 +106,10 @@ func (p *passageView) outputActionKey(key string) tea.Cmd {
 		// Inserting focuses the composer. Repeating its key must never submit the draft.
 		template := a.row < len(a.block.Templates)
 		if template != (key == "ctrl+y") {
+			return nil
+		}
+		if command, ok := a.shell(); ok {
+			p.askOutputShell(a, command)
 			return nil
 		}
 		p.outputActions = nil
@@ -110,11 +129,6 @@ func (p *passageView) outputActionKey(key string) tea.Cmd {
 				if slices.Contains(current.Templates, t) {
 					return p.useOutputTemplate(t)
 				}
-			} else {
-				b := a.block.ShellCommands[a.row-len(a.block.Templates)]
-				if slices.Contains(current.ShellCommands, b) {
-					return p.runOutputShell(api.ReviewShellRun{Target: a.target, Epoch: a.epoch, Block: b})
-				}
 			}
 		}
 		p.fail("this output changed · select it again")
@@ -122,24 +136,53 @@ func (p *passageView) outputActionKey(key string) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) runOutputShell(request api.ReviewShellRun) tea.Cmd {
-	if p.live == nil || p.browser == nil {
+func (p *passageView) askOutputShell(a *passageOutputActions, command api.ReviewShellCommand) {
+	if p.live == nil {
 		p.fail("reopen the live conversation to run this command")
-		return nil
+		return
 	}
 	source := *p.live
 	peer := p.browser.peerIndex(source.Address.Host)
-	if peer < 0 || p.browser.peers[peer].LifecycleAuthority == nil {
+	if peer < 0 || !p.browser.peers[peer].OK || p.browser.peers[peer].LifecycleAuthority == nil {
 		p.fail("host authority unavailable · refresh the conversation")
-		return nil
+		return
 	}
-	caps := *p.browser.peers[peer].LifecycleAuthority
+	host := p.browser.peers[peer].LifecycleAuthority.HostIdentity
+	route := p.client.CurrentRoute(source.Address.Host)
 	b, managed := source.Binding.(api.ManagedBinding)
-	if !source.Valid() || !managed || b.Epoch != request.Epoch || b.Conversation != request.Target.Thread || b.Account.Scope() != request.Target.Account || caps.Host != source.Address.Host || caps.Enrollment != source.Address.Enrollment {
+	if !source.Valid() || !managed || b.Epoch != a.epoch || b.Conversation != a.target.Thread || b.Account.Scope() != a.target.Account ||
+		host.Host != source.Address.Host || host.Enrollment != source.Address.Enrollment || !api.ValidUUID(string(host.StoreIncarnation)) || route == "" {
 		p.fail("command source changed · reopen the live conversation")
-		return nil
+		return
 	}
-	q := api.ReviewedShell{Source: source, Run: request}
+	request := api.ReviewedShell{Source: source, Run: api.ReviewShellRun{Target: a.target, Epoch: a.epoch, Block: command}}
+	p.askInBar(&question{verb: "run", check: func(m *model) barFacts {
+		current := p.selectedOutputBlock()
+		now, _ := a.shell()
+		if p.outputActions != a || p.terminalDrawer != nil || current == nil || current.ID != a.block.ID || current.Source != a.block.Source || now != command ||
+			!slices.Contains(current.ShellCommands, command) || !p.workScope(a.target, a.epoch) || p.live == nil || *p.live != source {
+			return barFacts{ended: statusFailure{"this output changed · select it again"}}
+		}
+		i := m.peerIndex(source.Address.Host)
+		if i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil || m.peers[i].LifecycleAuthority.HostIdentity != host ||
+			p.client.CurrentRoute(source.Address.Host) != route || !p.legacyActionsAllowed() {
+			return barFacts{ended: statusFailure{"command host changed · reopen the live conversation"}}
+		}
+		left, top, width, height := m.stage()
+		page, _ := p.outputActionPage(width, height)
+		f := barFacts{subject: "in terminal", evidence: []string{"checkout ‹" + command.Checkout + "›"}, grant: fmt.Sprintf("%d,%d %dx%d", left, top, width, height)}
+		if p.width != width || p.height != height || !p.fitsStage() || len(page.more[a.row])+1 > height-pageBody || slices.ContainsFunc(page.more[a.row], func(row line) bool { return row.width() > width-2 }) {
+			f.why = "widen to run"
+		}
+		return f
+	}, perform: func(*model) tea.Cmd {
+		p.outputActions = nil
+		return p.dispatchOutputShell(request, host.StoreIncarnation)
+	}})
+}
+
+func (p *passageView) dispatchOutputShell(q api.ReviewedShell, store api.StoreIncarnation) tea.Cmd {
+	source, request := q.Source, q.Run
 	d := p.newTerminalDrawer()
 	d.mode = "running-command"
 	return func() tea.Msg {
@@ -150,7 +193,7 @@ func (p *passageView) runOutputShell(request api.ReviewShellRun) tea.Cmd {
 			return event
 		}
 		path := filepath.Join(p.stateDir, "reviewed-shells", fmt.Sprintf("%x", sha256.Sum256(raw)))
-		key, existing, err := reviewedShellKey(d.ctx, path, caps.StoreIncarnation)
+		key, existing, err := reviewedShellKey(d.ctx, path, store)
 		if err != nil {
 			event.err = err
 			return event
@@ -160,7 +203,7 @@ func (p *passageView) runOutputShell(request api.ReviewShellRun) tea.Cmd {
 		if existing {
 			r, err = p.client.ReviewedShell(d.ctx, source.Address, key, nil)
 			var f *fleetclient.Failure
-			put = key.Incarnation == caps.StoreIncarnation && (err == nil && !r.Historical && !r.Paused && r.Input == "pending" || errors.As(err, &f) && f.Code == "OperationUnobserved")
+			put = key.Incarnation == store && (err == nil && !r.Historical && !r.Paused && r.Input == "pending" || errors.As(err, &f) && f.Code == "OperationUnobserved")
 		}
 		if put {
 			r, err = p.client.ReviewedShell(d.ctx, source.Address, key, &q)
@@ -173,7 +216,7 @@ func (p *passageView) runOutputShell(request api.ReviewShellRun) tea.Cmd {
 		}
 		ack := func() { acknowledgeReviewedShell(p.ctx, path, key) }
 		var missing *fleetclient.Failure
-		if key.Incarnation != caps.StoreIncarnation && errors.As(err, &missing) && missing.Code == "OperationUnobserved" {
+		if key.Incarnation != store && errors.As(err, &missing) && missing.Code == "OperationUnobserved" {
 			event.shellResult = &reviewedShellResult{note: "host was restored · original command outcome unknown", key: key, forget: ack}
 			return event
 		}
