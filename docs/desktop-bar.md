@@ -702,6 +702,15 @@ both fixture and checkout cleaned up.
 - green `skid-bar7-plain-worktree-green-c0b6ccee-53addd15`, receipt sha256
   `a43fd8fb90ac1019b6e2352e6e74e5275b4567cdfbb7c777d87aa0db7ea20eba`.
 
+the `3323eaf3` copy successor names the saved lifecycle operation in both
+the heading and enter hint. choosing a wake time still opens the editor.
+delete still means review, then a separate named confirmation. the signed
+live visibility and headless restore journeys and app-only delete all
+passed on that exact app and tmux pair. the 90 input samples reached first
+feedback in at most 183.9 ms. both cleanups passed for all three journeys.
+reopened `skid-bar15-saved-verbs-mac-3323eaf3/evidence.sha256`, sha256
+`371fef236b1083cd13c747d14212a39249a334927a0ff9753041ef1c56b77f4b`.
+
 ## 11. acceptance
 
 1. outside the transcript's provider questions, no skid question paints anywhere but the three bar rows, at 80×24, 120×40 and 170×36.

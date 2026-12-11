@@ -23,7 +23,7 @@ up. receipt `skid-bar-native-archive-0174-c4488059-cdade856` sha256
 qualify these controls on macbook with isolated signed fixtures:
 
 - archive two real codex conversations in one disposable account. change the displayed archive after asking and check that no write follows. ask again on the correct archive, prove the painted enter deletes exactly that archive, and retain its sibling and the exact receipt.
-- qualify restoring the exact retired app archive. the
+- repeat restore with the native terminal server still present. the
   [writer-replacement proof](live-visibility-replacement.md) is separate.
 
 the isolated `c4488059` macbook runs passed two real owner journeys. bulk
@@ -60,5 +60,14 @@ the four live effects replayed on `c0b6ccee`. first feedback took at most
 is not the first-feedback measure. reopened
 `skid-bar10-live-visibility-c0b6ccee-92c4e9b8` receipt sha256
 `0c85f8fa15dff1e87f422287ed204eda7546d3f4f6f63cf9dd265357df5b0640`.
+
+the headless signed fixture archived and restored the exact retired app.
+no writer opened. ten open and ten cancel samples were at most 178.7 ms.
+both cleanups passed. reopened
+`skid-bar10-live-visibility-restore-a9f10587-2078bfcf` receipt sha256
+`5b21ce68a039e8af7ce97ffb42b1f2075d40323ea65ed86c15386b2fa84534ff`.
+with the terminal server present, the prior archive setup returned
+`LifecycleUnavailable` before the restore UI ran. this does not prove
+either a restore failure or the specific ownership check involved.
 
 local probes cover early native delete, changed archive and bulk evidence, exact preview return custody and unbound filter input. the [bounded refinement](../models/SavedHistoryBar.tla) exhausted 548 states in tlc `ee917f6`. its early, stale and late-preview weakenings violate their named conditions and its witness reaches a delete. row revisions stand for desktop observations, not independent host races. the host's native admissibility and provider effects remain live checks.
