@@ -149,7 +149,7 @@ func (p *passageView) useReadingButton(b readingButton) tea.Cmd {
 	case "request":
 		if row.Step != nil && p.pendingPageCurrent() && p.latest.Epoch == b.scope.epoch &&
 			slices.ContainsFunc(p.latest.Awaiting.Requests, func(q api.Request) bool { return q.Handle == row.Step.Request }) {
-			p.readerFocus = readerFocus{focus: passagePending, item: pendingID{kind: pendingRequest, id: row.Step.Request}}
+			p.readerFocus = readerFocus{focus: passagePending, item: p.pendingID(pendingRequest, row.Step.Request)}
 		}
 		return nil
 	}

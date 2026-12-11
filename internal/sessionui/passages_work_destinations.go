@@ -65,13 +65,13 @@ func (p *passageView) visitWork(visit passageWorkVisit) tea.Cmd {
 			if visit.request != "" {
 				for _, request := range p.latest.Awaiting.Requests {
 					if request.Handle == visit.request {
-						p.readerFocus = readerFocus{focus: passagePending, item: pendingID{kind: pendingRequest, id: request.Handle}}
+						p.readerFocus = readerFocus{focus: passagePending, item: p.pendingID(pendingRequest, request.Handle)}
 						return nil
 					}
 				}
 				for _, question := range p.latest.Awaiting.MessageQuestions {
 					if question.ID == visit.request {
-						p.readerFocus = readerFocus{focus: passagePending, item: pendingID{kind: pendingMessageQuestion, id: question.ID}}
+						p.readerFocus = readerFocus{focus: passagePending, item: p.pendingID(pendingMessageQuestion, question.ID)}
 						return nil
 					}
 				}
