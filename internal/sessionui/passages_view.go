@@ -504,10 +504,6 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if p.activeOverlay() == diffOverlay {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
-			if p.diff.basePicker != nil {
-				_, command := p.diff.Update(msg)
-				return p, command
-			}
 			if p.diff.quote != nil {
 				_, cmd := p.diff.Update(msg)
 				return p, cmd
@@ -548,10 +544,7 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			_, command := p.diff.Update(msg)
 			return p, command
 		case tea.PasteMsg:
-			if p.diff.basePicker != nil || p.diff.quote != nil {
-				_, cmd := p.diff.Update(msg)
-				return p, cmd
-			}
+			return p, nil
 		case filePreviewClosed:
 			_, command := p.diff.Update(msg)
 			return p, command

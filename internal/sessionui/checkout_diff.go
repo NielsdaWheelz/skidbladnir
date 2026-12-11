@@ -128,7 +128,6 @@ type checkoutDiff struct {
 	basePref   string
 
 	quote      *codeQuote
-	quoteHits  []fieldHit
 	quoteOffer string             // composer the host can add lines to: "draft", "note" or none
 	marks      []codeMark         // notes of captured or saved quotes shown beneath their lines
 	saved      *api.ReviewComment // this reader shows a chip's saved copy, not a source
@@ -159,13 +158,14 @@ type checkoutDiff struct {
 }
 
 type checkoutMore struct {
-	operation statusOperation
-	base      string
-	cursor    string
-	first     bool
-	view      *checkoutDiff
-	page      api.ReviewPage
-	err       error
+	operation  statusOperation
+	base       string
+	cursor     string
+	first      bool
+	view       *checkoutDiff
+	page       api.ReviewPage
+	err        error
+	comparison *diffComparison
 }
 
 func (m *checkoutDiff) bodyBounds() (start, end int) {
@@ -213,12 +213,17 @@ func (m *checkoutDiff) fetchBase(base, cursor string) tea.Cmd {
 	m.readOperation = operation
 	request := m.request
 	request.Cursor, request.DiffBase = cursor, base
+	var comparison *diffComparison
+	if base == "list" && m.owner != nil {
+		p := m.owner
+		comparison = &diffComparison{readerQuestion{p, p.tenantKey(), p.latest.Epoch, p.focus, p.activeOverlay()}, m.readStamp()}
+	}
 	if request.Kind == "edits" {
 		request.Latest = cursor == ""
 	}
 	return func() tea.Msg {
 		page, err := m.read(request)
-		return checkoutMore{operation: operation, view: m, page: page, err: err, base: base, cursor: cursor, first: cursor == ""}
+		return checkoutMore{operation: operation, view: m, page: page, err: err, base: base, cursor: cursor, first: cursor == "", comparison: comparison}
 	}
 }
 
@@ -268,7 +273,7 @@ func (m *checkoutDiff) Update(message tea.Msg) (view tea.Model, next tea.Cmd) {
 			return m, nil
 		case tea.MouseMsg:
 			click, ok := input.(tea.MouseClickMsg)
-			first, end := picker.bounds(m)
+			first, end := m.bodyBounds()
 			if ok && click.Button == tea.MouseLeft && !m.loading && click.Y >= first && click.Y < end {
 				matches := picker.matches()
 				at := max(0, picker.at-(end-first)+1) + click.Y - first
@@ -284,12 +289,6 @@ func (m *checkoutDiff) Update(message tea.Msg) (view tea.Model, next tea.Cmd) {
 		case tea.KeyPressMsg:
 			return m, m.quoteKey(msg)
 		case tea.PasteMsg:
-			if q := m.quote; q.noting && q.sent == nil {
-				if q.note.paste(msg.Content) && m.owner != nil {
-					m.owner.browser.selectField(nil)
-				}
-				m.reveal()
-			}
 			return m, nil
 		case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 			m.quotePointer(msg.(tea.MouseMsg))
@@ -312,7 +311,7 @@ func (m *checkoutDiff) Update(message tea.Msg) (view tea.Model, next tea.Cmd) {
 		}
 		return m, nil
 	case checkoutMore:
-		if msg.view != m {
+		if msg.view != m || msg.operation != m.readOperation {
 			return m, nil
 		}
 		m.loading = false
@@ -321,7 +320,16 @@ func (m *checkoutDiff) Update(message tea.Msg) (view tea.Model, next tea.Cmd) {
 			m.loadError = reviewError(msg.err)
 			return m, nil
 		}
+		if m.owner != nil && m.request.Kind == "workspace-diff" &&
+			(msg.page.WorkspaceCWD != m.workspace || msg.base != "list" && !comparisonLoaded(msg.base, msg.page.DiffBase)) {
+			m.loadError = "the source did not confirm this comparison"
+			return m, nil
+		}
 		if msg.base == "list" {
+			if m.owner != nil {
+				m.askBase(msg.comparison, msg.page.DiffRefs)
+				return m, nil
+			}
 			m.basePicker = &diffBasePicker{refs: append([]string{"", "automatic"}, msg.page.DiffRefs...), query: readerQuery("", 0)}
 			m.basePicker.at = max(0, slices.Index(m.basePicker.refs, m.request.DiffBase))
 
@@ -337,7 +345,17 @@ func (m *checkoutDiff) Update(message tea.Msg) (view tea.Model, next tea.Cmd) {
 					m.windowStatus().fail("could not remember this comparison")
 				}
 			}
-			m.book, m.cursor = capturedPage(msg.page), msg.cursor
+			book := capturedPage(msg.page)
+			if m.owner != nil && m.request.Kind == "workspace-diff" && len(m.book.page.Blocks) != 0 {
+				old := m.book.page.Blocks[m.book.top.block].Source
+				if i := slices.IndexFunc(book.page.Blocks, func(b api.ReviewBlock) bool {
+					s := b.Source
+					return s.Worktree == old.Worktree && s.NewPath == old.NewPath && s.OldPath == old.OldPath
+				}); i >= 0 {
+					book.top, book.anchor, book.caret = bookPos{block: i}, bookPos{block: i}, bookPos{block: i}
+				}
+			}
+			m.book, m.cursor = book, msg.cursor
 			m.requote()
 			return m, nil
 		}
@@ -521,7 +539,6 @@ type paintedCheckout struct {
 
 func (m *checkoutDiff) paint(editor bool, hintRoom int) paintedCheckout {
 	m.copyButton = false
-	m.quoteHits = nil
 	start, end := m.bodyBounds()
 	paint := paintedCheckout{stagePaint: stagePaint{rows: make([]string, max(0, end))}}
 	if m.width < 5 || start >= end {
@@ -601,12 +618,7 @@ func (m *checkoutDiff) paint(editor bool, hintRoom int) paintedCheckout {
 	m.rows, m.rowsY = nil, nil
 	for y, shown := range m.screen() {
 		if shown.inserted {
-			if shown.editor != nil {
-				m.quoteHits = shown.editor.fieldHits(m.quoteHits, 0, y+start)
-				lines[y+start] = m.ground.renderLine(shown.editor)
-			} else {
-				lines[y+start] = shown.text
-			}
+			lines[y+start] = shown.text
 			continue
 		}
 		row := shown.span
@@ -707,7 +719,6 @@ func (m *checkoutDiff) paint(editor bool, hintRoom int) paintedCheckout {
 	} else if strings.TrimSpace(paint.hints) == "" {
 		paint.hints = " ↑↓ scroll · esc back"
 	}
-	paint.caret = m.ground.fieldCaret(m.quoteHits)
 	return paint.clipped(m.width)
 }
 
@@ -721,7 +732,6 @@ func (paint paintedCheckout) clipped(width int) paintedCheckout {
 func (m *checkoutDiff) stagePointer(pointer func(tea.MouseMsg) tea.Cmd) func(tea.MouseMsg) tea.Cmd {
 	top, blocks := m.book.top, m.book.page.Blocks
 	base, quote := m.basePicker, m.quote
-	noting := quote != nil && quote.noting
 	submitted := quote != nil && quote.sent != nil
 	var query string
 	var choice int
@@ -732,7 +742,7 @@ func (m *checkoutDiff) stagePointer(pointer func(tea.MouseMsg) tea.Cmd) func(tea
 		current := m.book.page.Blocks
 		if top != m.book.top || len(blocks) != len(current) || len(blocks) != 0 && &blocks[0] != &current[0] ||
 			base != m.basePicker || quote != m.quote || base != nil && (base.at != choice || base.query.text() != query) ||
-			quote != nil && (quote.noting != noting || (quote.sent != nil) != submitted) {
+			quote != nil && (quote.sent != nil) != submitted {
 			m.owner.browser.discardMouse = true
 			m.drag = false
 			if quote != nil {
