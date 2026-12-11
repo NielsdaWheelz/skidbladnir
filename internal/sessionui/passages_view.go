@@ -949,9 +949,6 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			}
 			return p, nil
 		case workspaceOverlay:
-			if picker := p.workspacePicker; !picker.chooseSource {
-				picker.path.paste(event.Content)
-			}
 			return p, nil
 		case transcriptOverlay:
 			return p, nil

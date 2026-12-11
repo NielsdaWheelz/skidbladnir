@@ -71,7 +71,7 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	// The terminal may still show this frame while a later layout is pending.
 	panelHits, pendingHits, panelX, panelWidth := p.panelHits, p.pendingHits, p.startX, p.textW
 	focus, composerHit, panelFieldHits := p.readerFocus, p.composerHit, p.panelFieldHits
-	history, thread, workspace := p.inputHistory, p.threadPicker, p.workspacePicker
+	history, thread := p.inputHistory, p.threadPicker
 	panel := p.work
 	var workHits map[int]func() tea.Cmd
 	if panel != nil {
@@ -96,8 +96,6 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 			current = current && history == p.inputHistory
 		case threadPickerOverlay:
 			current = current && thread == p.threadPicker && thread.history == nil && thread.watchPull == ""
-		case workspaceOverlay:
-			current = current && workspace == p.workspacePicker && !workspace.chooseSource
 		}
 		p.fieldMouseHandled = !current && paintedField.marker != nil ||
 			current && (overlay == noOverlay && p.composerPointer(msg, composerHit) ||
