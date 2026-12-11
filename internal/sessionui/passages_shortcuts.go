@@ -1,15 +1,12 @@
 package sessionui
 
 import (
-	"cmp"
 	"reflect"
 	"slices"
 	"strings"
-	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
@@ -17,30 +14,125 @@ import (
 // a vanished offer, but it cannot select its replacement for the user.
 type passageCommand struct {
 	id, name, label, owner, reason, help string
-	key                                  string
 	offer                                *api.ReviewAvailableAction
 	takesArgs, showOwner                 bool
 	run                                  func(string) tea.Cmd
 }
 
-type passageCommandMenu struct {
-	query         field
-	choice        string
-	selectedOffer *api.ReviewAvailableAction
-	target        *api.ReviewTarget
-	epoch, root   string
-}
-
 func (p *passageView) openCommands() tea.Cmd {
 	p.browser.status.begin()
-	menu := &passageCommandMenu{epoch: p.latest.Epoch, root: p.latest.CurrentRoot}
-	if p.latest.Target != nil {
-		target := *p.latest.Target
-		menu.target = &target
+	pick := &slot{kind: pickSlot}
+	words := &slot{kind: textSlot, label: "with", placeholder: "words", steps: true}
+	slots := []*slot{pick, words}
+	root := p.latest.CurrentRoot
+	commands := make(map[string]passageCommand)
+	var options []barOption
+	for _, c := range p.commands() {
+		label := c.label
+		if c.showOwner {
+			label += " · " + c.owner
+		}
+		option := barOption{key: c.id, label: label, search: c.name, refusal: c.reason}
+		options = append(options, option)
+		commands[option.key] = c
+		if pick.selected.key == "" && c.reason == "" {
+			pick.selected = option
+		}
+		// These spellings offer the same typed command, not a passthrough.
+		var alias string
+		switch c.id {
+		case "side":
+			alias = "btw"
+		case "usage":
+			alias = "usage-limits"
+		}
+		if alias != "" {
+			option.key, option.search, option.label = "alias:"+alias, alias, label+" · /"+alias
+			options = append(options, option)
+			commands[option.key] = c
+		}
 	}
-	p.commandsMenu = menu
-	p.chooseCommand()
+	literal := p.focus == passageEditor && p.answer == nil && p.child == nil
+	q := &question{verb: "run", slot: pick}
+	var selected passageCommand
+	var previous string
+	q.check = func(*model) barFacts {
+		f := barFacts{options: options, why: "choose a command"}
+		if literal {
+			label := "insert /" + pick.query
+			f.options = append(slices.Clone(options), barOption{key: "literal", label: label})
+		}
+		pick.steps, q.slots = false, nil
+		if pick.selected.key == "literal" {
+			f.why = p.commandProblem(passageCommand{id: "literal"}, root)
+			return f
+		}
+		if c, ok := commands[pick.selected.key]; ok {
+			selected = c
+			if previous != pick.selected.key {
+				previous = pick.selected.key
+				words.editor().replace("")
+			}
+			if c.takesArgs {
+				pick.steps, q.slots = true, slots
+			}
+			f.why = p.commandProblem(c, root)
+			if q.slot == words {
+				f.subject, f.options = options[pick.index(options)].label, nil
+				f.note = c.help
+			} else if words.text() != "" {
+				f.evidence = []string{"with " + words.text()}
+			}
+		}
+		return f
+	}
+	q.perform = func(m *model) tea.Cmd {
+		if pick.selected.key == "literal" {
+			return p.insertText("/" + pick.query)
+		}
+		arg := words.text()
+		cmd := selected.run(arg)
+		if arg != "" && cmd == nil && m.bar == nil &&
+			(selected.offer == nil || p.work == nil || p.work.confirm == nil || !reflect.DeepEqual(p.work.confirm.offer, *selected.offer)) {
+			// No owner accepted the words. Keep them in this same question.
+			m.bar = q
+		}
+		return cmd
+	}
+	p.askInBar(q)
 	return nil
+}
+
+func (p *passageView) commandProblem(c passageCommand, root string) string {
+	if c.id == "detach" {
+		return ""
+	}
+	if p.answer != nil {
+		return "answer still open · esc returns to it"
+	}
+	recovery := c.name == "check-control" || c.name == "check-delivery" || c.name == "check-side"
+	if p.local.Switch != nil && !recovery {
+		switch c.id {
+		case "switch", "messages", "model", "find", "copy", "copy-last", "export", "save-feedback":
+		default:
+			return p.switchNotice()
+		}
+	}
+	if c.id == "literal" {
+		if p.focus == passageEditor && p.child == nil {
+			return ""
+		}
+		return "draft changed · reopen commands"
+	}
+	if c.takesArgs && root != p.latest.CurrentRoot {
+		return "workspace changed · reopen commands"
+	}
+	for _, current := range p.commands() {
+		if current.id == c.id && reflect.DeepEqual(current.offer, c.offer) {
+			return current.reason
+		}
+	}
+	return "command changed · reopen commands"
 }
 
 func (p *passageView) composerEmpty() bool {
@@ -121,7 +213,7 @@ func (p *passageView) commands() []passageCommand {
 	add("terminal", "host terminal", main, p.openHostTerminal)
 	add("child", "child agent", main, p.ask)
 	if main && p.latest.EnvironmentID != "" && slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
-		list = append(list, passageCommand{id: "side", name: "side", label: "side chat · /btw", owner: "skid", help: "optional question · opens a separate conversation", reason: p.sideChatProblem(composerDraft{}), takesArgs: true, run: func(text string) tea.Cmd { return p.submitSideChat(nil, text) }})
+		list = append(list, passageCommand{id: "side", name: "side", label: "side chat", owner: "skid", help: "optional question · opens a separate conversation", reason: p.sideChatProblem(composerDraft{}), takesArgs: true, run: func(text string) tea.Cmd { return p.submitSideChat(nil, text) }})
 	}
 	if chat {
 		label := "quick message"
@@ -134,7 +226,11 @@ func (p *passageView) commands() []passageCommand {
 	add("visibility", "visibility", chat && p.latest.Conversation != nil && p.latest.Lifecycle != nil, p.openVisibility)
 	add("queue", "queued inputs", main, p.openQueue)
 	add("history", "prompt history", main && !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability), p.openInputHistory)
-	add("switch", "check provider switch", p.local.Switch != nil, p.openSwitch)
+	if p.local.Switch != nil {
+		add("switch", "check provider switch", true, p.openSwitch)
+	} else {
+		add("switch", "switch provider", len(p.switchOptions()) != 0, p.openSwitch)
+	}
 	check := func(name, label, action string, run func() tea.Cmd) {
 		list = append(list, passageCommand{id: name + ":" + action, name: name, label: label, owner: "skid", run: func(string) tea.Cmd { return run() }})
 	}
@@ -151,31 +247,6 @@ func (p *passageView) commands() []passageCommand {
 	add("restore-words", "restore pending follow-up", editable && p.canRestoreFollowUp(), p.restoreFollowUp)
 	add("withdraw", "withdraw pending draft", main && p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed, p.cancelPending)
 	add("detach", "detach", true, p.detach)
-	for i := range list {
-		c := &list[i]
-		if c.id == "detach" && p.terminalDrawer == nil {
-			c.key = "ctrl+] d"
-		}
-		if p.answer != nil || p.work != nil {
-			continue
-		}
-		switch c.id {
-		case "live":
-			c.key = "ctrl+end"
-		case "find":
-			c.key = "ctrl+f"
-		case "attach":
-			c.key = attachmentChord
-		case "pr":
-			c.key = "option+#"
-		case "withdraw":
-			c.key = withdrawChord
-		case "history":
-			if p.focus == passageEditor {
-				c.key = "ctrl+r"
-			}
-		}
-	}
 	if main {
 		native := p.providerCommands()
 		for i := range native {
@@ -206,133 +277,6 @@ func commandAlias(name string) string {
 	}
 }
 
-func (p *passageView) commandMatches() ([]passageCommand, string) {
-	menu := p.commandsMenu
-	if menu == nil {
-		return nil, ""
-	}
-	query := strings.TrimSpace(menu.query.text())
-	name, arg := query, ""
-	if cut := strings.IndexFunc(query, unicode.IsSpace); cut >= 0 {
-		name, arg = query[:cut], strings.TrimSpace(query[cut:])
-	}
-	name = commandAlias(name)
-	var exact, fuzzy, label []passageCommand
-	for _, c := range p.commands() {
-		switch {
-		case strings.EqualFold(name, c.name) && (arg == "" || c.takesArgs):
-			exact = append(exact, c)
-		case (arg == "" || c.takesArgs) && commandSubsequence(c.name, name):
-			fuzzy = append(fuzzy, c)
-		case strings.Contains(strings.ToLower(c.label), strings.ToLower(query)):
-			label = append(label, c)
-		}
-	}
-	rows := slices.Concat(exact, fuzzy, label)
-	if p.focus == passageEditor && p.answer == nil && p.child == nil {
-		rows = append(rows, passageCommand{id: "literal", name: "literal", label: "insert as text", owner: "draft", run: func(string) tea.Cmd { return p.insertText("/" + menu.query.text()) }})
-	}
-	return rows, arg
-}
-
-func commandSubsequence(name, query string) bool {
-	remaining := []rune(strings.ToLower(query))
-	for _, ch := range strings.ToLower(name) {
-		if len(remaining) == 0 {
-			break
-		}
-		if remaining[0] == ch {
-			remaining = remaining[1:]
-		}
-	}
-	return len(remaining) == 0
-}
-
-func (p *passageView) chooseCommand() {
-	rows, _ := p.commandMatches()
-	p.commandsMenu.choice, p.commandsMenu.selectedOffer = "", nil
-	if len(rows) > 0 {
-		p.commandsMenu.choice, p.commandsMenu.selectedOffer = rows[0].id, rows[0].offer
-	}
-}
-
-func (p *passageView) commandPanel() *passagePanel {
-	menu := p.commandsMenu
-	rows, _ := p.commandMatches()
-	panel := &passagePanel{title: "commands /", titleField: &menu.query, hint: "type to filter · ↑↓ choose · enter run · esc back", choices: make(map[int]answerHit), fill: p.ground.raise}
-	for i, c := range rows {
-		lead := "  "
-		if c.id == menu.choice {
-			lead = "› "
-			panel.cursor = i
-			panel.status = cmp.Or(c.reason, c.help)
-		}
-		var detail []string
-		if c.key != "" {
-			detail = append(detail, c.key)
-		}
-		if c.showOwner {
-			detail = append(detail, c.owner)
-		}
-		if c.reason != "" {
-			detail = append(detail, "unavailable")
-		}
-		panel.rows = append(panel.rows, frameLine(line{{text: lead, role: quietRole}, {text: displaytext.SingleLine(c.label), bold: c.id == menu.choice}}, strings.Join(detail, " · "), p.textW))
-		panel.choices[i] = answerHit{command: c.id, menu: menu, nativeOffer: c.offer}
-	}
-	return panel
-}
-
-func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) tea.Cmd {
-	menu := p.commandsMenu
-	if menu == nil {
-		return nil
-	}
-	rows, arg := p.commandMatches()
-	for _, c := range rows {
-		if c.id != id {
-			continue
-		}
-		if c.id == "detach" {
-			p.commandsMenu = nil
-			return p.detach()
-		}
-		if p.answer != nil {
-			p.fail("answer still open · esc returns to it")
-			return nil
-		}
-		recovery := c.name == "check-control" || c.name == "check-delivery" || c.name == "check-side"
-		if p.local.Switch != nil && !recovery {
-			switch c.id {
-			case "switch", "messages", "model", "find", "copy", "copy-last", "export", "save-feedback":
-			default:
-				p.fail(p.switchNotice())
-				return nil
-			}
-		}
-		if c.reason != "" {
-			p.fail(c.reason)
-			return nil
-		}
-		if !reflect.DeepEqual(c.offer, painted) || !recovery && (!reflect.DeepEqual(p.latest.Target, menu.target) || menu.epoch != p.latest.Epoch || c.takesArgs && menu.root != p.latest.CurrentRoot) {
-			p.fail("conversation or command changed · reopen commands")
-			return nil
-		}
-		p.commandsMenu = nil
-		if c.id != "model" && c.id != "dismiss" {
-			p.answer, p.answerInputs = nil, nil
-		}
-		cmd := c.run(arg)
-		if arg != "" && c.takesArgs && cmd == nil && (c.offer == nil || p.work == nil || p.work.confirm == nil || !reflect.DeepEqual(p.work.confirm.offer, *c.offer)) {
-			// A synchronous refusal retains the words the person just typed.
-			p.commandsMenu = menu
-		}
-		return cmd
-	}
-	p.fail("command changed · choose it again")
-	return nil
-}
-
 // A palette command has no editor draft of its own. Preserve the person's
 // words on a definitive refusal before retiring the original action ID.
 func (p *passageView) keepRejectedCommand(id string, words []api.ReviewSegment) bool {
@@ -344,40 +288,6 @@ func (p *passageView) keepRejectedCommand(id string, words []api.ReviewSegment) 
 	}
 	p.fail(status + " · words in prompt stash")
 	return true
-}
-
-func (p *passageView) actionPanelKey(key tea.KeyPressMsg) tea.Cmd {
-	m := p.commandsMenu
-	if key.String() == "esc" && m.query.collapse() {
-		return nil
-	}
-	if input := m.query.key(tea.Key(key)); input.handled {
-		if input.changed {
-			p.chooseCommand()
-		}
-		return p.browser.fieldEffect(&m.query, input)
-	}
-	rows, _ := p.commandMatches()
-	i := slices.IndexFunc(rows, func(c passageCommand) bool { return c.id == m.choice })
-	switch key.String() {
-	case "esc", "ctrl+c", "ctrl+g":
-		p.commandsMenu = nil
-	case "enter":
-		if i >= 0 {
-			return p.runCommand(m.choice, m.selectedOffer)
-		}
-		p.fail("command changed · choose it again")
-	case "up", "down":
-		if len(rows) > 0 {
-			step := 1
-			if key.String() == "up" {
-				step = -1
-			}
-			n := max(0, min(len(rows)-1, i+step))
-			m.choice, m.selectedOffer = rows[n].id, rows[n].offer
-		}
-	}
-	return nil
 }
 
 func (p *passageView) detach() tea.Cmd { p.sendAfterEdit = nil; return p.leave }

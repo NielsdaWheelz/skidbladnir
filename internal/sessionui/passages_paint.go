@@ -69,7 +69,7 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 		}
 	}
 	// The terminal may still show this frame while a later layout is pending.
-	panelHits, pendingHits, panelX, panelWidth := p.panelHits, p.pendingHits, p.startX, p.textW
+	pendingHits, panelX, panelWidth := p.pendingHits, p.startX, p.textW
 	focus, composerHit, panelFieldHits := p.readerFocus, p.composerHit, p.panelFieldHits
 	history, thread, workspace := p.inputHistory, p.threadPicker, p.workspacePicker
 	panel := p.work
@@ -111,7 +111,6 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 		p.clickedRead = readingButtonAt(readButtons, mouse.X, mouse.Y)
 		p.pointerPainted = passageHitAt(hits, mouse.X, mouse.Y)
 		click, ok := msg.(tea.MouseClickMsg)
-		p.clickedAnswer = answerHit{}
 		p.clickedPending = pendingHit{}
 		p.clickedWork = nil
 		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth {
@@ -120,9 +119,6 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 		if ok && click.Button == tea.MouseLeft && overlay == workOverlay && active == workOverlay && panel == p.work &&
 			frameWidth == p.width && frameHeight == p.height && click.X >= panelX && click.X < panelX+panelWidth {
 			p.clickedWork = workHits[click.Y]
-		}
-		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && frameWidth == p.width && frameHeight == p.height && panelX == p.startX && panelWidth == p.textW && panelHits[click.Y].same(p.panelHits[click.Y]) {
-			p.clickedAnswer = panelHits[click.Y]
 		}
 		return nil
 	}
@@ -136,7 +132,7 @@ func (p *passageView) fitsStage() bool { return p.width >= readerColumns && p.he
 func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passageOverlay) ([]string, *tea.Cursor) {
 	transcriptHeight := 0
 	defer func() { p.setTranscriptHeight(transcriptHeight) }()
-	p.panelHits, p.panelFieldHits = nil, nil
+	p.panelFieldHits = nil
 	p.composerHit = composerHit{}
 	p.painted, p.pendingHits = nil, nil
 	p.keysPaint = passageKeys{}
@@ -337,7 +333,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		}
 	}
 	var panel *passagePanel
-	if overlay == commandsOverlay || overlay == messageQuestionOverlay {
+	if overlay == messageQuestionOverlay {
 		panel = p.bottomPanel()
 	}
 	bottom := height
@@ -425,7 +421,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		stage(bottom, p.ground.renderLine(frameLine(live, stop, p.textW)))
 	}
 	if p.child == nil || p.focus != passageEditor {
-		if overlay != commandsOverlay && overlay != modelOverlay && overlay != messageQuestionOverlay && p.window.WorkInspection == nil {
+		if overlay != modelOverlay && overlay != messageQuestionOverlay && p.window.WorkInspection == nil {
 			bottom = p.paintReadingActions(bottom, stage)
 		}
 		if p.window.OmittedBefore {

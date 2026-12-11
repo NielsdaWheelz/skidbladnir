@@ -82,7 +82,7 @@ func (p *passageView) statusConditions() []statusCondition {
 		add("project action", d.project.problem)
 		add("project actions", d.project.view.Problem)
 	}
-	if k := p.modelPicker; p.commandsMenu == nil && p.modelOpen() && (k.statusFailed || k.stale) {
+	if k := p.modelPicker; p.modelOpen() && (k.statusFailed || k.stale) {
 		add("model", k.status)
 	} else if panel := p.bottomPanel(); panel != nil && panel.statusFailed {
 		add("controls", panel.status)
