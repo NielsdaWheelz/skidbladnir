@@ -224,7 +224,7 @@ internal fun encodePassageAgentOptions(fork: PassageFork, cwd: String, enrollmen
     ))
 @Serializable private data class WorkspaceTrustInspect(val profile: String, val cwd: String, val launchId: String, val scratch: Boolean = false)
 
-@Serializable private data class AgentConversationsRequest(val profile: String, val cwd: String?, val query: String?, val shelf: String, val move: ConversationMove? = null)
+@Serializable private data class AgentConversationsRequest(val profile: String, val cwd: String?, val query: String?, val shelf: String, val move: ConversationMove? = null, val view: String? = null, val cursor: String? = null)
 @Serializable internal data class AgentLaunchReceipt(
     @kotlinx.serialization.SerialName("interface") val mode: String? = null,
     val launchId: String, val state: String, val target: BranchTarget? = null, val reason: String? = null,
@@ -337,10 +337,10 @@ internal object GatewayClient {
         return conversationCatalog(credential, request.scope.profile.encoded, request.cwd, request.query, request.shelf, move)
     }
 
-    suspend fun conversationCatalog(credential: MachineCredential, profile: String, cwd: String?, query: String, shelf: String, move: ConversationMove? = null): GatewayResult<RetainedConversations> {
+    suspend fun conversationCatalog(credential: MachineCredential, profile: String, cwd: String?, query: String, shelf: String, move: ConversationMove? = null, view: String? = null, cursor: String? = null): GatewayResult<RetainedConversations> {
         val result = call(
             credential, "POST", listOf("v1", "agent-conversations"),
-            productJson.encodeToString(AgentConversationsRequest(profile, cwd, query.trim().ifEmpty { null }, shelf, move)),
+            productJson.encodeToString(AgentConversationsRequest(profile, cwd, query.trim().ifEmpty { null }, shelf, move, view, cursor)),
             200, { it }, maximumResponseBytes = 1024 * 1024,
         )
         return when (result) {
@@ -496,7 +496,7 @@ internal object GatewayClient {
             .header("Skidbladnir-Machine", credential.machine.handle.encoded)
             .header("Skidbladnir-Passage-Protocol", "1")
             .header("Skidbladnir-Orchestration-Protocol", MANAGED_SESSION_PROTOCOL)
-            .header("Skidbladnir-Status-Protocol", "screen/1")
+            .header("Skidbladnir-Status-Protocol", "screen/2")
             .apply {
                 if (segments.firstOrNull() == "v2") {
                     header(LIFECYCLE_HEADER, LIFECYCLE_PROTOCOL)

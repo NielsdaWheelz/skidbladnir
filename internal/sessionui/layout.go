@@ -112,7 +112,7 @@ func (m *model) chrome() frame { return m.chromeFor(m.fold) }
 func (m *model) chromeFor(dialog fold) frame {
 	f := m.listBody()
 	f.live = m.shelfStart()
-	f.shelf = min(len(m.rows)-f.live, shelfRoom(f.body))
+	f.shelf = min(len(m.rows)-f.live, savedRowBudget(f.body))
 	if dialog.kind != foldNone {
 		f.shelf = min(f.shelf, 1)
 	}

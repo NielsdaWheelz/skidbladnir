@@ -49,23 +49,22 @@ func (target ReviewTarget) Address() Target {
 }
 
 type ReviewControls struct {
-	OrchestrationModes  []OrchestrationDeliveryMode `json:"orchestrationModes,omitempty"`
-	EnvironmentID       string                      `json:"environmentId,omitempty"`
-	Capabilities        []string                    `json:"capabilities,omitempty"`
-	SessionProtocol     string                      `json:"sessionProtocol,omitempty"`
-	Epoch               string                      `json:"epoch,omitempty"`
-	Editor              *ReviewEditor               `json:"editor,omitempty"`
-	PendingInteraction  *ReviewInteraction          `json:"pendingInteraction,omitempty"`
-	PendingInteractions []ReviewInteraction         `json:"pendingInteractions,omitempty"`
-	Target              ReviewTarget                `json:"target"`
-	Activity            string                      `json:"activity"`
-	CurrentRoot         string                      `json:"currentRoot,omitempty"`
-	EditorRevision      int64                       `json:"editorRevision,omitempty"`
-	AvailableModes      []string                    `json:"availableModes"`
-	UnavailableModes    map[string]string           `json:"unavailableModes,omitempty"`
-	Work                []ReviewWork                `json:"work,omitempty"`
-	AvailableActions    []ReviewAvailableAction     `json:"availableActions,omitempty"`
-	Commands            []ReviewCommand             `json:"commands,omitempty"`
+	OrchestrationModes []OrchestrationDeliveryMode `json:"orchestrationModes,omitempty"`
+	EnvironmentID      string                      `json:"environmentId,omitempty"`
+	Capabilities       []string                    `json:"capabilities,omitempty"`
+	SessionProtocol    string                      `json:"sessionProtocol,omitempty"`
+	Epoch              string                      `json:"epoch,omitempty"`
+	Editor             *ReviewEditor               `json:"editor,omitempty"`
+	Awaiting           Awaiting                    `json:"awaiting,omitzero"`
+	Target             ReviewTarget                `json:"target"`
+	Activity           string                      `json:"activity"`
+	CurrentRoot        string                      `json:"currentRoot,omitempty"`
+	EditorRevision     int64                       `json:"editorRevision,omitempty"`
+	AvailableModes     []string                    `json:"availableModes"`
+	UnavailableModes   map[string]string           `json:"unavailableModes,omitempty"`
+	Work               []ReviewWork                `json:"work,omitempty"`
+	AvailableActions   []ReviewAvailableAction     `json:"availableActions,omitempty"`
+	Commands           []ReviewCommand             `json:"commands,omitempty"`
 }
 
 // ReviewCommand describes a discovered native command. Execution requires a qualified action.

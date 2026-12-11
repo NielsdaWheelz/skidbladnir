@@ -28,13 +28,7 @@ from . import (
 from . import _codex_worker_controls as controls
 from ._action_forms import GOAL_STATUSES, goal_form
 from ._app_history import AppHistory
-from ._codex_decisions import (
-    command_choices,
-    elicitation_form,
-    mcp_choices,
-    mcp_family,
-    policy_effect,
-)
+from ._codex_decisions import offer as codex_offer
 from ._codex_visible import assistant_markdown, delegated_output
 from ._input_attachments import (
     CODEX_ROOT_QUESTION_STEER,
@@ -48,14 +42,23 @@ from ._input_attachments import (
 )
 from ._input_history import InputBindings, TimedInput, native_input_text
 from ._limits import _MAX_MESSAGE_BYTES
+from ._requests import (
+    Answer,
+    Approval,
+    Asked,
+    Option,
+    OptionAnswer,
+    RequestClosed,
+    Requester,
+    Requests,
+    request_name,
+)
 from ._review_items import (
     ProposedPlan,
     block,
     codex_code_files,
     codex_file_change,
-    command_approval_heading,
     display_json,
-    file_approval_heading,
     in_conversation,
     review_timestamp,
     tool_content,
@@ -63,7 +66,7 @@ from ._review_items import (
 )
 from ._review_steps import CODEX_EXCLUSIONS, State, codex_event, codex_review_subject, codex_step
 from ._selection import Selection, selection
-from ._session_interaction import SessionInteraction
+from ._session_view import SessionView
 from ._workflow_output import HANDOFF, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
 from .codex_app_server import (
@@ -165,7 +168,7 @@ class CodexWorker:
             return False
         pending = self.client.pending_callbacks
         if not any(request.kind == "permission" for request in pending):
-            return self.session.interaction is None
+            return not self._requests
         if len(pending) != 1 or turn is None:
             return False
         request = pending[0]
@@ -178,7 +181,6 @@ class CodexWorker:
             and isinstance(mode, dict)
             and mode.get("mode") == "plan"
             and turn.source_profile == self.qualification_settings()
-            and self.permits("request.answer.question.root")
             and self.permits(CODEX_ROOT_QUESTION_STEER)
         )
 
@@ -220,13 +222,15 @@ class CodexWorker:
         self,
         client: CodexAppServerClient,
         thread: CodexThread,
-        session: SessionInteraction,
+        session: SessionView,
+        *,
+        requests: Requests,
     ) -> None:
         self.client = client
         self.launch_writable_roots: list[str] = []
         self.permits: Callable[[str], bool] = lambda _operation: False
         self.thread = thread
-        self.session = session
+        self.requests = requests
         if session.bind_native_view:
             session.bind_native_view(thread.id)
         self.view = session.review_view
@@ -284,13 +288,14 @@ class CodexWorker:
         cls,
         executable: Path,
         cwd: Path,
-        session: SessionInteraction,
+        session: SessionView,
         model: str | None,
         effort: str | None,
         approval: str | None,
         sandbox: str | None,
         resume: str = "",
         *,
+        requests: Requests,
         additional_dirs: tuple[Path, ...] = (),
         moving: bool = False,
         fork_from: str = "",
@@ -439,7 +444,7 @@ class CodexWorker:
                 raise
             if (additional_dirs or moving) and thread.settings.get("runtimeWorkspaceRoots") != workspace_roots:
                 raise ProtocolDefect("Codex did not confirm the selected workspace roots")
-            worker = cls(client, thread, session)
+            worker = cls(client, thread, session, requests=requests)
             worker.launch_writable_roots = workspace_roots[1:]
             worker.feedback_account = account
             if (home := environment.get("CODEX_HOME")) and Path(home).is_absolute():
@@ -496,9 +501,10 @@ class CodexWorker:
                     capture.cancel()
                 await asyncio.gather(*worker.app_captures, return_exceptions=True)
                 await controls.close(worker)
-                for task in worker._requests.values():
+                answering = tuple(worker._requests.values())
+                for task in answering:
                     task.cancel()
-                await asyncio.gather(*worker._requests.values(), return_exceptions=True)
+                await asyncio.gather(*answering, return_exceptions=True)
 
     @property
     def thread_id(self) -> str:
@@ -1812,6 +1818,16 @@ class CodexWorker:
                     )
                     continue
                 completed = params.get("turn")
+                if message.method == "turn/completed" and isinstance(completed, dict):
+                    for callback in self.client.pending_callbacks:
+                        if (
+                            callback.params.get("threadId") == params.get("threadId")
+                            and callback.params.get("turnId") == completed.get("id")
+                        ):
+                            self.client.complete_callback(callback.request_id)
+                            self._close_request(callback.request_id, "unknown")
+                            if task := self._requests.get(callback.request_id):
+                                task.cancel()
                 if message.method == "turn/completed" and params.get("threadId") == self.thread_id and isinstance(completed, dict):
                     turn = completed.get("id")
                     await asyncio.gather(
@@ -1863,6 +1879,8 @@ class CodexWorker:
                 self._show_output(f"codex connection stopped · {type(error).__name__}")
         finally:
             try:
+                for task in self._requests.values():
+                    task.cancel()
                 for request_id in list(self._ledger_requests):
                     self._close_request(request_id, "unknown")
                 self._settle_ledger_events()
@@ -2021,7 +2039,6 @@ class CodexWorker:
                 "object": object_line,
                 "state": "running" if pending else "unknown",
                 "at": _codex_at(params.get("startedAtMs")),
-                **({"requestId": display_json(request.request_id)} if pending else {}),
             },
             request.raw,
         )
@@ -2031,7 +2048,7 @@ class CodexWorker:
     def _close_request(self, request_id: CodexRequestId, state: State) -> dict[str, Any] | None:
         if (row := self._ledger_requests.pop(request_id, None)) is not None:
             row["step"] = {**row["step"], "state": state}
-            row["step"].pop("requestId", None)
+            row["step"].pop("request", None)
             self.view.observe(row, retain=True, conversation=self.thread_id, rendered=True)
         return row
 
@@ -2112,7 +2129,6 @@ class CodexWorker:
             self._close_request(ident, "unknown")
             if task := self._requests.get(ident):
                 task.cancel()
-            self.session.answer_closed(display_json(ident))
             return
         if method == "thread/started":
             info = params["thread"]
@@ -2830,399 +2846,166 @@ class CodexWorker:
             return await controls.apply(self, operation, target_id, args, on_native_reply)
         return f"codex-rpc/{ids[0]}"
 
-    async def _answer(
-        self, request: CodexServerRequest, changes: object, *, allow_standing: bool = True,
-    ) -> None:
+    async def _answer(self, request: CodexServerRequest, changes: object) -> None:
         params = request.params
-        thread_id = str(params["threadId"])
-        if thread_id != self.thread.id and thread_id not in self.client.children:
+        thread = str(params["threadId"])
+        turn = str(params.get("turnId") or "")
+        if thread != self.thread.id and thread not in self.client.children:
             try:
-                await self._child_info(thread_id)
+                await self._child_info(thread)
             except SessionMismatch:
                 self.client.complete_callback(request.request_id)
                 return
-        if request.request_id not in self._ledger_requests:
-            self._record_request(request)
-        work_id = str(params.get("turnId") or params["threadId"])
-        request_id = display_json(request.request_id)
-        family = _answer_family(request)
-        scope = "root" if thread_id == self.thread.id else "child"
-        if not params.get("turnId"):
-            scope += "-thread"
-        operation = f"request.answer.{family}.{scope}" if family else ""
-
-        if request.method == "mcpServer/elicitation/request" and params.get("serverName") == WORKFLOW_SERVER:
-            # Skid's own tools have two named, single-use decisions on the root turn.
-            # An internal request can never acquire an external tool server's authority.
-            operation = ""
-            meta = params.get("_meta")
-            if family == "mcp-permission" and scope == "root" and isinstance(meta, dict):
-                if meta.get("tool_name") == HANDOFF:
-                    operation = "request.answer.worktree-handoff.root"
-                elif meta.get("tool_name") in ("unlink_pull_request", "unlink_pull_requests"):
-                    operation = "request.answer.pull-request-unlink.root"
-        turn_id = params.get("turnId")
-        turn = self._active.get(str(turn_id)) if turn_id else None
-        if turn_id:
-            source_profile = turn.source_profile if turn and turn.thread == thread_id else None
-        else:
-            source_profile = self.qualification_settings()
-        selected_grant = ""
-        standing = self._standing
-        boundary = None
-        selection: _codex_standing.Selection | None = None
-        repeat = False
-
-        def source_available() -> bool:
-            return source_profile is not None and source_profile == self.qualification_settings()
-
-        def authorize() -> None:
-            nonlocal selection
-            self.require_permits(operation)
-            if not source_available():
-                raise UnsupportedCapability("Codex work settings changed before the decision")
-            if selected_grant:
-                self.require_permits(selected_grant)
-            if boundary and selected_grant == operation + ".standing":
-                if (
-                    standing is not self._standing or thread_id != self.thread.id
-                    or standing.scope(
-                        family, params, request.request_id, self.effective, changes
-                    ) != boundary
-                    or (repeat and not standing.covers(boundary))
-                ):
-                    raise UnsupportedCapability("Codex approval scope changed")
-                if not repeat:
-                    selection = standing.select(params, boundary, changes)
-
-        async def choice(title: str, decisions: dict[str, Any]) -> Any:
-            nonlocal selected_grant, repeat, boundary
-            grants = {
-                label: f"{operation}.{effect}"
-                for label, value in decisions.items()
-                if (effect := policy_effect(value))
-            }
-            if (
-                allow_standing and scope == "root" and family in ("command", "file")
-                and "allow once" in decisions
-            ):
-                boundary = standing.scope(
-                    family, params, request.request_id, self.effective, changes
-                )
-                if boundary and self.permits(operation + ".standing"):
-                    if source_available() and standing.covers(boundary):
-                        selected_grant = operation + ".standing"
-                        repeat = True
-                        return "accept"
-                    title += "\n" + ("folders" if family == "file" else "sandbox working directory")
-                    title += "\n" + boundary.boundary
-                    if family == "command":
-                        title += "\nsandbox policy\n" + _show_operation(self.effective["sandbox"])
-                        title += "\nfile and network permissions\n" + boundary.permission
-                    decisions[boundary.label] = "accept"
-                    grants[boundary.label] = operation + ".standing"
-                elif family == "command":
-                    access, _ = _codex_standing.command_access(self.effective, params)
-                    if access == "require_escalated":
-                        title += "\nthis command requests execution outside the sandbox."
-                    elif access == "use_default":
-                        title += "\nthis command requests the default sandbox."
-                    else:
-                        title += "\nsandbox confinement is unverified for this command."
-            labels = [
-                label for label in decisions if label not in grants or self.permits(grants[label])
-            ]
-            unavailable = [label for label in decisions if label not in labels]
-            instructions = " · ".join(labels)
-            if unavailable:
-                instructions += "\nunverified on this profile · " + " · ".join(unavailable)
-            selected, _ = await self.session.ask(
-                "approval",
-                title,
-                instructions,
-                labels.__contains__,
-                operation=operation if labels else "",
-                source_available=source_available,
-                work_id=work_id,
-                request_id=request_id,
-                choices=labels,
-            )
-            selected_grant = grants.get(selected, "")
-            return decisions[selected]
-
-        match request.method:
-            case "item/tool/requestUserInput":
-                answers: dict[str, dict[str, list[str]]] = {}
-                questions = params.get("questions")
-                if not isinstance(questions, list):
-                    raise ProtocolDefect("Codex sent an invalid question")
-                for question in questions:
-                    options = question.get("options") or []
-                    labels = [item["label"] for item in options]
-                    other = bool(labels) and question.get("isOther") is True
-                    choices = [*labels, "None of the above"] if other else labels
-                    free_text = not labels or other
-                    text = question["question"]
-                    if labels:
-                        text += "\n" + "\n".join(
-                            f"{option['label']} · {option['description']}" for option in options
-                        )
-                        if other:
-                            text += "\nNone of the above · optional note"
-                    instructions = "type an answer." if free_text else "choose an answer."
-                    if params.get("isBlocking") is False:
-                        instructions += " automatic timeout unverified. answer or skip manually."
-                    answer, note = await self.session.ask(
-                        "question",
-                        text,
-                        instructions,
-                        lambda value, free_text=free_text, choices=choices: (
-                            bool(value.strip()) and (free_text or value in choices)
-                        ),
-                        operation=operation,
-                        source_available=source_available,
-                        work_id=work_id,
-                        request_id=request_id,
-                        choices=choices,
-                        allows_text=free_text,
-                        file_source=(thread_id, str(turn_id)) if free_text and turn_id else None,
-                        allows_note=bool(options),
-                        allows_skip=True,
-                    )
-                    if not answer and not note:
-                        native_answers = []
-                    elif answer in choices:
-                        native_answers = [answer]
-                        if note.strip():
-                            native_answers.append(f"user_note: {note.strip()}")
-                    else:
-                        # Native free text is a note, with a synthetic selection for mixed questions.
-                        native_answers = ["None of the above"] if labels else []
-                        native_answers.append(f"user_note: {answer.strip()}")
-                    answers[question["id"]] = {"answers": native_answers}
-                response: dict[str, Any] = {"answers": answers}
-            case "item/permissions/requestApproval":
-                permissions = params.get("permissions")
-                decision = await choice(
-                    f"codex requested permissions\n{_show_operation(params)}",
-                    {
-                        "allow this turn": "turn",
-                        "allow this turn with strict automatic review": "strict",
-                        "allow this session": "session",
-                        "deny": None,
-                    },
-                )
-                response = {
-                    "permissions": permissions if decision else {},
-                    "scope": "session" if decision == "session" else "turn",
-                    **({"strictAutoReview": True} if decision == "strict" else {}),
-                }
-            case "mcpServer/elicitation/request":
-                schema = params.get("requestedSchema")
-                form = (
-                    elicitation_form(schema)
-                    if family == "mcp-form" and isinstance(schema, dict)
-                    else None
-                )
-                if family == "mcp-unfillable" or family == "mcp-form" and form is None:
-                    # Closing an unanswered request does not save a refusal on the tool server.
-                    await self.client.respond(
-                        request.request_id, {"action": "cancel", "content": None}
-                    )
-                    self._close_request(request.request_id, "stopped")
-                    reason = (
-                        "requires an external page" if params.get("mode") == "url"
-                        else "requires a field this client cannot enter"
-                    )
-                    self._show_output(f"{params['serverName']} {reason}. request canceled.", work_id)
-                    return
-                if not family:
-                    await self.session.ask(
-                        "approval",
-                        str(
-                            params.get("message") or params.get("title") or "provider verification"
-                        ),
-                        "this request needs its provider verification flow.",
-                        lambda _: False,
-                        operation="",
-                        work_id=work_id,
-                        request_id=request_id,
-                    )
-                    return
-                message = _show_operation(params)
-                if (
-                    family == "mcp-permission"
-                    and params.get("serverName") == WORKFLOW_SERVER
-                    and isinstance(meta := params.get("_meta"), dict)
-                    and meta.get("tool_name") == HANDOFF
-                    and isinstance(args := meta.get("tool_params"), dict)
-                    and isinstance(prompt := args.get("continuationPrompt"), str)
-                    and len(prompt.encode()) > 32 * 1024
-                ):
-                    # Native permission metadata also repeats the tool arguments in display text.
-                    # Show the exact selection and full prompt once in the ordinary approval.
-                    message = _show_operation({"serverName": WORKFLOW_SERVER, "_meta": {"tool_name": HANDOFF, "tool_params": args}})
-                server = str(params["serverName"])
-                meta = params.get("_meta")
-                tool = meta.get("tool_name") if isinstance(meta, dict) else None
-                source = f"{server} · {tool}" if isinstance(tool, str) and tool else server
-                if form is not None:
-                    if source == server and turn and turn.thread == thread_id:
-                        # A standalone server request has no calling-item id on this protocol.
-                        active = [
-                            item["tool"] for item in turn.items.values()
-                            if item.get("type") == "mcpToolCall" and item.get("server") == server
-                            and isinstance(item.get("tool"), str)
-                        ]
-                        if len(active) == 1:
-                            source += f" · running tool: {active[0]}"
-                    answer, _ = await self.session.ask(
-                        "question",
-                        str(params.get("message") or "provide the requested information"),
-                        f"send answers to {server}, decline to provide them, or cancel the request.",
-                        lambda value: form.response(value) is not None,
-                        operation=operation,
-                        source_available=source_available,
-                        work_id=work_id,
-                        request_id=request_id,
-                        choices=["decline", "cancel"],
-                        allows_text=True,
-                        form={"label": source, "fields": form.fields},
-                    )
-                    submitted = form.response(answer)
-                    if submitted is None:
-                        raise ProtocolDefect("Recorded Codex reply does not match its form")
-                    response = submitted
-                else:
-                    response = await choice(f"tool approval · {source}\n{message}", mcp_choices(family, params))
-            case "item/fileChange/requestApproval":
-                decisions = {
-                    "allow once": "accept",
-                    "deny and continue": "decline",
-                    "cancel turn": "cancel",
-                }
-                if changes is None:
-                    result = await self.client.request(
-                        "thread/items/read",
-                        {
-                            "threadId": params["threadId"],
-                            "turnId": params["turnId"],
-                            "itemIds": [params["itemId"]],
-                        },
-                    )
-                    if isinstance(result, dict):
-                        for entry in result["data"]:
-                            item = entry["item"]
-                            if (
-                                entry["turnId"] == params["turnId"]
-                                and item.get("id") == params["itemId"]
-                                and item.get("type") == "fileChange"
-                            ):
-                                changes = item.get("changes")
-                                break
-                if changes is None:
-                    decisions = {"cancel turn": "cancel"}
-                    self.view.note_gap("provider_projection_unverified")
-                heading = f"codex requested file changes\n{_show_operation(params, changes=changes)}"
-                if isinstance(changes, list) and changes and isinstance(changes[0], dict):
-                    heading = file_approval_heading("file change", changes[0].get("path"), heading, len(changes))
-                decision = await choice(heading, decisions)
-                response = {"decision": decision}
-            case "item/commandExecution/requestApproval":
-                decision = await choice(
-                    command_approval_heading(
-                        params.get("command"), f"codex requested command access\n{_show_operation(params)}"
-                    ),
-                    {
-                        label: decision for label, decision in command_choices(params).items()
-                        if family != "command" or decision != "acceptForSession"
-                    },
-                )
-                response = {"decision": decision}
-            case "execCommandApproval" | "applyPatchApproval":
-                decision = await choice(
-                    f"codex requested approval\n{_show_operation(params)}",
-                    {
-                        "allow once": "approved",
-                        "allow this session": "approved_for_session",
-                        "deny": "denied",
-                        "cancel turn": "abort",
-                    },
-                )
-                response = {"decision": decision}
-            case _:
-                raise ProtocolDefect("Codex sent an unsupported interactive operation")
-        try:
-            await self.client.respond(request.request_id, response, on_write=authorize)
-        except UnsupportedCapability:
-            if repeat:
-                # An automatic answer lost its scope before the actual write.
-                # No human answer was recorded. Leave the native request actionable.
-                await self._answer(request, changes, allow_standing=False)
-                return
-            # The write guard rejected this response before contacting the provider.
-            # Keep its native request visible until Codex withdraws it.
-            await self.session.ask(
-                "question"
-                if family in ("question", "question-default", "mcp-form")
-                else "approval",
-                "provider settings changed. the answer is recorded locally and has not been sent.",
-                "waiting for the provider to close this request.",
-                lambda _: False,
-                operation="",
-                work_id=work_id,
-                request_id=request_id,
-            )
+        self._record_request(request)
+        workflow = request.method == "mcpServer/elicitation/request" and params.get("serverName") == WORKFLOW_SERVER
+        meta = params.get("_meta")
+        if workflow and not (
+            thread == self.thread.id and turn and turn == self.root_id
+            and isinstance(meta, dict)
+            and meta.get("tool_name") in {HANDOFF, "unlink_pull_request", "unlink_pull_requests"}
+        ):
+            await self.client.respond(request.request_id, {"action": "decline", "content": None})
+            self._close_request(request.request_id, "declined")
+            self._show_output("skid workflow request refused · only the main turn can use this authority", turn or thread)
             return
+
+        file_change = request.method == "item/fileChange/requestApproval"
+        if file_change and changes is None and turn and isinstance(params.get("itemId"), str):
+            try:
+                result = await self.client.request(
+                    "thread/items/read", {"threadId": thread, "turnId": turn, "itemIds": [params["itemId"]]},
+                )
+            except CodexAppServerResponseError:
+                self.view.note_gap("provider_projection_unverified")
+            else:
+                for entry in result.get("data", ()) if isinstance(result, dict) else ():
+                    item = entry["item"]
+                    if entry["turnId"] == turn and item.get("id") == params["itemId"] and item.get("type") == "fileChange":
+                        changes = item.get("changes")
+                        break
+        label = f"app · {params['serverName']}" if request.app else "main turn" if thread == self.thread.id else f"child · {thread}"
+        requester = Requester(request_name(turn or thread) if thread != self.thread.id else "", request_name(label))
+        context = f"{label} · in {params['cwd']}" if params.get("cwd") else label
+        # The typed operation carries the full command or terminal input.
+        detail = _show_operation({k: v for k, v in params.items() if k != "command"}, changes=changes)
+        shown = codex_offer(request, context, detail, changes, root_tool=workflow)
+        body = shown.body
+        normal_command = (
+            request.method == "item/commandExecution/requestApproval"
+            and params.get("kind", "command") == "command"
+            and params.get("networkApprovalContext") is None and params.get("additionalPermissions") is None
+        )
+        standing = self._standing
+        scope = standing.scope("file" if file_change else "command", params, request.request_id, self.effective, changes) if (file_change or normal_command) and thread == self.thread.id else None
+        once = next((o.id for o in body.options if o.kind == "allow_once"), "") if isinstance(body, Approval) else ""
+        selection = None
+        response: dict[str, object] = {"decision": "accept"}
+        answered = None
+
+        def unchanged() -> bool:
+            assert scope is not None
+            return (
+                standing is self._standing
+                and scope == standing.scope(scope.category, params, request.request_id, self.effective, changes)
+            )
+
+        try:
+            if scope and once and isinstance(body, Approval):
+                if standing.covers(scope):
+                    automatic: Asked | None = None
+
+                    def start() -> None:
+                        nonlocal automatic
+                        automatic = self.requests.start_automatic(
+                            requester, shown.display, body, once,
+                            scope_still_matches=lambda: unchanged() and standing.covers(scope),
+                        )
+                        if automatic is None:
+                            raise _StandingChanged
+
+                    try:
+                        await self.client.respond(request.request_id, response, on_write=start)
+                    except _StandingChanged:
+                        scope = None
+                    else:
+                        assert automatic is not None
+                        automatic.wrote()
+                    finally:
+                        if automatic is not None:
+                            # Any interruption after the hook settles as unknown.
+                            automatic.withdraw()
+                    if automatic is not None:
+                        answered = await automatic.answer()
+                if scope and not answered:
+                    body = Approval(body.operation, (
+                        *body.options,
+                        Option("standing", "allow_always", scope.label, False),
+                    ))
+            def check(answer: Answer) -> str | None:
+                if isinstance(answer.body, OptionAnswer) and answer.body.id == "standing":
+                    return None if unchanged() else ""
+                return shown.check(answer) if shown.check is not None else None
+
+            while answered is None:
+                with self.requests.ask(
+                    requester, shown.display, body, check=check,
+                    files=(thread, turn) if turn else None,
+                ) as asked:
+                    row = self._ledger_requests[request.request_id]
+                    row["step"] = {**row["step"], "request": asked.handle}
+                    self.view.observe(row, retain=True, conversation=self.thread.id, rendered=True)
+                    answered = await asked.answer()
+                    chose_standing = (
+                        isinstance(answered.answer.body, OptionAnswer) and answered.answer.body.id == "standing"
+                    )
+
+                    def write(choose_standing: bool = chose_standing) -> None:
+                        nonlocal selection
+                        if choose_standing:
+                            if not unchanged():
+                                raise _StandingChanged
+                            assert scope is not None
+                            selection = standing.select(params, scope, changes)
+                        asked.writing()
+
+                    response = {"decision": "accept"} if chose_standing else shown.respond(answered)
+                    try:
+                        await self.client.respond(request.request_id, response, on_write=write)
+                    except _StandingChanged:
+                        self._show_output("standing grant scope changed · choose from the current options", turn)
+                        body, answered = shown.body, None
+                    else:
+                        asked.wrote()
+        except RequestClosed:
+            return
+
         if selection is not None:
             selection.written = True
             standing.retain(selection)
-        self.session.answer_submitted(request_id)
-        decision = response.get("decision") or response.get("action")
+        decision = response.get("decision", response.get("action"))
         if "permissions" in response:
             decision = "accept" if response["permissions"] else "decline"
-        allowed = decision in ("accept", "acceptForSession", "approved", "approved_for_session") or isinstance(decision, dict)
         denied = decision in ("decline", "denied", "reject", "cancel", "abort")
-        if (row := self._close_request(request.request_id, "declined" if denied else "done")) is not None:
+        allowed = decision in ("accept", "acceptForSession", "approved", "approved_for_session") or isinstance(decision, dict)
+        state = "declined" if denied else "done"
+        if (row := self._close_request(request.request_id, state)) is not None:
             step = row["step"]
+            actor = {"kind": answered.actor.kind}
+            if answered.actor.name:
+                actor["name"] = answered.actor.name
+            if answered.actor.device:
+                actor["device"] = answered.actor.device
             self._ledger_row(
-                thread_id, str(turn_id or ""), "decision", row["id"].removeprefix("ledger/") + "/decision",
-                str(step["object"]), {
+                thread, turn, "decision", row["id"].removeprefix("ledger/") + "/decision",
+                f"{step['object']}\nrequest {answered.answer.handle}\naction {answered.answer.action}", {
                     "verb": "allow" if allowed else "deny" if denied else "answer",
-                    "object": step["object"], "state": "declined" if denied else "done",
-                    "actor": {"kind": "harness"} if repeat else {"kind": "author", "name": "caller"},
-                    "at": _codex_at(None),
+                    "object": step["object"], "state": state, "actor": actor, "at": _codex_at(None),
                 },
             )
 
 
-def _answer_family(request: CodexServerRequest) -> str:
-    params = request.params
-    match request.method:
-        case "item/tool/requestUserInput":
-            family = "question-default" if params.get("isBlocking") is False else "question"
-        case "item/commandExecution/requestApproval":
-            kind = params.get("kind", "command")
-            if kind == "writeStdin":
-                family = "stdin"
-            elif kind != "command":
-                # The humanCommand checkpoint requires native proof of a human decision.
-                return ""
-            elif params.get("networkApprovalContext") is not None:
-                family = "network"
-            elif params.get("additionalPermissions") is not None:
-                family = "command-permissions"
-            else:
-                family = "command"
-        case "item/fileChange/requestApproval":
-            family = "file"
-        case "item/permissions/requestApproval":
-            family = "permissions"
-        case "mcpServer/elicitation/request":
-            family = mcp_family(params)
-        case _:
-            return ""
-    return family
+class _StandingChanged(Exception):
+    """The exact standing scope changed before any native write."""
 
 
 def _show_operation(params: dict[str, object], **details: object) -> str:

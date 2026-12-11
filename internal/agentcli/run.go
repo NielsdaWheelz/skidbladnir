@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -74,7 +73,7 @@ sessions
   send             deliver a message to a managed agent
   action           apply a typed control to a managed session
   workflow         list this machine's enabled workflow hooks
-  answer           answer or observe an exact managed interaction
+  answer           list, answer or observe what a managed session awaits
   result, ack      read or acknowledge a verified managed answer
   reply            send an interim note through a received input
   wait             wait for an input or a delegated task
@@ -117,8 +116,7 @@ output and exit
   ordinary output uses short handles and machine labels
   --json emits one full structured envelope, including captured refs, and
   preserves structured results and errors; -- separates literal operands
-  session commands accept --json=screen/1 for independent native activity,
-  interaction and notices. plain --json keeps the v0.38 status contract.
+  --json and --json=screen/2 both include activity, interaction and notices.
   exact wait exits 0 on verified success, 1 on failure, 3 for attention,
   and 4 on timeout. invalid arguments or a missing tty exit 2.
   confirmed terminal input earns exit 0. a partial start, list or close exits 1.
@@ -260,7 +258,7 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
 `},
 	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --interface native|managed [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id OPERATION_KEY] [--stdin]
 skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --resume-from OPERATION_KEY --conversation JSON
-skid start --machine-id HANDLE --id OPERATION_KEY --recover-session UUID --if-revision N --conversation JSON
+skid start --machine-id HANDLE --id OPERATION_KEY --recover-session UUID --if-revision N --conversation JSON [--use-profile-settings]
 skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --observe [--parent-ref REF]
 skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent-ref REF]
   creates one session on the selected computer. --machine takes a literal
@@ -436,12 +434,32 @@ skid switch --ref REF --id UUID --observe --json
   --file, --image and --document keep their explicit byte-exact modes.
   --epoch pins the worker lifetime from the same snapshot.
 `},
-	{"answer", `skid answer QUESTION_REF --id OPERATION_KEY --stdin [--attach PATH]... [--json]
-  answer the exact offered question. copy its field ordinals, choices and attachment limits.
-  for a native callback pass {"answer":"choice","note":"optional"}. empty text with no file requests a permitted skip.
-  for a message question pass {"responseMode":"message","decision":"answer","mode":"direct","fields":[{"ordinal":0,"values":["choice or text"]}]}.
-  repeat --attach in field order and include attachmentCount for those fields. dismiss with {"responseMode":"message","decision":"dismiss"}.
-  retry with the original question, answer and scoped operation key. resume the original wait after submission.
+	{"answer", `skid answer SESSION_REF [--json]
+skid answer REQUEST_REF --option ID [--note TEXT] [--id OPERATION_KEY] [--use-selected-login] [--json]
+skid answer REQUEST_REF --stdin [--attach FIELD=PATH]... [--id OPERATION_KEY] [--use-selected-login] [--json]
+skid answer QUESTION_REF --stdin [--attach PATH]... [--id OPERATION_KEY] [--json]
+skid answer REQUEST_REF|QUESTION_REF --observe --id OPERATION_KEY [--json]
+  SESSION_REF (s2.…) lists requests and message questions. * marks a required
+  field and +files takes --attach. --json includes the prompts and choice ids.
+  --option sends an approval choice or a question's skip, decline or cancel.
+  --note rides on an option marked (takes --note).
+  --stdin takes a json object keyed by field id. each value has one shape:
+    text    {"kind":"text","text":{"value":"card copy"}}
+    choice  {"kind":"choice","choice":{"chosen":["eng"],"other":"other","note":"why"}}
+    number  {"kind":"number","number":{"value":"3"}}
+    boolean {"kind":"boolean","boolean":{"value":true}}
+  choice ids go in byte order; other and note apply where offered.
+  a number is a quoted literal.
+  --attach FIELD=PATH adds a file to FIELD in flag order. for files alone,
+  include the field with {"kind":"text","text":{"value":""}}.
+  a message question takes {"decision":"answer","mode":"direct","fields":[{"ordinal":0,"values":["…"]}]}
+  or {"decision":"dismiss"}. repeat --attach in field order with attachmentCount.
+  --use-selected-login: you, not an agent, are answering on your own login.
+  a send without --id prints the observe command before sending. --json on
+  a send requires --id. after a lost reply, observe with the same key.
+  send again, without --id, only once it reads void or not sent.
+  exit 0 for a listing, a sent answer, or a message question sent, queued,
+  dismissed, superseded or removed. otherwise exit 1.
 `},
 	{"result", `skid result SUBJECT [--json]
 skid result --assignment-id UUID --machine-id HOST [--after-attention N] [--json]
@@ -453,7 +471,8 @@ skid ack --assignment-id UUID --machine-id HOST [--stdin] [--json]
 `},
 	{"wait", `skid wait SUBJECT [--timeout DURATION] [--json]
   use the in/ or task/ reference from submission. an answered wait prints exact answer bytes.
-  exit 3 requires attention. exit 4 preserves the last known state at timeout.
+  exit 3 requires attention, with a blocker or a ref to pass to skid answer.
+  exit 4 preserves the last known state at timeout.
   repeat the same wait to resume. interrupting the wait stops observation.
 `},
 	{"stop", `skid stop INPUT_REF|TASK_REF|TURN_REF|LIVE_MANAGED_REF --id OPERATION_KEY [--json]
@@ -556,13 +575,14 @@ func Help(command string) HelpText {
 }
 
 type command struct {
+	useProfileSettings         bool
 	recovery                   *api.RecoverySlotRef
 	subject                    *api.OrchestrationSubject
 	immediateWait              bool
 	rawTerminal                bool
 	saved                      *api.SavedAddress
 	steer                      *api.OrchestrationTurn
-	question                   *api.OrchestrationQuestion
+	answer                     answerCommand
 	stopScope                  *api.OrchestrationStopScope
 	controlRef                 string
 	controlKey                 api.OperationKey
@@ -623,11 +643,11 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached && argument != api.ScreenStatusProtocol {
 				return nil, errors.New("unsupported json status protocol")
 			}
-		case "--return", "--wait", "--confirm", "--comment-history", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment", "--use-selected-login":
+		case "--return", "--wait", "--confirm", "--comment-history", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment", "--use-selected-login", "--use-profile-settings":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--steer", "--view", "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--interface", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--recover-session", "--if-revision", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of", "--assignment-id", "--after-attention":
+		case "--steer", "--view", "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--interface", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--recover-session", "--if-revision", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of", "--assignment-id", "--after-attention", "--option", "--note":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -771,10 +791,18 @@ func parse(args []string) (command, error) {
 	}
 	result.request.Operation = operands[0]
 	operands = operands[1:]
+	if result.request.Operation == "answer" {
+		answer, err := parseAnswer(result, operands, values)
+		result.answer = answer
+		return result, err
+	}
+	if values.has("--option") || values.has("--note") {
+		return result, errors.New("--option and --note require answer")
+	}
 	if result.request.Operation == "close" && len(operands) > 0 && operands[0] == "group" {
 		result.closeGroup, operands = true, operands[1:]
 	}
-	if values.has("--recover-session") || values.has("--if-revision") {
+	if values.has("--recover-session") || values.has("--if-revision") || values.has("--use-profile-settings") {
 		rev, err := strconv.ParseInt(values["--if-revision"], 10, 64)
 		ref := api.RecoverySlotRef{SessionID: api.RecoverySessionID(values["--recover-session"]), Revision: rev}
 		op := result.request.Operation
@@ -788,7 +816,7 @@ func parse(args []string) (command, error) {
 		for k := range values {
 			switch k {
 			case "--config", "--machine", "--machine-id", "--json", "--id", "--recover-session", "--if-revision":
-			case "--conversation":
+			case "--conversation", "--use-profile-settings":
 				if op == "start" {
 					continue
 				}
@@ -807,6 +835,7 @@ func parse(args []string) (command, error) {
 			}
 			result.request.Conversation = &c
 		}
+		result.useProfileSettings = values.has("--use-profile-settings")
 		result.recovery = &ref
 		return result, nil
 	}
@@ -830,7 +859,7 @@ func parse(args []string) (command, error) {
 				return result, fmt.Errorf("terminal %s does not take %s", result.request.Operation, key)
 			}
 		}
-		if result.screenStatus || len(result.attachments) != 0 || len(result.request.AdditionalDirectories) != 0 ||
+		if result.screenStatus && result.request.Operation != "wait" || len(result.attachments) != 0 || len(result.request.AdditionalDirectories) != 0 ||
 			result.request.WorktreeRepositories != nil || len(result.request.PullRequests) != 0 || len(result.request.ThreadReferences) != 0 {
 			return result, errors.New("use only the documented terminal options")
 		}
@@ -917,7 +946,7 @@ func parse(args []string) (command, error) {
 	if values.has("--view") {
 		return result, errors.New("--view requires a managed read")
 	}
-	if !result.rawTerminal && (result.request.Operation == "stop" || result.request.Operation == "answer") {
+	if !result.rawTerminal && result.request.Operation == "stop" {
 		err := result.parseControl(operands, values)
 		return result, err
 	}
@@ -1605,6 +1634,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				parsed.json = true
 			}
 		}
+		if parsed.request.Operation == "answer" || len(args) > 0 && args[0] == "answer" {
+			return invalidAnswer(parsed, stdout, stderr, err)
+		}
 		if parsed.json {
 			encoded, _ := fleetclient.Failed("invalid_input", "not_sent").Encode("")
 			stdout.Write(encoded)
@@ -1615,6 +1647,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if parsed.help != "" {
 		return parsed.help.Print(stdout)
+	}
+	if parsed.request.Operation == "answer" {
+		return runAnswer(ctx, parsed, stdin, stdout, stderr)
 	}
 	if (parsed.request.Assignment != nil || parsed.request.DelegatedAssignment != nil) && (parsed.request.Model != nil || parsed.request.Effort != nil) {
 		return render(parsed, fleetclient.Failed("selection_unqualified", "not_sent"), stdout, stderr)
@@ -1683,8 +1718,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		switch parsed.request.Operation {
 		case "ack":
 			limit = fleetclient.MaximumManagedResultBytes
-		case "answer":
-			limit = api.QuestionAnswerWireLimit
 		case "send", "reply", "start", "action", "draft-edit":
 			limit = api.PromptWireLimit
 		case "workspace-reference", "worktree-remove", "worktree-layout", "project-action":
@@ -1717,7 +1750,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				return render(parsed, fleetclient.Failed("input_limit", "not_sent"), stdout, stderr)
 			}
 			valid = api.TrimPromptText(parsed.request.Text) != "" || len(parsed.attachments) != 0 || len(parsed.request.PullRequests) != 0 || len(parsed.request.ThreadReferences) != 0
-		case "ack", "answer", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout", "project-action":
+		case "ack", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout", "project-action":
 			valid = len(text) > 0
 		case "input-history":
 			valid = true // The fleet read validates even an empty query.
@@ -1761,13 +1794,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		parsed.request.Text = in.Brief
 		parsed.request.DelegatedAssignment = &api.DelegatedAssignment{OwnConversationTaskControl: in.OwnConversationTaskControl, Files: in.Files, Billing: in.Billing}
 	}
-	messageQuestion := false
-	if parsed.request.Operation == "answer" && len(parsed.attachments) > 0 {
-		var form struct {
-			ResponseMode string `json:"responseMode"`
-		}
-		messageQuestion = json.Unmarshal([]byte(parsed.request.Text), &form) == nil && form.ResponseMode == "message"
-	}
 	for index, source := range parsed.attachments {
 		if source.kind == "queue-part" {
 			n, err := strconv.Atoi(source.path)
@@ -1780,16 +1806,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			parsed.request.QueueParts[index] = n
 			continue
 		}
-		var attachment *fleetclient.ReviewAttachmentFile
-		var err error
-		if parsed.request.Operation == "answer" && !messageQuestion && source.kind != "attach" {
-			if source.kind != "file" {
-				return render(parsed, fleetclient.Failed("invalid_attachment", "not_sent"), stdout, stderr)
-			}
-			attachment, err = fleetclient.OpenQuestionAttachment(source.path)
-		} else {
-			attachment, err = fleetclient.OpenReviewAttachment(source.path, source.kind)
-		}
+		attachment, err := fleetclient.OpenReviewAttachment(source.path, source.kind)
 		if err != nil {
 			return render(parsed, fleetclient.Failed("invalid_attachment", "not_sent"), stdout, stderr)
 		}
@@ -1832,7 +1849,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.subject != nil {
 		return runSubject(ctx, client, parsed, stdout, stderr)
 	}
-	client.LegacyStatus = parsed.json && !parsed.screenStatus
 	if parsed.request.Operation == "" {
 		return launchBrowser(ctx, config, stdin.(*os.File), stdout.(*os.File), stderr)
 	}
@@ -1884,7 +1900,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			r, err := client.DiscardRecovery(bounded, caps, key, *parsed.recovery)
 			return lifecycleCLIreply(parsed, stdout, stderr, err == nil && r.Phase == "closed", r, key.String(), err)
 		}
-		r, err := client.ResolveRecovery(bounded, caps, key, *parsed.recovery, *parsed.request.Conversation)
+		r, err := client.ResolveRecovery(bounded, caps, key, *parsed.recovery, *parsed.request.Conversation, parsed.useProfileSettings)
 		return lifecycleCLIreply(parsed, stdout, stderr, err == nil && r.Phase == api.LaunchOpened, r, key.String(), err)
 	}
 	if parsed.live != nil {
@@ -2148,26 +2164,6 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			if value.Reason != "" {
 				fmt.Fprintln(output, displaytext.NativeActionReason(value.Reason))
 			}
-		case api.ReviewInteractionReceipt:
-			label := "answer " + value.State
-			switch value.State {
-			case "claimed":
-				label += " · check the original receipt with --observe"
-			case "recorded":
-				label += " · full response unconfirmed"
-			case "submitted":
-				label += " · native response written"
-			case "closed":
-				label = "answer recorded · native request closed before submission"
-			case "unknown":
-				label += " · check the original receipt with --observe"
-			case "refused":
-				label += " · " + displaytext.SingleLine(value.Reason)
-			}
-			if value.WinnerActionID != "" && value.WinnerActionID != value.ActionID {
-				label += " · won by action " + value.WinnerActionID
-			}
-			fmt.Fprintf(output, "%s · action %s\n", label, value.ActionID)
 		case fleetclient.ManagedResult:
 			if _, err := io.WriteString(output, value.Answer); err != nil {
 				return 1
@@ -2438,8 +2434,6 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 					}
 				}
 			}
-			// info resolves a complete inventory, so its status is fresh; the cli
-			// keeps no notification store, so it is never ready.
 			view := fleetview.ProjectStatus(row, true, false, time.Now())
 			fmt.Fprintln(stdout, "state: "+view.State)
 			if value.Diagnostics == nil {
@@ -2450,7 +2444,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			} else if row.LaunchProfile != "" {
 				fmt.Fprintf(stdout, "started with key: %s\n", row.LaunchProfile)
 			}
-			fmt.Fprintf(stdout, "observed: %s\n", value.ObservedAt)
+			if !row.StatusObservedAt.IsZero() {
+				fmt.Fprintf(stdout, "status observed: %s\n", row.StatusObservedAt.Format(time.RFC3339Nano))
+			}
 			if diagnostics := value.Diagnostics; diagnostics != nil {
 				status, rules := row.TerminalStatus, "none"
 				if len(diagnostics.Rules) > 0 {

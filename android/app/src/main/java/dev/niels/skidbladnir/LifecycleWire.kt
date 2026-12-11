@@ -23,7 +23,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 
 internal const val CURRENT_HEADER = "X-Skid-Current"
-internal const val CURRENT_PROTOCOL = "current/2"
+internal const val CURRENT_PROTOCOL = "current/4"
 internal const val LIFECYCLE_HEADER = "Skidbladnir-Lifecycle-Protocol"
 internal const val LIFECYCLE_PROTOCOL = "lifecycle/4"
 internal const val LIFECYCLE_TARGET_HEADER = "Skidbladnir-Target"
@@ -274,7 +274,9 @@ internal suspend fun GatewayClient.readHostAdvertisement(credential: MachineCred
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable @JsonClassDiscriminator("kind")
 internal sealed interface RecoveryState {
-    @Serializable data class Live(val target: LifecycleLiveTarget, val readiness: RecoveryReadiness, val surface: RecoverySurface)
+    @Serializable data class Live(val target: LifecycleLiveTarget, val readiness: RecoveryReadiness, val surface: RecoverySurface, val reason: String? = null) {
+        init { require(reason == null || readiness != RecoveryReadiness.Ready && validLifecycleField(reason) && !reason.hasDisplayUnsafeCodePoint()) }
+    }
     @Serializable data class Op(val operation: LifecycleOperationKey)
     @Serializable data class Reason(val reason: String) { init { require(validLifecycleField(reason) && !reason.hasDisplayUnsafeCodePoint()) } }
     @Serializable data class Outcome(val operation: LifecycleOperationKey, val reason: String) { init { require(validLifecycleField(reason) && !reason.hasDisplayUnsafeCodePoint()) } }
@@ -285,15 +287,26 @@ internal sealed interface RecoveryState {
     @Serializable @SerialName("unverified") data class Unverified(val value: Outcome) : RecoveryState
 }
 
+@Serializable internal data class RecoveryCandidate(val thread: String, val nativeThread: String, val evidence: String) {
+    init { require(uuid.matches(thread) && uuid.matches(nativeThread) && evidence in setOf("codex_title", "claude_registry", "owner_choice")) }
+}
+
 @Serializable internal data class LifecycleCurrentRow(
     val slot: RecoverySlot, val state: RecoveryState, val scope: RecoveryScope? = null,
     @SerialName("observed_at") @Serializable(with = InstantSerializer::class) val observedAt: Instant,
+    @Serializable(with = InstantSerializer::class) val statusObservedAt: Instant? = null,
     val name: String, val display: TmuxSession? = null, val group: String? = null, val workspace: String? = null,
     val parent: LifecycleLiveTarget? = null, val parentRevision: String? = null, val parentUnresolved: Boolean = false,
-    val family: LifecycleCurrentFamily? = null, val detached: Boolean = false,
+    val family: LifecycleCurrentFamily? = null, val detached: Boolean = false, val candidate: RecoveryCandidate? = null,
 ) {
     init {
+        if (candidate != null) require(when (candidate.evidence) {
+            "codex_title" -> scope?.provider == "Codex"
+            "claude_registry" -> scope?.provider == "Claude"
+            else -> scope?.provider in setOf("Codex", "Claude")
+        })
         val live = (state as? RecoveryState.Open)?.value?.target
+        require(statusObservedAt == null || live != null && display?.terminalStatus != null)
         require(!detached || live?.binding is LifecycleBinding.Owned)
         require(live != null || display == null && parent == null && parentRevision == null && !parentUnresolved && family == null)
         require(parentRevision == null || parentRevision.isNotBlank())

@@ -232,7 +232,7 @@ func TestOrchestrationControlRefs(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := OrchestrationTurn{subject.Address(), subject.Key().ID, "a/real.δ turn"}
-	q := OrchestrationQuestion{subject.Address(), subject.Key().ID, string(subject.Key().Incarnation)}
+	q := MessageQuestionRef{subject.Address(), subject.Key().ID, string(subject.Key().Incarnation)}
 	tr, err := turn.Ref()
 	if err != nil {
 		t.Fatal(err)
@@ -267,7 +267,7 @@ func TestOrchestrationControlRefs(t *testing.T) {
 			t.Errorf("parsed turn with %s", invalid.name)
 		}
 	}
-	if got, e := ParseOrchestrationQuestion(qr); e != nil || got != q {
+	if got, e := ParseMessageQuestionRef(qr); e != nil || got != q {
 		t.Fatal("question roundtrip", e)
 	}
 	for _, ref := range []string{tr + "=", tr + "/extra", qr, strings.Replace(tr, "/s2.", "/a2.", 1)} {

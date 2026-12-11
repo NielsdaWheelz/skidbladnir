@@ -21,10 +21,11 @@ func worktreeTitle(row api.AgentWorktree) string {
 }
 
 func (p *conversationPicker) visibleWorktrees() []api.AgentWorktree {
-	if p.query == "" {
+	query := p.worktreeQuery.text()
+	if query == "" {
 		return p.worktrees.Worktrees
 	}
-	query := strings.ToLower(p.query)
+	query = strings.ToLower(query)
 	var rows []api.AgentWorktree
 	for _, row := range p.worktrees.Worktrees {
 		if strings.Contains(strings.ToLower(worktreeTitle(row)), query) {
@@ -74,11 +75,9 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 		{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "move", act: func(*model) tea.Cmd { return move(-1) }},
 		{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { return move(1) }},
 		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { return m.closeConversations(m.form.focus) }},
-		{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
-		{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear search", act: func(m *model) tea.Cmd { return m.searchConversations("") }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", act: func(m *model) tea.Cmd {
 			p.worktrees = &api.AgentWorktreePage{}
-			return m.searchConversations(p.query)
+			return m.searchConversations()
 		}},
 	}
 	if attempt := m.worktreeRemoval; attempt != nil && !attempt.running {
@@ -89,7 +88,7 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 		return keys
 	}
 	row := rows[p.cursor]
-	keys = append(keys, key{keys: []string{"ctrl+y"}, show: "ctrl-y", label: "copy path", act: func(m *model) tea.Cmd { return terminalClipboard(row.Root, m.status.beginEffect(), "path") }})
+	keys = append(keys, key{keys: []string{"ctrl+p"}, show: "ctrl+p", label: "copy path", act: func(m *model) tea.Cmd { return terminalClipboard(row.Root, m.status.beginEffect(), "path") }})
 	if attempt := m.worktreeRemoval; attempt != nil && attempt.scope == p.scope && attempt.input.Root == row.Root {
 		return keys
 	}
@@ -122,7 +121,7 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 	label := "use this folder"
 	if resumable {
 		label = "resume owner"
-		keys = append(keys, key{keys: []string{"ctrl+d"}, show: "ctrl-d", label: "use folder", act: func(*model) tea.Cmd { return use(false) }})
+		keys = append(keys, key{keys: []string{"ctrl+f"}, show: "ctrl+f", label: "use folder", act: func(*model) tea.Cmd { return use(false) }})
 	}
 	return append(keys, key{keys: []string{"enter"}, show: "enter", label: label, rank: 1, act: func(*model) tea.Cmd { return use(resumable) }})
 }
@@ -132,10 +131,9 @@ func (m *model) worktreeLines(p *conversationPicker, capacity, width int) []line
 		confirmation := m.worktreeConfirmationLines(p, *choice, width)
 		return confirmation[:min(len(confirmation), capacity)]
 	}
-	lines := []line{
-		{{text: "worktrees · " + displaytext.SingleLine(p.cwd), bold: true}},
-		{{text: "search  ", role: quietRole}, {text: trimField(displaytext.SingleLine(p.query), width-8, true)}},
-	}
+	search := line{{text: "search  ", role: quietRole}}
+	search = p.worktreeQuery.appendRow(search, width-8, !m.busy, nil)
+	lines := []line{{{text: "worktrees · " + displaytext.SingleLine(p.cwd), bold: true}}, search}
 	rows := p.visibleWorktrees()
 	var problem string
 	switch {
@@ -274,7 +272,7 @@ func (m *model) settleWorktreeRemoval(message worktreeRemovalMsg) tea.Cmd {
 			p.worktreeOffer = attempt
 		}
 		p.worktrees = &api.AgentWorktreePage{}
-		return m.searchConversations(p.query)
+		return m.searchConversations()
 	}
 	return nil
 }

@@ -253,8 +253,15 @@ func (s *Store) observeRecovery(ctx context.Context, collect func(context.Contex
 			if err != nil {
 				return err
 			}
+			// A previously identified process without grants needs another catalog
+			// read only when its launch settings can now be recovered. Changed
+			// names or registry ids already invalidated the old origin above.
+			if slot.Intent.Reason == "original_launch_settings_unverified" && slot.Intent.AppThread != "" &&
+				sample.SettingsLaunch == "" && sample.ManualCWD == "" {
+				continue
+			}
 			if slot.Intent.Kind == "native" && slot.Intent.Reason != "" && (sample.Mode == "title" &&
-				(sample.Reason == "" || sample.Reason == "title_missing" && slot.Intent.SettingsData == "") || sample.Mode == "registry" && sample.Reason == "" && api.ValidUUID(sample.Thread)) {
+				(sample.Reason == "" || sample.Reason == "title_missing" && slot.Intent.SettingsData == "") || sample.Mode == "registry" && (sample.Reason == "" && api.ValidUUID(sample.Thread) || sample.Reason == "registry_unverified" && slot.Intent.SettingsData == "")) {
 				work = append(work, RecoveryObservation{slot, sample})
 			}
 		}
@@ -381,20 +388,37 @@ func (s *Store) SettleRecovery(ctx context.Context, manager *sessions.Manager, w
 func (s *Store) settleRecovery(ctx context.Context, resolve func(context.Context, sessions.RecoverySelection) (sessions.ResolvedRecoverySelection, error), work RecoveryObservation, staged bool) error {
 	selection, err := resolve(ctx, work.sample)
 	if err != nil {
-		return ctx.Err() // this observation is already durably unknown
-	}
-	settings, err := api.EncodeJSON(selection.Settings)
-	if err != nil {
+		// A failed read cannot replace the last observed selection. Conversion
+		// may retain an unresolved slot while the live sampler retries.
+		if staged {
+			return ctx.Err()
+		}
 		return err
 	}
 	next := work.slot.Intent
-	next.Settings, next.SettingsData = selection.SettingsLaunch, string(settings)
+	if (selection.Reason == "title_catalog_unavailable" || selection.Reason == "conversation_unverified") &&
+		(next.AppThread != "" || next.Reason == "title_not_unique") {
+		return nil // same observed pane and report; a failed read adds no evidence of a change
+	}
+	next.Settings, next.SettingsData = selection.SettingsLaunch, ""
+	if selection.Settings != nil {
+		settings, err := api.EncodeJSON(selection.Settings)
+		if err != nil {
+			return err
+		}
+		next.SettingsData = string(settings)
+	}
 	next.AppThread, next.NativeThread = selection.Conversation.Thread, selection.NativeThread
-	next.Reason, next.Evidence, next.Title = "", "codex_title", work.sample.Report
-	if selection.Reason != "" {
-		next.Evidence, next.Title, next.Reason = "", "", selection.Reason
-	} else if work.sample.Provider == agentruntime.ProviderClaude {
-		next.Evidence, next.Title = "claude_registry", ""
+	next.Reason, next.Evidence, next.Title = selection.Reason, "", ""
+	if next.AppThread != "" {
+		if !selection.Conversation.MatchesAccount(next.Provider, next.Account) {
+			return ErrBinding
+		}
+		if work.sample.Provider == agentruntime.ProviderClaude {
+			next.Evidence = "claude_registry"
+		} else {
+			next.Evidence, next.Title = "codex_title", work.sample.Report
+		}
 	}
 	err = closeTx(ctx, s.db, func(tx *sql.Tx) error {
 		if err := s.checkRecoveryCensus(ctx, tx, staged); err != nil {
@@ -405,6 +429,8 @@ func (s *Store) settleRecovery(ctx context.Context, resolve func(context.Context
 			if slot.Intent == next {
 				return nil
 			}
+			// An unverified old receipt can be dropped at the same observation.
+			// This path cannot confer authority to launch.
 			if !next.valid() || slot.Intent.Reason == "" {
 				return ErrBinding
 			}

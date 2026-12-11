@@ -23,6 +23,7 @@ func ReviewAttachmentTarget(ctx context.Context, socket, thread, epoch string) (
 }
 
 type ReviewComposition struct {
+	Requests             string              `json:"requests"`
 	EditorFileClear      bool                `json:"editor_file_clear"`
 	LinkedFile           string              `json:"linked_file"`
 	ComposerCodeQuotes   string              `json:"composer_code_quotes"`
@@ -38,6 +39,11 @@ type ReviewComposition struct {
 	Epoch                string              `json:"epoch"`
 	Workspace            string              `json:"workspace"`
 	InputHistory         string              `json:"review_input_history"`
+}
+
+func (c ReviewComposition) ServesRequests(thread string) bool {
+	return c.Protocol == api.ManagedSessionProtocol && c.ExecutionBackend == ExecutionBackend &&
+		c.Requests == api.RequestsCapability && thread != "" && c.Thread == thread && api.ValidUUID(c.Epoch)
 }
 
 func ReviewCompositionTarget(ctx context.Context, socket, thread, epoch string) (ReviewComposition, error) {

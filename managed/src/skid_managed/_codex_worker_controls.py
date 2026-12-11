@@ -1,4 +1,4 @@
-"""Native Codex 0.171.0 controls on the managed worker's existing connection."""
+"""Native Codex 0.174.0 controls on the managed worker's existing connection."""
 
 from __future__ import annotations
 
@@ -1160,7 +1160,7 @@ def _offered_permissions(state: _Controls) -> dict[str, _Args]:
 def stock_session_protocol(client: CodexAppServerClient) -> bool:
     agent = client.metadata.get("userAgent")
     return (
-        isinstance(agent, str) and agent.partition(" ")[0] == f"{client.config.client_name}/0.171.0"
+        isinstance(agent, str) and agent.partition(" ")[0] == f"{client.config.client_name}/0.174.0"
     )
 
 

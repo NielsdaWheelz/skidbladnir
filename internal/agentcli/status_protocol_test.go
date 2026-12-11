@@ -46,7 +46,7 @@ func TestSessionListNegotiatesScreenStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct{ option, protocol string }{
-		{"", api.ScreenStatusProtocol}, {"--json", ""}, {"--json=screen/1", api.ScreenStatusProtocol},
+		{"", api.ScreenStatusProtocol}, {"--json", api.ScreenStatusProtocol}, {"--json=screen/2", api.ScreenStatusProtocol},
 	} {
 		args := []string{"list", "--config", dir}
 		if test.option != "" {

@@ -77,16 +77,6 @@ func nextByte(s string, at int) int {
 	g, _ := ansi.FirstGraphemeCluster(s[at:], ansi.GraphemeWidth)
 	return at + len(g)
 }
-func prevByte(s string, at int) int {
-	prev := 0
-	for i := 0; i < at; i = nextByte(s, i) {
-		prev = i
-	}
-	return prev
-}
-
-// Edits can join the graphemes on either side. The caret follows the joined
-// character when the requested byte is inside it.
 func fieldBoundary(text string, at int) int {
 	if at >= len(text) {
 		return len(text)

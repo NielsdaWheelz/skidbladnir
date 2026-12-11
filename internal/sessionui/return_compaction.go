@@ -30,7 +30,7 @@ func (p *passageView) observeCompaction(previous *api.ReviewResumeCompaction) {
 		return
 	}
 	thread := api.ReviewThreadRef{EnvironmentID: p.latest.EnvironmentID, ThreadID: p.latest.Conversation.Thread}
-	begun := len(p.local.Draft)+len(p.local.FollowUp)+len(p.local.Note)+len(p.local.MainAttachments)+len(p.local.NoteAttachments) != 0 ||
+	begun := len(p.local.Draft)+len(p.local.Note)+len(p.local.MainAttachments)+len(p.local.NoteAttachments) != 0 || p.local.hasFollowUp() ||
 		p.local.Edit != nil && len(p.local.Edit.Files) != 0 ||
 		p.historyCycle != nil && len(p.historyCycle.draft) != 0
 	if editor := p.latest.Editor; editor != nil {

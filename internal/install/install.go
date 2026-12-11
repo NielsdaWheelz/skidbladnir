@@ -98,7 +98,7 @@ sessions, unless --restart-terminals explicitly selects the default server for
 checkpointed restart. finish terminal work and pause session creation first.
 the restart requires a fresh complete checkpoint and a confirmed resume target
 for every recognized agent. shells are rebuilt; running processes are stopped.
---check-terminals lists retirement blockers and outstanding predecessor admissions.
+--check-terminals reports both tmux servers, retirement blockers and outstanding predecessor admissions.
 `,
 	"update": `usage: skid update [--version vX.Y.Z] [--source-sha SHA] [--archive PATH --signature PATH] [--restart-terminals]
        skid update --check-terminals
@@ -111,7 +111,7 @@ runtime replacement requires closed sessions or explicit --restart-terminals,
 which checkpoints and stops the selected default server before recovery.
 finish work and pause session creation; provider resume requests do not prove
 successful resume, and shell process state is not preserved.
---check-terminals lists retirement blockers and outstanding predecessor admissions.
+--check-terminals reports both tmux servers, retirement blockers and outstanding predecessor admissions.
 --retire-empty-tmux belongs to the fleet quiet window. publish the pinned tmux first,
 then retire empty old servers using the retained outgoing client.
 `,
@@ -187,6 +187,13 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if *checkTerminals {
 		if flags.NFlag() != 1 {
 			return errors.New("--check-terminals must run alone")
+		}
+		client, err := terminalClient()
+		if err != nil {
+			return err
+		}
+		if err := i.reportCodexServers(ctx, client, false); err != nil {
+			return err
 		}
 		settings, err := i.restartConfiguration()
 		if err != nil {
@@ -448,7 +455,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 				return err
 			}
 		}
-		ready, err := i.waitTerminal(ctx, retained)
+		ready, err := i.waitTerminal(ctx, retained, false)
 		if err != nil {
 			return err
 		}
@@ -609,7 +616,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err = i.startService(ctx, terminal); err != nil {
 			return fmt.Errorf("terminal service startup failed: %w", err)
 		}
-		ready, readyErr := i.waitTerminal(ctx, nil)
+		ready, readyErr := i.waitTerminal(ctx, nil, false)
 		if readyErr != nil {
 			return fmt.Errorf("terminal service readiness failed: %w", readyErr)
 		}

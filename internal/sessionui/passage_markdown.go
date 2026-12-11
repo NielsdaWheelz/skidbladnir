@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/alecthomas/chroma/v2"
@@ -46,7 +47,14 @@ var passageMarkdown = func() parser.Parser {
 		}
 	}
 	p := parser.NewParser(parser.WithBlockParsers(parser.DefaultBlockParsers()...), parser.WithInlineParsers(in...), parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...))
-	return goldmark.New(goldmark.WithParser(p), goldmark.WithExtensions(extension.Strikethrough, extension.Table)).Parser()
+	// Discover URL-shaped tokens, including local hosts and IP addresses. The
+	// destination still goes through webTarget before it reaches the terminal.
+	const linkTail = `[^[:space:][:cntrl:]<>"]+`
+	links := extension.NewLinkify(
+		extension.WithLinkifyURLRegexp(regexp.MustCompile(`^https?://`+linkTail)),
+		extension.WithLinkifyWWWRegexp(regexp.MustCompile(`^www\.`+linkTail)),
+	)
+	return goldmark.New(goldmark.WithParser(p), goldmark.WithExtensions(extension.Strikethrough, extension.Table, links)).Parser()
 }()
 
 type markdownReader struct {
@@ -348,11 +356,24 @@ func (d *markdownReader) inline(n ast.Node, font span, l *setLine) (int, int) {
 		return a, z
 	case *ast.AutoLink:
 		a := n.Pos()
-		z := a + len(n.Label(d.data)) + 2
-		font.under = ansi.UnderlineSingle
-		font.link = webTarget(string(n.URL(d.data)))
-		d.literal(l, a+1, z-1, font)
-		l.pairs = append(l.pairs, delimiterPair{a, a + 1, z - 1, z})
+		label := string(n.Label(d.data))
+		font.link = webTarget(string(n.URL(d.data)), len(n.Protocol) != 0)
+		if d.source[a] == '<' {
+			z := a + len(label) + 2
+			font.under = ansi.UnderlineSingle
+			d.literal(l, a+1, z-1, font)
+			l.pairs = append(l.pairs, delimiterPair{a, a + 1, z - 1, z})
+			return a, z
+		}
+		// Linkify emits a mid-line trigger as text before the autolink.
+		if !strings.HasPrefix(d.source[a:], label) {
+			a++
+		}
+		z := a + len(label)
+		if font.link != "" {
+			font.under = ansi.UnderlineSingle
+		}
+		d.literal(l, a, z, font)
 		return a, z
 	case *ast.CodeSpan:
 		a := n.Pos()
@@ -395,7 +416,7 @@ func (d *markdownReader) inline(n ast.Node, font span, l *setLine) (int, int) {
 		font.strike = true
 	case *ast.Link:
 		font.under = ansi.UnderlineSingle
-		font.link = webTarget(string(k.Destination))
+		font.link = webTarget(string(k.Destination), false)
 	case *ast.Image:
 		l.runs = append(l.runs, markRun("image "))
 	}
@@ -428,12 +449,12 @@ func (d *markdownReader) inline(n ast.Node, font span, l *setLine) (int, int) {
 	return first, last
 }
 
-func webTarget(raw string) string {
+func webTarget(raw string, implicitScheme bool) string {
 	if strings.ContainsFunc(raw, isTerminalControl) {
 		return ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" || implicitScheme && u.User != nil {
 		return ""
 	}
 	return raw

@@ -187,7 +187,7 @@ func (m *model) formCondition() statusCondition {
 		if v := m.form.defaults; v != nil {
 			return problem(v.problem)
 		}
-		if f := m.form.createForm; m.form.refusal != "" && f.text != "" {
+		if f := m.form.createForm; m.form.refusal != "" && f.filter.text() != "" {
 			w := m.createWorld()
 			if _, ok := f.chosen(w, f.candidates(w)); ok {
 				return nil
@@ -197,8 +197,9 @@ func (m *model) formCondition() statusCondition {
 		return problem(m.form.refusal)
 	case foldUsage:
 		if v := m.pageSpend(); v != nil {
-			editing, _ := v.price.(priceEditing)
-			return problem(editing.draft.error)
+			if editing, ok := v.price.(priceEditing); ok {
+				return problem(editing.draft.error)
+			}
 		}
 	}
 	return nil
@@ -236,7 +237,9 @@ func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 		room := width
 		for part := range lines[index] {
 			item := &lines[index][part]
-			item.text = ansi.Truncate(displaytext.SingleLine(item.text), max(0, room), "…")
+			if !item.fieldText {
+				item.text = ansi.Truncate(displaytext.SingleLine(item.text), max(0, room), "…")
+			}
 			room -= ansi.StringWidth(item.text)
 		}
 		if columns == 0 {
@@ -301,10 +304,17 @@ func (m *model) createLines(capacity, width int) []line {
 		return result
 	}
 	if v := m.form.defaults; v != nil && v.editor != nil {
-		return m.newThreadEditorLines(width)
+		rows := m.newThreadEditorLines(width)
+		for y, row := range rows[min(capacity, len(rows)):] {
+			if slices.ContainsFunc(row, func(part span) bool { return part.field != nil && part.field.caret >= 0 }) {
+				end := capacity + y + 1
+				return rows[end-capacity : end]
+			}
+		}
+		return rows
 	}
 	if f := m.form.submission; f != nil {
 		return []line{{{text: "launch on " + f.receipt.Host}}, {{text: displaytext.SingleLine(f.receipt.Echo.CWD)}}, {{text: cmp.Or(f.pending, "checking launch…")}}}
 	}
-	return paintCreate(m.form.createForm, m.createWorld(), width, m.form.refusal, m.form.retained)
+	return paintCreate(&m.form.createForm, m.createWorld(), width, m.form.refusal, m.form.retained)
 }

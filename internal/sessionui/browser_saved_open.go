@@ -26,7 +26,14 @@ func (m *model) openRecoveryChoice(row browserRow) tea.Cmd {
 	if row.recovery == nil || row.recovery.State.Kind != "choose" || row.recovery.Scope == nil || i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil {
 		return nil
 	}
-	m.savedBrowser.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, m.peers[i].LifecycleAuthority.HostIdentity}
+	choice := &recoveryChoice{slot: row.recovery.Slot, scope: row.key.scope, authority: m.peers[i].LifecycleAuthority.HostIdentity,
+		useProfileSettings: row.recovery.State.Reason == "choose_reopen_settings"}
+	if c := row.recovery.Candidate; c != nil {
+		choice.query = c.NativeThread
+	} else if choice.useProfileSettings {
+		choice.query = strings.ReplaceAll(row.recovery.Name, "-", " ")
+	}
+	m.savedBrowser.recovery = choice
 	return m.openScopedHistory("recent", false, row.key.scope)
 }
 
@@ -35,12 +42,56 @@ type recoverySubmitted struct {
 	err           error
 }
 
-func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation) tea.Cmd {
+func (m *model) currentRecoveryPeer(choice recoveryChoice, discard bool) *fleetclient.Peer {
 	i := m.peerIndex(choice.scope.machine)
-	if i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil || m.peers[i].LifecycleAuthority.HostIdentity != choice.authority ||
-		!slices.ContainsFunc(m.peers[i].Pending, func(r api.CurrentRow) bool {
-			return r.Slot == choice.slot && (c == nil || r.State.Kind == "choose" && c.MatchesAccount(choice.scope.provider, choice.scope.account))
-		}) {
+	if i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil || m.peers[i].LifecycleAuthority.HostIdentity != choice.authority {
+		return nil
+	}
+	for _, r := range m.peers[i].Pending {
+		if r.Slot != choice.slot {
+			continue
+		}
+		if discard {
+			if r.State.Kind == "choose" || r.State.Kind == "blocked" {
+				return &m.peers[i]
+			}
+			return nil
+		}
+		scope := api.RecoveryScope{Profile: choice.scope.profile, Provider: choice.scope.provider, Account: choice.scope.account}
+		if r.State.Kind == "choose" && r.Scope != nil && *r.Scope == scope &&
+			(r.State.Reason == "choose_reopen_settings") == choice.useProfileSettings {
+			return &m.peers[i]
+		}
+	}
+	return nil
+}
+
+func recoveryTerminal(session fleetclient.Session, selected api.ReviewConversation) (fleetclient.RawTerminalTarget, bool) {
+	if session.Slot == nil || len(session.LiveTargets) != 1 || session.Scope == nil || session.Candidate == nil ||
+		!selected.MatchesAccount(session.Scope.Provider, session.Scope.Account) ||
+		selected.Thread != session.Candidate.Thread && selected.Thread != session.Candidate.NativeThread {
+		return fleetclient.RawTerminalTarget{}, false
+	}
+	return fleetclient.RawTerminalForLive(session.LiveTargets[0])
+}
+
+func (m *model) visitRecovery(choice recoveryChoice, selected api.ReviewConversation, slot api.RecoverySlotRef, live api.LiveTarget) tea.Cmd {
+	if peer := m.currentRecoveryPeer(choice, false); peer != nil && selected.MatchesAccount(choice.scope.provider, choice.scope.account) {
+		for _, session := range peer.Sessions {
+			raw, ok := recoveryTerminal(session, selected)
+			if ok && *session.Slot == slot && *raw.Live == live {
+				owner := peer.Row(session)
+				back := m.leaveSavedBrowser()
+				return tea.Batch(back, m.openShellTarget(&owner, raw, 0))
+			}
+		}
+	}
+	m.fail("the selected recovery terminal changed")
+	return nil
+}
+
+func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation) tea.Cmd {
+	if m.currentRecoveryPeer(choice, c == nil) == nil || c != nil && !c.MatchesAccount(choice.scope.provider, choice.scope.account) {
 		m.fail("recovery changed · select the session again")
 		return nil
 	}
@@ -61,7 +112,7 @@ func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation)
 			r, err := client.DiscardRecovery(bounded, choice.authority, key, choice.slot)
 			result.message, result.err = r.Reason, err
 		} else {
-			r, err := client.ResolveRecovery(bounded, choice.authority, key, choice.slot, *c)
+			r, err := client.ResolveRecovery(bounded, choice.authority, key, choice.slot, *c, choice.useProfileSettings)
 			result.message, result.err = r.Reason, err
 			if r.Phase == api.LaunchOpened {
 				result.message = "conversation reopened"

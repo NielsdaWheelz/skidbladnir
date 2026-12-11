@@ -9,7 +9,7 @@ import (
 
 const (
 	CurrentProtocolHeader = "X-Skid-Current"
-	CurrentProtocol       = "current/2"
+	CurrentProtocol       = "current/4"
 	CurrentPageRows       = 128
 	CurrentPageBytes      = 1 << 20
 )
@@ -19,19 +19,28 @@ type CurrentRevision struct {
 	Revision uint64 `json:"revision"`
 }
 
+// RecoveryCandidate identifies the saved thread observed in a native terminal.
+// It is display and reopen evidence. Only the live target addresses the pane.
+type RecoveryCandidate struct {
+	Thread       string `json:"thread" required:"true"`
+	NativeThread string `json:"nativeThread" required:"true"`
+	Evidence     string `json:"evidence" required:"true"`
+}
+
 // CurrentRow describes one open-intent slot. Only an open state carries a live action.
 type CurrentRow struct {
 	Slot             RecoverySlotRef      `json:"slot" required:"true"`
 	State            RecoveryCurrentState `json:"state" required:"true"`
+	Candidate        *RecoveryCandidate   `json:"candidate,omitempty"`
 	Scope            *RecoveryScope       `json:"scope,omitempty"`
 	Detached         bool                 `json:"detached,omitempty"`
 	Name             string               `json:"name" required:"true"`
 	Group            string               `json:"group,omitempty"`
 	Workspace        string               `json:"workspace,omitempty"`
-	Status           *TerminalStatus      `json:"status,omitempty"`
+	StatusThread     string               `json:"statusThread,omitempty"`
+	StatusObservedAt time.Time            `json:"statusObservedAt,omitzero"`
 	ObservedAt       time.Time            `json:"observed_at" required:"true"`
 	Display          *Session             `json:"display,omitempty"` // cached metadata, never an admission witness
-	ManagedAgent     *Agent               `json:"agent,omitempty"`   // observed writer, outside the durable display
 	Parent           *LiveTarget          `json:"parent,omitempty"`
 	ParentRevision   string               `json:"parentRevision,omitempty"`
 	ParentUnresolved bool                 `json:"parentUnresolved,omitempty"`
@@ -47,8 +56,35 @@ type CurrentFamily struct {
 type currentRowWire CurrentRow
 
 func (r CurrentRow) Valid() bool {
+	if r.StatusThread != "" && (!ValidUUID(r.StatusThread) || r.StatusObservedAt.IsZero()) {
+		return false
+	}
+	if !r.StatusObservedAt.IsZero() && (r.Display == nil || !r.Display.TerminalStatus.Valid()) {
+		return false
+	}
 	if !r.Slot.Valid() || !r.State.Valid() || r.ObservedAt.IsZero() || r.Scope != nil && !r.Scope.Valid() {
 		return false
+	}
+	if c := r.Candidate; c != nil {
+		if r.Scope == nil || !ValidUUID(c.Thread) || !ValidUUID(c.NativeThread) {
+			return false
+		}
+		switch c.Evidence {
+		case "codex_title":
+			if r.Scope.Provider != "Codex" {
+				return false
+			}
+		case "claude_registry":
+			if r.Scope.Provider != "Claude" {
+				return false
+			}
+		case "owner_choice":
+			if r.Scope.Provider != "Codex" && r.Scope.Provider != "Claude" {
+				return false
+			}
+		default:
+			return false
+		}
 	}
 	if r.State.Kind == "open" {
 		if _, owned := r.State.Target.Binding.(OwnedBinding); r.Detached && !owned {
@@ -68,7 +104,7 @@ func (r CurrentRow) Valid() bool {
 		}
 		return true
 	}
-	return !r.Detached && r.Display == nil && r.ManagedAgent == nil && r.Parent == nil && r.ParentRevision == "" && !r.ParentUnresolved && r.Status == nil && r.Family == nil
+	return !r.Detached && r.Display == nil && r.Parent == nil && r.ParentRevision == "" && !r.ParentUnresolved && r.Family == nil
 }
 
 func (r CurrentRow) MarshalJSON() ([]byte, error) {

@@ -19,6 +19,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	"github.com/coder/websocket"
 )
@@ -55,17 +56,11 @@ type Result struct {
 	Error *Failure `json:"error,omitempty"`
 }
 
-func attachmentReceipt(value any, parts []api.ReviewAttachment) Result {
-	result := success(value)
-	switch receipt := value.(type) {
-	case api.ReviewReceipt:
-		if receipt.State == "accepted" || receipt.State == "steered" || receipt.State == "queued" || receipt.State == "applied" {
-			result.SelectedAttachments = parts
-		}
-	case api.ReviewInteractionReceipt:
-		if api.RecordedInteractionAnswer(receipt.State, receipt.NativeID) && receipt.Reason == "" {
-			result.SelectedAttachments = parts
-		}
+func attachmentReceipt(receipt api.ReviewReceipt, parts []api.ReviewAttachment) Result {
+	result := success(receipt)
+	switch receipt.State {
+	case "accepted", "steered", "queued", "applied":
+		result.SelectedAttachments = parts
 	}
 	return result
 }
@@ -78,9 +73,6 @@ func success(value any) Result {
 }
 
 type Client struct {
-	// LegacyStatus selects v0.38 status for existing CLI JSON consumers.
-	// Set it before using the client.
-	LegacyStatus    bool
 	triageSync      atomic.Bool
 	quotaLocal      fleet.Local
 	routeGeneration uint64
@@ -118,7 +110,7 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	}
 	// Attachments are paged. Bound each exchange so a large, progressing
 	// transfer can finish while cancellation still stops the whole operation.
-	if len(request.Attachments) == 0 || request.Operation != "send" && request.Operation != "answer" && request.Operation != "action" {
+	if len(request.Attachments) == 0 || request.Operation != "send" && request.Operation != "action" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -218,8 +210,6 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return client.info(ctx, resolved, request)
 	}
 	switch request.Operation {
-	case "answer":
-		return client.answerInteraction(ctx, resolved.ref, request)
 	case "switch":
 		return client.switchProvider(ctx, resolved.ref, request)
 	case "side-chat":
@@ -413,19 +403,10 @@ type resolved struct {
 // reference needs no inventory except for info and a stop that captures the current foreground.
 func (client *Client) resolve(ctx context.Context, request Request) (resolved, *Failure) {
 	ref := request.Ref
-	if target := request.ReviewTarget; request.Operation == "answer" && target != nil && ref.IsZero() {
-		ref = Reference{Machine: target.Session.Machine, ConversationID: target.Session.ConversationID, TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID}
-		if !ref.valid() || request.Handle != ref.Handle() {
-			return resolved{}, Failed("SessionIdentityMismatch", "not_sent").Error
-		}
-	}
 	if !ref.IsZero() && request.Operation != "stop" && (request.Operation != "info" || request.WorkID != "") {
 		selected, ok := client.peerByMachine(ref.Machine)
 		if !ok {
 			return resolved{}, Failed("machine_unknown", "not_sent").Error
-		}
-		if request.Operation == "answer" && request.ReviewTarget != nil && request.Machine != "" && request.Machine != selected.Label && request.Machine != ref.Machine {
-			return resolved{}, Failed("SessionIdentityMismatch", "not_sent").Error
 		}
 		return resolved{peer: selected, ref: ref}, nil
 	}
@@ -488,14 +469,8 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 func (client *Client) info(ctx context.Context, resolved resolved, request Request) Result {
 	explain := request.Explain
 	observed := resolved.observed
-	if observed.Session.Connection != nil {
-		rows := []Session{observed.Session}
-		client.EnrichContexts(ctx, rows, nil)
-		observed.Session = rows[0]
-	} else {
-		current := Row{Label: observed.Label, Machine: observed.Machine, Session: observed.Session}.Current()
-		observed.Session.Execution = &current
-	}
+	live, _ := observed.Session.ManagedLiveTarget()
+	binding, managed := live.Binding.(api.ManagedBinding)
 	if explain {
 		// The explained status replaces the inventory's, so the printed
 		// status and its evidence come from one sample. The inspect
@@ -506,11 +481,52 @@ func (client *Client) info(ctx context.Context, resolved resolved, request Reque
 			return inspected
 		}
 		value := inspected.Value.(api.Inspect)
-		observed.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if managed {
+			review := value.Review
+			if review == nil || review.Target.Account != binding.Account.Scope() || review.Target.Thread != binding.Conversation ||
+				review.Epoch != "" && review.Epoch != binding.Epoch {
+				return Failed("ReviewStale", "not_sent")
+			}
+			observed.Session.Agent = nil
+			observed.Session.Selection = sessionselection.Selection{}
+			if review.Epoch == binding.Epoch {
+				fg := review.Target.Foreground
+				label := review.Target.Profile
+				for _, profile := range observed.Profiles {
+					if profile.Key == review.Target.Profile && profile.Provider == fg.Provider {
+						label = profile.Label
+						break
+					}
+				}
+				observed.Session.Agent = &Agent{Provider: fg.Provider, PID: fg.PID, StartIdentity: fg.StartIdentity, Profile: review.Target.Profile, Label: label}
+			}
+		}
+		if !managed {
+			observed.Session.Agent = nil
+			observed.Session.Selection = sessionselection.Selection{}
+			if a := value.Agent; a != nil {
+				observed.Session.Agent = &Agent{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity, Profile: a.Profile, Label: a.Label}
+				observed.Session.Selection = a.Selection
+			}
+		}
+		now := time.Now().UTC()
+		observed.ObservedAt = now.Format(time.RFC3339Nano)
+		observed.Session.StatusObservedAt = time.Time{}
+		if value.TerminalStatus.Source != api.SourceUnavailable {
+			observed.Session.StatusObservedAt = now
+		}
 		observed.Session.TerminalStatus, observed.Diagnostics = value.TerminalStatus, value.Diagnostics
 	}
+	if observed.Session.Connection != nil {
+		rows := []Session{observed.Session}
+		client.EnrichContexts(ctx, rows, nil)
+		observed.Session = rows[0]
+	} else {
+		current := Row{Label: observed.Label, Machine: observed.Machine, Session: observed.Session}.Current()
+		observed.Session.Execution = &current
+	}
 	if observed.Session.Open.Kind == "managed" {
-		if view, err := client.managedView(ctx, resolved.ref, nil, ""); err == nil {
+		if view, err := client.managedView(ctx, resolved.ref, nil, binding.Epoch); err == nil {
 			if request.UsageLimits {
 				target := view.Target
 				in := api.ReviewPageRequest{
@@ -819,14 +835,13 @@ func (client *Client) openBoundResponse(ctx context.Context, target peer, operat
 		request.Header.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
 		request.Header.Set(api.CurrentProtocolHeader, api.CurrentProtocol)
 	}
-	if !client.LegacyStatus {
-		request.Header.Set(api.StatusProtocolHeader, api.ScreenStatusProtocol)
-	}
+	request.Header.Set(api.StatusProtocolHeader, api.ScreenStatusProtocol)
 	if reader != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	dispatch = route.dispatch()
 	httpClient := *client.http
+
 	if operation == "review_held" || operation == "workspace-trust" || operation == "current-watch" {
 		httpClient.Timeout = 0 // the caller supplies the request deadline
 	}
@@ -895,15 +910,9 @@ func knownRejection(code string) bool {
 
 func (result Result) Encode(operation string) ([]byte, error) {
 	if len(result.SelectedAttachments) != 0 {
-		switch receipt := result.Value.(type) {
-		case api.ReviewReceipt:
+		if receipt, ok := result.Value.(api.ReviewReceipt); ok {
 			result.Value = struct {
 				api.ReviewReceipt
-				Attachments []api.ReviewAttachment `json:"attachments"`
-			}{receipt, result.SelectedAttachments}
-		case api.ReviewInteractionReceipt:
-			result.Value = struct {
-				api.ReviewInteractionReceipt
 				Attachments []api.ReviewAttachment `json:"attachments"`
 			}{receipt, result.SelectedAttachments}
 		}
@@ -920,10 +929,7 @@ func (result Result) Encode(operation string) ([]byte, error) {
 		}
 	}
 	limit := MaximumControlBytes
-	if len(result.SelectedAttachments) > 0 && (operation == "send" || operation == "answer" || operation == "action") {
-		limit = api.ReviewResponseLimit + 32
-	}
-	if receipt, ok := result.Value.(api.ReviewInteractionReceipt); operation == "answer" && ok && len(receipt.Attachments) > 0 {
+	if len(result.SelectedAttachments) > 0 && (operation == "send" || operation == "action") {
 		limit = api.ReviewResponseLimit + 32
 	}
 	if operation == "list" {
@@ -981,19 +987,6 @@ func (result Result) ExitCode(operation string) int {
 		default:
 			return 1
 		}
-	case api.ReviewInteractionReceipt:
-		if value.ResponseMode == "message" {
-			switch value.State {
-			case "sent", "queued", "dismissed", "superseded", "removed":
-				return 0
-			default:
-				return 1
-			}
-		}
-		if !api.RecordedInteractionAnswer(value.State, value.NativeID) {
-			return 1
-		}
-		return 0
 	}
 	switch operation {
 	case "start":

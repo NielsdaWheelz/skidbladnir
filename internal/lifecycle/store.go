@@ -23,7 +23,7 @@ import (
 	sqlitelib "modernc.org/sqlite/lib"
 )
 
-const Format = 4
+const Format = 5
 
 var (
 	ErrIncarnation    = errors.New("store incarnation changed; check the original operation or select the session again")
@@ -127,11 +127,16 @@ func Open(ctx context.Context, directory, host, enrollment, generation string) (
 	if err != nil {
 		return nil, err
 	}
-	if format != Format || storedHost != host || storedGeneration != generation || !api.ValidUUID(string(store.incarnation)) {
+	if (format != 4 && format != Format) || storedHost != host || storedGeneration != generation || !api.ValidUUID(string(store.incarnation)) {
 		return nil, errors.New("published lifecycle database does not match installed authority")
 	}
 	if !recoverySchema {
 		return nil, errors.New("published lifecycle database lacks the current recovery schema")
+	}
+	if format == 4 {
+		if err := upgradeRecoveryIdentity(ctx, db); err != nil {
+			return nil, err
+		}
 	}
 	if err := closeTx(ctx, db, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, reparentSchema+reviewedShellSchema+nativeFirstInputSchema); err != nil {
@@ -360,7 +365,7 @@ func (s *Store) ReadLiveRows(ctx context.Context) (revision uint64, rows []LiveR
 }
 
 func (s *Store) readLiveRows(ctx context.Context, tx *sql.Tx) (rows []LiveRow, result error) {
-	query, err := tx.QueryContext(ctx, `SELECT id,phase,binding,name,group_name,workspace,status,display,observed_at,COALESCE(recovery_slot,'')
+	query, err := tx.QueryContext(ctx, `SELECT id,phase,binding,name,group_name,workspace,display,observed_at,COALESCE(recovery_slot,'')
 		FROM instance WHERE phase IN ('active','closing') ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -368,20 +373,15 @@ func (s *Store) readLiveRows(ctx context.Context, tx *sql.Tx) (rows []LiveRow, r
 	defer func() { result = errors.Join(result, query.Close()) }()
 	for query.Next() {
 		var row LiveRow
-		var binding, status, display []byte
+		var binding, display []byte
 		var observed int64
-		if err := query.Scan(&row.Target.Address.Instance, &row.Phase, &binding, &row.Name, &row.Group, &row.Workspace, &status, &display, &observed, &row.SessionID); err != nil {
+		if err := query.Scan(&row.Target.Address.Instance, &row.Phase, &binding, &row.Name, &row.Group, &row.Workspace, &display, &observed, &row.SessionID); err != nil {
 			return nil, err
 		}
 		row.Target.Address.Enrollment, row.Target.Address.Host = s.enrollment, s.host
 		row.Target.Binding, err = api.DecodeSessionBinding(binding)
 		if err != nil {
 			return nil, err
-		}
-		if status != nil {
-			if err := json.Unmarshal(status, &row.Status); err != nil {
-				return nil, err
-			}
 		}
 		if display != nil {
 			if err := json.Unmarshal(display, &row.Display); err != nil {

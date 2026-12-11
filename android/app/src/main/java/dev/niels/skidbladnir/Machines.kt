@@ -85,8 +85,9 @@ internal data class MachineState(
         val live = target.lifecycleTarget() ?: return null
         if (live.address.host != authority.host || live.address.enrollment != authority.enrollment ||
             target.visitStore != null && target.visitStore != authority.storeIncarnation) return null
-        val session = inventory.observedSession(target.session) ?: return null
-        return SessionTarget(machine.handle, session, authority.storeIncarnation).takeIf { it.lifecycleTarget() == live }
+        return snapshot.sessions.asSequence().filter { it.sameLifetime(target.session) }
+            .map { SessionTarget(machine.handle, it, authority.storeIncarnation) }
+            .singleOrNull { it.lifecycleTarget() == live }
     }
 
     fun inventoryFailed(cause: GatewayFailure): MachineState = copy(inventory = inventory.downgraded(cause))

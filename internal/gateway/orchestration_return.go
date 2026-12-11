@@ -65,7 +65,7 @@ func (g *Gateway) queueOrchestrationNote(ctx context.Context, key api.OperationK
 		}
 		return api.OrchestrationReceipt{}, review.ErrResultPending
 	}
-	inspected, err := g.agents.ManagedInspect(ctx, dest.Conversation.Thread, dest.Host)
+	inspected, err := g.managedInspection(ctx, dest.Conversation.Thread)
 	if err != nil || inspected.Review == nil || inspected.Review.Target != actor || !api.ValidUUID(inspected.Review.Epoch) {
 		return api.OrchestrationReceipt{}, review.ErrStale
 	}

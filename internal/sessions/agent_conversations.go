@@ -246,6 +246,8 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 	}
 	worker := manager.workerExecutable
 	provider := strings.ToLower(profile.Provider.String())
+	recoveryTitle := mode == "--list-conversations" && operation == "" && profile.Provider == agentruntime.ProviderCodex &&
+		len(args) > 0 && strings.HasPrefix(args[0], "--recovery-title=")
 	var argv []string
 	if operation == "worktree.handoff" || operation == "worktree.list" || operation == "worktree.remove" {
 		results := managedworker.ResultDirectory(filepath.Dir(manager.recovery.path))
@@ -257,6 +259,8 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 		var options []string
 		if operation != "" {
 			options = []string{"--account-operation", operation}
+		} else if recoveryTitle {
+			options = []string{"--recovery-title-reader"}
 		} else if mode == "--list-conversations" && profile.Provider == agentruntime.ProviderAntigravity {
 			options = []string{"--agy-active"}
 		}
@@ -274,6 +278,9 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 		}
 	}
 	timeout := catalogReadTimeout
+	if recoveryTitle {
+		timeout = 12 * time.Second // asynchronous fleet census, independent of the interactive picker deadline
+	}
 	if operation == "worktree.handoff" {
 		timeout = 2 * time.Minute
 	}

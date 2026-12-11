@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from skid_managed import _worker_codex as codex
 from skid_managed import _codex_worker_controls as controls
-from skid_managed._session_interaction import SessionInteraction
+from skid_managed._session_view import SessionView
 from skid_managed.codex_app_server import CodexAppServerResponseError, CodexThread, ManagedCodexEndpoint
 from skid_managed.errors import LaunchRefused
 
@@ -82,9 +82,9 @@ class CodexLaunchPermission(unittest.IsolatedAsyncioTestCase):
                     patch.object(controls, "initialize", initialize),
                     patch.object(controls, "close", new_callable=AsyncMock),
                 ):
-                    session = SessionInteraction()
+                    session = SessionView()
                     session.question_files = None
-                    opened = codex.CodexWorker.open(cwd / "codex", cwd, session, None, None, None, None)
+                    opened = codex.CodexWorker.open(cwd / "codex", cwd, session, None, None, None, None, requests=SimpleNamespace())
                     if allowed:
                         async with opened as ready:
                             self.assertEqual(ready.thread_id, thread_id)
