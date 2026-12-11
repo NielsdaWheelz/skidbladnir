@@ -143,7 +143,8 @@ func closeEvidence(members []closeMember, pane *fleetclient.RawTerminalTarget) (
 				state, description = needsInput, "needs input"
 			case status.Activity == api.ActivityWorking:
 				state, description = working, "working"
-			case missing:
+			case missing || pane == nil && s.Open.Kind == "managed" &&
+				(status.Activity != api.ActivityIdle || status.Interaction != api.InteractionNone):
 			case foreground != "":
 				state, description = running, "running "+foreground
 			default:
