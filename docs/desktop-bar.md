@@ -1,6 +1,6 @@
 # the bar
 
-status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is implemented. code references are to `main` at `2b141af9`. when the last cut lands, delete §10 and §11. the rest becomes the contract and supersedes the conflicting clauses in `desktop-status-bar.md`, `desktop-window-notices.md`, `session-shortcuts.md`, `session-launch-shortcuts.md`, `desktop-frame.md` and `design-language.md` §17.
+status: desktop contract, 2026-12-10. the integrated candidate is in qualification. nothing has released. historical code references are to `main` at `2b141af9`. keep §10 and §11 through final verification and test cleanup. the rest supersedes conflicting clauses in `desktop-status-bar.md`, `desktop-window-notices.md`, `session-shortcuts.md`, `session-launch-shortcuts.md`, `desktop-frame.md` and `design-language.md` §17.
 
 ## 1. problem
 
@@ -257,7 +257,8 @@ copy is illustrative. each feature's designer finalises it (§8).
 | quota grant, worktree removal, deleting a conversation, deleting an archive, bulk delete, discarding a recovery slot | confirm, with specific evidence | `delete 'fix sync'?` · `14 turns · last 3d ago` |
 | restore archived | no question | |
 | `a`, `ctrl+]` | which-key | |
-| `?` `f2` `U` `R` `D` | places | |
+| `?` `f2` `U` `D` | places | |
+| `R` | saved rows in the list. the preview alone is a place | |
 
 **chat**
 
@@ -703,15 +704,23 @@ new code counts against its scope: the defaults and worktrees places. the foregr
 - foreground evidence for sampled panes follows the gateway's 2 s cadence, plus sample and watch latency. unobserved imported panes read unknown (§6.4, O13, O15).
 - desktop new worktree no longer approves layout commands. projects that declare one refuse, and the refusal names `skid worktree-layout approve`.
 - per-launch model and effort overrides are gone. set the default, or change the model after birth.
-- create's decision arms likely land near 1/4, not 1/5. validation rules are intrinsic. a dependency table could reach 1/5 but would cost clarity.
+- close, create and chat miss the fivefold size target. the measured scope and
+  reasons are in the [close](issues/desktop-bar-cut4-size.md),
+  [create](issues/desktop-bar-create-size.md) and [chat](issues/desktop-bar-chat-size.md)
+  records. flattening the rules into tables would hide decisions rather than
+  remove them.
 - re-put recovery relies on retention of launch rows and cancellation tombstones for the sealed admission id. `LaunchReceiptForgetTombstone` violates `CanceledHonoured`, the receipt counterpart of `CanceledNeverBorn` in `SessionLaunch.tla`. [host retention contract](session-lifecycle.md)
-- `statusQuestion` lives on until cut 12, carrying only the chat's questions. main has two grammars in between. that is acceptable, because nothing releases before cut 16 (O8).
+- cuts before 12 briefly retain the old chat question grammar. the candidate
+  removes it. nothing releases before cut 16 (O8).
 - the stage dims while the bar holds the keys (D8).
 - the compositor needs the skid6 tmux press counter. physical stage input can revoke a question even across coalesced wakeups. a bare programmatic pane selection does not revoke it.
 
 ## 14. risks and unknowns
 
-- `macbook` did not resolve from this host on 2026-12-10, and dev-server's checkout has no `scripts/rehearse-worktree`; copies exist only under `~/.local/state/dev-server/`. the canonical copy needs confirming before the first red run. per placement rules, rehearsals wait for the mac.
+- macbook rehearsals use the reviewed dev-server detached runner from the pinned deployment tree. the checks wait for the mac when it is offline.
+- signed codex 0.174.0 cannot condition archive deletion on exact membership.
+  do not offer a native destructive grant that the provider cannot enforce.
+  app-only deletion has its own exact scope. [counterexample](issues/saved-history-live-controls.md)
 - two claims need a journey: that a same-size `resize-pane` is a tmux no-op, and that no SIGWINCH fires on an unchanged pty size.
 - how a new claude worktree root gets trusted is unclear (`sessions/agent_launch.go:996-1006`). cut 7's red run must show the trust slot covering new roots, or file an issue.
 - the 750 ms latch assumes the delay before the first autorepeat is under 750 ms. x11's default is 660 ms. idk macOS's default, and its slower settings exceed 750 ms. a slower setting re-opens the held-enter hazard (`BarSlowRepeatWeak`).

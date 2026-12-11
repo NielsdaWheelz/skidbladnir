@@ -29,8 +29,23 @@ one exact writer check and opened the separate draft, without creating a
 session. receipt `skid-bar15-green-1fef58ee-99bb5fb6-bar10_saved_held_resume`
 sha256 `ead5352c24b19d5385fa2440d839760fb45534b3a076235898d79420000e2beb`.
 
-physical keyboard repeat, genuine active parent and stale subject
-transitions, and held confirmation after native close/create remain open.
-these six timed kinds do not establish the global §11.5 bound. report
-host settlement separately and keep the fixture and checkout teardown
-receipts distinct.
+the real parent journey reached genuine participant prepare and apply
+acknowledgements. browser stop and finish settled the original keys, and a
+same-name replacement could not inherit the vanished pick. both fixture
+and checkout cleaned up. reopened
+`skid-bar15-green-a0324808-3ac4db1f-bar2_real_parent` receipt sha256
+`279bd56f4ed2abd053ad83b471a32aec9913f22e97db828cc74a5218ed1c54d9`.
+
+the native close and create journeys passed synthesized held confirmation.
+each admitted one operation without dispatch to either guest. a fresh
+enter attached the close successor, and the original create guest still
+accepted fresh input. reopened
+`skid-bar15-green-a9f10587-3035a865-bar7_native_held_confirm` receipt sha256
+`2ee451dd282355a800c8f2e833c60c3fa8ed0e9344813709bd35fe583f92b68e`.
+both fixture and checkout cleaned up.
+
+physical repeat remains unmeasured. close the gap with a physical
+keyboard and the actual terminal emulator, with ten held sequences,
+checking the effective delay and repeats and that the held key neither
+activates a row nor reaches the guest. the six timed input kinds above
+do not establish the global §11.5 bound.
