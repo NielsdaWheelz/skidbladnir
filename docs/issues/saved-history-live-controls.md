@@ -11,6 +11,15 @@ leaf-only or expected-membership condition. a separate list read is not
 a conditional delete. keep the exact-scope refusal until the native
 contract can enforce it. the native-only probe does not change any grant.
 
+the signed `0.174.0` macbook probe observed a root with no descendants,
+then reopened it and spawned one real indexed native child. the original
+`thread/delete {threadId}` removed both native rollouts. an unrelated
+archive remained, and a separate native fork reference still blocked
+deletion of its parent. this disproves a leaf-only grant based on an
+earlier catalog read. the private fixture and detached checkout cleaned
+up. receipt `skid-bar-native-archive-0174-c4488059-cdade856` sha256
+`bbe15b6fd72387755b9a72bdcb9fffe807b27ce9d27fc67ebb6d1dedf5313404`.
+
 qualify these controls on macbook with isolated signed fixtures:
 
 - archive two real codex conversations in one disposable account. change the displayed archive after asking and check that no write follows. ask again on the correct archive, prove the painted enter deletes exactly that archive, and retain its sibling and the exact receipt.

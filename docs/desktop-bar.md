@@ -202,6 +202,7 @@ the bar retires in the same update that dispatches the effect.
 - cancel returns keys only to a still-live origin. close also marks its still-live origin after a refusal, blur or subject loss (§6.3). esc ends any enter hold.
 - a visit can retire mid-question: the window is too small (`compositor.conf:49`), the pane dies, the session closes itself, or a page opens.
 - `m.parked` holds at most one question, and only create uses it, while the worktrees place is open (§6.5). a question asked inside that place uses `m.bar` as usual.
+- raw pane selection changes where the terminal delivers bytes, not whether the bar still owns its question. while the stage is physically selected it cannot grant an enter. a real stage mouse press revokes the question even if the rail is selected again before the browser sees the compositor state. the same rule holds when outer focus is lost and quickly regained. the [bounded focus model](models/BarFocus.tla) separates those events from the painted-frame version.
 
 ### 4.7 keys across panes
 
@@ -269,6 +270,7 @@ copy is illustrative. each feature's designer finalises it (§8).
 | lifecycle (`ctrl+l`) | a pick of the verb, plus a wake-time text slot. delete is its own confirm |
 | attachments | add: `attach ‹file› ‹path›`. managing them is a place |
 | find, export, feedback | `find ‹text›` · `export to ‹path›` · `send feedback ‹…›` |
+| save a proposed plan | `save plan path ‹…›`, with the exact workspace and overwrite warning. the workspace owner rejects a superseded plan. |
 | workspace reference | `add ‹path›` |
 | diff base, quote | `compare with ‹ref›` · `quote 7 lines of x.go ‹note›` |
 | action form with a skid `Operation` | in the bar. provider forms stay |
