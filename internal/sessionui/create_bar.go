@@ -88,14 +88,15 @@ func (d *createDraft) facts(m *model, q *question) barFacts {
 				}
 			}
 		}
-		choices := d.candidates(w)
-		chosen, _ := d.chosen(w, choices)
-		for i, c := range choices {
-			o := barOption{key: strconv.Itoa(i), label: c.label, refusal: c.reason}
-			if c.key == chosen.key {
-				s.selected = o
+		if choices := d.candidates(w); len(choices) != 0 {
+			chosen, _ := d.chosen(w, choices)
+			for i, c := range choices {
+				o := barOption{key: strconv.Itoa(i), label: c.label, refusal: c.reason}
+				if c.key == chosen.key {
+					s.selected = o
+				}
+				facts.options = append(facts.options, o)
 			}
-			facts.options = append(facts.options, o)
 		}
 	}
 	_, why, field := d.request(m, f)
