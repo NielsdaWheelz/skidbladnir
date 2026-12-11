@@ -17,6 +17,20 @@ import (
 var errContextEndpoint = errors.New("finished context endpoint unavailable")
 var errContextGap = errors.New("the selected history has a gap")
 
+func (g *Gateway) contextHost(host, enrollment string, store api.StoreIncarnation) bool {
+	if g.lifecycle == nil {
+		return false
+	}
+	return g.lifecycle.Identity() == (api.HostIdentity{Protocol: api.LifecycleProtocol, Host: host,
+		Enrollment: enrollment, StoreIncarnation: store})
+}
+
+func (g *Gateway) contextHome(setup api.ReviewAsideSetup) bool {
+	a := setup.Placement
+	return a.Parent.Valid() && lifecycleSessionRef(a.Parent) == setup.Supervisor &&
+		g.contextHost(a.Parent.Address.Host, a.Parent.Address.Enrollment, a.ParentIncarnation)
+}
+
 func (g *Gateway) reviewContext(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("a")
 	switch r.Method {
@@ -41,6 +55,10 @@ func (g *Gateway) reviewContext(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		req, ok := decodeJSON[api.ReviewContextPrepare](w, r)
 		if !ok || !requireManagedReviewProtocol(w, req.SessionProtocol) {
+			return
+		}
+		if !g.contextHome(req.Destination) {
+			reviewError(w, review.ErrStale)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -84,6 +102,11 @@ func (g *Gateway) reviewAsideInput(w http.ResponseWriter, r *http.Request) {
 	}
 	page, ok := decodeJSON[api.ReviewContextStage](w, r)
 	if !ok || !requireManagedReviewProtocol(w, page.SessionProtocol) {
+		return
+	}
+	placement := page.Manifest.Destination.Placement
+	if placement.Launch.ID != aside || !g.contextHost(placement.DestinationHost, placement.DestinationEnrollment, placement.Launch.Incarnation) {
+		reviewError(w, review.ErrStale)
 		return
 	}
 	progress, err := g.reviews.StageContext(aside, action, offset, page)

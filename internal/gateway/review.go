@@ -164,7 +164,12 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("GET /v1/reviews/{r}/asides/{s}/turns/{a}", g.reviewAsideTurn)
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}", putAsideTurn(
 		func(in api.ReviewAsideTurnRequest) string { return in.SessionProtocol },
-		g.reviews.ReserveAside,
+		func(handle, aside, action string, in api.ReviewAsideTurnRequest) (api.ReviewAsideTurn, error) {
+			if in.Context == nil || !g.contextHome(in.Context.Destination) {
+				return api.ReviewAsideTurn{}, review.ErrStale
+			}
+			return g.reviews.ReserveAside(handle, aside, action, in)
+		},
 	))
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/binding", putAsideTurn(
 		func(in api.ReviewAsideBinding) string { return in.SessionProtocol },
