@@ -47,15 +47,6 @@ func (p *passageView) canReadDiff(kind string) bool {
 		slices.Contains(page.Capabilities, kind) && (kind != "workspace-diff" || p.workCurrent && page.WorkspaceCWD != "")
 }
 
-func hasWorkEdits(work api.ReviewWork) bool {
-	switch work.Kind {
-	case "turn", "agent", "child", "subagent":
-		return work.ID != ""
-	default:
-		return false
-	}
-}
-
 func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.Cmd {
 	p.browser.status.begin()
 	if !p.canReadDiff(kind) {
@@ -233,22 +224,6 @@ func (p *passageView) showsEditorReceipt(r *passageWorkReceipt) bool {
 	}
 	source, ok := p.diff.selectedFile()
 	return ok && source.NewPath == path && source.Worktree == tree
-}
-
-func (p *passageView) editorStatus() string {
-	if r := p.local.WorkReceipt; p.showsEditorReceipt(r) {
-		if p.workBusy {
-			return "checking host editor · " + editorLabel(r)
-		}
-		if p.editorResult != nil && p.editorResult.ID == r.ID && p.editorResultText != "" {
-			return "r check result · " + p.editorResultText
-		}
-		return "r check host editor result · " + editorLabel(r)
-	}
-	if p.showsEditorReceipt(p.editorResult) {
-		return p.editorResultText
-	}
-	return ""
 }
 
 func (p *passageView) launchHostEditor(source api.ReviewSource) tea.Cmd {

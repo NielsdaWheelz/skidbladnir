@@ -77,16 +77,6 @@ func nextByte(s string, at int) int {
 	g, _ := ansi.FirstGraphemeCluster(s[at:], ansi.GraphemeWidth)
 	return at + len(g)
 }
-func fieldBoundary(text string, at int) int {
-	if at >= len(text) {
-		return len(text)
-	}
-	pos := 0
-	for pos < at {
-		pos = nextByte(text, pos)
-	}
-	return pos
-}
 
 type cellIndex []byte
 

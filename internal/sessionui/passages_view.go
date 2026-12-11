@@ -144,8 +144,6 @@ type passageView struct {
 	switchBusy                       bool
 	workNotice                       string
 	workNoticeFailed                 bool
-	editorResult                     *passageWorkReceipt
-	editorResultText                 string
 	windowGeneration                 uint64
 	diff                             *checkoutDiff
 	ground                           *ground
@@ -702,13 +700,7 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		cmd := p.settleWork(event)
 		model := p.observeModelResult(event)
 		if event.view == p && pending != nil && pending.ID == event.id && pending.Action.Operation == api.ReviewWorkspaceEditorOperation {
-			p.editorResult, p.editorResultText = pending, editorLabel(pending)+" · "+p.workNotice
-			if p.workNoticeFailed {
-				p.fail(p.editorResultText)
-				p.editorResultText = "" // The feedback row holds the failure.
-			} else {
-				p.receipt(p.editorResultText)
-			}
+			p.result(editorLabel(pending)+" · "+p.workNotice, p.workNoticeFailed)
 		}
 		return p, tea.Batch(cmd, model)
 	case passageQuestionStaged:

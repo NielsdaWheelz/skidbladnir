@@ -245,7 +245,15 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 		if link {
 			keys = append([]string{"o open link", "y copy link"}, keys...)
 		}
-		hints := keyHintRows(width, keys...)
+		var hints []string
+		for _, hint := range keys {
+			last := len(hints) - 1
+			if last >= 0 && ansi.StringWidth(hints[last])+3+ansi.StringWidth(hint) <= width {
+				hints[last] += " · " + hint
+			} else {
+				hints = append(hints, wrapped(hint, width)...)
+			}
+		}
 		hints = hints[:min(len(hints), max(0, height-1))]
 		visible := max(1, height-len(hints))
 		end := max(0, len(rows)-visible)

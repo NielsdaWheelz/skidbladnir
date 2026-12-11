@@ -280,18 +280,6 @@ func (r setRow) byteAt(column int) int {
 	return found
 }
 
-func (r setRow) xOf(at int) int {
-	found := -1
-	r.cells(func(x, _, start, end int, _ span) bool {
-		if start >= 0 && at < end {
-			found = x
-			return false
-		}
-		return true
-	})
-	return found
-}
-
 func (r setRow) bounds() (int, int) {
 	first, last := -1, -1
 	for _, s := range r.runs {

@@ -30,21 +30,6 @@ type passagePlanDownloaded struct {
 	err    error
 }
 
-func (p *passageView) detailLabel(prefix string) string {
-	if b := p.selectedDetailBlock(); b != nil {
-		if b.IsProposedPlan() {
-			return prefix + "proposed plan"
-		}
-		if len(b.Figures) == 1 && b.Figures[0].Kind == "html" {
-			return p.figureLabel(prefix, *b.Detail, b.Figures[0])
-		}
-		if len(b.Figures) > 0 {
-			return prefix + fmt.Sprintf("item details · %d %s", len(b.Figures), figureCountLabel(b.Figures))
-		}
-	}
-	return prefix + "item details"
-}
-
 func (p *passageView) planCurrent() bool {
 	return p.workCurrent && p.latest.Conversation != nil && *p.latest.Conversation == p.detail.conversation && p.latest.Epoch == p.detail.epoch
 }
