@@ -1,12 +1,12 @@
 # qualify a child question's pasted file delivery
 
 pasting at least 32 kib in the child editor now stages a private text file under its original draft. the preview lists its name, length and sha256. painted confirmation seals the context and ordered files on the exact destination before submitting the original home turn. the parent draft and provider question are untouched. the stock signed codex child accepted the files-only first input on
-macbook at `c8539104`. the loopback model saw the short native reference,
+macbook at `534def9f`. the loopback model saw the short native reference,
 not inline file bytes. the retained file reopened at mode `0400` and matched
 the full 32 kib paste and the sealed sha256. the parent draft and process
 survived. both exact writers then closed and the rehearsal cleaned up.
-`skid-bar-cut13-file-green-c8539104-3aa0add3/receipt.json` sha256
-`d934bde65afa87d88c67617333e3cfa938c97e8f5a28f2f3473833596222d582`.
+`skid-bar-cut14-child-file-green-534def9f-3aa0add3/receipt.json` sha256
+`98a89bf127e9bf205141773bb3090229a4a5ecde4ae6c0ddfe51cd0e30f0ff9e`.
 
 remaining native proof is claude files-only intake and lost-reply or partial-restage recovery. use a privately staged text fixture and check the exact manifest, provider-visible bytes and original key. opening a receipt alone must upload nothing.
 

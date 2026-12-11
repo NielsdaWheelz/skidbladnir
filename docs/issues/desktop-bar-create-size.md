@@ -24,3 +24,7 @@ restoring the old multi-line draft editor. the result is smaller on this
 measure, not fivefold smaller. resolve by measuring the spec's fixed
 behavioral scope and demonstrating the reduction against the same
 journeys, without moving branches out of the census.
+
+on the changed-declaration census, `05a16551` → `534def9f` measures 3,089 lines and 966 arms before and 3,069 lines and 990 arms after. the default and worktree pages, exact slot refusals and original launch receipt recovery share the same flow but still have different domain decisions.
+
+this counts complete go declarations touched by the exact diff in the frozen owner files, not the handwritten survey population or python owners. the manifest and every declaration are in `skid-bar-size-declarations-534def9f/evidence.sha256`, sha256 `b726651e47a9036f8aa0f4099b2db6776cf0ea58d1a2b0bc04febed17e614883`. the fivefold target still misses.

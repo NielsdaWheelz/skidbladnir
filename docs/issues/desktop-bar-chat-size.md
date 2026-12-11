@@ -17,3 +17,7 @@ resolve by freezing the symbols of the old and new chat chrome and input
 owners, counting nonblank noncomment production lines and decision arms, and
 cutting the measured scope without dropping required owner evidence,
 provider forms, receipt reconciliation or live journeys.
+
+on the changed-declaration census, `81c54a24` → `534def9f` measures 5,045 lines and 1,875 arms before and 5,108 lines and 1,832 arms after. fewer dialect branches do not offset exact request scope, page custody and recovery for persistent attachment files.
+
+this counts complete go declarations touched by the exact diff in the frozen owner files, not the handwritten survey population or python owners. the manifest and every declaration are in `skid-bar-size-declarations-534def9f/evidence.sha256`, sha256 `b726651e47a9036f8aa0f4099b2db6776cf0ea58d1a2b0bc04febed17e614883`. the fivefold target still misses.

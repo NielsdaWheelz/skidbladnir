@@ -2,6 +2,15 @@
 
 the cut 10 preview fixture exercises real claude journal reads, the stage page, row return and prefix routing. it cannot prove native archive deletion because claude does not offer that operation. the available codex fixture reports status and a canned catalog, and does not own a disposable native archive. no fake successful reply proves deletion.
 
+
+the current catalog requires codex `0.174.0`. all existing archived-delete
+grants name the signed `0.171.0` binary. the official older asset matches
+the grant digest but cannot satisfy the catalog handshake. the current
+native request computes its spawned subtree at deletion and accepts no
+leaf-only or expected-membership condition. a separate list read is not
+a conditional delete. keep the exact-scope refusal until the native
+contract can enforce it. the native-only probe does not change any grant.
+
 qualify these controls on macbook with isolated signed fixtures:
 
 - archive two real codex conversations in one disposable account. change the displayed archive after asking and check that no write follows. ask again on the correct archive, prove the painted enter deletes exactly that archive, and retain its sibling and the exact receipt.
