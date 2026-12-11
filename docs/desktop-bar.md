@@ -524,7 +524,7 @@ write or executor violates `Once`. the witness reaches an opened layout.
 manifest `skid-bar15-plain-trust-model-5a47802/evidence.sha256`, sha256
 `09de0c59d235f056dc908d6921ecbc55e7a27cd73e2e2ef5415a26be1efa3f38`.
 
-the cumulative check of these models, the close owner and the desktop text,
+the earlier cumulative check of the bar, close owner, desktop text,
 focus, request and status models passed 24 strong configs. all 108 weak and
 witness configs violated their named condition. reopened index
 `skid-bar-models-audit-534def9f-ee917f6/evidence.sha256`, sha256
@@ -681,6 +681,19 @@ the reopened evidence lives under `~/.local/state/dev-server/evidence`.
 | native create and clone signal control | `6f0622d334c2e212dbc7c5b9e2579dcf16e4c8d0dfba680faac2f536d6bf2831` |
 | standalone reader body, pane and caret control | `a0c08a88d87c0e50b7d17b8c5ff2a4ad4952e79eff3ef2b6c29ad57ca3dda511` |
 
+the signed claude worktree red reproduced a missing consent slot with no
+launch or checkout on `a9f10587`. green on `c0b6ccee` painted the exact path
+and refused the narrow, early and held attempts. one fresh consent wrote
+one native grant, then one signed writer opened with both exact members.
+reobserving the original receipt sent no new grant. 20 yes/no samples
+were at most 24.8 ms. the signed birth completed separately in 2.49 s.
+both fixture and checkout cleaned up.
+
+- red `skid-bar7-plain-worktree-red-a9f10587-e354b608`, receipt sha256
+  `eb2c767148dcd8fa37a3aef7bb4891d3cdb80a5e834bf10464e90cd3cf744d57`.
+- green `skid-bar7-plain-worktree-green-c0b6ccee-53addd15`, receipt sha256
+  `a43fd8fb90ac1019b6e2352e6e74e5275b4567cdfbb7c777d87aa0db7ea20eba`.
+
 ## 11. acceptance
 
 1. outside the transcript's provider questions, no skid question paints anywhere but the three bar rows, at 80×24, 120×40 and 170×36.
@@ -762,8 +775,6 @@ the reopened evidence lives under `~/.local/state/dev-server/evidence`.
   same-size `resize-pane`, and none through every sampled native create and
   clone question. a standalone reader has no separate guest. its check
   observes the body, pane and caret instead.
-- the fresh plain claude trust slot needs signed mac qualification.
-  [worktree trust](issues/claude-plain-worktree-trust.md)
 - the 750 ms latch assumes the delay before the first autorepeat is under 750 ms. x11's default is 660 ms. idk macOS's default, and its slower settings exceed 750 ms. a slower setting re-opens the held-enter hazard (`BarSlowRepeatWeak`).
 - the quiet interval runs between processing times in `Update`. a stalled update loop can stretch or compress the measured gap between key arrivals.
 - the inventory watch's `pane-program-status` hint (`status_watch.go:49`) fires only on codex status reports (dev-server's `lib/tmux-3.8-skid4.patch`, `input_codex_clear` and `input_osc_7501`). a shell's foreground change waits for the gateway's 2 s tick. a tighter bound needs a tmux patch that fires on a tpgid change, and idk how to detect one without polling.

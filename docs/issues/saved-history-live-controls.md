@@ -55,4 +55,10 @@ restore. both cleanups passed. reopened
 `skid-bar10-live-visibility-a9f10587-bd70e3b3` receipt sha256
 `2d53fb2ddd3fabb8d45cef087d5de929bac2af3ef0201a37a2f7ef8c26ded88a`.
 
+the four live effects replayed on `c0b6ccee`. first feedback took at most
+180.8 ms across ten opens. the exact menu settled in 459.7–474.1 ms and
+is not the first-feedback measure. reopened
+`skid-bar10-live-visibility-c0b6ccee-92c4e9b8` receipt sha256
+`0c85f8fa15dff1e87f422287ed204eda7546d3f4f6f63cf9dd265357df5b0640`.
+
 local probes cover early native delete, changed archive and bulk evidence, exact preview return custody and unbound filter input. the [bounded refinement](../models/SavedHistoryBar.tla) exhausted 548 states in tlc `ee917f6`. its early, stale and late-preview weakenings violate their named conditions and its witness reaches a delete. row revisions stand for desktop observations, not independent host races. the host's native admissibility and provider effects remain live checks.
