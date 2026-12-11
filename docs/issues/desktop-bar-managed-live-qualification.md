@@ -48,8 +48,29 @@ socket cleanup. the four journeys took 80 input samples, all at most
 | drawer | `skid-bar-managed-drawer-green-05a16551-d5a80a40` | `639283a0edf131f782c0c1dc9c50fd6a0e4004119c02a4deb8f96522a8c4ac20` |
 
 the drawer closed one independently launched shell and kept the current
-reader and its sibling alive. the signed fixture did not qualify working
-or pending managed evidence, authentic provider accounts or create/restore. resolve the
-installed claude issue by settling the original key, archiving that exact
-thread and removing only its clean registered worktree. qualify the other
-paths separately with bounded disposable writers and exact retained receipts.
+reader and its sibling alive.
+
+`5d8c099e` includes the current status publisher. a signed codex writer on
+its private loopback model produced a real running turn, then a separate
+journey produced a real unanswered `request_user_input`. the list and chat
+kept the same turn through cancellation. fresh confirmation closed only the
+selected writer, without answering the request. all 60 samples were at most
+92.3 ms. each check and checkout cleanup passed.
+
+| journey | receipt directory | receipt sha256 |
+|---|---|---|
+| working list | `skid-bar-managed-working-list-green-5d8c099e-e838a606` | `3a590f4bcf288687cd1dd326c1181a11d5411d4783cf7dcfe94fefbb2cb50dac` |
+| working chat | `skid-bar-managed-working-chat-green-5d8c099e-0df6b9d1` | `ec059ba48d48f6411d135fc79590b5a2b6d51d384263ee9d0610be63cf1d476e` |
+| pending chat | `skid-bar-managed-pending-chat-green-5d8c099e-421f08a8` | `c64069f26d19e05a0a9fc94618611f41f2a5d76a2ab2565155a906bfa983216f` |
+
+the pre-cut source `ab4d5397` admitted the exact pending request but did not
+paint the close evidence. the checkout and private writers cleaned up.
+`skid-bar-managed-pending-chat-red-skid4-ab4d5397-421f08a8/receipt.json` sha256
+`078e62c666045593286c4370ab97c64c0cb1fb1dcc171fad1989fc047179bb4f`.
+
+these are native writer results against a loopback model, not authenticated
+account traffic, physical keyboard timing or create and restore evidence.
+resolve the installed claude issue by settling the original key, archiving
+that exact thread and removing only its clean registered worktree. qualify
+the other paths separately with bounded disposable writers and exact
+retained receipts.
