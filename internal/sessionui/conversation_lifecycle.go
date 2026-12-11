@@ -188,6 +188,17 @@ type lifecycleChoice struct {
 	change api.AppLifecycleChange
 }
 
+func lifecycleVerb(operation string) string {
+	switch operation {
+	case "hour", "tomorrow", "time":
+		return "snooze"
+	case "delete":
+		return "review"
+	default:
+		return strings.ReplaceAll(operation, "-", " ")
+	}
+}
+
 func lifecycleChoices(r *api.AppLifecycle) []lifecycleChoice {
 	var items []lifecycleChoice
 	add := func(op, label string) {

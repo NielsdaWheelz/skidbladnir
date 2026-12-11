@@ -209,12 +209,17 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 
 type savedOption struct {
 	key
-	id string
+	id, verb string
 }
 
 func (m *model) savedOptions(p *conversationPicker) []savedOption {
 	option := func(k, label string, act func(*model) tea.Cmd) savedOption {
-		return savedOption{key{keys: []string{k}, show: k, label: label, rank: 2, act: act}, k}
+		return savedOption{key: key{keys: []string{k}, show: k, label: label, rank: 2, act: act}, id: k}
+	}
+	visibility := func(k, verb, label string, act func(*model) tea.Cmd) savedOption {
+		o := option(k, label, act)
+		o.verb = verb
+		return o
 	}
 	var options []savedOption
 	switch p.screen {
@@ -223,7 +228,7 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 	case "bulk":
 		for _, k := range m.bulkConversationKeys(p) {
 			if !slices.Contains(k.keys, "esc") {
-				options = append(options, savedOption{k, k.keys[0]})
+				options = append(options, savedOption{key: k, id: k.keys[0]})
 			}
 		}
 	case "order":
@@ -267,24 +272,24 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 			}
 		}
 		if p.screen == "visibility" && r.Archived {
-			options = append(options, option("r", "restore and resume…", func(m *model) tea.Cmd { return m.askSavedResume(p) }))
+			options = append(options, visibility("r", "review", "restore and resume…", func(m *model) tea.Cmd { return m.askSavedResume(p) }))
 		}
 		if p.screen == "visibility" && r.Lifecycle == nil && !r.Archived {
-			options = append(options, option("a", "archive conversation", func(m *model) tea.Cmd { return m.changeSavedConversation(r, "app.archive", false) }))
+			options = append(options, visibility("a", "archive", "archive conversation", func(m *model) tea.Cmd { return m.changeSavedConversation(r, "app.archive", false) }))
 		}
 		if r.Archived && r.DeleteArchived {
-			options = append(options, option("d", "delete native archive…", func(m *model) tea.Cmd { return m.askNativeHistoryDelete(p) }))
+			options = append(options, visibility("d", "review", "delete native archive…", func(m *model) tea.Cmd { return m.askNativeHistoryDelete(p) }))
 		}
 		for _, change := range m.savedBrowser.pending {
 			if q := change.Request.Conversation; change.Machine == s.scope.machine && q.Thread == r.Conversation.Thread && q.MatchesAccount(s.scope.provider, s.scope.account) {
-				options = append(options, option("k", "check pending", func(m *model) tea.Cmd {
+				options = append(options, visibility("k", "check", "check pending", func(m *model) tea.Cmd {
 					return m.openSavedReminder(p, change, true)
 				}))
 				break
 			}
 		}
 		if label := m.triage.caption(); label != "" {
-			options = append(options, option("u", label, func(m *model) tea.Cmd { return m.triage.reverse(m.ctx, m.client) }))
+			options = append(options, visibility("u", "undo", label, func(m *model) tea.Cmd { return m.triage.reverse(m.ctx, m.client) }))
 			options[len(options)-1].id = m.triage.lastGroup()[0].id
 		}
 	}

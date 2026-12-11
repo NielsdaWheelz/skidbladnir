@@ -3,7 +3,6 @@ package sessionui
 import (
 	"cmp"
 	"reflect"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -111,13 +110,7 @@ func (p *passageView) askVisibility(l *lifecycleMenu, guard func() string) {
 		picked = api.AppLifecycleChange{}
 		if i := action.index(facts.options); i >= 0 {
 			picked = items[i].change
-			q.verb = strings.ReplaceAll(picked.Operation, "-", " ")
-			switch picked.Operation {
-			case "hour", "tomorrow", "time":
-				q.verb = "snooze"
-			case "delete":
-				q.verb = "review"
-			}
+			q.verb = lifecycleVerb(picked.Operation)
 		} else {
 			facts.why = "choose an available action"
 		}

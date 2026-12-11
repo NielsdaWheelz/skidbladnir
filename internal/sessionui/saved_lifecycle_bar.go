@@ -8,7 +8,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-func (m *model) askSavedOptions(p *conversationPicker, verb string, options []savedOption) tea.Cmd {
+func (m *model) askSavedOptions(p *conversationPicker, options []savedOption) tea.Cmd {
 	if len(options) == 0 {
 		return m.closeSavedDetail(p)
 	}
@@ -16,7 +16,7 @@ func (m *model) askSavedOptions(p *conversationPicker, verb string, options []sa
 	for i, o := range options {
 		choices[i] = barOption{key: o.id, label: o.label}
 	}
-	q := &question{verb: verb, slot: &slot{selected: choices[0]}}
+	q := &question{slot: &slot{selected: choices[0]}}
 	q.check = func(m *model) barFacts {
 		if !m.savedDetailCurrent(p) {
 			return barFacts{ended: statusFailure{"saved selection changed"}}
@@ -25,7 +25,9 @@ func (m *model) askSavedOptions(p *conversationPicker, verb string, options []sa
 		if p.target != nil {
 			facts.subject = p.target.title()
 		}
+		q.verb = "visibility"
 		if i := q.slot.index(choices); i >= 0 {
+			q.verb = options[i].verb
 			if options[i].can != nil {
 				facts.why = options[i].can(m)
 			}
@@ -50,8 +52,8 @@ func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
 		m.fail(l.problem)
 	}
 	if l.id != "" || l.current == nil || l.problem != "" {
-		return m.askSavedOptions(p, "visibility", []savedOption{
-			{key{label: "check again", act: func(*model) tea.Cmd { return l.send(nil) }}, "check"},
+		return m.askSavedOptions(p, []savedOption{
+			{key: key{label: "check again", act: func(*model) tea.Cmd { return l.send(nil) }}, id: "check", verb: "check"},
 		})
 	}
 	if l.current.State == "deleted" {
@@ -84,21 +86,22 @@ func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
 		}
 		return barFacts{subject: cmp.Or(r.Title, target.title()) + " on " + target.scope.machine}
 	}
-	q := &question{verb: "visibility", slot: &slot{selected: choices[0]}}
+	q := &question{slot: &slot{selected: choices[0]}}
 	q.check = func(m *model) barFacts {
-		deleting := q.slot.selected.key == "delete"
-		facts := factsFor(m, deleting)
+		op := q.slot.selected.key
+		facts := factsFor(m, op == "delete")
 		facts.options = choices
-		q.verb = "visibility"
-		if deleting {
-			q.verb = "review"
+		if op == "delete" {
 			facts.note = deletion
 		}
-		if q.slot.selected.key == "undo" && !slices.EqualFunc(undo, m.triage.lastGroup(), func(a, b triageAction) bool { return a.id == b.id }) {
+		if op == "undo" && !slices.EqualFunc(undo, m.triage.lastGroup(), func(a, b triageAction) bool { return a.id == b.id }) {
 			facts.why = "reversible change expired · choose again"
 		}
+		q.verb = "visibility"
 		if q.slot.index(choices) < 0 {
 			facts.why = "choose an available action"
+		} else {
+			q.verb = savedLifecycleVerb(op)
 		}
 		return facts
 	}
@@ -128,6 +131,23 @@ func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
 	}
 	m.ask(q)
 	return nil
+}
+
+func savedLifecycleVerb(operation string) string {
+	switch operation {
+	case "time":
+		return "choose time"
+	case "auto-settle-never":
+		return "disable auto-settle"
+	case "auto-settle-follow":
+		return "follow auto-settle settings"
+	case "unsnooze":
+		return "wake"
+	case "unsettle":
+		return "reactivate"
+	default:
+		return lifecycleVerb(operation)
+	}
 }
 
 func (m *model) settleBrowserLifecycle(p *conversationPicker, r lifecycleReply) tea.Cmd {

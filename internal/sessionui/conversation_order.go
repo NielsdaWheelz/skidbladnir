@@ -146,7 +146,7 @@ func (m *model) savedOrderOptions(p *conversationPicker) []savedOption {
 		if by > 0 {
 			k, label = "b", "move below "
 		}
-		options = append(options, savedOption{key{keys: []string{k}, show: k, label: label + retainedLabel(other), can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd { return m.moveConversation(p, row, other) }}, other.Conversation.Thread})
+		options = append(options, savedOption{key: key{keys: []string{k}, show: k, label: label + retainedLabel(other), can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd { return m.moveConversation(p, row, other) }}, id: other.Conversation.Thread})
 	}
 	return options
 }

@@ -419,7 +419,7 @@ func (m *model) openSavedVisibility(p *conversationPicker) tea.Cmd {
 	}
 	r := p.target.row
 	if p.anchor.kind != browserSession && (r.Lifecycle == nil || r.Archived && r.Lifecycle.State != "archived") {
-		return m.askSavedOptions(p, "visibility", m.savedOptions(p))
+		return m.askSavedOptions(p, m.savedOptions(p))
 	}
 	p.lifecycle = &lifecycleMenu{browser: m, host: p.host, undo: &m.triage, ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: r.Conversation.Thread,
 		provider: p.scope.provider, current: r.Lifecycle, selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: p.scope.account, CWD: r.CWD}}
