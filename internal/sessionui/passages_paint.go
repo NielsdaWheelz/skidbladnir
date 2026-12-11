@@ -357,7 +357,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		bottom = p.paintPending(bottom, stage)
 		footer = p.footerHint()
 		if p.child != nil {
-			footer = "enter review preview · shift+enter newline · esc back"
+			footer = "enter review preview · ctrl+o files · shift+enter newline · esc back"
 		}
 		if draftKeys && p.child == nil && !typing {
 			footer = "shift+tab pending · ctrl+g switch to check · ctrl+] d leave"
@@ -967,7 +967,11 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 	stage(footY, p.ground.renderLine(address.row.filled(p.ground.raise, p.textW)))
 
 	var names []string
-	for _, file := range p.composerDraft().files {
+	files := p.composerDraft().files
+	if p.child != nil {
+		files = p.child.Files
+	}
+	for _, file := range files {
 		name := file.Descriptor.Name + preparationLabel(file.Descriptor, file.SourceName, file.FileOnly)
 		if file.stashUsable(p.latest.EnvironmentID, p.now()) != nil {
 			name += " (reattach)"

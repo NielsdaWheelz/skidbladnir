@@ -15,20 +15,11 @@ func asideTurnPath(handle, id, action string) string {
 	return "/v1/reviews/" + url.PathEscape(handle) + "/asides/" + url.PathEscape(id) + "/turns/" + url.PathEscape(action)
 }
 
-// ResumeAside requires the literal SHA-256 saved by the originator, or the
-// digest of the frozen home question another paired reader explicitly adopts.
-func (client *Client) ResumeAside(ctx context.Context, home, handle, id, action, literalDigest string) (api.ReviewAsideTurn, error) {
-	if !api.ValidSHA256(literalDigest) {
-		return api.ReviewAsideTurn{}, Failed("ReviewStale", "not_sent").Error
-	}
-	return client.reconcileAside(ctx, home, handle, id, action, literalDigest)
-}
-
 // ReadAside observes the original launch and input, settles their receipts
 // and copies available results. Only an explicit resume can create
 // a child or dispatch input that its owner has never seen.
 func (client *Client) ReadAside(ctx context.Context, home, handle, id, action string) (api.ReviewAsideTurn, error) {
-	return client.reconcileAside(ctx, home, handle, id, action, "")
+	return client.reconcileAside(ctx, client.Review, home, handle, id, action, "")
 }
 
 func asideFailure(err error, code string) bool {
@@ -36,12 +27,12 @@ func asideFailure(err error, code string) bool {
 	return errors.As(err, &f) && f.Code == code
 }
 
-func (client *Client) reconcileAside(ctx context.Context, home, handle, id, action, literalDigest string) (api.ReviewAsideTurn, error) {
+func (client *Client) reconcileAside(ctx context.Context, review asideReview, home, handle, id, action, literalDigest string) (api.ReviewAsideTurn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	path := asideTurnPath(handle, id, action)
 	var t api.ReviewAsideTurn
-	if err := client.Review(ctx, home, http.MethodGet, path, nil, &t); err != nil {
+	if err := review(ctx, home, http.MethodGet, path, nil, &t); err != nil {
 		return t, err
 	}
 	if t.AsideID != id || t.ActionID != action {
@@ -54,7 +45,7 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 			return t, nil
 		}
 		var err error
-		t, err = client.bindAside(ctx, home, path, t, literalDigest)
+		t, err = client.bindAside(ctx, review, home, path, t, literalDigest)
 		if err != nil || t.Input == nil {
 			return t, err
 		}
@@ -63,7 +54,7 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 	if t.Receipt == nil || t.Receipt.State == "claimed" || t.Receipt.State == "unknown" ||
 		t.Receipt.State == "queued" || t.Receipt.State == "accepted" && t.Receipt.AcceptedItem == "" {
 		var r api.ReviewReceipt
-		err := client.Review(ctx, host, http.MethodGet, inputPath, nil, &r)
+		err := review(ctx, host, http.MethodGet, inputPath, nil, &r)
 		if asideFailure(err, "ReviewNotFound") {
 			if !submit || t.Receipt != nil {
 				return t, nil
@@ -72,10 +63,12 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 				t.Input.SealedInput.Manifest.SHA256 != literalDigest {
 				return t, Failed("ReviewStale", "not_sent").Error
 			}
-			if err := client.stageAsideContext(ctx, *t.Context, t.AsideID); err != nil {
-				return t, err
+			if len(t.Context.Files) == 0 {
+				if err := stageAsideContext(ctx, review, *t.Context, t.AsideID); err != nil {
+					return t, err
+				}
 			}
-			err = client.Review(ctx, host, http.MethodPut, inputPath, *t.Input, &r)
+			err = review(ctx, host, http.MethodPut, inputPath, *t.Input, &r)
 		}
 		if err != nil {
 			return t, err
@@ -83,7 +76,7 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 		if t.Receipt == nil || r != *t.Receipt {
 			var updated api.ReviewAsideTurn
 			body := api.ReviewAsideReceiptRequest{SessionProtocol: api.ManagedSessionProtocol, ReviewReceipt: r}
-			if err := client.Review(ctx, home, http.MethodPut, path+"/receipt", body, &updated); err != nil {
+			if err := review(ctx, home, http.MethodPut, path+"/receipt", body, &updated); err != nil {
 				return t, err
 			}
 			t = updated
@@ -96,14 +89,14 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 	for t.Result == nil {
 		query := "/result?offset=" + strconv.Itoa(t.NextOffset)
 		var page api.ReviewAsidePage
-		err := client.Review(ctx, host, http.MethodGet, inputPath+query, nil, &page)
+		err := review(ctx, host, http.MethodGet, inputPath+query, nil, &page)
 		if asideFailure(err, "JobPending") {
 			return t, nil
 		}
 		if asideFailure(err, "JobAcknowledged") {
 			// Another reader may have sealed and acknowledged the same result.
 			var current api.ReviewAsideTurn
-			if e := client.Review(ctx, home, http.MethodGet, path, nil, &current); e != nil {
+			if e := review(ctx, home, http.MethodGet, path, nil, &current); e != nil {
 				return t, e
 			}
 			if current.Result != nil {
@@ -116,7 +109,7 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 		}
 		var updated api.ReviewAsideProgress
 		body := api.ReviewAsideResultWrite{SessionProtocol: api.ManagedSessionProtocol, ReviewAsidePage: page}
-		if err := client.Review(ctx, home, http.MethodPut, path+query, body, &updated); err != nil {
+		if err := review(ctx, home, http.MethodPut, path+query, body, &updated); err != nil {
 			return t, err
 		}
 		if updated.Result == nil && updated.NextOffset <= t.NextOffset {
@@ -129,12 +122,12 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 		// The home verifies by reopening before publishing Result. A reconnect
 		// can finish either half of acknowledgement using that durable seal.
 		ack := api.ReviewInputResultAck{SessionProtocol: api.ManagedSessionProtocol, ReviewAsideResult: *t.Result}
-		if err := client.Review(ctx, host, http.MethodDelete, inputPath+"/result", ack, nil); err != nil {
+		if err := review(ctx, host, http.MethodDelete, inputPath+"/result", ack, nil); err != nil {
 			return t, nil // the verified home answer is readable while execution is offline
 		}
 		var updated api.ReviewAsideTurn
 		b := api.ReviewAsideBinding{SessionProtocol: api.ManagedSessionProtocol, Launch: *t.LaunchReceipt, Acknowledged: t.Result}
-		if err := client.Review(ctx, home, http.MethodPut, path+"/binding", b, &updated); err != nil {
+		if err := review(ctx, home, http.MethodPut, path+"/binding", b, &updated); err != nil {
 			return t, err
 		}
 		t = updated
@@ -142,7 +135,7 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 	return t, nil
 }
 
-func (client *Client) bindAside(ctx context.Context, home, path string, t api.ReviewAsideTurn, literalDigest string) (api.ReviewAsideTurn, error) {
+func (client *Client) bindAside(ctx context.Context, review asideReview, home, path string, t api.ReviewAsideTurn, literalDigest string) (api.ReviewAsideTurn, error) {
 	setup := t.Launch.Setup
 	submit := literalDigest != ""
 	dest := "/v2/review-asides/" + url.PathEscape(t.AsideID)
@@ -150,7 +143,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		return t, nil
 	}
 	var child api.ReviewAsideChild
-	err := client.Review(ctx, setup.Machine, http.MethodGet, dest, nil, &child)
+	err := review(ctx, setup.Machine, http.MethodGet, dest, nil, &child)
 	if asideFailure(err, "ReviewNotFound") || err == nil && child.State == "launching" {
 		if !submit || t.LaunchReceipt != nil {
 			return t, nil
@@ -158,11 +151,13 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		if t.Context == nil || t.Context.SHA256 != literalDigest || !setup.Placement.Launch.Valid() || setup.Placement.Launch.ID != t.AsideID {
 			return t, Failed("ReviewStale", "not_sent").Error
 		}
-		if err := client.stageAsideContext(ctx, *t.Context, t.AsideID); err != nil {
-			return t, err
+		if len(t.Context.Files) == 0 {
+			if err := stageAsideContext(ctx, review, *t.Context, t.AsideID); err != nil {
+				return t, err
+			}
 		}
 		body := api.ReviewAsideLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Context: t.Launch.Context, Setup: setup}
-		err = client.Review(ctx, setup.Machine, http.MethodPut, "/v2/review-asides/"+setup.Placement.Launch.String(), body, &child)
+		err = review(ctx, setup.Machine, http.MethodPut, "/v2/review-asides/"+setup.Placement.Launch.String(), body, &child)
 	}
 	if err != nil {
 		return t, err
@@ -187,7 +182,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		case <-time.After(350 * time.Millisecond):
 		}
 		child = api.ReviewAsideChild{}
-		if err := client.Review(pending, setup.Machine, http.MethodGet, dest, nil, &child); err != nil {
+		if err := review(pending, setup.Machine, http.MethodGet, dest, nil, &child); err != nil {
 			if pending.Err() != nil {
 				return t, nil
 			}
@@ -214,7 +209,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 	bind := func() (api.ReviewAsideTurn, error) {
 		var out api.ReviewAsideTurn
 		b := api.ReviewAsideBinding{SessionProtocol: api.ManagedSessionProtocol, Launch: child, Target: child.Ready}
-		if err := client.Review(ctx, home, http.MethodPut, path+"/binding", b, &out); err != nil {
+		if err := review(ctx, home, http.MethodPut, path+"/binding", b, &out); err != nil {
 			return t, err
 		}
 		return out, nil
@@ -236,7 +231,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		case <-ticks.C:
 		}
 		var observed api.ReviewAsideChild
-		if err := client.Review(ready, setup.Machine, http.MethodGet, dest, nil, &observed); err != nil {
+		if err := review(ready, setup.Machine, http.MethodGet, dest, nil, &observed); err != nil {
 			return t, err
 		}
 		if (observed.State != "created" && observed.State != "refused") || observed.Child == nil || *observed.Child != *child.Child || observed.Digest != t.LaunchDigest {

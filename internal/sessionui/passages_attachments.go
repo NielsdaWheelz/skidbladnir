@@ -29,6 +29,7 @@ type passageAttachment struct {
 }
 
 type passageAttachmentPicker struct {
+	child         *passageChild
 	queue         *passageWorkConfirmation
 	question      *api.MessageQuestion
 	follow        *followClipboardScope
@@ -91,7 +92,7 @@ func (p *passageView) releaseAttachment(file passageAttachment) {
 }
 
 func (p *passageView) pruneAttachmentCache() {
-	if p.attachmentPicker != nil && p.attachmentPicker.loading {
+	if p.attachmentPicker != nil && p.attachmentPicker.loading || p.child != nil && p.child.phase == childPasting {
 		return // A selected snapshot can still be on its way to this draft.
 	}
 	entries, _ := os.ReadDir(p.attachmentCache())
@@ -105,6 +106,13 @@ func (p *passageView) pruneAttachmentCache() {
 				continue
 			}
 			retained[file.CacheID] = true
+		}
+	}
+	for _, draft := range []*passageChildDraft{p.local.Child, p.local.LastChild} {
+		if draft != nil {
+			for _, file := range draft.Files {
+				retained[file.CacheID] = true
+			}
 		}
 	}
 	if edit := p.local.Edit; edit != nil {
@@ -138,6 +146,9 @@ func (p *passageView) composerAttachments(note bool) *[]passageAttachment {
 }
 
 func (p *passageView) pickerFiles(picker *passageAttachmentPicker) []passageAttachment {
+	if picker.child != nil {
+		return picker.child.Files
+	}
 	if picker.queue != nil {
 		return picker.queue.queue.added
 	}
@@ -166,6 +177,12 @@ func (p *passageView) setPickerFiles(picker *passageAttachmentPicker, files []pa
 		return true
 	}
 	existing := p.composerAttachments(picker.note)
+	if picker.child != nil {
+		if p.child != picker.child || !picker.child.editable() {
+			return false
+		}
+		existing = &picker.child.Files
+	}
 	if picker.follow != nil {
 		existing = &p.local.FollowAttachments
 	}
@@ -179,7 +196,7 @@ func (p *passageView) setPickerFiles(picker *passageAttachmentPicker, files []pa
 }
 
 func (p *passageView) pickerRecoveries(picker *passageAttachmentPicker) []passageQueuedAttachments {
-	if picker.question != nil || picker.queue != nil {
+	if picker.child != nil || picker.question != nil || picker.queue != nil {
 		return nil
 	}
 	return p.attachmentRecoveries(picker.note)
@@ -343,6 +360,12 @@ func preparationLabel(a api.ReviewAttachment, source string, fileOnly bool) stri
 
 func (p *passageView) openAttachmentPicker() {
 	p.browser.status.begin()
+	if child := p.child; child != nil {
+		if child.editable() {
+			p.attachmentPicker = &passageAttachmentPicker{child: child}
+		}
+		return
+	}
 	if p.local.Delivery != nil || p.sending {
 		p.fail("check pending delivery before changing attachments")
 		return

@@ -32,6 +32,7 @@ type passageChildDraft struct {
 	AsideID          string                     `json:"asideId"`
 	ActionID         string                     `json:"actionId"`
 	Segments         []api.ReviewSegment        `json:"segments"`
+	Files            []passageAttachment        `json:"files,omitempty"`
 	Caret            int                        `json:"caret"`
 	Profile          passageChildProfile        `json:"profile"`
 	Model            string                     `json:"model"`
@@ -51,6 +52,7 @@ type childPhase uint8
 
 const (
 	childEditing childPhase = iota
+	childPasting
 	childReadingTrust
 	childPreparing
 	childReadingPreview
@@ -83,6 +85,7 @@ type passageChildResponse struct {
 	pageText           string
 	turn               *api.ReviewAsideTurn
 	observed           bool
+	paste              *childFilePaste
 	trust              *workspaceApproval
 	trustProblem       string
 	err                error
@@ -238,6 +241,9 @@ func (p *passageView) prepareChild(child *passageChild, choice childDestination)
 	}
 	request := api.ReviewContextPrepare{SessionProtocol: api.ManagedSessionProtocol, Source: p.ref.SessionRef(), Range: choice.history,
 		Question: slices.Clone(child.Segments), Destination: init}
+	if len(child.Files) != 0 {
+		request.Files = attachmentDescriptors(child.Files)
+	}
 	if child.Preparation == nil || !reflect.DeepEqual(*child.Preparation, request) {
 		child.ActionID = newUUID()
 	}
@@ -247,39 +253,43 @@ func (p *passageView) prepareChild(child *passageChild, choice childDestination)
 		return nil
 	}
 	child.phase = childPreparing
-	action, client, parentRoute := child.ActionID, p.client, p.client.CurrentRoute(p.ref.Machine)
+	action, client := child.ActionID, p.client
+	route := fleetclient.AsideRoute{Home: parentHost, Destination: choice.host, HomeRoute: p.client.CurrentRoute(p.ref.Machine), DestinationRoute: choice.route}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(p.ctx, 40*time.Second)
 		defer cancel()
 		response := passageChildResponse{view: p, child: child}
-		if client.CurrentRoute(parentHost.Host) != parentRoute || client.CurrentRoute(choice.host.Host) != choice.route {
-			response.err = errors.New("child machine route changed")
-			return response
-		}
-		caps, err := client.HostIdentity(ctx, choice.host.Host)
-		if err != nil || caps != choice.host {
-			response.err = errors.New("child destination changed")
-			return response
-		}
-		admission, err := client.ChildAdmission(ctx, parent.parent, choice.host, key, init.Placement.ID)
-		if err != nil || admission != init.Placement {
-			response.err = errors.New("parent changed before preparing the question")
-			return response
-		}
-		manifest, err := client.PrepareAsideContext(ctx, request, action)
+		manifest, err := client.PrepareAsideContext(ctx, route, request, action)
 		if err != nil {
 			response.err = err
 			return response
 		}
-		page, text, err := p.contextPreviewPage(ctx, manifest, 0)
+		page, text, err := p.contextPreviewPage(ctx, route, manifest, 0)
 		response.manifest, response.page, response.pageText, response.err = &manifest, &page, text, err
 		return response
 	}
 }
 
+func (p *passageView) asideRoute(place api.ChildAdmission) (fleetclient.AsideRoute, bool) {
+	world := p.browser.createWorld()
+	home, dest := world.peer(place.Parent.Address.Host), world.peer(place.DestinationHost)
+	if home == nil || dest == nil || !home.OK || !dest.OK || home.LifecycleAuthority == nil || dest.LifecycleAuthority == nil ||
+		home.LifecycleAuthority.Enrollment != place.Parent.Address.Enrollment || home.LifecycleAuthority.StoreIncarnation != place.ParentIncarnation ||
+		dest.LifecycleAuthority.Enrollment != place.DestinationEnrollment || dest.LifecycleAuthority.StoreIncarnation != place.Launch.Incarnation {
+		return fleetclient.AsideRoute{}, false
+	}
+	return fleetclient.AsideRoute{Home: home.LifecycleAuthority.HostIdentity, Destination: dest.LifecycleAuthority.HostIdentity,
+		HomeRoute: p.client.CurrentRoute(home.Machine), DestinationRoute: p.client.CurrentRoute(dest.Machine)}, true
+}
+
 func (p *passageView) askPreparedChild(child *passageChild) {
 	manifest := child.Manifest
 	if manifest == nil {
+		return
+	}
+	route, ok := p.asideRoute(manifest.Destination.Placement)
+	if !ok {
+		p.fail("child destination or parent route changed · reopen before asking")
 		return
 	}
 	verb := "ask"
@@ -295,7 +305,8 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			bound, managed = p.live.Binding.(api.ManagedBinding)
 		}
 		peer := p.browser.createWorld().peer(setup.Machine)
-		if p.child != child || p.local.Child != child.passageChildDraft || child.busy() || child.Manifest != manifest ||
+		currentRoute, routeOK := p.asideRoute(setup.Placement)
+		if !routeOK || currentRoute != route || p.child != child || p.local.Child != child.passageChildDraft || child.busy() || child.Manifest != manifest ||
 			!review.ValidContextManifest(*manifest) || placement.Launch.ID != child.AsideID || manifest.ActionID != child.ActionID ||
 			!managed || *p.live != placement.Parent || bound.Epoch != p.latest.Epoch || p.latest.Target == nil ||
 			!p.workScope(*p.latest.Target, p.latest.Epoch) || p.ref.SessionRef() != manifest.Source ||
@@ -309,12 +320,19 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			}) {
 			return barFacts{ended: statusFailure{"child destination or parent changed · prepare the question again"}}
 		}
-		if child.phase != childResuming && (child.phase != childReviewing || !reflect.DeepEqual(child.page.Manifest, *manifest)) {
+		if child.phase != childResuming && (child.phase != childReviewing || !reflect.DeepEqual(child.page.Manifest, *manifest) ||
+			!slices.Equal(manifest.Files, attachmentDescriptors(child.Files))) {
 			return barFacts{ended: statusFailure{"review the exact child preview first"}}
 		}
+		proof := fmt.Sprintf("%s · %d bytes · account %s", setup.CWD, manifest.Length, shortID(setup.Account))
+		if len(manifest.Files) != 0 {
+			proof += fmt.Sprintf(" · %d file", len(manifest.Files))
+			if len(manifest.Files) > 1 {
+				proof += "s"
+			}
+		}
 		return barFacts{subject: identity.Configured(setup.Provider, child.Profile.Profile.Label).Mark() + " on " + peer.Label + " · " + defaultLabel(setup.Model, "profile default"),
-			grant:    manifest.ActionID + "/" + manifest.SHA256,
-			evidence: []string{fmt.Sprintf("%s · %d bytes · account %s", setup.CWD, manifest.Length, shortID(setup.Account))}}
+			grant: manifest.ActionID + "/" + manifest.SHA256, evidence: []string{proof}}
 	}
 	q.perform = func(*model) tea.Cmd {
 		confirmed, phase := child.Confirmed, child.phase
@@ -324,10 +342,15 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			return nil
 		}
 		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
-		sealed, id := *manifest, child.AsideID
+		sealed, id, files := *manifest, child.AsideID, slices.Clone(child.Files)
 		return func() tea.Msg {
 			defer cancel()
-			turn, err := p.client.OpenPreparedAside(ctx, sealed, id)
+			turn, err := p.client.OpenPreparedAside(ctx, route, sealed, id, confirmed, func(index int) (*fleetclient.ReviewAttachmentFile, error) {
+				if index >= len(files) || files[index].Descriptor != sealed.Files[index] || !api.ValidUUID(files[index].CacheID) {
+					return nil, errors.New("the original child file is unavailable")
+				}
+				return fleetclient.OpenReviewAttachment(p.attachmentPath(files[index]), "file")
+			})
 			return passageChildResponse{view: p, child: child, turn: &turn, err: err}
 		}
 	}
@@ -419,15 +442,23 @@ func (p *passageView) inspectChild() tea.Cmd {
 	if child.busy() || child.Manifest == nil {
 		return nil
 	}
-	child.phase = childObserving
 	manifest, id := *child.Manifest, child.AsideID
+	route, ok := p.asideRoute(manifest.Destination.Placement)
+	if !ok {
+		p.fail("original child route unavailable")
+		return nil
+	}
+	child.phase = childObserving
 	return func() tea.Msg {
-		turn, err := p.client.ReadAside(p.ctx, manifest.Source.Machine, manifest.Source.Handle(), id, manifest.ActionID)
+		turn, err := p.client.ObservePreparedAside(p.ctx, route, manifest, id)
 		return passageChildResponse{view: p, child: child, turn: &turn, observed: true, err: err}
 	}
 }
 
 func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
+	if response.paste != nil {
+		return p.acceptChildPaste(response)
+	}
 	if response.view != p || p.child != response.child {
 		return nil
 	}
@@ -482,10 +513,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		}
 
 		if canceled != nil {
-			return func() tea.Msg {
-				_ = p.client.CancelAsideContext(p.ctx, *canceled)
-				return nil
-			}
+			return p.cancelChildPreparation(*canceled)
 		}
 		if trust.State == "needs_approval" && p.browser.bar == nil && p.visible() {
 			return p.openChildTrust(child)
@@ -557,6 +585,10 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		p.persist()
 		return nil
 	}
+	if turn.Receipt == nil && child.Manifest != nil && len(child.Manifest.Files) != 0 {
+		p.fail("original child turn present · check its receipt")
+		return nil
+	}
 	if turn.Receipt == nil && turn.Child != nil && turn.LaunchReceipt != nil && turn.LaunchReceipt.State == "created" {
 		child.phase = childResuming
 		p.fail("child opened · question not sent · enter to resume")
@@ -593,6 +625,11 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		p.local.LastChild = nil
 		return nil
 	}
+	if p.local.LastChild != child.passageChildDraft {
+		for _, file := range child.Files {
+			p.releaseAttachment(file)
+		}
+	}
 	if !current || parent != child.endpoint || !p.visible() {
 		p.child = nil
 		return nil
@@ -615,9 +652,14 @@ func (p *passageView) childPage(direction int) tea.Cmd {
 	if offset < 0 || offset >= manifest.Length {
 		return nil
 	}
+	route, ok := p.asideRoute(manifest.Destination.Placement)
+	if !ok {
+		p.fail("child preview route changed")
+		return nil
+	}
 	child.phase = childReadingPreview
 	return func() tea.Msg {
-		page, text, err := p.contextPreviewPage(p.ctx, manifest, offset)
+		page, text, err := p.contextPreviewPage(p.ctx, route, manifest, offset)
 		return passageChildResponse{view: p, child: child, page: &page, pageText: text, err: err}
 	}
 }
@@ -659,12 +701,7 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 				*child.passageChildDraft, child.page, child.phase = previous, page, childReviewing
 				return true, nil
 			}
-			return true, func() tea.Msg {
-				if manifest != nil {
-					_ = p.client.CancelAsideContext(p.ctx, *manifest)
-				}
-				return nil
-			}
+			return true, p.cancelChildPreparation(*manifest)
 		default:
 			return true, nil
 		}
@@ -685,6 +722,9 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 		return true, nil
 	}
 	switch k.String() {
+	case attachmentChord:
+		p.openAttachmentPicker()
+		return true, nil
 	case "enter":
 		return true, p.openChildSetup(child)
 	case "esc":
@@ -719,7 +759,7 @@ func (p *passageView) childStarts(rng *api.ReviewContextRange) []api.ReviewSourc
 
 func (c *passageChild) busy() bool {
 	switch c.phase {
-	case childReadingTrust, childPreparing, childReadingPreview, childSending, childObserving:
+	case childPasting, childReadingTrust, childPreparing, childReadingPreview, childSending, childObserving:
 		return true
 	}
 	return false
@@ -740,13 +780,15 @@ func (c *passageChild) previewPage(width int) pageContent {
 	}
 	setup := manifest.Destination
 	destination := identity.Configured(setup.Provider, c.Profile.Profile.Label)
+	rows := []string{"to " + destination.Mark() + " on " + c.Profile.Host, "account " + shortID(setup.Account) + " · " + defaultLabel(setup.Model, "profile default"), "in " + setup.CWD}
+	for _, file := range manifest.Files {
+		rows = append(rows, wrapped(fmt.Sprintf("file %s · %d bytes · sha256 %s", file.Name, file.Length, file.SHA256), width-2)...)
+	}
+	rows = append(rows, "")
 	return pageContent{
 		title: "question preview",
 		lead:  line{{text: fmt.Sprintf("%s · %d bytes · %d–%d", context, manifest.Length, first, c.page.Offset+len(c.page.Data))}},
-		rows: pageTextRows(slices.Concat(
-			[]string{"to " + destination.Mark() + " on " + c.Profile.Host, "account " + shortID(setup.Account) + " · " + defaultLabel(setup.Model, "profile default"),
-				"in " + setup.CWD, ""},
-			wrapped(c.pageText, width-2))),
+		rows:  pageTextRows(append(rows, wrapped(c.pageText, width-2)...)),
 	}
 }
 
@@ -757,8 +799,19 @@ func defaultLabel(text, fallback string) string {
 	return fallback
 }
 
-func (p *passageView) contextPreviewPage(ctx context.Context, manifest api.ReviewContextManifest, offset int) (api.ReviewContextPage, string, error) {
-	page, err := p.client.ReadAsideContext(ctx, manifest, offset)
+func (p *passageView) cancelChildPreparation(manifest api.ReviewContextManifest) tea.Cmd {
+	route, ok := p.asideRoute(manifest.Destination.Placement)
+	if !ok {
+		return nil
+	}
+	return func() tea.Msg {
+		_ = p.client.CancelAsideContext(p.ctx, route, manifest)
+		return nil
+	}
+}
+
+func (p *passageView) contextPreviewPage(ctx context.Context, route fleetclient.AsideRoute, manifest api.ReviewContextManifest, offset int) (api.ReviewContextPage, string, error) {
+	page, err := p.client.ReadAsideContext(ctx, route, manifest, offset)
 	if err != nil {
 		return page, "", err
 	}
@@ -771,7 +824,7 @@ func (p *passageView) contextPreviewPage(ctx context.Context, manifest api.Revie
 			continue
 		}
 		if !utf8.FullRune(data[at:]) && offset+len(page.Data) < manifest.Length {
-			next, err := p.client.ReadAsideContext(ctx, manifest, offset+len(page.Data))
+			next, err := p.client.ReadAsideContext(ctx, route, manifest, offset+len(page.Data))
 			if err != nil {
 				return page, "", err
 			}

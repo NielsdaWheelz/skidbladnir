@@ -131,14 +131,17 @@ func nextPasteName(sequence *int, used func(string) bool) string {
 	}
 }
 
-func (p *passageView) pastedTextFile(text, target string, existing []passageAttachment) passageAttachment {
+func (p *passageView) pastedFileName(target string, existing []passageAttachment) string {
 	if p.pasteTarget != target {
 		p.pasteTarget, p.pasteSequence = target, 0
 	}
-	name := nextPasteName(&p.pasteSequence, func(name string) bool {
+	return nextPasteName(&p.pasteSequence, func(name string) bool {
 		return slices.ContainsFunc(existing, func(f passageAttachment) bool { return strings.EqualFold(name, f.Descriptor.Name) })
 	})
-	return passageAttachment{CacheID: api.NewUUID(), Descriptor: api.ReviewAttachment{
+}
+
+func pastedTextFile(text, name, id string) passageAttachment {
+	return passageAttachment{CacheID: id, Descriptor: api.ReviewAttachment{
 		Kind: "file", MediaType: "application/octet-stream", Name: name, Length: len(text),
 		SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(text))),
 	}}
@@ -152,8 +155,7 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 	current, _ := p.editorText()
 	start, end := p.editorRange()
 	if p.child != nil && len(text) >= 32<<10 {
-		p.fail("this child question cannot attach pasted text · draft kept")
-		return nil
+		return p.pasteChildFile(p.child, text, start, end)
 	}
 	if text == "" || p.child != nil {
 		return p.insertText(text)
@@ -225,7 +227,7 @@ func (p *passageView) pasteComposer(text string) tea.Cmd {
 		p.fail("finish replacing the parked draft's files before adding a pasted file")
 		return nil
 	}
-	part := p.pastedTextFile(text, target, names)
+	part := pastedTextFile(text, p.pastedFileName(target, names), api.NewUUID())
 	if err := privatefile.WriteFile(p.attachmentPath(part), []byte(text)); err != nil {
 		p.fail("could not save pasted text · draft kept")
 		return nil
@@ -271,7 +273,7 @@ func (p *passageView) pasteAnswer(text string) tea.Cmd {
 	replaced := len(f.doc[from:to].String(nil))
 	if p.questionAllowsFiles() && text != "" &&
 		(len(text) >= 32<<10 || len(value.Text)-replaced+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
-		part := p.pastedTextFile(text, p.answer.ID, draft.allFiles())
+		part := pastedTextFile(text, p.pastedFileName(p.answer.ID, draft.allFiles()), api.NewUUID())
 		if p.questionFilesFit([]passageAttachment{part}) {
 			if err := privatefile.WriteFile(p.attachmentPath(part), []byte(text)); err != nil {
 				p.fail("could not save pasted attachment")

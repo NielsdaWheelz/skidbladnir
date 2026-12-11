@@ -227,7 +227,9 @@ func (s *childSetup) facts(p *passageView) barFacts {
 		f.why, f.refusalSlot = "enter an exact model id or leave blank for the profile default", s.model
 	case s.context.selected.key == "history" && p.childRange(s.child) == nil:
 		f.why, f.refusalSlot = "select a finished reply or tool passage before including history", s.context
-	case len(s.child.Segments) == 0:
+	case !api.ValidReviewContextFiles(profile.Profile.Provider, attachmentDescriptors(s.child.Files)):
+		f.why = "these pasted files exceed the selected provider limits"
+	case len(s.child.Segments) == 0 && len(s.child.Files) == 0:
 		f.why = "write the child question first"
 	}
 	return f
