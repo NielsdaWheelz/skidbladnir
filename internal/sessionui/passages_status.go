@@ -9,8 +9,15 @@ func (p *passageView) statusForeground() statusForeground {
 	if d := p.terminalDrawer; d != nil && d.mode == "listener-wait" {
 		return statusWorking{"checking terminal listeners…"}
 	}
-	if p.diff != nil {
+	switch p.activeOverlay() {
+	case diffOverlay:
 		return p.diff.statusForeground()
+	case transcriptOverlay:
+		return statusWorking{string(p.transcript.mode)}
+	case noOverlay:
+		if c := p.child; p.focus == passageEditor && c != nil && c.Confirmed && c.busy() {
+			return statusWorking{"checking the original question…"}
+		}
 	}
 	if p.reading != nil {
 		switch seam := p.reading.seam.(type) {

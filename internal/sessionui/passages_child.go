@@ -361,6 +361,7 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			child.phase, child.Confirmed = phase, confirmed
 			return nil
 		}
+		p.browser.status.begin()
 		child.restage = nil
 		sealed, id, files := *manifest, child.AsideID, slices.Clone(child.Files)
 		return func() tea.Msg {
@@ -476,6 +477,7 @@ func (p *passageView) inspectChild() tea.Cmd {
 		p.fail("original child route unavailable")
 		return nil
 	}
+	p.browser.status.begin()
 	child.phase = childObserving
 	return func() tea.Msg {
 		turn, continuation, err := p.client.ObservePreparedAside(p.ctx, route, manifest, id)

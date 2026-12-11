@@ -292,39 +292,39 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		drawPage(page, p.workspacePicker.row, 0)
 		return lines, nil
 	case transcriptOverlay:
-		p.paintTranscript(stage)
+		drawPage(pageContent{title: "transcript"}, 0, 0)
+		p.keysPaint.words = "esc cancels transfer"
 		return lines, nil
 	case stashOverlay:
 		drawPage(p.stashPage(), p.stashPicker.row, 0)
 		p.keysPaint.words = "↑↓ choose · enter restore · d delete · esc back"
 		return lines, nil
 	}
-	if p.child != nil && p.focus == passageEditor && overlay == noOverlay {
-		if c := p.child; c.Manifest != nil && (c.phase == childReviewing || c.phase == childReadingPreview && len(c.page.Data) != 0) {
+	if c := p.child; c != nil && p.focus == passageEditor && overlay == noOverlay {
+		if c.Manifest != nil && (c.phase == childReviewing || c.phase == childReadingPreview && len(c.page.Data) != 0) {
 			drawPage(c.previewPage(p.textW), c.previewTop, c.previewTop)
 			p.keysPaint.words = "↑↓ read · ←→ page · enter review ask · esc back"
 			return lines, nil
 		}
-		stage(2, bold("child question"))
-		if p.child.Confirmed {
-			if p.child.busy() {
-				stage(4, "checking the original question…")
-				p.keysPaint.words = "esc back"
-				return lines, nil
-			}
-			switch p.child.phase {
-			case childResuming:
-				stage(4, "original question kept · enter reviews resume")
-				p.keysPaint.words = "enter review resume · esc back"
-			case childRestageOffered:
-				stage(4, "destination stage missing · original question kept")
-				p.keysPaint.words = "enter review restage · esc back"
+		if c.Confirmed {
+			text, keys := "original question kept", "esc back"
+			switch {
+			case c.busy():
+			case c.phase == childResuming:
+				text += " · enter reviews resume"
+				keys = "enter review resume · esc back"
+			case c.phase == childRestageOffered:
+				text = "destination stage missing · " + text
+				keys = "enter review restage · esc back"
 			default:
-				stage(4, "original question kept · enter checks result")
-				p.keysPaint.words = "enter check · esc back"
+				text += " · enter checks result"
+				keys = "enter check · esc back"
 			}
+			drawPage(pageContent{title: "child question", rows: []line{{{text: text}}}}, 0, 0)
+			p.keysPaint.words = keys
 			return lines, nil
 		}
+		stage(2, bold("child question"))
 	}
 	var panel *passagePanel
 	if overlay == messageQuestionOverlay {

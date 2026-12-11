@@ -228,12 +228,6 @@ func (p *passageView) askFeedback(state *passageTranscript) {
 	p.askTranscript(state, q)
 }
 
-func (p *passageView) paintTranscript(stage func(int, string)) {
-	stage(2, "transcript")
-	stage(4, string(p.transcript.mode))
-	p.keysPaint.words = "esc cancels transfer"
-}
-
 func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 	state := p.transcript
 	switch key.String() {
