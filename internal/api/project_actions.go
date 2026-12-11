@@ -9,6 +9,10 @@ type ProjectActionRequest struct {
 	Action   json.RawMessage `json:"action,omitempty"`
 	Previous json.RawMessage `json:"previous,omitempty"`
 	ID       string          `json:"id,omitempty"`
+
+	// Empty expects the exclusive hook to be unassigned.
+	SetupOwner  *string `json:"setupOwner,omitempty"`
+	SettleOwner *string `json:"settleOwner,omitempty"`
 }
 
 type ProjectAction struct {
