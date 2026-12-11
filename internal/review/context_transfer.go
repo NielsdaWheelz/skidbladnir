@@ -22,7 +22,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-var ErrContextStageMissing = errors.New("prepared child files are no longer staged")
+var ErrContextStageMissing = errors.New("prepared child files are not fully staged")
 
 var ErrContextChecksum = errors.New("context checksum failed; restart staging from offset zero")
 
@@ -469,7 +469,11 @@ func (s *Store) VerifyStagedContext(aside string, m api.ReviewContextManifest) e
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.verifyStagedContext(aside, m)
+	err := s.verifyStagedContext(aside, m)
+	if errors.Is(err, ErrContextStageMissing) {
+		return ErrStale
+	}
+	return err
 }
 
 func (s *Store) verifyStagedContext(aside string, m api.ReviewContextManifest) error {
@@ -480,7 +484,13 @@ func (s *Store) verifyStagedContext(aside string, m api.ReviewContextManifest) e
 	if err != nil {
 		return err
 	}
-	if !record.Sealed || record.SealedFiles != len(m.Files) || !reflect.DeepEqual(record.Manifest, m) {
+	if record.Canceled || !reflect.DeepEqual(record.Manifest, m) || record.SealedFiles > len(m.Files) {
+		return ErrStale
+	}
+	if !record.Sealed || record.SealedFiles < len(m.Files) {
+		if len(m.Files) != 0 {
+			return ErrContextStageMissing
+		}
 		return ErrStale
 	}
 	return nil
