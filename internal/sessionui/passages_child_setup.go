@@ -172,13 +172,25 @@ func (s *childSetup) facts(p *passageView) barFacts {
 	dir, _, directoryProblem := parseDirectoryDraft(s.dir.text())
 	f := barFacts{subject: "child of " + p.name, grant: strings.Join([]string{s.child.AsideID, scope.host.Enrollment, string(scope.host.StoreIncarnation),
 		scope.profile, scope.account, s.dir.text(), s.model.text(), s.context.selected.key, s.start.selected.key}, "\x00")}
+	profileLabel := profileChoice(profile.Profile).label + " · " + shortID(profile.Profile.AccountScope)
+	var starts []barOption
+	if s.context.selected.key == "history" {
+		starts = []barOption{{key: "earliest", label: "earliest available"}}
+		for i, source := range s.starts {
+			starts = append(starts, barOption{key: strconv.Itoa(i), label: "from " + shortID(source.Item)})
+		}
+	}
+	history := ""
+	if index := s.start.index(starts); index >= 0 {
+		history = starts[index].label
+	}
 	var summary []string
 	for _, item := range []struct {
 		slot *slot
 		text string
 	}{
-		{s.profile, profile.Profile.Label}, {s.machine, profile.Host}, {s.dir, s.dir.text()}, {s.model, defaultLabel(s.model.text(), "profile default")},
-		{s.context, s.context.selected.key},
+		{s.profile, profileLabel}, {s.machine, profile.Host}, {s.dir, s.dir.text()}, {s.model, defaultLabel(s.model.text(), "profile default")},
+		{s.context, s.context.selected.key}, {s.start, history},
 	} {
 		if item.slot != s.q.slot && item.text != "" {
 			summary = append(summary, item.text)
@@ -189,7 +201,6 @@ func (s *childSetup) facts(p *passageView) barFacts {
 	}
 	switch s.q.slot {
 	case s.profile:
-		f.evidence = nil // the exact account is part of each choice label
 		for _, profile := range s.hosts[s.machine.selected.key].profiles {
 			f.options = append(f.options, barOption{key: profile.Profile.Key, label: profileChoice(profile.Profile).label + " · " + shortID(profile.Profile.AccountScope)})
 		}
@@ -211,10 +222,7 @@ func (s *childSetup) facts(p *passageView) barFacts {
 	case s.context:
 		f.options = []barOption{{key: "excerpts", label: "excerpts only"}, {key: "history", label: "include history"}}
 	case s.start:
-		f.options = []barOption{{key: "earliest", label: "earliest available"}}
-		for i, source := range s.starts {
-			f.options = append(f.options, barOption{key: strconv.Itoa(i), label: "from " + shortID(source.Item)})
-		}
+		f.options = starts
 	}
 	switch {
 	case scope.host.Host == "":
@@ -280,7 +288,7 @@ func (s *childSetup) changed(p *passageView) tea.Cmd {
 				case <-timer.C:
 				}
 				response := passageChildResponse{view: p, child: s.child, setup: s, dirRead: read, choice: scope}
-				result := client.SearchDirectories(ctx, scope.host.Host, terms)
+				result := client.SearchDirectoriesAt(ctx, scope.host, scope.route, terms)
 				if result.OK {
 					response.paths = result.Value.(workdir.SearchResult).Directories
 				}
@@ -299,7 +307,7 @@ func (s *childSetup) discoverModels(p *passageView) tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		models, err := p.client.AsideModels(p.ctx, scope.host.Host, scope.profile, scope.account)
+		models, err := p.client.AsideModels(p.ctx, scope.host, scope.route, scope.profile, scope.account)
 		return passageChildResponse{view: p, child: s.child, setup: s, choice: scope, modelRead: read, models: models, err: err}
 	}
 }

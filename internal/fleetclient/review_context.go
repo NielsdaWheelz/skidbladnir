@@ -264,13 +264,17 @@ func (client *Client) ObservePreparedAside(ctx context.Context, route AsideRoute
 
 // AsideModels returns no choices when the selected account has no live catalogue.
 // The editor can still use the profile default or an explicit model id.
-func (client *Client) AsideModels(ctx context.Context, machine, profile, account string) ([]string, error) {
+func (client *Client) AsideModels(ctx context.Context, authority api.HostIdentity, route, profile, account string) ([]string, error) {
 	if profile == "" || len(profile) > 32 || strings.ContainsAny(profile, "/?#%") || !api.ValidSHA256(account) {
 		return nil, Failed("InvalidRequest", "not_sent").Error
 	}
+	target, failure := client.enrolledRoute(authority, route)
+	if failure != nil {
+		return nil, failure
+	}
 	var out api.ReviewModels
 	path := "/v1/review-models/" + profile + "?account=" + account
-	if err := client.Review(ctx, machine, http.MethodGet, path, nil, &out); err != nil {
+	if err := client.reviewAt(ctx, target, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
 	if out.Profile != profile || out.Account != account || out.Models == nil {
