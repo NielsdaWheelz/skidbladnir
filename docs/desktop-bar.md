@@ -278,6 +278,7 @@ copy is illustrative. each feature's designer finalises it (§8).
 | child form | create's slots, with the verb `ask` |
 | listener stop, stash delete, cross-workspace restore | confirms, with the command, address or from/to as evidence |
 | running an output action | `run in terminal?`. the full command is visible in the place above |
+| a new shell from the terminal drawer | `new shell?` with the exact host and workspace. the ordinary launch journal seals the source. |
 | places | details, plan, figure, ledger, tasks/tools/queue, input history, conversation reference, pull requests (watch and link ask), pull comments, stash, drawer, listeners, project actions, diff, linked file, attachment preview |
 
 ## 6. architecture
@@ -706,6 +707,7 @@ new code counts against its scope: the defaults and worktrees places. the foregr
 - re-put recovery relies on retention of launch rows and cancellation tombstones for the sealed admission id. `LaunchReceiptForgetTombstone` violates `CanceledHonoured`, the receipt counterpart of `CanceledNeverBorn` in `SessionLaunch.tla`. [host retention contract](session-lifecycle.md)
 - `statusQuestion` lives on until cut 12, carrying only the chat's questions. main has two grammars in between. that is acceptable, because nothing releases before cut 16 (O8).
 - the stage dims while the bar holds the keys (D8).
+- the compositor needs the skid6 tmux press counter. physical stage input can revoke a question even across coalesced wakeups. a bare programmatic pane selection does not revoke it.
 
 ## 14. risks and unknowns
 

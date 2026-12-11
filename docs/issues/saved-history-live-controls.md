@@ -23,7 +23,7 @@ up. receipt `skid-bar-native-archive-0174-c4488059-cdade856` sha256
 qualify these controls on macbook with isolated signed fixtures:
 
 - archive two real codex conversations in one disposable account. change the displayed archive after asking and check that no write follows. ask again on the correct archive, prove the painted enter deletes exactly that archive, and retain its sibling and the exact receipt.
-- exercise browser visibility on a saved row and a live writer, including revision changes, custom snooze, restore and permanent app deletion. prove a changed writer cannot borrow the older bar grant.
+- exercise browser visibility on a live writer, including revision changes, custom snooze and restore. prove a changed writer cannot borrow the older bar grant.
 
 the isolated `c4488059` macbook runs passed two real owner journeys. bulk
 deleted only the two selected app histories and their side chats, with the
@@ -36,5 +36,13 @@ the reopened receipts are:
   sha256 `5dc56bef500a9974475ec76593f869fe3a16e331300f8579015d51a37c33b88b`
 - `skid-bar15-green-c4488059-e470aabc-bar10_recovery_discard`
   sha256 `1c9b181cef228bc49c128440d629374aedf5378d1d3f92c2b1565d567d008ab1`
+
+`a0324808` also passed permanent app deletion from single-row browser
+visibility. review and cancellation wrote nothing, then the named delete
+sent one exact keyed request. it removed the selected app history and its
+attached side chat, preserving the other app histories and all native
+journals. 20 review and cancellation samples were at most 91.6 ms. both
+cleanups passed. reopened `skid-bar15-green-a0324808-e11b0e33-bar10_visibility_delete`
+receipt sha256 `06c48b4699b31eece43cf05fd9f3b53e44decd9c12585a5ef2c17c5ebecb11c7`.
 
 local probes cover early native delete, changed archive and bulk evidence, exact preview return custody and unbound filter input. the [bounded refinement](../models/SavedHistoryBar.tla) exhausted 548 states in tlc `ee917f6`. its early, stale and late-preview weakenings violate their named conditions and its witness reaches a delete. row revisions stand for desktop observations, not independent host races. the host's native admissibility and provider effects remain live checks.
