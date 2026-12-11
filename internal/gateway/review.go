@@ -47,6 +47,8 @@ func reviewError(w http.ResponseWriter, err error) {
 		writeError(w, apiError{api.Error{Code: "ReviewAttachmentReattach", Message: err.Error()}, http.StatusUnprocessableEntity})
 	case errors.Is(err, review.ErrFilePreview):
 		writeError(w, apiError{api.Error{Code: "FilePreviewUnavailable", Message: err.Error()}, http.StatusUnprocessableEntity})
+	case errors.Is(err, review.ErrContextStageMissing):
+		writeError(w, apiError{api.Error{Code: "ReviewContextStageMissing", Message: err.Error(), Dispatch: "not_sent"}, http.StatusConflict})
 	case errors.Is(err, review.ErrMissing):
 		writeError(w, apiError{api.Error{Code: "ReviewNotFound", Message: "the requested review item is unavailable."}, http.StatusNotFound})
 	case errors.Is(err, review.ErrResultPending):

@@ -22,6 +22,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
+var ErrContextStageMissing = errors.New("prepared child files are no longer staged")
+
 var ErrContextChecksum = errors.New("context checksum failed; restart staging from offset zero")
 
 const contextIdle = 24 * time.Hour
@@ -396,7 +398,7 @@ func (s *Store) StageContext(aside, action string, offset int, stage api.ReviewC
 			return out, err
 		}
 		child := d.AsideLaunches[aside]
-		if _, exists := d.Inputs[action]; exists || child.ContextAction == action && child.State == "refused" {
+		if _, exists := d.Inputs[action]; exists || child.ContextAction == action && (len(m.Files) != 0 || child.State == "refused") {
 			return out, ErrStale
 		}
 		dir := s.contextPath("staged", "", "")

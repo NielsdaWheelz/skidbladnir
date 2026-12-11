@@ -140,6 +140,9 @@ func (s *Store) ReserveAsideLaunch(operation api.OperationKey, l api.ReviewAside
 		var contextAction string
 		if l.Context != nil {
 			if err := s.verifyStagedContext(id, *l.Context); err != nil {
+				if errors.Is(err, ErrMissing) && len(l.Context.Files) != 0 {
+					return ErrContextStageMissing
+				}
 				return err
 			}
 			contextAction = l.Context.ActionID
