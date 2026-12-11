@@ -6,24 +6,25 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // A displayed command owns its source and target. A later repaint can explain
 // a vanished offer, but it cannot select its replacement for the user.
 type passageCommand struct {
 	id, name, label, owner, reason, help string
+	key                                  string
 	offer                                *api.ReviewAvailableAction
 	takesArgs, showOwner                 bool
 	run                                  func(string) tea.Cmd
 }
 
 type passageCommandMenu struct {
-	query         string
+	query         field
 	choice        string
 	selectedOffer *api.ReviewAvailableAction
 	target        *api.ReviewTarget
@@ -43,7 +44,7 @@ func (p *passageView) openCommands() tea.Cmd {
 }
 
 func (p *passageView) composerEmpty() bool {
-	return passageDraftSize(p.local.Draft) == 0 && len(p.local.MainAttachments) == 0 && len(p.local.MainThreads) == 0
+	return textedit.SegmentsSize(p.local.Draft) == 0 && len(p.local.MainAttachments) == 0 && len(p.local.MainThreads) == 0
 }
 
 func (p *passageView) openVisibility() tea.Cmd {
@@ -75,7 +76,11 @@ func (p *passageView) commands() []passageCommand {
 		}
 	}
 	chat := p.child == nil
-	add("live", "jump to live · ctrl+end", p.canGoLive(), func() tea.Cmd {
+	add("messages", "select last message", true, func() tea.Cmd {
+		p.readerFocus = readerFocus{focus: passageConversation}
+		return p.focusTranscriptEnd()
+	})
+	add("live", "jump to live", p.canGoLive(), func() tea.Cmd {
 		p.goLive()
 		return p.cancelSeek()
 	})
@@ -83,6 +88,10 @@ func (p *passageView) commands() []passageCommand {
 	editable := p.focus == passageEditor && chat && p.answer == nil
 	if scope, ok := p.transcriptScope(); ok {
 		add("find", "find in transcript", true, func() tea.Cmd { return p.openTranscript("find") })
+		if search := p.transcript; search != nil && search.scope == scope && !search.busy {
+			add("earlier", "earlier transcript match", search.index > 0, func() tea.Cmd { return p.openTranscriptMatch(search.index - 1) })
+			add("later", "later transcript match", search.index+1 < len(search.matches), func() tea.Cmd { return p.openTranscriptMatch(search.index + 1) })
+		}
 		copyName := "copy"
 		for range p.book.selectionParts {
 			add("copy", "copy selected text", true, func() tea.Cmd { return p.copyTranscript(p.book.selectedText()) })
@@ -99,12 +108,30 @@ func (p *passageView) commands() []passageCommand {
 	add("tasks", "tasks", main, p.openTasks)
 	add("tools", "tools and settings", main, p.openTools)
 	add("changes", "all changes", p.canReadDiff("workspace-diff"), func() tea.Cmd { return p.openPassageDiff("workspace-diff", api.ReviewWork{}) })
+	add("editor", "host editor", p.workCurrent && p.latest.WorkspaceCWD != "" && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), func() tea.Cmd {
+		return p.launchHostEditor(api.ReviewSource{NewPath: "."})
+	})
+	if quote := p.quoteNearCaret(); quote != nil {
+		add("quote", "open code quote at caret", true, func() tea.Cmd { p.openCodeQuote(*quote); return nil })
+	}
 	add("usage", "usage", main && p.latest.Conversation != nil, p.openUsage)
 	add("pr", "pull requests", editable && p.canPickPull(), func() tea.Cmd { return p.openPullPicker(false, "") })
 	add("attach", "attach file", editable, func() tea.Cmd { p.openAttachmentPicker(); return nil })
+	if editable && p.work == nil {
+		var label string
+		switch p.composerToggle() {
+		case toggleKeepFullHistory:
+			label = "keep full history"
+		case toggleCompactFirst:
+			label = "compact first"
+		case toggleCancelFresh:
+			label = "cancel fresh context"
+		}
+		add("context-mode", label, label != "", func() tea.Cmd { p.changeComposerToggle(); return nil })
+	}
 	add("context", "add context", editable && p.canAddContext(), p.openContext)
 	add("terminal", "host terminal", main, p.openHostTerminal)
-	add("child", "child agent", main, func() tea.Cmd { return p.ask(api.ReviewCitation{}) })
+	add("child", "child agent", main, p.ask)
 	if main && p.latest.EnvironmentID != "" && slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
 		list = append(list, passageCommand{id: "side", name: "side", label: "side chat · /btw", owner: "skid", help: "optional question · opens a separate conversation", reason: p.sideChatProblem(composerDraft{}), takesArgs: true, run: func(text string) tea.Cmd { return p.submitSideChat(nil, text) }})
 	}
@@ -115,10 +142,9 @@ func (p *passageView) commands() []passageCommand {
 		}
 		add("quick", label, p.canOpenNote(), func() tea.Cmd { p.note, p.focus = !p.note, passageEditor; return nil })
 	}
-	add("stash", "draft stash", (main && !p.note) || p.canKeepParkedDraft(), func() tea.Cmd { return p.promptStash(true) })
+	add("stash", "prompt stash", p.stashCommandAvailable(), func() tea.Cmd { return p.promptStash(true) })
 	add("visibility", "visibility", chat && p.latest.Conversation != nil && p.latest.Lifecycle != nil, p.openVisibility)
 	add("queue", "queued inputs", main, p.openQueue)
-	add("waiting", "waiting for you", p.hasWaiting(), p.openWaiting)
 	add("history", "prompt history", main && !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability), p.openInputHistory)
 	add("switch", "check provider switch", p.local.Switch != nil, p.openSwitch)
 	check := func(name, label, action string, run func() tea.Cmd) {
@@ -134,8 +160,36 @@ func (p *passageView) commands() []passageCommand {
 		check("check-side", "check side chat", side.ID, func() tea.Cmd { return p.checkSideChat(false) })
 	}
 	add("restore-edit", "reapply conflicting edit", p.canReapplyEditor(), p.reapplyEditor)
-	add("restore-words", "restore pending words", editable && len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil, p.restoreFollowUp)
+	add("restore-words", "restore pending follow-up", editable && p.canRestoreFollowUp(), p.restoreFollowUp)
+	add("withdraw", "withdraw pending draft", main && p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed, p.cancelPending)
 	add("detach", "detach", true, p.detach)
+	for i := range list {
+		c := &list[i]
+		if c.id == "detach" && p.terminalDrawer == nil {
+			c.key = "ctrl+] d"
+		}
+		if p.answer != nil || p.work != nil {
+			continue
+		}
+		switch c.id {
+		case "live":
+			c.key = "ctrl+end"
+		case "find":
+			c.key = "ctrl+f"
+		case "attach":
+			c.key = attachmentChord
+		case "context-mode":
+			c.key = compactChord
+		case "pr":
+			c.key = "option+#"
+		case "withdraw":
+			c.key = withdrawChord
+		case "history":
+			if p.focus == passageEditor {
+				c.key = "ctrl+r"
+			}
+		}
+	}
 	if main {
 		native := p.providerCommands()
 		for i := range native {
@@ -148,6 +202,11 @@ func (p *passageView) commands() []passageCommand {
 			}
 		}
 		list = append(list, native...)
+	}
+	if p.answer != nil {
+		add("dismiss", "dismiss without answering", p.messageQuestionWritable(), func() tea.Cmd {
+			return p.sendMessageQuestion(api.MessageQuestionDismissDecision, "")
+		})
 	}
 	return list
 }
@@ -168,31 +227,41 @@ func (p *passageView) commandMatches() ([]passageCommand, string) {
 	if menu == nil {
 		return nil, ""
 	}
-	query := strings.TrimSpace(menu.query)
+	query := strings.TrimSpace(menu.query.text())
 	name, arg := query, ""
 	if cut := strings.IndexFunc(query, unicode.IsSpace); cut >= 0 {
 		name, arg = query[:cut], strings.TrimSpace(query[cut:])
 	}
 	name = commandAlias(name)
-	all := p.commands()
-	var rows []passageCommand
-	for _, c := range all {
-		if strings.EqualFold(name, c.name) && (arg == "" || c.takesArgs) {
-			rows = append(rows, c)
+	var exact, fuzzy, label []passageCommand
+	for _, c := range p.commands() {
+		switch {
+		case strings.EqualFold(name, c.name) && (arg == "" || c.takesArgs):
+			exact = append(exact, c)
+		case (arg == "" || c.takesArgs) && commandSubsequence(c.name, name):
+			fuzzy = append(fuzzy, c)
+		case strings.Contains(strings.ToLower(c.label), strings.ToLower(query)):
+			label = append(label, c)
 		}
 	}
-	for _, c := range all {
-		if strings.EqualFold(name, c.name) && (arg == "" || c.takesArgs) {
-			continue
-		}
-		if strings.Contains(strings.ToLower(c.name+" "+c.label+" "+c.owner), strings.ToLower(query)) {
-			rows = append(rows, c)
-		}
-	}
+	rows := slices.Concat(exact, fuzzy, label)
 	if p.focus == passageEditor && p.answer == nil && p.child == nil {
-		rows = append(rows, passageCommand{id: "literal", name: "literal", label: "insert as text", owner: "draft", run: func(string) tea.Cmd { return p.insertText("/" + menu.query) }})
+		rows = append(rows, passageCommand{id: "literal", name: "literal", label: "insert as text", owner: "draft", run: func(string) tea.Cmd { return p.insertText("/" + menu.query.text()) }})
 	}
 	return rows, arg
+}
+
+func commandSubsequence(name, query string) bool {
+	remaining := []rune(strings.ToLower(query))
+	for _, ch := range strings.ToLower(name) {
+		if len(remaining) == 0 {
+			break
+		}
+		if remaining[0] == ch {
+			remaining = remaining[1:]
+		}
+	}
+	return len(remaining) == 0
 }
 
 func (p *passageView) chooseCommand() {
@@ -206,7 +275,7 @@ func (p *passageView) chooseCommand() {
 func (p *passageView) commandPanel() *passagePanel {
 	menu := p.commandsMenu
 	rows, _ := p.commandMatches()
-	panel := &passagePanel{title: "commands  /" + displaytext.SingleLine(menu.query), hint: "type to filter · ↑↓ choose · enter run · esc back", choices: make(map[int]answerHit), fill: p.ground.raise}
+	panel := &passagePanel{title: "commands /", titleField: &menu.query, hint: "type to filter · ↑↓ choose · enter run · esc back", choices: make(map[int]answerHit), fill: p.ground.raise}
 	for i, c := range rows {
 		lead := "  "
 		if c.id == menu.choice {
@@ -215,6 +284,9 @@ func (p *passageView) commandPanel() *passagePanel {
 			panel.status = cmp.Or(c.reason, c.help)
 		}
 		var detail []string
+		if c.key != "" {
+			detail = append(detail, c.key)
+		}
 		if c.showOwner {
 			detail = append(detail, c.owner)
 		}
@@ -241,16 +313,16 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			p.commandsMenu = nil
 			return p.detach()
 		}
-		if p.answer != nil && (p.answerForm != nil || p.answerText != "" || p.answerFeedback != "") {
+		if p.answer != nil && c.id != "dismiss" {
 			p.fail("answer still open · esc returns to it")
 			return nil
 		}
 		recovery := c.name == "check-control" || c.name == "check-delivery" || c.name == "check-side"
 		if p.local.Switch != nil && !recovery {
 			switch c.id {
-			case "switch", "model", "find", "copy", "copy-last", "export", "save-feedback":
+			case "switch", "messages", "model", "find", "copy", "copy-last", "export", "save-feedback":
 			default:
-				p.fail("provider switch pending · choose check provider switch")
+				p.fail(p.switchNotice())
 				return nil
 			}
 		}
@@ -263,9 +335,6 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			return nil
 		}
 		p.commandsMenu = nil
-		if c.id != "model" {
-			p.answer, p.answerForm = nil, nil
-		}
 		cmd := c.run(arg)
 		if arg != "" && c.takesArgs && cmd == nil && (c.offer == nil || p.work == nil || p.work.confirm == nil || !reflect.DeepEqual(p.work.confirm.offer, *c.offer)) {
 			// A synchronous refusal retains the words the person just typed.
@@ -286,12 +355,21 @@ func (p *passageView) keepRejectedCommand(id string, words []api.ReviewSegment) 
 		p.fail(status + " · " + reason)
 		return false
 	}
-	p.fail(status + " · words in draft stash")
+	p.fail(status + " · words in prompt stash")
 	return true
 }
 
 func (p *passageView) actionPanelKey(key tea.KeyPressMsg) tea.Cmd {
 	m := p.commandsMenu
+	if key.String() == "esc" && m.query.collapse() {
+		return nil
+	}
+	if input := m.query.key(tea.Key(key)); input.handled {
+		if input.changed {
+			p.chooseCommand()
+		}
+		return p.browser.fieldEffect(&m.query, input)
+	}
 	rows, _ := p.commandMatches()
 	i := slices.IndexFunc(rows, func(c passageCommand) bool { return c.id == m.choice })
 	switch key.String() {
@@ -311,15 +389,6 @@ func (p *passageView) actionPanelKey(key tea.KeyPressMsg) tea.Cmd {
 			n := max(0, min(len(rows)-1, i+step))
 			m.choice, m.selectedOffer = rows[n].id, rows[n].offer
 		}
-	case "backspace":
-		_, n := utf8.DecodeLastRuneInString(m.query)
-		m.query = m.query[:len(m.query)-n]
-		p.chooseCommand()
-	default:
-		if key.Text != "" && !strings.ContainsRune(key.Text, 0) {
-			m.query += key.Text
-			p.chooseCommand()
-		}
 	}
 	return nil
 }
@@ -338,9 +407,12 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		if !p.note && p.child == nil && p.candidatePage() {
 			return true, p.promptStash(false)
 		}
-	case "alt+i":
-		return true, p.inspectPending()
-	case "alt+f":
+	case "ctrl+end":
+		if p.canGoLive() {
+			p.goLive()
+			return true, p.cancelSeek()
+		}
+	case attachmentChord:
 		if p.focus == passageEditor && p.child == nil {
 			p.openAttachmentPicker()
 			return true, nil
@@ -370,43 +442,41 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			}
 			return true, p.openTranscriptMatch(p.transcript.index + by)
 		}
-	case "alt+x":
-		if p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed {
+	case withdrawChord:
+		if p.focus == passageEditor && p.child == nil && p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed {
 			return true, p.cancelPending()
 		}
-	case "alt+enter":
-		if p.local.SideChat != nil {
-			return true, p.checkSideChat(false)
+	case imagePasteChord:
+		if p.focus == passageEditor && p.child == nil {
+			return true, p.pasteClipboardImage()
 		}
-		if p.latest.Editor != nil && p.latest.Editor.Pending != "" {
-			return true, p.retryPending()
-		}
-	case "alt+u":
-		if p.canStartFreshDraft() {
-			return true, p.freshDraft()
-		}
-	case "alt+c":
-		if p.focus != passageEditor {
-			return false, nil
-		}
-		var action toggle
-		switch c := p.composerContract().(type) {
-		case contractEmpty:
-			action = c.toggle
-		case contractReady:
-			action = c.toggle
-		case contractBlocked:
-			action = c.toggle
-		}
-		switch action {
-		case toggleKeepFullHistory, toggleCompactFirst:
-			p.answerCompaction(action == toggleKeepFullHistory)
-			return true, nil
-		case toggleCancelFresh:
-			p.disarmFresh(p.freshArm())
-			p.sendAfterEdit = nil
-			return true, nil
-		}
+	case compactChord:
+		return p.focus == passageEditor && p.changeComposerToggle(), nil
 	}
 	return false, nil
+}
+
+func (p *passageView) composerToggle() toggle {
+	switch c := p.composerContract().(type) {
+	case contractEmpty:
+		return c.toggle
+	case contractReady:
+		return c.toggle
+	case contractBlocked:
+		return c.toggle
+	}
+	return 0
+}
+
+func (p *passageView) changeComposerToggle() bool {
+	switch action := p.composerToggle(); action {
+	case toggleKeepFullHistory, toggleCompactFirst:
+		p.answerCompaction(action == toggleKeepFullHistory)
+	case toggleCancelFresh:
+		p.disarmFresh(p.freshArm())
+		p.sendAfterEdit = nil
+	default:
+		return false
+	}
+	return true
 }

@@ -33,16 +33,23 @@ func codexObservedTitle(title string) string {
 	return title
 }
 
-func (m *Manager) recoveryCodexTitle(ctx context.Context, profile agentruntime.Profile, account string, title RecoveryTitle) (string, error) {
-	var result struct{ Native string }
+func (m *Manager) recoveryCodexTitle(ctx context.Context, profile agentruntime.Profile, account string, title RecoveryTitle) (native, reason string) {
+	var result struct{ Native, Reason string }
 	if profile.Provider != agentruntime.ProviderCodex || title.Text == "" || !validWorkspacePath(title.CWD) {
-		return "", ErrRecoveryTitleChanged
+		return "", "title_missing"
 	}
 	if err := m.retainedCommand(ctx, profile, "", account, []string{"--recovery-title=" + title.Text, "--cwd", title.CWD}, &result); err != nil {
-		return "", err
+		return "", "title_catalog_unavailable"
 	}
-	if !api.ValidUUID(result.Native) {
-		return "", ErrRecoveryTitleChanged
+	if api.ValidUUID(result.Native) && result.Reason == "" {
+		return result.Native, ""
 	}
-	return result.Native, nil
+	switch result.Reason {
+	case "title_missing", "title_unsupported", "title_not_found", "title_not_unique", "conversation_archived":
+		return "", result.Reason
+	case "":
+		return "", "title_unverified" // an older catalog reports only a null native id
+	default:
+		return "", "title_catalog_unavailable"
+	}
 }

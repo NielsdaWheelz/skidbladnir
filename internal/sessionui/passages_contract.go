@@ -18,7 +18,6 @@ type contractInFlight struct {
 }
 type contractEmpty struct {
 	scope          draftScope
-	next           effect
 	toggle         toggle
 	slash, history bool
 	suggestion     *api.ReviewPromptSuggestion
@@ -32,13 +31,12 @@ type contractReady struct {
 	scope      draftScope
 	enter, tab effect
 	toggle     toggle
-
-	command draftCommand
-	fresh   bool
-	arg     string
-	offer   *api.ReviewAvailableAction
-	compact string
-	threads []api.ReviewThreadReference
+	command    draftCommand
+	fresh      bool
+	arg        string
+	offer      *api.ReviewAvailableAction
+	compact    string
+	threads    []api.ReviewThreadReference
 }
 
 func (contractChild) sendContract()    {}
@@ -125,6 +123,9 @@ type composerDraft struct {
 
 func (p *passageView) composerDraft() composerDraft {
 	words, _ := p.editorText()
+	if words == &p.local.FollowUp {
+		return composerDraft{words: *words, files: p.local.FollowAttachments}
+	}
 	if h := p.historyCycle; h != nil && h.draft != nil {
 		// Adopting the preview parks the files and references of the old draft.
 		return composerDraft{words: *words}
@@ -192,7 +193,9 @@ func (p *passageView) composerContract() sendContract {
 		return contractBlocked{scope: scope, reason: "waiting for a fresh session list"}
 	}
 	switch {
-	case p.sending || p.local.Switch != nil || p.editorTransferPending():
+	case p.local.Switch != nil:
+		return contractBlocked{scope: scope, reason: p.switchNotice()}
+	case p.sending || p.editorTransferPending():
 		return contractInFlight{scope: scope}
 	case p.local.Delivery != nil:
 		return contractReady{scope: scope, enter: effectCheckDelivery}
@@ -200,11 +203,7 @@ func (p *passageView) composerContract() sendContract {
 	if !p.note {
 		switch {
 		case p.local.WaitUnknown:
-			c := contractBlocked{scope: scope, reason: "delivery outcome unknown"}
-			if p.canStartFreshDraft() {
-				c.recover = "option+u fresh draft"
-			}
-			return c
+			return contractBlocked{scope: scope, reason: p.unknownDeliveryLabel() + " · shift+tab to resolve"}
 		case p.local.Conflict:
 			c := contractBlocked{scope: scope, reason: "draft changed elsewhere"}
 			if p.canReapplyEditor() {
@@ -225,7 +224,7 @@ func (p *passageView) composerContract() sendContract {
 		empty := contractEmpty{scope: scope, slash: !p.note && len(draft.refs) == 0}
 		switch next := p.deliveryContract(scope, composerDraft{}).(type) {
 		case contractReady:
-			empty.next, empty.toggle = next.enter, next.toggle
+			empty.toggle = next.toggle
 		case contractBlocked:
 			empty.toggle = next.toggle
 		}
@@ -257,7 +256,7 @@ func (p *passageView) deliveryContract(scope draftScope, draft composerDraft) se
 		now := p.now()
 		for _, file := range draft.files {
 			if err := file.stashUsable(p.latest.EnvironmentID, now); err != nil {
-				return blocked(err.Error(), "option+f reattach file")
+				return blocked(err.Error(), ""+attachmentChord+" reattach file")
 			}
 		}
 	}
@@ -309,7 +308,7 @@ func (p *passageView) deliveryContract(scope draftScope, draft composerDraft) se
 	direct, directReason := p.deliveryMode("direct", command, fresh)
 	queue, queueReason := p.deliveryMode("queue", command, fresh)
 	if !direct && !queue {
-		if p.showsPendingApproval() {
+		if p.hasOpenRequest() {
 			if directReason == "dialog" {
 				directReason = ""
 			}
@@ -332,12 +331,12 @@ func (p *passageView) deliveryContract(scope draftScope, draft composerDraft) se
 	if len(draft.files) != 0 {
 		parts := attachmentDescriptors(draft.files)
 		if problem := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, parts); problem != "" {
-			return blocked(problem, "option+f attachments")
+			return blocked(problem, ""+attachmentChord+" attachments")
 		}
 		direct = direct && p.attachmentsFit("direct", draft.files)
 		queue = queue && p.attachmentsFit("queue", draft.files)
 		if !direct && !queue {
-			return blocked("attachments cannot be sent here", "option+f attachments")
+			return blocked("attachments cannot be sent here", ""+attachmentChord+" attachments")
 		}
 		if !p.note && (p.latest.Editor == nil || p.latest.Editor.Pending != "" || p.latest.Editor.UnknownAction != "") {
 			return blocked("check the current draft delivery before sending", "")
@@ -351,10 +350,11 @@ func (p *passageView) deliveryContract(scope draftScope, draft composerDraft) se
 			ready.enter = effectRunGoal
 		case command == commandCompact:
 			ready.enter = effectRunCompact
-		case offer != nil && !p.keepsHistory(thread, offer.Item):
-			ready.enter, ready.toggle, ready.compact = effectCompactSend, toggleKeepFullHistory, offer.Item
 		case offer != nil:
 			ready.enter, ready.toggle = effectSend, toggleCompactFirst
+			if !p.keepsHistory(thread, offer.Item) {
+				ready.enter, ready.toggle, ready.compact = effectCompactSend, toggleKeepFullHistory, offer.Item
+			}
 		case busy && fresh:
 			ready.enter = effectQueueFresh
 		case busy:

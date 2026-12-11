@@ -60,6 +60,8 @@ type model struct {
 	chatMouse             tea.MouseMsg
 	chatPress             *stagePress
 	chromePress           bool
+	fieldDrag             *field
+	selectedField         *field
 	discardMouse          bool
 	triage                triageNotice
 	launches              []*launchFlight
@@ -153,6 +155,7 @@ type model struct {
 	// a search returns to.
 	sessionSearch struct {
 		typing bool
+		input  field
 		from   selectedView
 		row    fleetclient.Reference
 	}
@@ -173,7 +176,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m := &model{
 		ground: terminalGround(output),
 		ctx:    browserContext, client: client, inputTTY: tty,
-		rail:   rail{client: compositorClient, state: state},
+		rail:   rail{client: compositorClient, state: state, title: "skid"},
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(), zone: viewerZone(),
 	}
 	m.relaunch = browserRelaunch{current: release}
@@ -265,6 +268,15 @@ func (m *model) execute(request fleetclient.Request, subject, pending string) te
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	if result, ok := message.(titleSet); ok {
+		m.rail.titleBusy = false
+		if result.err != nil {
+			m.rail.title = ""
+			return m, nil
+		}
+		m.rail.title = result.title
+		return m, m.updateTitle()
+	}
 	var enterFrame uint64
 	if enter, ok := message.(paintedEnter); ok {
 		message, enterFrame = enter.press, enter.frame
@@ -284,8 +296,13 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 	}()
 	m.now = time.Now()
-	if k, ok := message.(tea.KeyPressMsg); ok {
-		if !enterKey(k.String()) {
+	switch input := message.(type) {
+	case tea.KeyPressMsg:
+		key := input.String()
+		if key != "ctrl+c" {
+			m.status.disarmCancel()
+		}
+		if !enterKey(key) {
 			m.enterUntil = time.Time{}
 		} else if m.keysOwner() != keysTenant || m.now.Before(m.enterUntil) {
 			held := m.now.Before(m.enterUntil)
@@ -294,6 +311,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 				return m, nil
 			}
 		}
+	case tea.MouseClickMsg, tea.PasteMsg, tea.BlurMsg:
+		m.status.disarmCancel()
 	}
 
 	if m.closing != nil || m.quotaDetails.pending != nil {
@@ -310,12 +329,22 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		m.discardMouse = false
 		return m, nil
 	}
+	if m.status.updateClock(message, m.now) {
+		return m, nil
+	}
 	if m.height < minimumHeight {
 		switch input := message.(type) {
 		case tea.KeyPressMsg:
-			sending := m.quotaDetails.pending != nil
-			if key := input.String(); !m.busy && !sending && (key == "ctrl+c" || key == "q") {
-				return m, tea.Quit
+			if !m.busy {
+				switch input.String() {
+				case "q":
+					return m, tea.Quit
+				case "ctrl+c":
+					if m.chat() == nil && m.bar == nil && m.fold.kind == foldNone &&
+						!m.sessionSearch.typing && !(m.view.kind == viewResume && m.savedBrowser.typing) {
+						return m, tea.Batch(m.quitOnCancel(), m.status.wake(nil))
+					}
+				}
 			}
 			return m, nil
 		case tea.PasteMsg:
@@ -324,9 +353,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}
 	if motion, ok := message.(tea.MouseMotionMsg); !ok || motion.Button != tea.MouseNone || m.chatPress != nil {
 		m.chatPaint = stagePaint{}
-	}
-	if m.status.updateClock(message, m.now) {
-		return m, nil
 	}
 	previousFold := m.fold.kind
 	previousLaunch := m.launchVisit
@@ -354,7 +380,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 				next = tea.Batch(next, m.leaveVisitLaunch("", key.String() == "esc"))
 			}
 		}
-		m.reconcileShelfRoom()
+		m.reconcileSavedRows()
 		if placeBrowser {
 			m.reconcileQuotaDetails()
 			frame := m.viewport()
@@ -372,9 +398,18 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
 			m.status.inspection = nil
 		}
+		next = tea.Batch(next, m.updateTitle())
 	}()
-	if copied, ok := message.(passageClipboardResult); ok {
-		m.status.completeClipboard(copied)
+	switch message := message.(type) {
+	case passageClipboardResult:
+		m.status.completeClipboard(message)
+		return m, nil
+	case approvalURLResult:
+		var result statusResult = statusReceipt{"opened approval link"}
+		if message.err != nil {
+			result = statusFailure{"could not open link here · y copy link"}
+		}
+		m.status.finish(message.operation, result)
 		return m, nil
 	}
 	if route := m.navRoute; route != nil {
@@ -534,7 +569,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		wasBlurred := m.blurred
 		m.blurred = false
 		if p := m.fold.conversations; p != nil && wasBlurred {
-			command = m.searchConversations(p.query)
+			command = m.searchConversations()
 		}
 	case tickMsg:
 		proof := m.checkOutstandingCloses(true)
@@ -645,11 +680,11 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case triageBatch:
 		message.notice.accept(message)
 		if p := m.fold.conversations; p != nil {
-			command = m.searchConversations(p.query)
+			command = m.searchConversations()
 		}
 	case triageSynced:
 		if p := m.fold.conversations; p != nil {
-			command = m.searchConversations(p.query)
+			command = m.searchConversations()
 		}
 	case lifecycleReply:
 		message.menu.accept(message)

@@ -144,6 +144,10 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	case "grid":
 		result, err = gateway.sessions.ReadShellGrid(ctx, target, input.Generation)
 	case "inspect":
+		if versions := request.Header.Values(api.StatusProtocolHeader); len(versions) != 1 || versions[0] != api.ScreenStatusProtocol {
+			writeError(writer, errorLifecycleVersion)
+			return
+		}
 		// TerminalInspect resolves the target itself, so a failure's duration includes resolution.
 		startedAt := time.Now()
 		var inspected api.Inspect
@@ -155,7 +159,6 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		if err == nil {
 			err = gateway.supplementReviewControls(ctx, inspected.Review)
 		}
-		inspected.TerminalStatus = inspected.TerminalStatus.ForProtocol(request.Header.Get(api.StatusProtocolHeader))
 		result = inspected
 	case "read":
 		limit := 16384
@@ -231,15 +234,14 @@ func (gateway *Gateway) supplementReviewControls(ctx context.Context, controls *
 	if controls == nil || controls.SessionProtocol != api.ManagedSessionProtocol || !api.ValidUUID(controls.Epoch) || controls.Target.Thread == "" {
 		return nil
 	}
-	offers, err := gateway.currentQuestionOffers(ctx, controls.Target, controls.PendingInteractions)
-	if err != nil {
-		return err
-	}
 	tasks, err := gateway.scheduledTasks(ctx, controls.Target)
 	if err != nil {
 		return err
 	}
-	controls.PendingInteractions = offers
+	controls.Awaiting, err = gateway.currentAwaiting(ctx, controls.Target, controls.Awaiting)
+	if err != nil {
+		return err
+	}
 	work, actions := scheduleOffers(controls.Target, tasks)
 	menu := gateway.workflowOffers(ctx, controls.Target)
 	controls.Work = append(controls.Work, work...)

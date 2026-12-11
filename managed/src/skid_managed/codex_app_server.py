@@ -149,6 +149,7 @@ class CodexStdioEndpoint:
     executable: Path
     environment: Mapping[str, str]
     close_timeout_seconds: float = 2
+    config_overrides: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +300,7 @@ class CodexServerRequest:
     params: dict[str, object]
     kind: CodexServerRequestKind
     raw: bytes = field(default=b"", compare=False, repr=False)
+    app: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -474,9 +476,13 @@ class CodexAppServerClient:
                 "proxy": None,
             }
             if isinstance(endpoint, CodexStdioEndpoint):
+                overrides: list[str] = []
+                for override in endpoint.config_overrides:
+                    overrides.extend(("-c", override))
                 self._connection = _StdioConnection(
                     await asyncio.create_subprocess_exec(
                         endpoint.executable,
+                        *overrides,
                         "app-server",
                         "--listen",
                         "stdio://",
@@ -510,7 +516,11 @@ class CodexAppServerClient:
         self._reader_task = asyncio.create_task(self._reader_loop())
         capabilities: dict[str, object] = {"experimentalApi": self.config.experimental_api}
         if self.config.managed_session:
-            capabilities["extensions"] = {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}
+            capabilities["requiredHumanApproval"] = True
+            capabilities["extensions"] = {
+                "io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]},
+                "openai/form": {},
+            }
         if self.config.stock_observations and not self.config.managed_session:
             capabilities["optOutNotificationMethods"] = [
                 "turn/diff/updated",
@@ -984,17 +994,12 @@ class CodexAppServerClient:
         denial = _SERVER_REQUEST_DENIALS.get(method)
         if denial is not None:
             kind, result = denial
+            app = method == "mcpServer/elicitation/request" and (
+                thread, params.get("environmentId"), params.get("serverName")
+            ) in self._app_requests.values()
             request = CodexServerRequest(
-                cast(CodexRequestId, request_id), method, params, kind, raw
+                cast(CodexRequestId, request_id), method, params, kind, raw, app=app,
             )
-            if (
-                method == "mcpServer/elicitation/request"
-                and (thread, params.get("environmentId"), params.get("serverName"))
-                in self._app_requests.values()
-            ):
-                await self._write({"id": request_id, "result": result})
-                self._server_request_ids.discard(identity)
-                return
             if kind == "permission" and self.config.request_policy == "ask_owned":
                 self._owned_requests[identity] = request
             else:

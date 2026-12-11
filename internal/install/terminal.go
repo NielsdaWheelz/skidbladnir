@@ -119,7 +119,7 @@ type retainedTerminal struct {
 	version string
 }
 
-func (i *installer) waitTerminal(ctx context.Context, retained *retainedTerminal) (retainedTerminal, error) {
+func (i *installer) waitTerminal(ctx context.Context, retained *retainedTerminal, afterRetirement bool) (retainedTerminal, error) {
 	ready, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	client, err := terminalClient()
@@ -152,6 +152,9 @@ func (i *installer) waitTerminal(ctx context.Context, retained *retainedTerminal
 						if err := client.ProbePaneClient(ready, after.Identity); err != nil {
 							return retainedTerminal{}, err
 						}
+						if err := i.reportCodexServers(ready, client, afterRetirement); err != nil {
+							return retainedTerminal{}, err
+						}
 						return retainedTerminal{source: source, version: version}, nil
 					}
 				}
@@ -170,6 +173,16 @@ func (i *installer) waitTerminal(ctx context.Context, retained *retainedTerminal
 		case <-ticker.C:
 		}
 	}
+}
+
+func (i *installer) reportCodexServers(ctx context.Context, client tmux.Client, requirePinned bool) error {
+	reports, err := client.CodexServers(ctx, requirePinned)
+	for _, report := range reports {
+		if report != "" {
+			fmt.Fprintln(i.stdout, report)
+		}
+	}
+	return err
 }
 
 func checkTerminalReadiness(version string, source terminalservice.Source, retained *retainedTerminal) error {
@@ -306,6 +319,6 @@ func (i *installer) retireEmptyTerminals(ctx context.Context, outgoing string) e
 	if err != nil {
 		return err
 	}
-	_, err = i.waitTerminal(ctx, nil)
+	_, err = i.waitTerminal(ctx, nil, true)
 	return err
 }

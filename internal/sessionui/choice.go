@@ -3,8 +3,6 @@ package sessionui
 import (
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 func rankChoices[T any](query string, choices []T, label func(T) string) []T {
@@ -98,16 +96,22 @@ type barOption struct {
 type slot struct {
 	kind               slotKind
 	label, placeholder string
-	text               string
-	caret              int
-	query              string // last typed filter, unchanged while cycling suggestions
+	input              field
+	query              string // last typed filter for text suggestions
 	before             string // text to restore after the last suggestion
 	selected           barOption
 	stepped            bool
 }
 
+func (s *slot) filter() string {
+	if s.kind == pickSlot {
+		return s.input.text()
+	}
+	return s.query
+}
+
 func (s *slot) ranked(options []barOption) []barOption {
-	return rankChoices(s.query, options, func(o barOption) string { return o.label })
+	return rankChoices(s.filter(), options, func(o barOption) string { return o.label })
 }
 
 func (s slot) index(options []barOption) int {
@@ -117,91 +121,42 @@ func (s slot) index(options []barOption) int {
 func (s *slot) choose(o barOption) {
 	if s.kind == textSlot {
 		if s.selected.key == "" {
-			s.before = s.text
+			s.before = s.input.text()
 		}
-		s.text = o.label
+		value := o.label
 		if o.key == "" {
-			s.text = s.before
+			value = s.before
 		}
-		s.caret = utf8.RuneCountInString(s.text)
+		s.input.replace(value)
 	}
 	s.selected = o
 }
 
-func (q *question) edit(pressed, insert string, facts barFacts) {
-	s := q.slot
-	if s == nil {
+func (s *slot) cycle(options []barOption, previous bool) {
+	choices := slices.DeleteFunc(s.ranked(options), func(o barOption) bool { return o.refusal != "" })
+	if len(choices) == 0 {
 		return
 	}
-	if s.stepped && pressed != "left" && pressed != "right" {
-		return
-	}
-	delta := 1
-	switch pressed {
-	case "left", "up":
-		delta = -1
-	}
-	switch pressed {
-	case "left", "right", "up", "down":
-		horizontal := pressed == "left" || pressed == "right"
-		if horizontal && s.kind == textSlot {
-			s.caret = max(0, min(s.caret+delta, utf8.RuneCountInString(s.text)))
-			return
-		}
-		if !horizontal && s.kind == pickSlot {
-			return
-		}
-		choices := slices.DeleteFunc(s.ranked(facts.options), func(o barOption) bool { return o.refusal != "" })
-		if len(choices) == 0 {
-			return
-		}
-		if s.kind == textSlot {
-			choices = append(choices, barOption{})
-		}
-		i := s.index(choices)
-		if i < 0 && delta < 0 {
-			i = 0
-		}
-		s.choose(choices[(i+delta+len(choices))%len(choices)])
-		return
-	}
-	value := s.text
-	if s.kind == pickSlot {
-		value = s.query
-	}
-	runes := []rune(value)
-	start, end := s.caret, s.caret
-	switch pressed {
-	case "backspace":
-		start = max(0, start-1)
-	case "ctrl+w":
-		for start > 0 && unicode.IsSpace(runes[start-1]) {
-			start--
-		}
-		for start > 0 && !unicode.IsSpace(runes[start-1]) {
-			start--
-		}
-	case "ctrl+u":
-		start, end = 0, len(runes)
-	default:
-		if insert == "" {
-			return
-		}
-	}
-	edited := string(runes[:start]) + insert + string(runes[end:])
-	if edited == value {
-		return
-	}
-	s.query = edited
-	s.caret, s.selected = start+utf8.RuneCountInString(insert), barOption{}
 	if s.kind == textSlot {
-		s.text = s.query
+		choices = append(choices, barOption{})
+	}
+	i, step := s.index(choices), 1
+	if previous {
+		i, step = max(0, i), -1
+	}
+	s.choose(choices[(i+step+len(choices))%len(choices)])
+}
+
+func (s *slot) edited(options []barOption) {
+	s.selected = barOption{}
+	if s.kind == textSlot {
+		s.query = s.input.text()
 		return
 	}
-	for _, o := range s.ranked(facts.options) {
+	for _, o := range s.ranked(options) {
 		if o.refusal == "" {
-			s.choose(o)
-			break
+			s.selected = o
+			return
 		}
 	}
 }

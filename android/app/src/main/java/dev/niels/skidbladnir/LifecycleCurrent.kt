@@ -30,12 +30,14 @@ internal fun decodeCurrentPage(raw: String, first: Boolean): LifecycleCurrentPag
     val page = productJson.parseToJsonElement(raw).jsonObject
     val protocol = page["currentProtocol"]
     if ((first || protocol != null) && protocol != JsonPrimitive(CURRENT_PROTOCOL)) throw LifecycleProtocolMismatch()
-    val common = setOf("slot", "state", "scope", "name", "group", "workspace", "observed_at")
-    val open = common + setOf("display", "agent", "parent", "status", "parentRevision", "parentUnresolved", "family", "detached")
+    require(first || protocol == null)
+    val common = setOf("slot", "state", "scope", "candidate", "name", "group", "workspace", "observed_at")
+    val open = common + setOf("display", "parent", "statusObservedAt", "statusThread", "parentRevision", "parentUnresolved", "family", "detached")
     for (element in requireNotNull(page["rows"]).jsonArray) {
         val row = element.jsonObject
         val state = Json.decodeFromJsonElement<RecoveryState>(requireNotNull(row["state"]))
         Json.decodeFromJsonElement<RecoverySlot>(requireNotNull(row["slot"]))
+        row["candidate"]?.let { Json.decodeFromJsonElement<RecoveryCandidate>(it) }
         row["scope"]?.let { Json.decodeFromJsonElement<RecoveryScope>(it) }
         require((if (state is RecoveryState.Open) open else common).containsAll(row.keys))
     }
@@ -80,7 +82,7 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
             }
             val session = currentDisplay(target, row.name, row.group, row.workspace, row.display, row.parent, row.parentRevision, row.parentUnresolved)
                 ?: return GatewayResult.Failure(GatewayFailure.Transport)
-            sessions += session.copy(lifecycleTargets = listOf(target), recoverySlot = row.slot, recoveryReadiness = live.readiness, recoverySurface = live.surface, recoveryFamily = row.family, detached = row.detached)
+            sessions += session.copy(statusObservedAt = row.statusObservedAt, lifecycleTargets = listOf(target), recoverySlot = row.slot, recoveryReadiness = live.readiness, recoveryReason = live.reason, recoveryCandidate = row.candidate, recoveryScope = row.scope, recoverySurface = live.surface, recoveryFamily = row.family, detached = row.detached)
 
         }
         if (page.next == null) return GatewayResult.Success(SessionsResponse(
@@ -134,8 +136,17 @@ internal fun currentDisplay(
             shell.copy(tmuxId = id, identityToken = binding.session, activePaneId = binding.pane, foregroundUnknown = true,
                 open = SessionOpen("direct", BranchTarget(id, binding.session, binding.pane, binding.birth)))
         }
-        is LifecycleBinding.Managed -> shell.copy(open = SessionOpen("managed", BranchTarget(conversationId = binding.conversation)))
+        is LifecycleBinding.Managed -> return null
     })
+}
+
+internal fun TmuxSession.matchesRecovery(conversation: ReviewConversation): Boolean {
+    val c = recoveryCandidate ?: return false
+    val scope = recoveryScope ?: return false
+    val binding = lifecycleTargets.singleOrNull()?.binding
+    return recoverySlot != null && (binding is LifecycleBinding.Owned || binding is LifecycleBinding.Imported) &&
+        scope.provider == conversation.provider && scope.account == conversation.account &&
+        (conversation.thread == c.thread || conversation.thread == c.nativeThread)
 }
 
 internal fun currentEndpointFailure(status: Int, failure: GatewayFailure): GatewayFailure =

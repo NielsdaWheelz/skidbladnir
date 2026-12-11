@@ -675,7 +675,7 @@ internal class CloseActions {
 
 @Serializable private data class PendingCloseResult(val phase: String, val reason: String)
 internal suspend fun GatewayClient.changeRecovery(
-    credential: MachineCredential, authority: HostIdentity, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?,
+    credential: MachineCredential, authority: HostIdentity, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?, useProfileSettings: Boolean,
 ): GatewayResult<String> {
     val result = buildJsonObject {
         if (conversation == null) {
@@ -687,6 +687,7 @@ internal suspend fun GatewayClient.changeRecovery(
             put("value", buildJsonObject {
                 put("sessionId", slot.sessionId)
                 put("expectedRevision", slot.revision)
+                if (useProfileSettings) put("useProfileSettings", true)
                 put("saved", productJson.encodeToJsonElement(LifecycleSavedAddress.serializer(), LifecycleSavedAddress(authority.enrollment, authority.host, conversation)))
             })
         }

@@ -605,7 +605,7 @@ func (m *model) settleLaunch(v launchSettled) tea.Cmd {
 	if parked := f.parked; parked != nil && (v.saveErr != nil || v.keepDraft) {
 		parked.refusal = displaytext.SingleLine(v.reason)
 		if v.keepDraft && parked.focus != v.field {
-			parked.focus, parked.text, parked.pick.choice = v.field, "", nil
+			parked.focus, parked.filter, parked.pick.choice = v.field, field{}, nil
 		}
 		m.parkedCreates = append(m.parkedCreates, parkedCreate{id: r.Key.ID, form: *parked})
 	}

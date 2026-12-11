@@ -3,12 +3,11 @@ package sessionui
 import (
 	"context"
 	"slices"
-	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type passageInputHistory struct {
@@ -16,7 +15,7 @@ type passageInputHistory struct {
 	epoch   string
 	cwd     string
 	initial []api.ReviewSegment
-	query   string
+	query   field
 	scope   string
 	search  int
 	list    api.ReviewInputHistory
@@ -56,7 +55,7 @@ func (p *passageView) openInputHistory() tea.Cmd {
 	}
 
 	p.inputHistory = &passageInputHistory{
-		target: *p.latest.Target, epoch: p.latest.Epoch, cwd: p.cwd, initial: slices.Clone(p.local.Draft),
+		target: *p.latest.Target, epoch: p.latest.Epoch, cwd: p.cwd, initial: slices.Clone(p.local.Draft), query: readerQuery("", api.ReviewInputHistoryQueryLimit),
 	}
 	return p.readInputHistory()
 }
@@ -73,7 +72,7 @@ func (p *passageView) readInputHistory() tea.Cmd {
 	h.loading = true
 	search := h.search
 
-	in := api.ReviewInputHistoryQuery{Target: h.target, Epoch: h.epoch, Query: h.query, Scope: h.scope}
+	in := api.ReviewInputHistoryQuery{Target: h.target, Epoch: h.epoch, Query: h.query.text(), Scope: h.scope}
 	return p.queryInputHistory(in, passageHistoryRead{view: p, picker: h, search: search})
 }
 
@@ -131,19 +130,10 @@ func (p *passageView) acceptInputHistory(event passageHistoryRead) {
 		h.row, h.list = 0, event.list
 		if event.err != nil {
 			p.fail(reviewError(event.err))
-		} else if h.scope == "" && h.query == "" {
+		} else if h.scope == "" && h.query.text() == "" {
 			p.rememberInputHistory(h.target, h.epoch, event.list)
 		}
 	}
-}
-
-func (p *passageView) typeInputHistory(text string) tea.Cmd {
-	h := p.inputHistory
-	if h.saving || text == "" || strings.ContainsFunc(text, displaytext.IsControl) || len(h.query)+len(text) > api.ReviewInputHistoryQueryLimit {
-		return nil
-	}
-	h.query += text
-	return p.readInputHistory()
 }
 
 func (p *passageView) inputHistoryKey(key tea.KeyPressMsg) tea.Cmd {
@@ -151,13 +141,16 @@ func (p *passageView) inputHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 	if h.saving {
 		return nil
 	}
+	if input := h.query.key(tea.Key(key)); input.handled {
+		cmd := p.browser.fieldEffect(&h.query, input)
+		if input.changed {
+			return tea.Batch(cmd, p.readInputHistory())
+		}
+		return cmd
+	}
 	switch key.String() {
-	case "esc":
+	case "esc", "ctrl+c":
 		p.inputHistory = nil
-	case "backspace":
-		_, n := utf8.DecodeLastRuneInString(h.query)
-		h.query = h.query[:len(h.query)-n]
-		return p.readInputHistory()
 	case "ctrl+r", "down":
 		h.row = max(0, min(len(h.list.Entries)-1, h.row+1))
 	case "up":
@@ -180,8 +173,6 @@ func (p *passageView) inputHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 		if !h.loading && len(h.list.Entries) != 0 {
 			return p.restoreInputHistory(h)
 		}
-	default:
-		return p.typeInputHistory(key.Text)
 	}
 	return nil
 }
@@ -196,7 +187,7 @@ func (p *passageView) restoreInputHistory(h *passageInputHistory) tea.Cmd {
 	if !p.workCurrent || p.latest.Target == nil || *p.latest.Target != h.target || p.latest.Epoch != h.epoch ||
 		h.scope == "project" && h.cwd != p.cwd ||
 		editor == nil || editor.ID != p.local.ID || editor.Revision != p.local.Revision ||
-		!slices.EqualFunc(p.local.Draft, h.initial, passageSameSegment) {
+		!slices.EqualFunc(p.local.Draft, h.initial, textedit.SameSegment) {
 		p.fail("draft or conversation changed · reopen input history")
 		return nil
 	}
@@ -208,8 +199,8 @@ func (p *passageView) restoreInputHistory(h *passageInputHistory) tea.Cmd {
 	parts := []api.ReviewSegment{{Text: &entry.Text}}
 	in := api.ReviewEditorEdit{
 		SessionProtocol: api.ManagedSessionProtocol, RequireIdle: true, Target: h.target, Epoch: h.epoch,
-		Editor: editor.ID, ExpectedRevision: editor.Revision, End: passageDraftSize(editor.Segments),
-		Caret: passageDraftSize(parts), Segments: parts,
+		Editor: editor.ID, ExpectedRevision: editor.Revision, End: textedit.SegmentsSize(editor.Segments),
+		Caret: textedit.SegmentsSize(parts), Segments: parts,
 	}
 	id := newUUID()
 	h.saving = true
@@ -233,7 +224,7 @@ func (p *passageView) paintInputHistory(line func(int, string)) {
 		}
 	}
 	line(0, title)
-	line(1, "search  "+displaytext.SingleLine(h.query))
+	p.paintReaderField(line, 1, "search  ", &h.query, 1, !h.saving)
 	if h.loading {
 		line(3, "Searching…")
 	} else if len(h.list.Entries) == 0 && p.browser.status.result() == nil {

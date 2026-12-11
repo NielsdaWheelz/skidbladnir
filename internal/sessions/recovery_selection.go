@@ -5,9 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"time"
@@ -41,8 +39,9 @@ type RecoverySelection struct {
 	Reason                   string
 	// A verified public birth or a bounded argument set witnessed in the
 	// installed manual wrapper. Empty values leave replay settings unknown.
-	SettingsLaunch string
-	ManualCWD      string
+	SettingsLaunch            string
+	ManualCWD                 string
+	ManualModel, ManualEffort *string
 }
 
 // A generated child's return can outlive its selection of the foreground.
@@ -256,12 +255,11 @@ func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSet
 		path = agentruntime.ClaudeRegistryPath(env, fg.PID)
 		files[path], _ = os.Lstat(path)
 		s.Thread, s.Report = agentruntime.ClaudeProcessSelection(ctx, env, fg.PID)
+		s.Mode = "registry"
 		s.Observed = s.Report != ""
 		if s.Thread == "" {
 			s.Reason = "registry_unverified"
-			return
 		}
-		s.Mode = "registry"
 	} else {
 		s.Mode, s.Report, s.Observed = "title", codexObservedTitle(pane.Title), true
 		if host, _ := os.Hostname(); s.Report == host {
@@ -271,7 +269,7 @@ func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSet
 			s.Reason = "title_missing"
 		}
 	}
-	s.SettingsLaunch, s.ManualCWD = m.recoveryNativeSettings(server, pane, profile, s, env, born)
+	m.recoveryNativeSettings(server, pane, profile, &s, env, born)
 	generatedWait := api.ValidUUID(pane.Generation) && env["SKID_NATIVE_WAIT_NONCE"] == pane.Generation
 	if generatedWait || s.SettingsLaunch != "" || s.ManualCWD != "" {
 		var nonce string
@@ -282,66 +280,6 @@ func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSet
 	}
 
 	return
-}
-
-// The selected-open router already proved its forwarded grant at dispatch. An
-// ordinary birth can instead show the exact argv that its final wrapper passed
-// after removing the explicit bypass flag. No prompt or override is retained.
-func (m *Manager) recoveryNativeSettings(server tmux.ServerIdentity, p tmux.PaneProcess, profile agentruntime.Profile, s RecoverySelection, env map[string]string, born bool) (launch, manualCWD string) {
-	fg := s.Foreground
-	var birth agentBirth
-	if born {
-		birth, _ = m.readBirth(p.Generation)
-		r := birth.Receipt
-		if r.Interface != api.LaunchNative || r.State != "created" || r.Target == nil || r.Target.PaneID != p.PaneID ||
-			r.Target.IdentityToken != server.SessionToken(r.Target.TmuxID) || r.Open == nil || r.Open.Generation != p.Generation ||
-			birth.Account != s.Account || birth.Settings == nil || birth.Settings.Profile != string(s.Profile) {
-			born = false
-		} else if _, ok := birth.codexBirthBinding(); ok && birth.Settings.NativeCodexExplicitBypass {
-			held, err := m.readWriter(*birth.Conversation)
-			dispatch, _ := m.nativeCodexRoute(p.Generation)
-			if err == nil && held.NativeGeneration == p.Generation && held.PID == fg.PID && held.Start == fg.StartIdentity &&
-				dispatch.PID == fg.PID && dispatch.ExplicitBypass {
-				return p.Generation, ""
-			}
-		}
-	}
-	cwd := env["SKID_NATIVE_CWD"]
-	if env["SKID_NATIVE_RECEIVER_PID"] != strconv.Itoa(int(fg.PID)) || env["SKID_NATIVE_PROFILE"] != profile.Command || !validWorkspacePath(cwd) {
-		return "", ""
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", ""
-	}
-	switch s.Provider {
-	case agentruntime.ProviderCodex:
-		if _, ok := installedCodexRoute(home, profile.Command, profile.Home); !ok {
-			return "", ""
-		}
-	case agentruntime.ProviderClaude:
-		// The installed dev-server wrapper has one fixed body for these two
-		// profiles. It selects this home and execs the observed native image.
-		if profile.Command != "claude-work" && profile.Command != "claude-work2" || profile.AuthHome != filepath.Join(home, "."+profile.Command) {
-			return "", ""
-		}
-		wrapper, err := os.ReadFile(filepath.Join(home, "bin", profile.Command))
-		pin := sha256.Sum256(wrapper)
-		image, statErr := os.Stat(filepath.Join(home, ".local/bin/claude"))
-		if err != nil || hex.EncodeToString(pin[:]) != "bece9b9d0eadc099bb61751699647dc8684020f9e0c2517e251f6d05cdb1a127" ||
-			statErr != nil || !process.SameMappedImage(fg.PID, image) {
-			return "", ""
-		}
-	}
-	if born && birth.Conversation == nil && birth.Settings.CWD == cwd {
-		if env["SKID_NATIVE_ARGV_SHA256"] == nativeArgvDigest(nativeProfileArguments(profile, birth.Settings.Model, birth.Settings.Effort)) {
-			return p.Generation, ""
-		}
-	}
-	if env["SKID_NATIVE_ACCESS"] == "explicit-bypass" {
-		return "", cwd
-	}
-	return "", ""
 }
 
 func nativeArgvDigest(args []string) string {
@@ -395,8 +333,8 @@ type ResolvedRecoverySelection struct {
 	Reason         string // verified launch settings may survive an unresolved stock title
 	Conversation   api.AgentConversation
 	NativeThread   string
-	SettingsLaunch string                 // original Skid authority when present
-	Settings       RecoveryLaunchSettings // equivalent verified effective settings for this selection
+	SettingsLaunch string                  // original Skid authority when present
+	Settings       *RecoveryLaunchSettings // nil when the original effective settings are unknown
 }
 
 // The caller invalidates the old intent before requesting catalog work. This
@@ -405,73 +343,99 @@ func (m *Manager) ResolveRecoverySelection(parent context.Context, s RecoverySel
 	var out ResolvedRecoverySelection
 	if !s.Observed || len(s.Bindings) == 0 ||
 		!(s.Provider == agentruntime.ProviderCodex && s.Mode == "title" && (s.Reason == "" || s.Reason == "title_missing") ||
-			s.Provider == agentruntime.ProviderClaude && s.Mode == "registry" && s.Reason == "" && api.ValidUUID(s.Thread)) {
+			s.Provider == agentruntime.ProviderClaude && s.Mode == "registry" && (s.Reason == "" && api.ValidUUID(s.Thread) || s.Reason == "registry_unverified" && s.Thread == "")) {
 		return out, ErrRetainedUnavailable
 	}
 	profile, ok := m.Profile(s.Profile)
 	if !ok || profile.Provider != s.Provider {
 		return out, ErrRetainedUnavailable
 	}
+	// Catalog reads and executable checks start provider subprocesses. At gateway
+	// startup a busy account can have many panes. Queue before the read deadline
+	// so those panes cannot exhaust one another's time or process budget.
+	select {
+	case m.recoveryLookups <- struct{}{}:
+		defer func() { <-m.recoveryLookups }()
+	case <-parent.Done():
+		return out, parent.Err()
+	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	settings := agentLaunchSettings{Profile: string(s.Profile), CWD: s.ManualCWD}
-	if s.SettingsLaunch != "" {
-		birth, err := m.readBirth(s.SettingsLaunch)
-		if err != nil || !birth.Settings.exactReopenAllowed() || birth.Account != s.Account || birth.Settings.Profile != string(s.Profile) {
-			return out, errors.New("original_launch_settings_unverified")
-		}
-		settings = *birth.Settings
-	}
-	if !validWorkspacePath(settings.CWD) {
-		return out, errors.New("original_launch_settings_unverified")
-	}
-	settings.RecoveryRouteDigest = launchRouteDigest(api.LaunchNative, profile, s.Account, "")
+	// A native identity belongs to the observed account even if the original
+	// process predates Skid's launch receipts. Never infer grants from a name.
 	thread := s.Thread
+	out.Reason = s.Reason
 	if s.Mode == "title" {
-		settings.NativeCodexImage = m.codexWriterDigest(ctx, s.Foreground.Executable, s.Foreground.PID, "")
-		if settings.NativeCodexImage == "" {
-			return out, ErrRetainedUnavailable
-		}
-		settings.NativeCodexExplicitBypass = true // recoveryNativeSettings witnessed the original argv
 		if s.Report == "" {
 			out.Reason = "title_missing"
 		} else {
-			var err error
-			thread, err = m.recoveryCodexTitle(ctx, profile, s.Account, RecoveryTitle{Text: s.Report, CWD: s.CWD})
-			if errors.Is(err, ErrRecoveryTitleChanged) {
-				out.Reason = "title_not_unique"
-			} else if err != nil {
-				out.Reason = "title_catalog_unavailable"
-			}
+			thread, out.Reason = m.recoveryCodexTitle(ctx, profile, s.Account, RecoveryTitle{Text: s.Report, CWD: s.CWD})
 		}
 	}
 	if out.Reason == "" {
-		app, native, err := m.conversationIDs(ctx, s.Provider.String(), s.Account, settings.CWD, thread, true)
+		app, native, err := m.conversationIDs(ctx, s.Provider.String(), s.Account, "", thread, true)
 		if err != nil || native != thread {
-			if s.Mode != "title" {
-				return out, ErrRetainedUnavailable
-			}
 			out.Reason = "conversation_unverified"
 		} else {
 			out.Conversation = api.AgentConversation{Provider: s.Provider.String(), Account: s.Account, Thread: app}
 			out.NativeThread = native
-			settings.RouteDigest = launchRouteDigest(api.LaunchNative, profile, s.Account, native)
-			if s.Provider == agentruntime.ProviderClaude {
+		}
+	}
+	settings := agentLaunchSettings{Profile: string(s.Profile), CWD: s.ManualCWD, Model: s.ManualModel, Effort: s.ManualEffort}
+	if s.SettingsLaunch != "" {
+		birth, err := m.readBirth(s.SettingsLaunch)
+		if err == nil && birth.Settings.exactReopenAllowed() && birth.Account == s.Account && birth.Settings.Profile == string(s.Profile) {
+			settings = *birth.Settings
+			out.SettingsLaunch = s.SettingsLaunch
+		}
+	}
+	if validWorkspacePath(settings.CWD) {
+		settings.RecoveryRouteDigest = launchRouteDigest(api.LaunchNative, profile, s.Account, "")
+		if out.NativeThread != "" {
+			settings.RouteDigest = launchRouteDigest(api.LaunchNative, profile, s.Account, out.NativeThread)
+		}
+		switch s.Provider {
+		case agentruntime.ProviderCodex:
+			// The installed foreground and its argv establish the original grant.
+			// Writer exclusion is a property of the successor binary. The launch
+			// path qualifies that binary before dispatch and verifies it afterward.
+			fg := s.Foreground
+			image, err := os.Stat(fg.Executable)
+			if err == nil && process.SameMappedImage(fg.PID, image) &&
+				(installedCodexImage(fg.Executable, image) == fg.Executable || m.codexWriterDigest(ctx, fg.Executable, fg.PID, "") != "") {
+				settings.NativeCodexExplicitBypass = true
+				out.Settings = &settings
+			}
+		case agentruntime.ProviderClaude:
+			if out.NativeThread != "" {
 				command, err := nativeProfileCommand(profile, settings.Model, settings.Effort)
 				if err != nil {
 					return out, err
 				}
-				command = claudeResumeCommand(profile.Command, command, native, true)
-				settings.NativeClaudeExplicitBypass = true
+				command = claudeResumeCommand(profile.Command, command, out.NativeThread, true)
 				digest := sha256.Sum256([]byte(command))
 				settings.CommandDigest = hex.EncodeToString(digest[:])
 			}
+			settings.NativeClaudeExplicitBypass = true
+			out.Settings = &settings
 		}
 	}
-	last, err := m.observeRecoverySelections(ctx, s.Pane)
-	if err != nil || len(last.Selections) != 1 || !reflect.DeepEqual(s, last.Selections[0]) {
+	if out.Settings == nil {
+		out.SettingsLaunch = ""
+		if out.Reason == "" {
+			out.Reason = "original_launch_settings_unverified"
+		}
+	}
+	// A slow catalog or grant probe cannot consume the time needed to fence
+	// its result. Even an unavailable reason needs a current pane observation.
+	recheck, done := context.WithTimeout(parent, 5*time.Second)
+	defer done()
+	last, err := m.observeRecoverySelections(recheck, s.Pane)
+	if err != nil {
+		return out, err
+	}
+	if len(last.Selections) != 1 || !reflect.DeepEqual(s, last.Selections[0]) {
 		return out, ErrTerminalTargetChanged
 	}
-	out.SettingsLaunch, out.Settings = s.SettingsLaunch, settings
 	return out, nil
 }

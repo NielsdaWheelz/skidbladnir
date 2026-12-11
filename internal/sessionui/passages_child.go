@@ -17,6 +17,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -63,14 +64,16 @@ type passageChild struct {
 	knownChild  bool
 	trustOffset int
 	*passageChildDraft
-	profiles   []passageChildProfile
-	models     []string
-	field      int
-	page       api.ReviewContextPage
-	pageText   string
-	previewTop int
-	preview    bool
-	pending    bool
+	modelInput     field
+	directoryInput field
+	profiles       []passageChildProfile
+	models         []string
+	field          int
+	page           api.ReviewContextPage
+	pageText       string
+	previewTop     int
+	preview        bool
+	pending        bool
 }
 
 type passageChildResponse struct {
@@ -103,9 +106,9 @@ type passageOpened struct {
 	cwd          string
 }
 
-func (p *passageView) ask(citation api.ReviewCitation) tea.Cmd {
+func (p *passageView) ask() tea.Cmd {
 	if p.local.Child == nil {
-		if citation.ID == "" && p.local.LastChild != nil {
+		if p.local.LastChild != nil {
 			p.local.Child, p.local.LastChild = p.local.LastChild, nil
 			p.persist()
 		} else {
@@ -119,12 +122,6 @@ func (p *passageView) ask(citation api.ReviewCitation) tea.Cmd {
 	p.focus = passageEditor
 	if child.Confirmed {
 		return p.inspectChild()
-	}
-	if citation.ID != "" {
-		child.Manifest, child.ActionID = nil, ""
-		child.Segments = append(child.Segments, api.ReviewSegment{Citation: &citation})
-		child.Caret = passageDraftSize(child.Segments)
-		p.persist()
 	}
 	if child.Manifest != nil {
 		return p.childPage(0)
@@ -469,6 +466,46 @@ func (p *passageView) childPage(direction int) tea.Cmd {
 	}
 }
 
+func (c *passageChild) editable() bool {
+	return !c.busy() && !c.preview && !c.Confirmed && c.Trust == nil
+}
+
+func (c *passageChild) textField(index int) (*string, *field) {
+	value, f := &c.Model, &c.modelInput
+	if index == childDirectory {
+		value, f = &c.CWD, &c.directoryInput
+	} else if index != childModel {
+		return nil, nil
+	}
+	if f.text() != *value {
+		*f = newField(*value, textedit.Line, nil)
+	}
+	f.accept = func(text string) bool { return !strings.ContainsRune(text, 0) }
+	return value, f
+}
+
+func (p *passageView) editChildText(edit func(*field) fieldInput) (*field, fieldInput) {
+	c := p.child
+	if c == nil || !c.editable() {
+		return nil, fieldInput{}
+	}
+	value, f := c.textField(c.field)
+	if f == nil {
+		return nil, fieldInput{}
+	}
+	before, manifest := *f, c.Manifest
+	input := edit(f)
+	if input.changed {
+		previous := *value
+		*value, c.Manifest = f.text(), nil
+		if !p.persist() {
+			*value, *f, c.Manifest = previous, before, manifest
+			return f, fieldInput{handled: true}
+		}
+	}
+	return f, input
+}
+
 func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 	child := p.child
 	if child.busy() {
@@ -547,12 +584,16 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 			return true, nil
 		}
 	}
+	if f, input := p.editChildText(func(f *field) fieldInput { return f.key(tea.Key(k)) }); f != nil && input.handled {
+		return true, p.browser.fieldEffect(f, input)
+	}
 	switch k.String() {
 	case "tab", "shift+tab":
 		delta := 1
 		if k.String() == "shift+tab" {
 			delta = -1
 		}
+		p.browser.selectField(nil)
 		child.field = (child.field + childOpen + 1 + delta) % (childOpen + 1)
 		return true, nil
 	case "enter":
@@ -565,6 +606,7 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 			}
 			return true, p.submitChild()
 		}
+		p.browser.selectField(nil)
 		child.field++
 		return true, nil
 	case "esc":
@@ -573,12 +615,11 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 	if child.field >= childQuestion {
 		return child.field == childOpen, nil
 	}
-	child.Manifest = nil
 	direction := 0
 	switch k.String() {
-	case "left":
+	case "up":
 		direction = -1
-	case "right":
+	case "down":
 		direction = 1
 	}
 	switch child.field {
@@ -616,30 +657,26 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 			}
 		}
 		if !child.Profile.same(previous) {
-			child.Model, child.models = "", nil
+			child.Manifest, child.Model, child.models = nil, "", nil
 			p.persist()
 			return true, p.readChildModels(child)
 		}
-	case childModel, childDirectory:
-		value := &child.Model
-		if child.field == childDirectory {
-			value = &child.CWD
-		}
-		if child.field == childModel && direction != 0 && len(child.models) != 0 {
-			*value = cycleChoice(append([]string{""}, child.models...), *value, direction)
-		} else if k.String() == "backspace" && *value != "" {
-			*value = (*value)[:prevByte(*value, len(*value))]
-		} else if k.Text != "" {
-			*value += k.Text
+	case childModel:
+		if direction != 0 && len(child.models) != 0 {
+			value := cycleChoice(append([]string{""}, child.models...), child.Model, direction)
+			p.editChildText(func(f *field) fieldInput { return fieldInput{changed: f.replace(value)} })
 		}
 	case childInclude:
 		if k.String() == " " || k.String() == "space" {
 			child.Include = p.latest.Target != nil && !child.Include
 		} else if direction != 0 {
 			p.shiftContextStart(child, direction > 0)
+		} else {
+			return true, nil
 		}
+		child.Manifest = nil
+		p.persist()
 	}
-	p.persist()
 	return true, nil
 }
 
@@ -724,6 +761,11 @@ func (p *passageView) childLines() []string {
 			" · " + defaultLabel(c.Model, "profile default") + " · account " + shortID(c.Profile.Profile.AccountScope),
 			"↑↓ scroll · ←→ change page"}, rows[c.previewTop:]...)
 	}
+	return nil
+}
+
+func (p *passageView) childFormRows() []line {
+	c := p.child
 	mode := "off"
 	if c.Include {
 		mode = "on"
@@ -731,45 +773,70 @@ func (p *passageView) childLines() []string {
 			mode += " · shorter range"
 		}
 	}
-	modelLabel := defaultLabel(c.Model, "profile default")
-	if c.modelNotice != "" {
-		modelLabel += " · " + c.modelNotice
-	}
-	var fields []string
-	for field, pair := range [][2]string{
+	var rows []line
+	for index, pair := range [...][2]string{
 		{"machine", c.Profile.Host},
-		{"launch", profile.Mark()},
-		{"model", modelLabel},
+		{"launch", identity.Configured(c.Profile.Profile.Provider, c.Profile.Profile.Label).Mark()},
+		{"model", c.Model},
 		{"directory", c.CWD},
 		{"include chat through this reply", mode},
 		{"question", ""},
 		{"preview question", ""},
 	} {
-		focused := c.field == field
-		picker := field == childMachine || field == childLaunch || field == childModel && len(c.models) != 0
+		focused := c.field == index
+		if value, f := c.textField(index); f != nil {
+			prefix := "  " + pair[0] + "  "
+			if focused {
+				prefix = "› " + pair[0] + "  "
+			}
+			var focus func() bool
+			if c.editable() {
+				focus = func() bool { c.field = index; return true }
+			}
+			rows = appendAnswerRows(rows, f, prefix, p.textW, 1, focused && c.editable(), focus)
+			if index == childModel && len(rows) != 0 {
+				label := c.modelNotice
+				if *value == "" {
+					label = strings.TrimSuffix("profile default · "+label, " · ")
+				}
+				if label != "" {
+					row := rows[len(rows)-1]
+					rows[len(rows)-1] = append(row, span{text: ansi.Truncate(" "+displaytext.SingleLine(label), max(0, p.textW-row.width()), "…"), role: quietRole})
+				}
+			}
+			continue
+		}
 		var text string
-		switch field {
+		switch index {
 		case childInclude:
-			fields = append(fields, "parent     "+p.name)
+			rows = append(rows, line{{text: displaytext.SingleLine("parent     " + p.name)}})
 			text = pair[0] + "  " + pair[1]
 		case childQuestion, childOpen:
 			text = pair[0]
 		default:
-			row := sessionFormField(pair[0], pair[1], p.textW-2, focused, picker, true)
+			row := sessionFormField(pair[0], pair[1], p.textW-2, focused, true, true)
 			text = row[0].text + row[1].text
 		}
-		if focused && !picker {
+		if focused && index > childLaunch {
 			text = "› " + text
 		}
-		fields = append(fields, text)
+		rows = append(rows, line{{text: displaytext.SingleLine(text)}})
 	}
 	focus := c.field
 	if c.field >= childInclude {
 		focus++
 	}
-	room := max(1, p.height-10)
+	room := max(1, p.height-11)
 	start := max(0, focus-room+1)
-	return fields[start:min(len(fields), start+room)]
+	rows = rows[start:min(len(rows), start+room)]
+	hint := "tab next field"
+	switch {
+	case c.field == childMachine || c.field == childLaunch || c.field == childModel && len(c.models) != 0:
+		hint = "↑↓ choose · " + hint
+	case c.field == childInclude:
+		hint = "space toggle · ↑↓ range · " + hint
+	}
+	return append(rows, line{{text: hint, role: quietRole}})
 }
 
 func defaultLabel(text, fallback string) string {

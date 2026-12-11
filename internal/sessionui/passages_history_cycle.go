@@ -3,10 +3,10 @@ package sessionui
 import (
 	"context"
 	"slices"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // A history entry is a private view over the parked main editor. Polling and
@@ -24,7 +24,7 @@ type passageHistoryCycle struct {
 	parkedAt   int
 	files      []passageAttachment
 	refs       []api.ReviewThreadReference
-	selection  *composerSelection
+	field      composerField
 
 	list  api.ReviewInputHistory
 	row   int
@@ -46,7 +46,7 @@ func (p *passageView) canCycleHistory() bool {
 func (h *passageHistoryCycle) current(p *passageView) bool {
 	if !p.canCycleHistory() || *p.latest.Target != h.target || p.latest.Epoch != h.epoch ||
 		p.local.ID != h.editor || p.editGeneration != h.generation || p.local.Caret != h.parkedAt ||
-		p.local.Revision != h.revision || !slices.EqualFunc(p.local.Draft, h.parked, passageSameSegment) ||
+		p.local.Revision != h.revision || !slices.EqualFunc(p.local.Draft, h.parked, textedit.SameSegment) ||
 		!slices.Equal(p.local.MainAttachments, h.files) || !slices.Equal(p.local.MainThreads, h.refs) {
 		return false
 	}
@@ -57,7 +57,7 @@ func (h *passageHistoryCycle) current(p *passageView) bool {
 	// A poll can precede the receipt for our own already submitted edit.
 	edit := p.local.Edit
 	return edit != nil && edit.Request.ExpectedRevision == h.revision && editor.Revision == h.revision+1 &&
-		slices.EqualFunc(editor.Segments, edit.Draft, passageSameSegment) && slices.Equal(editor.ThreadReferences, edit.Threads)
+		slices.EqualFunc(editor.Segments, edit.Draft, textedit.SameSegment) && slices.Equal(editor.ThreadReferences, edit.Threads)
 }
 
 func (p *passageView) endPromptHistory() {
@@ -65,10 +65,6 @@ func (p *passageView) endPromptHistory() {
 	p.historyCycle = nil
 	if h != nil && h.cancel != nil {
 		h.cancel()
-	}
-	if h != nil && h.draft != nil {
-		p.selection = h.selection
-		p.editorRange() // An edit by another client can have expired the old selection.
 	}
 }
 
@@ -83,7 +79,7 @@ func (p *passageView) checkPromptHistory(msg tea.Msg) {
 		(e.result.State == "applied" || e.result.State == "same") && e.edit.Request.Editor == h.editor &&
 		e.edit.Request.ExpectedRevision == h.revision && e.result.Editor.Revision == h.revision+1 &&
 		(e.result.AppliedRevision == 0 || e.result.AppliedRevision == e.result.Editor.Revision) &&
-		slices.EqualFunc(e.result.Editor.Segments, e.edit.Draft, passageSameSegment) {
+		slices.EqualFunc(e.result.Editor.Segments, e.edit.Draft, textedit.SameSegment) {
 		h.revision = e.result.Editor.Revision
 	}
 	if !h.current(p) {
@@ -101,34 +97,18 @@ func (p *passageView) preparePromptHistory(msg tea.Msg) bool {
 	switch key := msg.(type) {
 	case tea.KeyPressMsg:
 		k := key.String()
-		switch k {
-		case "up", "down":
-			if k == "down" && h.draft == nil {
-				p.endPromptHistory()
-			}
-			return true
-		case "left", "right", "home", "end", "shift+left", "shift+right", "shift+home", "shift+end":
-			if h.draft == nil {
-				p.endPromptHistory()
-			}
-			return true
-		}
-		if h.draft != nil {
-			switch k {
-			case "enter", "tab":
-				return true // Dispatch adopts only a key with an effect.
-			case "delete", "backspace", "shift+enter":
-				return true // replaceEditor adopts only a successful replacement.
-			}
-			if key.Text != "" && key.Mod & ^(tea.ModShift|tea.ModCapsLock|tea.ModNumLock) == 0 {
+		if textedit.Claims(textedit.Lines, tea.Key(key)) {
+			if h.draft != nil || k == "up" {
 				return true
 			}
 		}
+		if h.draft != nil && (k == "enter" || k == "tab") {
+			return true // Dispatch adopts only a key with an effect.
+		}
 		p.endPromptHistory()
 	case tea.PasteMsg:
-		if h.draft != nil && key.Content != "" && !strings.ContainsRune(key.Content, 0) {
-			// A large paste can stage a file without changing any text.
-			return p.adoptPromptHistory(h.draft, h.caret)
+		if h.draft != nil {
+			return true // A refused paste leaves the parked draft alone.
 		}
 		p.endPromptHistory()
 	case tea.MouseClickMsg, tea.BlurMsg:
@@ -137,7 +117,7 @@ func (p *passageView) preparePromptHistory(msg tea.Msg) bool {
 	return true
 }
 
-func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) bool {
+func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int, attachments []passageAttachment) bool {
 	h := p.historyCycle
 	if !h.current(p) || p.latest.Editor.Revision != p.local.Revision {
 		p.endPromptHistory()
@@ -146,6 +126,10 @@ func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) b
 	}
 	if h.sealed != nil && p.local.Edit != nil {
 		p.fail("finish the current file edit before replacing this draft")
+		return false
+	}
+	if h.sealed != nil && len(attachments) != 0 {
+		p.fail("finish replacing the parked draft's files before adding a pasted file")
 		return false
 	}
 	if len(h.parked)+len(h.files)+len(h.refs) != 0 {
@@ -162,7 +146,7 @@ func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) b
 	}
 	prior := p.local
 	p.local.Draft, p.local.Caret, p.local.Dirty = draft, caret, true
-	p.local.MainAttachments, p.local.MainThreads = nil, nil
+	p.local.MainAttachments, p.local.MainThreads = attachments, nil
 	if h.sealed != nil {
 		p.local.Edit = p.newLocalEdit(true)
 		p.local.Edit.Request.ClearAttachments = true
@@ -178,53 +162,31 @@ func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) b
 	for _, file := range h.files {
 		p.releaseAttachment(file)
 	}
-	if s := p.selection; s != nil && s.owner == &h.draft {
-		s.owner = &p.local.Draft
-	}
-	p.editorRange()
+	p.mainField = composerField{}
 	p.editGeneration++
 	return true
 }
 
-func (p *passageView) movePrompt(vertical int) tea.Cmd {
-	_, caret := p.editorText()
-	type position struct{ row, column int }
-	var stops []position
-	p.layoutComposer(p.textW-2, 0, func(row, column int) {
-		stops = append(stops, position{row, column})
-	})
-	if *caret < 0 || *caret >= len(stops) {
-		return nil
-	}
-	at := stops[*caret]
-	targetRow := at.row + vertical
-	if targetRow >= 0 && targetRow <= stops[len(stops)-1].row {
-		// Land on the closest grapheme or chip boundary in the adjacent row.
-		best := -1
-		for i, pos := range stops {
-			if pos.row == targetRow && (best < 0 || max(pos.column-at.column, at.column-pos.column) <
-				max(stops[best].column-at.column, at.column-stops[best].column)) {
-				best = i
-			}
-		}
-		*caret, p.selection = best, nil
-		return nil
-	}
+func (p *passageView) cyclePromptEdge(down bool) tea.Cmd {
 	if h := p.historyCycle; h != nil {
 		if !h.current(p) {
 			p.endPromptHistory()
 		} else if h.draft != nil {
-			p.stepPromptHistory(-vertical)
+			step := 1
+			if down {
+				step = -1
+			}
+			p.stepPromptHistory(step)
 		}
 		return nil
 	}
-	if vertical > 0 || !p.canCycleHistory() || p.latest.Editor.Revision != p.local.Revision {
+	if down || !p.canCycleHistory() || p.latest.Editor.Revision != p.local.Revision {
 		return nil
 	}
 	h := &passageHistoryCycle{
 		target: *p.latest.Target, epoch: p.latest.Epoch, editor: p.local.ID, revision: p.local.Revision,
 		generation: p.editGeneration, parked: slices.Clone(p.local.Draft), parkedAt: p.local.Caret,
-		selection: p.selection, files: slices.Clone(p.local.MainAttachments), refs: slices.Clone(p.local.MainThreads), row: -1,
+		files: slices.Clone(p.local.MainAttachments), refs: slices.Clone(p.local.MainThreads), row: -1,
 	}
 	p.historyCycle = h
 	return p.queryInputHistory(api.ReviewInputHistoryQuery{Target: h.target, Epoch: h.epoch}, passageHistoryRead{view: p, cycle: h})
@@ -239,8 +201,8 @@ func (p *passageView) stepPromptHistory(step int) {
 		}
 		h.row = i
 		h.draft = []api.ReviewSegment{{Text: &entry.Text}}
-		h.caret = passageDraftSize(h.draft)
-		p.selection = nil
+		h.caret = textedit.SegmentsSize(h.draft)
+		h.field = composerField{}
 		return
 	}
 	if step < 0 {

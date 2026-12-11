@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -23,22 +22,10 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		case "esc":
 			return m.leaveSavedBrowser(), true
 		case "enter":
-			b.typing = false
-			b.landAfter = &browserRowKey{}
-			m.rebuild()
-			m.landSavedRows(false)
+			m.finishSavedSearch()
 			return nil, true
-		case "backspace":
-			_, n := utf8.DecodeLastRuneInString(b.query)
-			b.query = b.query[:len(b.query)-n]
-		default:
-			if msg.Text == "" || len(b.query)+len(msg.Text) > 256 || strings.ContainsFunc(msg.Text, displaytext.IsControl) {
-				return nil, true
-			}
-			b.query += msg.Text
 		}
-		b.limit = savedPageSize
-		return m.refreshSavedBrowser(), true
+		return nil, true
 	}
 	if m.activationDisarmed && enterKey(k) {
 		return nil, true
@@ -58,6 +45,20 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return m.moreSaved(), true
 	}
 	return nil, false
+}
+
+func (m *model) finishSavedSearch() {
+	b := &m.savedBrowser
+	b.typing = false
+	m.selectField(nil)
+	b.landAfter = &browserRowKey{}
+	m.rebuild()
+	m.landSavedRows(false)
+}
+
+func (m *model) savedSearchChanged() tea.Cmd {
+	m.savedBrowser.limit = savedPageSize
+	return m.refreshSavedBrowser()
 }
 
 func (m *model) moreSaved() tea.Cmd {
@@ -105,7 +106,7 @@ func (m *model) savedBrowserKeys() []key {
 		if row.recovery.State.Kind == "choose" || row.recovery.State.Kind == "blocked" {
 			keys = append(keys, key{keys: []string{"d"}, show: "d", label: "discard slot…", rank: 2, act: func(m *model) tea.Cmd {
 				p := m.openSavedDetail(&row, "discard recovery")
-				p.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, m.peers[i].LifecycleAuthority.HostIdentity}
+				p.recovery = &recoveryChoice{slot: row.recovery.Slot, scope: row.key.scope, authority: m.peers[i].LifecycleAuthority.HostIdentity}
 				return nil
 			}})
 		}
@@ -213,7 +214,13 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 		return nil
 	}
 	if !preview && m.savedBrowser.recovery != nil {
-		return m.submitRecovery(*m.savedBrowser.recovery, &r.row.Conversation)
+		if r.row.Archived {
+			m.fail("select an active conversation")
+			return nil
+		}
+		p := m.openSavedDetail(&row, "reopen recovery")
+		p.recovery = m.savedBrowser.recovery
+		return nil
 	}
 	if !preview && m.savedBrowser.focusing && m.savedBrowser.actionFocus == row.key {
 		return m.openSavedActions(row)
@@ -242,8 +249,38 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 	}
 	var options []savedOption
 	switch p.screen {
+	case "reopen recovery":
+		if p.recovery == nil || p.target == nil {
+			return nil
+		}
+		selected := p.target.row.Conversation
+		peer := m.currentRecoveryPeer(*p.recovery, false)
+		if peer == nil || p.target.scope != p.recovery.scope || !selected.MatchesAccount(p.recovery.scope.provider, p.recovery.scope.account) {
+			return nil
+		}
+		for _, session := range peer.Sessions {
+			raw, ok := recoveryTerminal(session, selected)
+			if !ok {
+				continue
+			}
+			live, slot := *raw.Live, *session.Slot
+			visit := option("", "visit "+displaytext.SingleLine(session.Name)+" · "+raw.PaneID, func(m *model) tea.Cmd {
+				return m.visitRecovery(*p.recovery, selected, slot, live)
+			})
+			// The same ordinal may belong to a different pane after a refresh.
+			visit.keys = nil
+			visit.id = fmt.Sprintf("visit/%s/%d/%s/%v", slot.SessionID, slot.Revision, live.Address.Instance, live.Binding)
+			options = append(options, visit)
+		}
+		if len(options) == 0 {
+			label := "reopen with original settings"
+			if p.recovery.useProfileSettings {
+				label = "use " + p.scope.profile + " current permissions and defaults"
+			}
+			options = append(options, option("y", label, func(m *model) tea.Cmd { return m.submitRecovery(*p.recovery, &selected) }))
+		}
 	case "discard recovery":
-		if p.recovery != nil {
+		if p.recovery != nil && m.currentRecoveryPeer(*p.recovery, true) != nil {
 			options = append(options, option("y", "discard this recovery slot", func(m *model) tea.Cmd { return m.submitRecovery(*p.recovery, nil) }))
 		}
 	case "filters":
@@ -372,8 +409,8 @@ func (m *model) savedDetailKeys(p *conversationPicker) []key {
 	return keys
 }
 
-func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
-	title := map[string]string{"discard recovery": "discard this recovery slot?", "filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "open chat", "order": "reorder in this profile", "delete": "native history", "bulk": "selected chats"}[p.screen]
+func (m *model) savedDetailLines(p *conversationPicker, capacity, width int) []line {
+	title := map[string]string{"reopen recovery": "reopen conversation?", "discard recovery": "discard this recovery slot?", "filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "open chat", "order": "reorder in this profile", "delete": "native history", "bulk": "selected chats"}[p.screen]
 	var out []line
 	if p.bulk {
 		if text := m.triage.status(); text != "" {
@@ -386,7 +423,13 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 			return out[:min(capacity, len(out))]
 		}
 		if p.bulkCustom {
-			title = "wake at · local yyyy-mm-dd hh:mm  " + p.bulkWake
+			label := "wake at · local yyyy-mm-dd hh:mm  "
+			if len(label)+1 > width {
+				label = "wake at  "
+			}
+			row := line{{text: label, bold: true}}
+			row = p.bulkWake.appendRow(row, width-row.width(), !m.triage.busy, nil)
+			return append([]line{row}, out...)
 		}
 	}
 	if p.screen == "open" && p.search == nil {
@@ -396,10 +439,16 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 		title += " · " + cmp.Or(displaytext.SingleLine(p.target.row.Name), "untitled")
 	}
 	out = append(out, line{{text: title, bold: true}})
+	if p.screen == "reopen recovery" && p.target != nil && len(out) < capacity {
+		out = append(out, line{{text: p.target.row.Conversation.Thread}})
+	}
 	if p.sendingChange || p.planning || p.search != nil {
 		return out
 	}
 	options := m.savedOptions(p)
+	if (p.screen == "reopen recovery" || p.screen == "discard recovery") && len(options) == 0 && len(out) < capacity {
+		return append(out, line{{text: "recovery changed · select the session again", role: quietRole}})
+	}
 	room := max(0, capacity-len(out))
 	pick := p.savedChoice(options)
 	if pick < 0 && p.choice != "" {

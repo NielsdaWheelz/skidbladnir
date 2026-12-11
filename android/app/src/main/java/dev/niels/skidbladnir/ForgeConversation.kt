@@ -71,6 +71,7 @@ internal data class RetainedConversations(
     val conversations: List<RetainedConversation>,
     val partialReasons: List<CatalogPartialReason>,
     val truncated: Boolean = false,
+    val nextCursor: String? = null,
     val orderPlan: List<OrderAssignment> = emptyList(),
     @kotlinx.serialization.Transient val worktrees: List<ForgeWorktree>? = null,
     @kotlinx.serialization.Transient val worktreeSource: String? = null,

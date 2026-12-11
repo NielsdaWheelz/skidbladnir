@@ -2,7 +2,7 @@ package lifecycle
 
 const hostMetaSchema = `
 CREATE TABLE meta (
- singleton INTEGER PRIMARY KEY CHECK(singleton=1), format INTEGER NOT NULL CHECK(format=4),
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), format INTEGER NOT NULL CHECK(format=5),
  host TEXT NOT NULL, generation TEXT NOT NULL, incarnation TEXT NOT NULL,
  gated INTEGER NOT NULL CHECK(gated IN (0,1)), restore_pending INTEGER NOT NULL DEFAULT 0 CHECK(restore_pending IN (0,1)), view_revision INTEGER NOT NULL DEFAULT 0
 ) STRICT;`
@@ -22,7 +22,7 @@ CREATE TABLE instance (
  END),
  writer_epoch TEXT GENERATED ALWAYS AS (json_extract(CAST(binding AS TEXT),'$.value.epoch')),
  profile TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', group_name TEXT NOT NULL DEFAULT '',
- workspace TEXT NOT NULL DEFAULT '', status BLOB, display BLOB, observed_at INTEGER NOT NULL DEFAULT 0,
+ workspace TEXT NOT NULL DEFAULT '', display BLOB, observed_at INTEGER NOT NULL DEFAULT 0,
  family_revision INTEGER NOT NULL DEFAULT 0 CHECK(family_revision>=0), exit_proof TEXT,
  CHECK ((phase NOT IN ('active','closing') OR binding IS NOT NULL) IS TRUE),
  CHECK ((binding IS NULL OR CASE kind
@@ -40,7 +40,7 @@ CREATE UNIQUE INDEX active_conversation ON instance(account,conversation)
 CREATE INDEX current_instances ON instance(id) WHERE phase IN ('active','closing');
 CREATE TRIGGER current_insert AFTER INSERT ON instance WHEN NEW.phase IN ('active','closing')
  BEGIN UPDATE meta SET view_revision=view_revision+1; END;
-CREATE TRIGGER current_update AFTER UPDATE OF phase,binding,name,group_name,workspace,status,display,observed_at ON instance
+CREATE TRIGGER current_update AFTER UPDATE OF phase,binding,name,group_name,workspace,display,observed_at ON instance
  WHEN OLD.phase IN ('active','closing') OR NEW.phase IN ('active','closing')
  BEGIN UPDATE meta SET view_revision=view_revision+1; END;
 CREATE TABLE writer_claim (

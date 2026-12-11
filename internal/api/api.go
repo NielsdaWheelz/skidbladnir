@@ -27,7 +27,7 @@ type Machine struct {
 
 // Clients opt into independent activity, interaction and notice on stock screens.
 const StatusProtocolHeader = "Skidbladnir-Status-Protocol"
-const ScreenStatusProtocol = "screen/1"
+const ScreenStatusProtocol = "screen/2"
 
 type LaunchMode string
 
@@ -159,9 +159,6 @@ type Session struct {
 	Previous         []SessionRef   `json:"previous,omitempty"`
 	CWD              string         `json:"cwd,omitempty"`
 	AttachedClients  int            `json:"attachedClients"`
-	// Old current/2 gateways send this tmux sample. Readers ignore it.
-	LegacyActiveCommand string `json:"activeCommand,omitempty"`
-
 	// Imported panes report their foreground here. Owned panes report it on RawPane.
 	// ForegroundUnknown marks a sample with no readable foreground group leader
 	// or a pane the sample did not observe. Foreground is then "".
@@ -171,6 +168,19 @@ type Session struct {
 	// Status is the host's copy of TerminalStatus, PresentStatus, for the phone; go clients
 	// render it themselves.
 	Status StatusPresentation `json:"status"`
+}
+
+// WithoutObservation retains terminal placement when there is no current read.
+func (s Session) WithoutObservation() Session {
+	s.TerminalStatus = UnknownStatus(ReasonObservationMissing)
+	s.Status = PresentStatus(s.TerminalStatus, false, s.Open, time.Time{})
+	s.Agent, s.Connection = nil, nil
+	s.Foreground, s.ForegroundUnknown = "", true
+	s.RawPanes = slices.Clone(s.RawPanes)
+	for i := range s.RawPanes {
+		s.RawPanes[i].Foreground, s.RawPanes[i].ForegroundUnknown = "", true
+	}
+	return s
 }
 
 type NameMode string
@@ -211,6 +221,7 @@ type ObservedSession struct {
 
 // Inspect answers terminal/inspect. Diagnostics are present only when explained.
 type Inspect struct {
+	Agent          *Agent          `json:"agent,omitempty"`
 	Review         *ReviewControls `json:"review,omitempty"`
 	TerminalStatus TerminalStatus  `json:"terminalStatus"`
 	Diagnostics    *Diagnostics    `json:"diagnostics,omitempty"`

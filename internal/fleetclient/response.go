@@ -29,16 +29,20 @@ type ExecutionContext struct {
 	Agent   *api.ContextAgent `json:"agent,omitempty"`
 }
 type Session struct {
-	Surface          api.RecoverySurface   `json:"surface,omitempty"`
-	Slot             *api.RecoverySlotRef  `json:"slot,omitempty"`
-	Readiness        api.RecoveryReadiness `json:"readiness,omitempty"`
-	Scope            *api.RecoveryScope    `json:"scope,omitempty"`
-	Family           *api.CurrentFamily    `json:"-"`
-	Detached         bool                  `json:"-"`
+	Surface          api.RecoverySurface    `json:"surface,omitempty"`
+	Slot             *api.RecoverySlotRef   `json:"slot,omitempty"`
+	RecoveryReason   string                 `json:"recoveryReason,omitempty"`
+	Candidate        *api.RecoveryCandidate `json:"candidate,omitempty"`
+	Readiness        api.RecoveryReadiness  `json:"readiness,omitempty"`
+	Scope            *api.RecoveryScope     `json:"scope,omitempty"`
+	Family           *api.CurrentFamily     `json:"-"`
+	Detached         bool                   `json:"-"`
 	unqualifiedAgent bool
 	LiveTargets      []api.LiveTarget   `json:"liveTargets,omitempty"`
 	Open             api.SessionOpen    `json:"open"`
 	TerminalStatus   api.TerminalStatus `json:"terminalStatus"`
+	StatusThread     string             `json:"-"`
+	StatusObservedAt time.Time          `json:"statusObservedAt,omitzero"`
 	ActivePaneID     string             `json:"activePaneId"`
 	RawPanes         []api.RawPane      `json:"rawPanes,omitempty"`
 	Name             string             `json:"name"`
@@ -205,7 +209,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	}
 	switch open.Kind {
 	case "direct", "managed":
-		if open.Kind == "managed" && wire.Agent == nil || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != ref.Target() || open.PaneID != "" || open.Generation != "" {
+		if open.Kind == "managed" && wire.Agent == nil && wire.TerminalStatus.Source != api.SourceUnavailable || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != ref.Target() || open.PaneID != "" || open.Generation != "" {
 			return Session{}, false
 		}
 	case "terminal":

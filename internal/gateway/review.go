@@ -88,7 +88,6 @@ func requireManagedReviewProtocol(w http.ResponseWriter, protocol string) bool {
 
 // The review collection and input routes share canonical path identities. All
 // their non-GET handlers admit mutations with a default not_sent dispatch.
-const questionAnswerRoute = "/v1/sessions/{session}/managed/interactions/{id}/answer"
 
 func (g *Gateway) registerReviewRoutes() {
 	register := func(pattern string, next http.HandlerFunc, acceptsQuery bool) {
@@ -138,8 +137,10 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("PUT /v1/sessions/{session}/managed/editor/{editId}", g.reviewEditor)
 	handle("POST /v1/sessions/{session}/managed/editor/{editId}/receipt", g.reviewEditor)
 	handle("DELETE /v1/sessions/{session}/managed/pending/{id}", g.cancelManagedPending)
-	handle("PUT "+questionAnswerRoute, g.reviewInteraction)
-	handle("POST "+questionAnswerRoute, g.reviewInteraction)
+	handle("POST "+api.RequestAnswerPath, g.requestAnswer)
+	handle("POST "+api.RequestObservePath, g.requestObserve)
+	handle("PUT "+api.MessageQuestionAnswerPath, g.answerMessageQuestion)
+	handle("POST "+api.MessageQuestionAnswerPath, g.observeMessageQuestion)
 	handle("POST /v1/review-bindings", g.reviewBindings)
 	handle("PUT /v1/review-context/{a}", g.reviewContext)
 	query("GET /v1/review-context/{a}", g.reviewContext)
@@ -235,6 +236,29 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 	reviewResult(w, out, err)
 }
 
+func (g *Gateway) managedInspection(parent context.Context, thread string) (api.Inspect, error) {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	live, err := g.lifecycle.ManageTarget(ctx, thread)
+	binding, ok := live.Binding.(api.ManagedBinding)
+	if err != nil || !ok {
+		return api.Inspect{}, review.ErrStale
+	}
+	session, err := g.boundManagedSession(ctx, live, binding)
+	if err != nil {
+		return api.Inspect{}, err
+	}
+	out, err := g.agents.ManagedInspect(ctx, session, binding, g.machine.String())
+	if err != nil {
+		return api.Inspect{}, err
+	}
+	current, err := g.lifecycle.Target(ctx, live.Address.Instance)
+	if err != nil || current != live {
+		return api.Inspect{}, review.ErrStale
+	}
+	return out, nil
+}
+
 func (g *Gateway) inspectManaged(w http.ResponseWriter, r *http.Request) {
 	thread := r.PathValue("session")
 	if !api.ValidUUID(thread) {
@@ -243,7 +267,7 @@ func (g *Gateway) inspectManaged(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	inspected, err := g.agents.ManagedInspect(ctx, thread, g.machine.String())
+	inspected, err := g.managedInspection(ctx, thread)
 	switch {
 	case errors.Is(err, managedworker.ErrSessionProtocol):
 		writeError(w, errorManagedSessionProtocol)

@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import subprocess
-import warnings
 from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -28,6 +27,7 @@ from . import (
     _claude_controls,
     _claude_daemon,
     _claude_mcp_apps,
+    _claude_permissions,
     _project_init,
     _reply_figures,
     claude_control,
@@ -41,6 +41,7 @@ from ._claude_history import (
     command_block,
     compaction_block,
     content_blocks,
+    proposed_plan,
     saved_workspace,
     tool_call_ids,
     tool_figure,
@@ -62,17 +63,17 @@ from ._input_attachments import (
 )
 from ._input_history import InputBindings, TimedInput
 from ._limits import _MAX_FINAL_TEXT_BYTES
-from ._review_items import block as review_block
+from ._requests import OptionAnswer, RequestClosed, Requester, Requests, request_name
 from ._review_items import (
-    command_approval_heading,
-    file_approval_heading,
+    ProposedPlan,
     tool_content,
     visible_text,
 )
+from ._review_items import block as review_block
 from ._review_steps import Actor, State, activity, typed_row
 from ._review_view import WINDOW_BYTES
 from ._selection import Selection, selection
-from ._session_interaction import SessionInteraction
+from ._session_view import SessionView
 from ._worker_qualification import (
     CLAUDE_ENDPOINT_KEY,
     CLAUDE_ENROLLED_ENDPOINT,
@@ -81,7 +82,7 @@ from ._worker_qualification import (
 )
 from ._workflow_output import CLAUDE_SENT_MESSAGE, CLAUDE_TOOLS, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
-from .claude_sdk import ClaudePermissionRequests, ClaudeSdkAdapter, session_client
+from .claude_sdk import ClaudePermissionRequests, ClaudeSdkAdapter, PermissionWrite, session_client
 from .errors import (
     IncompleteNativeAction,
     InvalidAgentRequest,
@@ -117,7 +118,6 @@ class _RequestRow:
     row: dict[str, Any]
     kind: str
     decision_actor: Actor
-    choice: str = ""
 
 
 def _private_assistant(message: dict[str, Any]) -> bool:
@@ -153,7 +153,7 @@ class ClaudeWorker:
 
     @property
     def can_steer(self) -> bool:
-        return self.session.interaction is None
+        return not self.requests.pending()
 
     blocking_question = False
     attachment_provider = "Claude"
@@ -164,8 +164,8 @@ class ClaudeWorker:
         _claude_controls.validate_input(prompt)
 
     def __init__(
-        self, sdk: ModuleType, client: Any, session: SessionInteraction, thread: str, cwd: Path,
-        flag_environment: dict[str, str],
+        self, sdk: ModuleType, client: Any, session: SessionView, thread: str, cwd: Path,
+        flag_environment: dict[str, str], requests: Requests,
     ) -> None:
         self.history = ClaudeSdkAdapter.session_history(thread, cwd)
         self.thread_id = thread
@@ -185,6 +185,7 @@ class ClaudeWorker:
         self.sdk = sdk
         self.client = client
         self.session = session
+        self.requests = requests
         if session.bind_native_view:
             session.bind_native_view(thread)
         session.review_view.question_owner = (session.question_files, "claude", thread)
@@ -202,6 +203,7 @@ class ClaudeWorker:
         self.cut_children: dict[str, str] | None = None
         self.claude_controls = _claude_controls.ControlState(rewind_enabled=True)
         self._inventory_read: asyncio.Task[dict[str, Any]] | None = None
+        self._inventory_snapshot: tuple[int, float, Selection] | None = None
         self.commands: dict[str, dict[str, Any]] = {}
         self.catalog_ready = False
         self.terminal_commands: set[str] = set()
@@ -271,13 +273,14 @@ class ClaudeWorker:
         cls,
         executable: Path,
         cwd: Path,
-        session: SessionInteraction,
+        session: SessionView,
         model: str | None,
         effort: str | None,
         permission: str | None,
         resume: str = "",
         *,
         stopping: asyncio.Event,
+        requests: Requests,
         checkpoint_restore: bool = False,
         empty_session_id: str = "",
         resume_dialogs: ClaudeResumeDialogs | None = None,
@@ -299,19 +302,7 @@ class ClaudeWorker:
             # The journal bookmark has no control request ID. A resumed process
             # could do work before the worker can reconcile its view.
             raise SessionMismatch("The pending Claude rewind has no exact control acknowledgement")
-        guidance = ClaudeApprovalGuidance(
-            lambda ident: session.answer_submitted(ident),
-            lambda text, work: worker._show_output(text, work),
-        )
-
-        def closed(ident: str) -> None:
-            guidance.decision_closed(ident)
-            session.answer_closed(ident)
-            worker._settle_request_row(ident, "")
-
-        def submitted(ident: str, behavior: str) -> None:
-            guidance.decision_submitted(ident)
-            worker._settle_request_row(ident, behavior)
+        guidance = ClaudeApprovalGuidance(lambda text, work: worker._show_output(text, work))
 
         checkout = cwd if fork_from or move_from is not None else None
         if move_from is not None:
@@ -335,171 +326,116 @@ class ClaudeWorker:
             if await asyncio.to_thread(history.locate, empty_session_id, str(cwd)):
                 resume = empty_session_id
         thread = resume or empty_session_id or str(uuid4())
-        from ._claude_permissions import session_choices
+        profile = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))).expanduser()
+        user_settings = profile / "settings.json"
+        user_settings_label = f"~/{user_settings.relative_to(Path.home())}" if user_settings.is_relative_to(Path.home()) else str(user_settings)
+        async def _permission(identifier: str, packet: dict[str, Any], watermark: int, write: PermissionWrite) -> None:
+            native = packet["request"]
+            name, inputs, tool = native.get("tool_name"), native.get("input"), native.get("tool_use_id")
 
-        permissions = ClaudePermissionRequests(thread, submitted, closed)
+            async def respond(result: dict[str, Any], before: Callable[[], None] | None = None) -> None:
+                response = {"subtype": "success", "request_id": identifier, "response": result}
+                await write(json.dumps({"type": "control_response", "response": response}) + "\n", before)
 
-        # SDK permissions fire for asks. A profile's allowed rules or explicit
-        # bypass still govern its normal tools.
-        async def _permission(
-            name: str,
-            command: dict[str, Any],
-            context: Any,
-        ) -> Any:
-            # Checked mcp_call asks use this reserved native ID. They have no
-            # conversation turn to own a prompt, so the app gets a refusal.
-            if re.fullmatch(r"toolu_mcp_call_[0-9a-f]{32}", context.tool_use_id or ""):
-                return sdk.PermissionResultDeny(message="This app tool requires interactive approval")
-            work_id = ""
-            request_id = permissions.for_tool(context.tool_use_id)
-            if child := context.agent_id:
-                # The SDK dispatches controls concurrently with its ordinary message stream.
-                # Wait only for system frames already received before this exact request.
-                while worker.connected and permissions.awaiting_work(request_id):
+            if not isinstance(name, str) or not name or not isinstance(inputs, dict) or not isinstance(tool, str) or not tool:
+                await respond({"behavior": "deny", "message": "Claude sent an incomplete permission request"})
+                return
+            work = ""
+            if child := native.get("agent_id"):
+                # The SDK dispatches controls ahead of already-read ordinary system frames.
+                while worker.connected and permissions.system_projected < watermark:
                     await worker.changed.wait()
                 if not worker.connected:
-                    raise asyncio.CancelledError
-                work_id = worker.tasks.agent_owners.get(child, "")
-                if not work_id or worker.tasks.child_for_work(work_id) != child:
+                    return
+                work = worker.tasks.agent_owners.get(child, "")
+                if not work or worker.tasks.child_for_work(work) != child:
                     session.review_view.note_gap("provider_projection_unverified")
-                    return sdk.PermissionResultDeny(
-                        message="Claude did not identify the work that requested permission"
-                    )
-            scope = "child" if work_id else "root"
-            if name == "ExitPlanMode":
-                # The native tool's proposed plan is displayed in the conversation.
-                # Implementation requires a separate user input, as in T3's adapter.
-                if ask := permissions.tools.get(request_id):
-                    call = worker.figure_calls.get((work_id or "main", context.tool_use_id))
-                    turn = call[1]["source"]["turn"] if call else ""
-                    worker._open_request_row(request_id, turn, work_id, "approval",
-                                             "continue from the proposed plan", ask.raw, interactive=False)
-                return sdk.PermissionResultDeny(
-                    message=(
-                        "The client captured your proposed plan. Stop here and wait for the "
-                        "user's feedback or implementation request in a later turn."
-                    )
-                )
-            turn = work_id or (await worker.tool_root(context.tool_use_id) if context.tool_use_id else "")
-            if name == "AskUserQuestion":
-                operation = f"request.answer.question.{scope}"
-                ask = permissions.tools.get(request_id)
-                if ask:
-                    worker._open_request_row(request_id, turn or "", work_id, "question",
-                                             "answer a question", ask.raw)
-                result = await _ask(
-                    session,
-                    command,
-                    turn or "",
-                    request_id,
-                    operation,
-                    (worker.thread_id, turn) if turn else None,
-                )
-                permissions.prepare_answer(request_id, lambda: worker.permits(operation))
-                return sdk.PermissionResultAllow(updated_input=result)
-            details = json.dumps(command, ensure_ascii=False, indent=2)
-            if name == "Workflow" and isinstance(script := command.get("script"), str):
-                inputs = {k: v for k, v in command.items() if k != "script"}
-                details = (
-                    json.dumps(inputs, ensure_ascii=False, indent=2) + "\n\n" if inputs else ""
-                ) + script
-            heading = context.title or f"claude requested {name}"
-            if name == "Bash":
-                heading = command_approval_heading(command.get("command"), heading)
-            elif name in ("Write", "Edit", "Read", "MultiEdit"):
-                heading = file_approval_heading(name.lower(), command.get("file_path"), heading)
-            elif name == "NotebookEdit":
-                heading = file_approval_heading("edit notebook", command.get("notebook_path"), heading)
-            operation = ""
-            if name and request_id and context.tool_use_id:
-                family = "bash" if name == "Bash" else "tool"
-                operation = f"request.answer.{family}.{scope}"
+                    await respond({"behavior": "deny", "message": "Claude did not identify the work that asked"})
+                    return
+            app = re.fullmatch(r"toolu_mcp_call_[0-9a-f]{32}", tool) is not None
+            app_name = name.split("__", 2)[1] if app and name.startswith("mcp__") else name
+            if app:
+                label = request_name(f"{app_name} app")
+            elif work:
+                label = request_name(worker.tasks.rows.get(work, {}).get("label") or "child agent")
+            else:
+                label = "main turn"
+            requester = Requester(work, label)
+            turn = work or worker.root_id or ""
+            question = name == "AskUserQuestion"
+            if question and not turn and not app:
+                turn = await worker.tool_root(tool) or ""
+            source = (worker.thread_id, turn) if turn else None
+            cwd = worker.review_workspace or ""
+            context = f"{label} · in {cwd}" if cwd else f"{label} · workspace unverified"
             root = worker.root
             init = root.init if root is not None else None
-            init_tool = bool(
-                init is not None
-                and not child
-                and request_id
-                and context.tool_use_id
-                and name in ("Write", "Edit")
-                and init.selects(command.get("file_path"))
-            )
-            if init_tool:
-                operation = _project_init.OPERATION
-
-            def current_init_request() -> bool:
-                # Steering changes attribution, while the same native ask stays pending.
-                return (
-                    init is not None
-                    and root is not None
-                    and worker.root is root
-                    and worker.review_workspace == str(init.path.parent)
-                )
-
-            note_operation = operation + ".note" if name == "Bash" else ""
-            session_operation = operation + ".session"
-            session_rules = {}
-            ask = permissions.tools.get(request_id)
-            if ask and ask.may_add_rules and not init_tool and worker.permits(session_operation):
-                session_rules = await session_choices(
-                    name, context.suggestions, ask.may_offer_whole_tool,
-                    worker.client._query._send_control_request,
-                )
-            choices = ("allow once", *session_rules, "deny", "cancel turn")
-            if init_tool:
-                choices = ("allow once", "deny")
-            if ask:
-                worker._open_request_row(request_id, root.id if root else "", work_id, "approval", heading, ask.raw)
-            answer, note = await session.ask(
-                "approval",
-                "\n".join(
-                    filter(
-                        None,
-                        [
-                            heading,
-                            context.description,
-                            context.decision_reason,
-                            details,
-                        ],
+            project_init = init is not None and not work and name in ("Write", "Edit") and init.selects(inputs.get("file_path"))
+            if project_init and cwd != str(init.path.parent):
+                await respond({"behavior": "deny", "message": "the project initialization workspace changed"})
+                return
+            try:
+                if question:
+                    display, body = _claude_permissions.question(inputs, context, source is not None)
+                    updates = {}
+                else:
+                    display, body, updates = _claude_permissions.approval(
+                        native, cwd, context, project_init=project_init, user_settings=user_settings_label,
                     )
-                ),
-                " · ".join(choices),
-                lambda value: value in choices,
-                operation=operation,
-                source_available=current_init_request if init_tool else None,
-                work_id=turn or "",
-                request_id=request_id,
-                choices=choices,
-                allows_note=(lambda: worker.permits(note_operation))
-                if note_operation and request_id and context.tool_use_id
-                else False,
-            )
+                pending = requests.ask(requester, display, body, files=source if question else None)
+            except RequestClosed:
+                return
+            except (KeyError, TypeError, ValueError):
+                raw = getattr(packet, "raw", None)
+                reason = "Claude's request did not fit the approval display"
+                worker._open_request_row(identifier, turn, work, "question" if question else "approval", reason, raw, False)
+                await respond({"behavior": "deny", "message": reason})
+                worker._settle_request_row(identifier, "deny", reason)
+                return
+            try:
+                with pending as asked:
+                    handle = asked.handle
+                    raw = getattr(packet, "raw", None)
+                    worker._open_request_row(handle, turn, work, "question" if question else "approval", display.summary, raw)
+                    if name == "ExitPlanMode" and (plan := proposed_plan(inputs)) and (work or "main", tool) not in worker.figure_calls:
+                        row = ProposedPlan(review_block("claude", worker.thread_id, turn or handle, f"{handle}/plan", "proposed_plan", "", plan), plan)
+                        worker._ledger_child(row, work)
+                        session.review_view.observe(typed_row(row, "step", {"verb": "plan", "object": "proposed plan"}, actor="agent", observed=True), retain=True, rendered=True, raw=raw)
+                    behavior, choice = "", ""
+                    try:
+                        answered = await asked.answer()
+                        answer = answered.answer.body
+                        if question:
+                            result = _claude_permissions.answer_question(inputs, answered)
+                        else:
+                            assert isinstance(answer, OptionAnswer)
+                            choice = next(option.label for option in body.options if option.id == answer.id)
+                            if answer.id in ("deny", "stop"):
+                                result = {"behavior": "deny", "message": answer.note or "permission denied by the owner"}
+                                if answer.id == "stop":
+                                    result["interrupt"] = True
+                            else:
+                                result = {"behavior": "allow", "updatedInput": inputs}
+                                if update := updates.get(answer.id):
+                                    result["updatedPermissions"] = [update]
+                                if answer.note:
+                                    guidance.prepare(handle, tool, work, answer.note)
+                        await respond(result, asked.writing)
+                        asked.wrote()
+                        behavior = result["behavior"]
+                        if behavior == "allow":
+                            guidance.decision_submitted(handle)
+                        if behavior == "deny" and project_init:
+                            assert init is not None
+                            init.denied = True
+                    finally:
+                        guidance.decision_closed(handle)
+                        worker._settle_request_row(handle, behavior, choice)
+            except RequestClosed:
+                return
 
-            def enabled() -> bool:
-                return (
-                    worker.permits(operation)
-                    and (
-                        answer not in session_rules
-                        or permissions.tools.get(request_id) is ask and worker.permits(session_operation)
-                    )
-                    and (not init_tool or current_init_request())
-                    and (not note or worker.permits(note_operation))
-                )
+        permissions = ClaudePermissionRequests(thread, _permission)
 
-            permissions.prepare_answer(request_id, enabled)
-            if decision := worker.request_rows.get(request_id):
-                decision.choice = answer
-            if init is not None and init_tool and answer == "deny" and enabled():
-                init.denied = True
-            if answer in ("deny", "cancel turn"):
-                canceled = answer == "cancel turn"
-                reason = "turn canceled by the owner" if canceled else "permission denied by the owner"
-                return sdk.PermissionResultDeny(message=note or reason, interrupt=canceled)
-            if note:
-                guidance.prepare(request_id, context.tool_use_id, work_id, note, enabled)
-            return sdk.PermissionResultAllow(
-                updated_input=command, updated_permissions=session_rules.get(answer)
-            )
         saved_cwd: str | None = None
 
         if resume:
@@ -530,7 +466,7 @@ class ClaudeWorker:
             return {}
 
         hooks = {
-            event: [sdk.HookMatcher(matcher="Bash", hooks=[guidance.hook])]
+            event: [sdk.HookMatcher(hooks=[guidance.hook])]
             for event in ("PostToolUse", "PostToolUseFailure")
         }
         if output is not None:
@@ -584,7 +520,7 @@ class ClaudeWorker:
             setting_sources=["user", "project", "local"],
             settings=json.dumps(settings),
             env=environment,
-            can_use_tool=_permission,
+            permission_prompt_tool_name="stdio",
             mcp_servers={WORKFLOW_SERVER: output.server()} if output else {},
             allowed_tools=[*CLAUDE_TOOLS, CLAUDE_SENT_MESSAGE] if output else [],
             hooks=hooks,
@@ -608,7 +544,7 @@ class ClaudeWorker:
             options, cwd if session_home else None, permissions=permissions, guidance=guidance,
             resume_dialogs=resume_dialogs, prompt_suggestions=prompt_suggestions,
         )
-        worker = cls(sdk, client, session, thread, cwd, flag_environment)
+        worker = cls(sdk, client, session, thread, cwd, flag_environment, requests)
         if resume_dialogs is not None:
             resume_dialogs.bind_ledger(
                 thread,
@@ -622,28 +558,22 @@ class ClaudeWorker:
         worker.session_home = session_home
         worker.on_workspace = on_workspace
         try:
-            with warnings.catch_warnings():
-                # The selected profile intentionally supplies the bypass if configured.
-                warnings.simplefilter("ignore", sdk.CanUseToolShadowedWarning)
-                async with AsyncExitStack() as resume_gate:
-                    if resume:
-                        profile = Path(
-                            os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))
-                        )
-                        try:
-                            await resume_gate.enter_async_context(
-                                _claude_daemon.wait_for_profile(
-                                    profile, stopping, checkpoint=checkpoint_restore
-                                )
+            async with AsyncExitStack() as resume_gate:
+                if resume:
+                    try:
+                        await resume_gate.enter_async_context(
+                            _claude_daemon.wait_for_profile(
+                                profile, stopping, checkpoint=checkpoint_restore
                             )
-                        except _claude_daemon.ProfileBusy:
-                            raise LaunchRefused("native_writer_busy") from None
-                        except UnsupportedCapability:
-                            raise LaunchRefused("native_writer_unverified") from None
-                        await _claude_background.check_resume(executable, cwd, resume)
-                        if stopping.is_set():
-                            raise LaunchRefused("launch_cancelled")
-                    await client.connect()
+                        )
+                    except _claude_daemon.ProfileBusy:
+                        raise LaunchRefused("native_writer_busy") from None
+                    except UnsupportedCapability:
+                        raise LaunchRefused("native_writer_unverified") from None
+                    await _claude_background.check_resume(executable, cwd, resume)
+                    if stopping.is_set():
+                        raise LaunchRefused("launch_cancelled")
+                await client.connect()
         except sdk.ClaudeSDKError:
             raise SdkUnavailable("Claude worker could not start its native session") from None
         try:
@@ -896,12 +826,20 @@ class ClaudeWorker:
     async def inventory_selection(self, budget_ms: int) -> Selection:
         budget = min(100, budget_ms - 50)
         state = self.claude_controls
-        if budget <= 0 or not self.connected or self.input_blocked() or state.selection_changes:
+        if not self.connected or self.input_blocked() or state.selection_changes:
+            self._inventory_snapshot = None
             return {}
-        if self._inventory_read is not None and not self._inventory_read.done():
+        revision = state.selection_revision
+        now = asyncio.get_running_loop().time()
+        if self._inventory_snapshot is not None:
+            seen_revision, expires, observed = self._inventory_snapshot
+            if seen_revision == revision and now < expires:
+                return observed
+        if budget <= 0 or self._inventory_read is not None and not self._inventory_read.done():
             return {}
 
-        revision = state.selection_revision
+        expires = now + 2
+        self._inventory_snapshot = (revision, expires, {})
         task = asyncio.create_task(self._read_settings())
         self._inventory_read = task
         # The request remains in the SDK's demultiplexer until reply or failure.
@@ -919,7 +857,9 @@ class ClaudeWorker:
             return {}
         if not isinstance(applied, dict):
             return {}
-        return selection(applied.get("model"), applied.get("effort"))
+        observed = selection(applied.get("model"), applied.get("effort"))
+        self._inventory_snapshot = (revision, expires, observed)
+        return observed
 
     async def _load_settings(self, *, pin_endpoint: bool = False) -> dict[str, Any]:
         query = self.client._query._send_control_request
@@ -2457,7 +2397,7 @@ class ClaudeWorker:
             app_only=True,
         )
         if interactive:
-            row["step"]["requestId"] = request
+            row["step"]["request"] = request
         self._ledger_child(row, work)
         self.request_rows[request] = _RequestRow(row, kind, "author" if interactive else "harness")
         self.session.review_view.observe(row, retain=True, rendered=True, raw=raw)
@@ -2467,7 +2407,7 @@ class ClaudeWorker:
         if entry is None:
             return
         row = entry.row
-        step = {k: v for k, v in row["step"].items() if k != "requestId"}
+        step = {k: v for k, v in row["step"].items() if k != "request"}
         step["state"] = (
             "done" if behavior == "allow" else "declined" if behavior == "deny" else "unknown"
         )
@@ -2484,7 +2424,7 @@ class ClaudeWorker:
             "request_decision",
             verb,
             step["object"],
-            text=choice or entry.choice,
+            text=choice,
             observed=True,
             app_only=True,
         )
@@ -2995,37 +2935,3 @@ def _gateway_cooldown(result: object) -> int | None:
     )
     reset = ceil(time() + seconds)
     return reset if seconds > 0 and reset < 253402300800 else None
-
-
-async def _ask(
-    session: SessionInteraction,
-    parameters: dict[str, Any],
-    work_id: str,
-    request_id: str | None,
-    operation: str,
-    file_source: tuple[str, str] | None,
-) -> dict[str, Any]:
-    answers: dict[str, str] = {}
-    for question in parameters["questions"]:
-        prompt = question["question"]
-        options = "\n".join(
-            f"{option['label']} · {option['description']}" for option in question["options"]
-        )
-        multiple = question.get("multiSelect") is True
-
-        answer, _ = await session.ask(
-            "question",
-            f"{prompt}\n{options}",
-            "type choices separated by commas, or your own answer."
-            if multiple
-            else "type a choice or your own answer.",
-            lambda value: bool(value.strip()),
-            work_id=work_id,
-            operation=operation,
-            request_id=request_id or "",
-            choices=[option["label"] for option in question["options"]],
-            allows_text=True,
-            file_source=file_source,
-        )
-        answers[prompt] = answer
-    return {**parameters, "answers": answers}

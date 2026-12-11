@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
 // ManagedVisit binds one reader, including its queued commands, to the roster
@@ -128,6 +129,8 @@ func (client *Client) Review(ctx context.Context, machine, method, path string, 
 func (client *Client) reviewAt(ctx context.Context, target peer, method, path string, in, out any) error {
 	taskID, taskPath := strings.CutPrefix(path, api.AgentDelegationsPath)
 	delegation := taskPath && api.ValidUUID(taskID)
+	operation := "review"
+
 	var body []byte
 	if in != nil {
 		var err error
@@ -141,7 +144,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 			if input.Assignment != nil {
 				limit = api.PromptWireLimit
 			}
-		case api.ReviewInteractionAnswer:
+		case api.RequestAnswer, api.RequestObserve, api.MessageQuestionAnswer, api.MessageQuestionObserve:
 			limit = api.QuestionAnswerWireLimit
 		case api.ReviewDeliveryRequest, api.ReviewEditorEdit:
 			limit = api.PromptWireLimit
@@ -155,8 +158,10 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		}
 	}
 	read := method == http.MethodGet || method == http.MethodPost && (path == "/v1/app-history" || path == "/v2/orchestration/history" || path == api.AgentConversationsPath || path == threadReferencesPath || path == api.AgentWorktreesPath || path == api.ReviewWorkspacePath || path == api.ReviewInputHistoryPath || strings.HasPrefix(path, "/v1/review-pages") || strings.HasSuffix(path, "/terminal/inspect") || strings.HasSuffix(path, "/terminal/grid") || strings.HasSuffix(path, "/terminal/listeners") ||
-		strings.Contains(path, "/managed/editor/") && strings.HasSuffix(path, "/receipt") ||
-		strings.Contains(path, "/managed/interactions/") && strings.HasSuffix(path, "/answer"))
+		strings.Contains(path, "/managed/editor/") && strings.HasSuffix(path, "/receipt"))
+	if _, observe := in.(api.MessageQuestionObserve); observe {
+		read = true
+	}
 	if pull, ok := in.(api.ReviewPullRequestQuery); ok {
 		read = pull.Operation == ""
 	}
@@ -164,7 +169,6 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 	if out == nil {
 		route.status = http.StatusNoContent
 	}
-	operation := "review"
 	if _, ok := in.(api.ReviewAttachmentStage); ok {
 		// The last page can run a document reader for up to 15 seconds.
 		var cancel context.CancelFunc
@@ -172,7 +176,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		defer cancel()
 		operation = "review_held"
 	}
-	if _, bounded := ctx.Deadline(); bounded && (method == http.MethodGet ||
+	if _, bounded := ctx.Deadline(); operation == "review" && bounded && (method == http.MethodGet ||
 		method == http.MethodPut && (strings.HasPrefix(path, "/v1/review-context/") || strings.HasPrefix(path, "/v1/agent-sessions/") && strings.HasSuffix(path, "/switch"))) {
 		operation = "review_held"
 	}
@@ -191,12 +195,21 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 	if strings.HasSuffix(path, "/terminal/grid") {
 		limit = 8 << 20
 	} // The whole visible PTY grid may exceed one review page.
+	if _, ok := out.(*api.Receipt); ok {
+		limit = api.ReceiptLimit
+	}
 	encoded, failure := client.exchange(ctx, target, operation, route, body, limit)
 	if failure != nil {
 		return failure
 	}
-	if out != nil && (bytes.Equal(bytes.TrimSpace(encoded), []byte("null")) || json.Unmarshal(encoded, out) != nil) {
-		return Failed("protocol_error", route.dispatch()).Error
+	if out != nil {
+		decode := json.Unmarshal
+		if _, ok := out.(*api.MessageQuestionReceipt); ok {
+			decode = strictjson.Decode
+		}
+		if bytes.Equal(bytes.TrimSpace(encoded), []byte("null")) || decode(encoded, out) != nil {
+			return Failed("protocol_error", route.dispatch()).Error
+		}
 	}
 	return nil
 }

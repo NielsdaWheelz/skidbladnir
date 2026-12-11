@@ -45,6 +45,7 @@ type HostAdvertisement struct {
 	Checkout string `json:"checkout,omitempty"`
 	HostIdentity
 	ManagedOrchestration string                     `json:"managedOrchestration,omitempty"`
+	Requests             string                     `json:"requests,omitempty"`
 	CurrentProtocol      string                     `json:"currentProtocol,omitempty"`
 	LaunchProfiles       map[string]EnrollmentScope `json:"launchProfiles,omitempty"`
 }

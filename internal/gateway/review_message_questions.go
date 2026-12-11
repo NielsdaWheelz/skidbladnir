@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -18,8 +19,8 @@ import (
 
 // A stored question belongs to the app conversation. Only a group originally observed
 // in that exact provider visit may cause the closed writer to be reopened.
-func (g *Gateway) savedMessageQuestion(ctx context.Context, id string, target api.ReviewTarget) (api.ReviewInteraction, automation.Scope, error) {
-	var none api.ReviewInteraction
+func (g *Gateway) savedMessageQuestion(ctx context.Context, id string, target api.ReviewTarget) (api.MessageQuestion, automation.Scope, error) {
+	var none api.MessageQuestion
 	scope := scheduleScope(target)
 	holder, err := g.sessions.CurrentConversation(ctx, target.Thread)
 	if err != nil || target.Session.Machine != g.machine.String() || holder.Provider != "Codex" ||
@@ -33,48 +34,72 @@ func (g *Gateway) savedMessageQuestion(ctx context.Context, id string, target ap
 	row := page.Messages[0]
 	if row.Origin != "live" || row.ID != id || row.NativeThreadID != holder.Native || row.Account != holder.Account ||
 		row.MessageQuestion == nil || row.MessageQuestion.ID != id || row.MessageQuestion.WorkID != row.NativeTurnID ||
-		row.MessageQuestion.ResponseMode != "message" || row.MessageQuestion.Status != "" {
+		!row.MessageQuestion.Valid() || row.MessageQuestion.Status != "" {
 		return none, scope, review.ErrStale
 	}
 	scope.CWD = holder.CWD
 	return *row.MessageQuestion, scope, nil
 }
 
-func (g *Gateway) messageQuestion(ctx context.Context, group string, in api.ReviewInteractionAnswer, submit bool) (api.ReviewInteractionReceipt, error) {
-	out := api.ReviewInteractionReceipt{ResponseMode: "message", InteractionID: group, ActionID: in.ActionID, Epoch: in.Epoch, State: "unknown"}
-	if in.SessionProtocol != api.ManagedSessionProtocol {
-		return out, managedworker.ErrSessionProtocol
+func (g *Gateway) answerMessageQuestion(w http.ResponseWriter, r *http.Request) {
+	in, ok := decodeJSON[api.MessageQuestionAnswer](w, r)
+	if !ok || !validMessageQuestionRoute(w, r, in.SessionProtocol, in.Target, in.Valid()) {
+		return
 	}
-	if in.ReceiptOnly && submit {
-		return out, review.ErrInvalid
-	}
-	decision, err := g.reviews.ObserveMessageQuestion(group, in)
-	if err == nil {
-		return g.messageDisposition(ctx, out, decision, submit && decision.ActionID == in.ActionID)
-	}
-	if !errors.Is(err, review.ErrMissing) {
-		return out, err
-	}
-	if !submit {
-		return out, nil
-	}
-	decision, err = g.reserveMessageQuestion(ctx, group, in)
-	if err != nil {
-		return out, err
-	}
-	return g.messageDisposition(ctx, out, decision, decision.ActionID == in.ActionID)
+	out, err := g.submitMessageQuestion(r.Context(), r.PathValue("id"), in)
+	reviewResult(w, out, err)
 }
 
-func (g *Gateway) reserveMessageQuestion(ctx context.Context, group string, in api.ReviewInteractionAnswer) (review.QuestionDecision, error) {
+func (g *Gateway) observeMessageQuestion(w http.ResponseWriter, r *http.Request) {
+	in, ok := decodeJSON[api.MessageQuestionObserve](w, r)
+	if !ok || !validMessageQuestionRoute(w, r, in.SessionProtocol, in.Target, in.Valid()) {
+		return
+	}
+	out, err := g.readMessageQuestionReceipt(r.Context(), r.PathValue("id"), in)
+	reviewResult(w, out, err)
+}
+
+func validMessageQuestionRoute(w http.ResponseWriter, r *http.Request, protocol string, target api.ReviewTarget, valid bool) bool {
+	if !requireManagedReviewProtocol(w, protocol) {
+		return false
+	}
+	session := r.PathValue("session")
+	if !valid || !api.ValidUUID(r.PathValue("id")) || !api.ValidUUID(session) || target.Session.Address() != session {
+		reviewError(w, review.ErrInvalid)
+		return false
+	}
+	return true
+}
+
+func (g *Gateway) readMessageQuestionReceipt(ctx context.Context, id string, in api.MessageQuestionObserve) (api.MessageQuestionReceipt, error) {
+	d, err := g.reviews.ObserveMessageQuestion(id, in)
+	if err != nil {
+		return api.MessageQuestionReceipt{}, err
+	}
+	return g.messageQuestionReceipt(ctx, id, in.ActionID, in.Epoch, d, false)
+}
+
+func (g *Gateway) submitMessageQuestion(ctx context.Context, group string, in api.MessageQuestionAnswer) (api.MessageQuestionReceipt, error) {
+	d, err := g.reviews.FindMessageQuestionAnswer(group, in)
+	if err == nil && d.ActionID == "" {
+		d, err = g.reserveMessageQuestion(ctx, group, in)
+	}
+	if err != nil {
+		return api.MessageQuestionReceipt{}, err
+	}
+	return g.messageQuestionReceipt(ctx, group, in.ActionID, in.Epoch, d, d.ActionID == in.ActionID)
+}
+
+func (g *Gateway) reserveMessageQuestion(ctx context.Context, group string, in api.MessageQuestionAnswer) (review.QuestionDecision, error) {
 	// A cold answer may start a writer. Let a concurrent dismissal win before
 	// that side effect, and release this lock before any provider submission.
 	g.questionMu.Lock()
 	defer g.questionMu.Unlock()
-	if d, err := g.reviews.ObserveMessageQuestion(group, in); !errors.Is(err, review.ErrMissing) {
+	if d, err := g.reviews.FindMessageQuestionAnswer(group, in); err != nil || d.ActionID != "" {
 		return d, err
 	}
 	target := in.Target
-	var offer api.ReviewInteraction
+	var offer api.MessageQuestion
 	var controls managedworker.Response
 	socket, err := g.managedActor(ctx, target)
 	if err == nil {
@@ -98,14 +123,14 @@ func (g *Gateway) reserveMessageQuestion(ctx context.Context, group string, in a
 		if len(files) != 0 {
 			// An explicitly queued reply must fit that route even before there is
 			// a writer. An idle direct send can have a larger native frame.
-			if in.Mode == "queue" && !api.ReviewAttachmentFitsFrame(target.Foreground.Provider, "queue", files) {
+			if in.Mode == api.MessageQuestionQueue && !api.ReviewAttachmentFitsFrame(target.Foreground.Provider, "queue", files) {
 				return review.QuestionDecision{}, review.ErrOversize
 			}
 			if err = g.reviews.VerifyStagedMessageQuestion(in.ActionID, group, in.Target, in.Epoch, files); err != nil {
 				return review.QuestionDecision{}, err
 			}
 		}
-		if in.Decision == "answer" {
+		if in.Decision == api.MessageQuestionAnswerDecision {
 			key, keyErr := g.launches.BackgroundKey(ctx, api.WorkflowID("message question answer", group+"/"+in.ActionID))
 			if keyErr != nil {
 				return review.QuestionDecision{}, keyErr
@@ -127,26 +152,21 @@ func (g *Gateway) reserveMessageQuestion(ctx context.Context, group string, in a
 			g.sessions.CheckConversationWriter(ctx, target) != nil {
 			return review.QuestionDecision{}, review.ErrStale
 		}
-		_, pending := controls.PublicInteractions()
-		index := slices.IndexFunc(pending, func(p api.ReviewInteraction) bool {
-			return p.ID == group && p.ResponseMode == "message" && p.Status == ""
-		})
-		if index < 0 {
-			return review.QuestionDecision{}, review.ErrStale
-		}
-		offer = pending[index]
+		offer = pendingMessageQuestion(controls.Awaiting, group)
 	}
-	if offer.AnswerUnavailableReason != "" {
+	if offer.ID != group || offer.Status != "" {
+		return review.QuestionDecision{}, review.ErrStale
+	}
+	if offer.Reason != "" {
 		return review.QuestionDecision{}, errAnswerUnavailable
 	}
 	brief, files, err := review.MessageQuestionReply(offer, in)
 	if err != nil {
 		return review.QuestionDecision{}, err
 	}
-	in.MessageQuestionOffer = &offer
 	var request *api.ReviewDeliveryRequest
-	if in.Decision == "answer" {
-		mode, root := in.Mode, ""
+	if in.Decision == api.MessageQuestionAnswerDecision {
+		mode, root := string(in.Mode), ""
 		if mode == "direct" && slices.Contains(controls.AvailableModes, "direct") {
 			root = controls.CurrentRoot
 		} else {
@@ -179,19 +199,31 @@ func (g *Gateway) reserveMessageQuestion(ctx context.Context, group string, in a
 		}
 		request = &api.ReviewDeliveryRequest{Author: composerActor(ctx, in.Composer), MessageQuestionID: group, SessionProtocol: api.ManagedSessionProtocol, Epoch: controls.Epoch, Target: target, Session: &target.Session, Mode: mode, ObservedRoot: root, Scope: "note", Segments: []api.ReviewSegment{{Text: &brief}}, Attachments: files}
 	}
-	return g.reviews.ReserveMessageQuestion(target.Session.Handle(), in.ActionID, in, group, request)
+	return g.reviews.ReserveMessageQuestion(target.Session.Handle(), in.ActionID, in, offer, group, request)
 }
 
-func (g *Gateway) messageDisposition(ctx context.Context, out api.ReviewInteractionReceipt, d review.QuestionDecision, mayStart bool) (api.ReviewInteractionReceipt, error) {
-	out.WinnerActionID = d.ActionID
-	if d.Decision == "dismiss" {
-		out.State = "dismissed"
+func pendingMessageQuestion(awaiting api.Awaiting, group string) api.MessageQuestion {
+	for _, q := range awaiting.MessageQuestions {
+		if q.ID == group && q.Status == "" {
+			return q
+		}
+	}
+	return api.MessageQuestion{}
+}
+
+func (g *Gateway) messageQuestionReceipt(ctx context.Context, group, action, epoch string, d review.QuestionDecision, mayStart bool) (api.MessageQuestionReceipt, error) {
+	out := api.MessageQuestionReceipt{QuestionID: group, ActionID: action, Epoch: epoch, State: api.MessageQuestionUnknown, WinnerActionID: d.ActionID}
+	if d.ActionID == "" {
+		return out, nil
+	}
+	if d.Decision == api.MessageQuestionDismissDecision {
+		out.State = api.MessageQuestionDismissed
 		return out, nil
 	}
 	receipt, err := g.currentReviewInput(ctx, d.ActionID, false)
 	if errors.Is(err, review.ErrMissing) {
 		if !mayStart {
-			out.State = "claimed"
+			out.State = api.MessageQuestionClaimed
 			return out, nil
 		}
 		frozen, e := g.reviews.UnstartedMessageQuestion(d.ActionID, d.Epoch)
@@ -218,7 +250,7 @@ func (g *Gateway) messageDisposition(ctx context.Context, out api.ReviewInteract
 	disposition := g.questionDelivery(d.GroupID, receipt)
 	out.State, out.Reason = disposition.State, disposition.Reason
 	out.ActualRoot, out.AcceptedItem = disposition.ActualRoot, disposition.AcceptedItem
-	if out.State == "sent" {
+	if out.State == api.MessageQuestionSent {
 		for _, field := range d.Fields {
 			out.Attachments = append(out.Attachments, field.Attachments...)
 		}
@@ -229,33 +261,33 @@ func (g *Gateway) messageDisposition(ctx context.Context, out api.ReviewInteract
 // A queue edit keeps the ordinary action identity. The question refers only
 // to the original answer, so its receiving item must also match that content.
 func (g *Gateway) questionDelivery(group string, r api.ReviewReceipt) messageQuestionState {
-	state := messageQuestionState{Reason: r.Reason, State: "unknown"}
+	state := messageQuestionState{Reason: r.Reason, State: api.MessageQuestionUnknown}
 	switch r.State {
 	case "accepted", "steered":
 		if r.ActualRoot != "" && r.AcceptedItem != "" {
 			if r.Reason == "question_answer_edited" {
-				state.State = "superseded"
+				state.State = api.MessageQuestionSuperseded
 			} else {
-				state.State, state.ActualRoot, state.AcceptedItem = "sent", r.ActualRoot, r.AcceptedItem
+				state.State, state.ActualRoot, state.AcceptedItem = api.MessageQuestionSent, r.ActualRoot, r.AcceptedItem
 			}
 		}
 	case "queued", "claimed":
-		state.State = r.State
+		state.State = api.MessageQuestionState(r.State)
 		claim, _, err := g.reviews.Input(r.ActionID, false)
 		if err != nil {
-			state.State, state.Reason = "unknown", "queue_contents_unconfirmed"
+			state.State, state.Reason = api.MessageQuestionUnknown, "queue_contents_unconfirmed"
 		} else if claim.QueueEditAttempted {
 			edited, err := managedworker.QuestionQueueEdited(g.stateDir, claim.Socket, r, group)
 			if err != nil {
-				state.State, state.Reason = "unknown", "queue_contents_unconfirmed"
+				state.State, state.Reason = api.MessageQuestionUnknown, "queue_contents_unconfirmed"
 			} else if edited {
-				state.State, state.Reason = "superseded", "question_answer_edited"
+				state.State, state.Reason = api.MessageQuestionSuperseded, "question_answer_edited"
 			}
 		}
 	case "invalid", "failed", "refused", "interrupted", "conflict":
-		state.State = "refused"
+		state.State = api.MessageQuestionRefused
 		if r.State == "interrupted" && (r.Reason == "queue_removed" || r.Reason == "queue_recalled") {
-			state.State = "removed"
+			state.State = api.MessageQuestionRemoved
 		}
 	}
 	return state
@@ -273,7 +305,7 @@ func (g *Gateway) recoverMessageQuestions(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if _, err = g.messageDisposition(ctx, api.ReviewInteractionReceipt{}, decision, true); err != nil {
+		if _, err = g.messageQuestionReceipt(ctx, decision.GroupID, decision.ActionID, decision.Epoch, decision, true); err != nil {
 			g.logger.Warn("Review.QuestionRecoveryFailed", "action", decision.ActionID, "error", err)
 		}
 	}
@@ -283,7 +315,7 @@ func (g *Gateway) recoverMessageQuestions(ctx context.Context) {
 type messageQuestionState struct {
 	Action       string
 	Turn         string
-	State        string
+	State        api.MessageQuestionState
 	ActualRoot   string
 	AcceptedItem string
 	Reason       string
@@ -301,9 +333,9 @@ func (g *Gateway) questionStates(ctx context.Context, target api.ReviewTarget, i
 	}
 	out := make(messageQuestions, len(decisions))
 	for id, d := range decisions {
-		m := messageQuestionState{State: "dismissed"}
-		if d.Decision == "answer" {
-			m.State = "claimed"
+		m := messageQuestionState{State: api.MessageQuestionDismissed}
+		if d.Decision == api.MessageQuestionAnswerDecision {
+			m.State = api.MessageQuestionClaimed
 			if r := d.Receipt; r != nil {
 				if r.State == "queued" || r.State == "claimed" || r.State == "unknown" {
 					// Only the original receiving operation can advance this receipt.
@@ -321,27 +353,20 @@ func (g *Gateway) questionStates(ctx context.Context, target api.ReviewTarget, i
 	return out, nil
 }
 
-func (m messageQuestions) project(q *api.ReviewInteraction) {
+func (m messageQuestions) project(q *api.MessageQuestion) {
 	if q != nil {
 		if d, ok := m[q.ID]; ok {
 			q.Status, q.Answers, q.AnswerRoot = d.State, d.Answers, d.ActualRoot
-			if d.State == "refused" {
-				q.AnswerUnavailableReason = strings.ReplaceAll(d.Reason, "_", " ")
+			if d.State == api.MessageQuestionRefused {
+				q.Reason = d.Reason
 			}
 		}
 	}
 }
 
-func (m messageQuestions) pending(offers []api.ReviewInteraction) []api.ReviewInteraction {
-	return slices.DeleteFunc(offers, func(q api.ReviewInteraction) bool {
-		_, closed := m[q.ID]
-		return q.ResponseMode == "message" && closed
-	})
-}
-
 func (m messageQuestions) folded(turn, item, action string) bool {
 	for _, d := range m {
-		if d.State == "sent" && d.Turn == d.ActualRoot && d.ActualRoot == turn &&
+		if d.State == api.MessageQuestionSent && d.Turn == d.ActualRoot && d.ActualRoot == turn &&
 			(action != "" && action == d.Action || item != "" && !strings.HasPrefix(d.AcceptedItem, "client:") && item == d.AcceptedItem) {
 			return true
 		}
@@ -349,42 +374,51 @@ func (m messageQuestions) folded(turn, item, action string) bool {
 	return false
 }
 
-func (g *Gateway) currentQuestionOffers(ctx context.Context, t api.ReviewTarget, offers []api.ReviewInteraction) ([]api.ReviewInteraction, error) {
-	var ids []string
-	for _, q := range offers {
-		if q.ResponseMode == "message" {
-			ids = append(ids, q.ID)
-		}
+func (g *Gateway) currentAwaiting(ctx context.Context, target api.ReviewTarget, awaiting api.Awaiting) (api.Awaiting, error) {
+	if len(awaiting.MessageQuestions) == 0 || target.Foreground.Provider != "Codex" {
+		return awaiting, nil
 	}
-	if len(ids) == 0 {
-		return offers, nil
+	if err := ctx.Err(); err != nil {
+		return api.Awaiting{}, err
 	}
-	m, err := g.questionStates(ctx, t, ids)
+	ids := make([]string, 0, len(awaiting.MessageQuestions))
+	for _, q := range awaiting.MessageQuestions {
+		ids = append(ids, q.ID)
+	}
+	decisions, err := g.reviews.MessageQuestionDecisions(target, ids)
 	if err != nil {
-		return nil, err
+		return api.Awaiting{}, err
 	}
-	return m.pending(offers), nil
+	awaiting.MessageQuestions = openMessageQuestions(awaiting.MessageQuestions, decisions)
+	return awaiting, nil
 }
 
-func (g *Gateway) conversationQuestionPage(ctx context.Context, socket string, target api.ReviewTarget, in api.ReviewPageRequest) (managedworker.View, []api.ReviewWork, messageQuestions, error) {
+func openMessageQuestions[V any](offers []api.MessageQuestion, decided map[string]V) []api.MessageQuestion {
+	return slices.DeleteFunc(offers, func(q api.MessageQuestion) bool {
+		_, closed := decided[q.ID]
+		return closed
+	})
+}
+
+func (g *Gateway) conversationQuestionPage(ctx context.Context, socket string, target api.ReviewTarget, in api.ReviewPageRequest) (managedworker.View, []api.ReviewWork, error) {
 	native := in
 	before, old, _ := strings.Cut(in.Since, "~questions-")
 	old, foldedBefore := strings.CutSuffix(old, ".folded")
 	native.Since = before
 	view, work, err := g.managedViewWithAutomation(ctx, socket, target, native)
 	if err != nil || in.Kind != "conversation" || in.WorkID != "" || target.Foreground.Provider != "Codex" || view.SessionProtocol != api.ManagedSessionProtocol {
-		return view, work, nil, err
+		return view, work, err
 	}
 	target.Thread = view.Thread
 	states, err := g.questionStates(ctx, target, nil)
 	if err != nil {
-		return view, nil, nil, err
+		return view, nil, err
 	}
 	revision := ""
 	if len(states) > 0 {
 		value, err := json.Marshal(states)
 		if err != nil {
-			return view, nil, nil, err
+			return view, nil, err
 		}
 		digest := sha256.Sum256(value)
 		revision = hex.EncodeToString(digest[:])
@@ -395,7 +429,7 @@ func (g *Gateway) conversationQuestionPage(ctx context.Context, socket string, t
 		native.Since, native.Delta = "", false
 		view, work, err = g.managedViewWithAutomation(ctx, socket, target, native)
 		if err != nil {
-			return view, nil, nil, err
+			return view, nil, err
 		}
 		view.Reset = true
 	}
@@ -405,6 +439,7 @@ func (g *Gateway) conversationQuestionPage(ctx context.Context, socket string, t
 	for i := range view.Blocks {
 		states.project(view.Blocks[i].MessageQuestion)
 	}
+	view.Awaiting.MessageQuestions = openMessageQuestions(view.Awaiting.MessageQuestions, states)
 	// A direct lookup still returns the exact selected row even if the timeline
 	// folds that answer back into its original question.
 	folded := view.Unchanged && foldedBefore
@@ -421,5 +456,5 @@ func (g *Gateway) conversationQuestionPage(ctx context.Context, socket string, t
 			view.Revision += ".folded"
 		}
 	}
-	return view, work, states, nil
+	return view, work, nil
 }

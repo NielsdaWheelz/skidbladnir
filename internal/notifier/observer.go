@@ -36,7 +36,7 @@ type Config struct {
 	Logger    *slog.Logger
 }
 
-const observerFormat = 2
+const observerFormat = 3
 
 // observerFile is the hub's notification state. Format records its completed branch cutover.
 type observerFile struct {
@@ -86,9 +86,9 @@ func (current *host) stop() {
 }
 
 type seen struct {
-	slot, ref, name string
-	status          api.TerminalStatus
-	qualified       bool
+	slot, ref, name, host string
+	status                api.TerminalStatus
+	qualified             bool
 }
 
 // New resumes this fleet's file, or starts a new one when it is missing or
@@ -110,6 +110,42 @@ func New(config Config) *Observer {
 	return observer
 }
 
+// Format 2 recorded native request ids in a cause. Keep acknowledgements,
+// but let the next current observation supply a new cause.
+func decodeObserverFile(data []byte, file *observerFile) error {
+	var header struct{ Format int }
+	if err := json.Unmarshal(data, &header); err != nil {
+		return err
+	}
+	if header.Format == 2 {
+		var document map[string]json.RawMessage
+		if err := strictjson.Decode(data, &document); err != nil {
+			return err
+		}
+		var records []map[string]json.RawMessage
+		if raw, ok := document["records"]; ok {
+			if err := strictjson.Decode(raw, &records); err != nil {
+				return err
+			}
+			for _, record := range records {
+				delete(record, "cause")
+			}
+			encoded, err := json.Marshal(records)
+			if err != nil {
+				return err
+			}
+			document["records"] = encoded
+		}
+		document["format"] = json.RawMessage("3")
+		var err error
+		data, err = json.Marshal(document)
+		if err != nil {
+			return err
+		}
+	}
+	return strictjson.Decode(data, file)
+}
+
 // recoverStore rereads durable state because a failed save may have renamed it.
 // The caller holds the mutex; only this path clears a storage failure.
 func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
@@ -120,7 +156,7 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 		return
 	}
 	if err == nil {
-		if err := strictjson.Decode(data, &file); err != nil {
+		if err := decodeObserverFile(data, &file); err != nil {
 			observer.fail("decode", err)
 			return
 		}
@@ -266,7 +302,7 @@ func (observer *Observer) commit(current *host, result fleetclient.Result) {
 		changed = changed || !present || !reflect.DeepEqual(previous, next)
 		allocated = allocated || next.Cause != nil && next.AttentionEpisode == file.Revision
 		records = append(records, next)
-		observed = append(observed, seen{slot, session.Ref.Encode(), session.Name, session.TerminalStatus, qualified})
+		observed = append(observed, seen{slot: slot, ref: session.Ref.Encode(), name: session.Name, host: peer.Label, status: session.TerminalStatus, qualified: qualified})
 	}
 	file.Records = records
 	// An unchanged inventory needs no write: every value a record or client

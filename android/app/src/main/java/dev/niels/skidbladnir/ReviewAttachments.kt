@@ -67,9 +67,27 @@ internal fun reviewAttachmentLimitError(provider: String?, parts: List<ReviewAtt
         else -> descriptor.name
     }
 }
+@Serializable internal sealed interface QuestionAttachment {
+    @Serializable data class Native(val handle: String, val field: String) : QuestionAttachment
+    @Serializable data class Message(val id: String, val ordinal: Int) : QuestionAttachment
+
+    fun wire() = buildJsonObject {
+        when (val question = this@QuestionAttachment) {
+            is Native -> {
+                put("kind", "request")
+                put("request", buildJsonObject { put("handle", question.handle); put("field", question.field) })
+            }
+            is Message -> {
+                put("kind", "message_question")
+                put("message_question", buildJsonObject { put("id", question.id) })
+            }
+        }
+    }
+}
+
 @Serializable internal data class ReviewAttachmentPick(val pane: PaneRef, val note: Boolean, val types: List<String>,
-    val provider: String?, val target: JsonObject, val epoch: String, val question: ReviewInteraction? = null, val onPhone: Boolean = false,
-    val routes: List<AttachmentRoute> = emptyList(), val questionOrdinal: Int? = null)
+    val provider: String?, val target: JsonObject, val epoch: String, val question: QuestionAttachment? = null, val onPhone: Boolean = false,
+    val routes: List<AttachmentRoute> = emptyList())
 @Serializable private data class AttachmentProgress(val nextOffset: Int, val sealed: Boolean)
 
 private val mediaTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", FILE_MEDIA_TYPE)
@@ -216,8 +234,8 @@ internal suspend fun readAttachments(resolver: ContentResolver, uris: List<Uri>,
 }
 
 internal suspend fun ReviewGateway.uploadAttachment(machine: MachineHandle, action: String, target: JsonObject,
-    epoch: String, index: Int, attachment: ReviewAttachment, path: File, interactionId: String? = null) = withContext(Dispatchers.IO) {
-    if (interactionId == null && target.objectAt("foreground")?.word("provider").equals("Codex", ignoreCase = true))
+    epoch: String, index: Int, attachment: ReviewAttachment, path: File, question: QuestionAttachment? = null) = withContext(Dispatchers.IO) {
+    if (question == null && target.objectAt("foreground")?.word("provider").equals("Codex", ignoreCase = true))
         requireCodexStill(path, attachment)
     RandomAccessFile(path, "r").use { file ->
         if (file.length() != attachment.length.toLong()) throw ReviewCallFailure(422, "attachment changed · select it again", notSent = true)
@@ -233,7 +251,7 @@ internal suspend fun ReviewGateway.uploadAttachment(machine: MachineHandle, acti
                     put("target", target)
                     put("epoch", epoch)
                     put("attachment", wire)
-                    interactionId?.let { put("interactionId", it) }
+                    question?.let { put("question", it.wire()) }
                     put("page", Base64.getEncoder().encodeToString(page))
                 }, query = mapOf("offset" to "$offset"))
             val next = offset + page.size

@@ -278,7 +278,7 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 	switch {
 	case strings.HasPrefix(path, "/v2/orchestration/"), route == "/v2/launches/{op}",
-		route == "/v1/review-input/{a}", route == "/v1/reviews/{r}/deliveries/{a}", route == questionAnswerRoute:
+		route == "/v1/review-input/{a}", route == "/v1/reviews/{r}/deliveries/{a}":
 		if !requireOrchestrationProtocol(tracked, request) {
 			return
 		}
@@ -300,7 +300,7 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		if request.Method == http.MethodPut {
 			tracked.requestLimit = api.PromptWireLimit
 		}
-	case questionAnswerRoute:
+	case api.RequestAnswerPath, api.RequestObservePath, api.MessageQuestionAnswerPath:
 		tracked.requestLimit = api.QuestionAnswerWireLimit
 	case "/v1/review-input/{a}", api.AgentDelegationsPath + "{id}", "/v1/reviews/{r}/deliveries/{a}", "/v1/sessions/{session}/managed/editor/{editId}", "/v1/sessions/{session}/managed/editor/{editId}/receipt":
 		tracked.requestLimit = api.PromptWireLimit

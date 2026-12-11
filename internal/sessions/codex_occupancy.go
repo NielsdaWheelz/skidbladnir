@@ -90,6 +90,7 @@ func probeCodexLocks(ctx context.Context, home string) codexLocks {
 // Cache the writer-exclusion check by executable identity. An upgrade gets a fresh check.
 type codexImageCache struct {
 	sync.Mutex
+	probe sync.Mutex
 	files [4]struct {
 		info   os.FileInfo
 		digest string
@@ -126,6 +127,12 @@ func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid proces
 		if qualifier == "" {
 			return ""
 		}
+	}
+	if qualifier == path {
+		// Simultaneous observations share this expensive stock writer probe.
+		// Alternate images below recurse only to their installed qualifier.
+		m.codexImages.probe.Lock()
+		defer m.codexImages.probe.Unlock()
 	}
 	if digest := m.cachedCodexImage(info); digest != "" {
 		if qualifier != path && digest != m.codexWriterDigest(ctx, qualifier, 0, "") {

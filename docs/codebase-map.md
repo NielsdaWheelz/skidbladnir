@@ -15,6 +15,8 @@ Eight files, read in order, carry the ideas the rest of the code follows.
 
 ## Owners
 
+`internal/textedit` owns grapheme and chip splices, key claims, selection, and undo. `internal/sessionui` supplies rendered cell geometry and owns focus, clipboard effects, and draft admission. a composer edit enters the journal through its existing writer before the view keeps the new undo state.
+
 tmux owns session state and process lifetimes. Each gateway owns one host;
 clients compose independent gateways. There is no application database. Every
 private state file (fleet, machine handle, notification observer, workspace
@@ -35,6 +37,7 @@ its state and keep no notification memory.
 | account quota | `internal/quota`, `internal/claudeusage`, `internal/fleetclient` | the gateway reads account limits and redeems a specifically selected codex grant after preflight. desktop and android own confirmation. claude's typed control refreshes the account-bound profile cache. the fleet retains measured amounts, deadlines and explicit clears for the desktop and managed footer. |
 | Host resources | `internal/workdir`, `internal/pressure`, `internal/checkout` | Bounded directory browsing, native pressure observation and git reads, with no write of skid's own, of the folder a session's pane stands in; each owns its wire JSON |
 | Gateway transport and access | `internal/gateway`, `internal/api`, `internal/auth`, `internal/fleet`, `internal/strictjson`, `internal/logging`, `internal/terminal` | Authenticated HTTP through one `ServeMux` route table (`gateway.go`; session handlers in `sessions.go`), strict messages; `internal/api` declares the inventory, session, terminal, profile-usage and error documents and the vocabulary they carry (terminal status, name mode, recovery, account quota) with the host's status and recovery copy (pressure, workdir, checkout, notifications and WebSocket frames keep theirs); owned WebSocket/PTY lifetime, live connections and revocation (`terminal.go`); content-free event lines (`internal/logging`: one slog JSON handler per serve process; Darwin `$XDG_STATE_HOME/skidbladnir/serve.log`, 8 MiB plus `serve.log.1`, timed lines; Linux stdout to the journal) |
+| Managed requests | `internal/api/requests.go`, `managed/src/skid_managed/_requests.py`, `internal/gateway/requests.go` | one handle per offer and writer binding. the worker owns validation, settlement, and the action journal. the gateway stamps the actor. clients render the offered choices and observe the exact action after a lost reply. message questions stay in passage review. |
 | Passage review | `internal/api/review*.go`, `internal/review`, `internal/gateway/review*.go`, `internal/managedworker` | frozen source pages, retained marks, delivery reservations, destination receipts and supervised asides |
 | Go identity | `internal/fleetview/identity/identity.go` | composes mark and words forms for the desktop, the cli and the host's automatic session names, and resolves profile keys against a host's profiles |
 | Android identity | `AgentIdentity.kt`, `SkidbladnirController.profileIdentity` | composes mark and words forms and resolves profile keys against host inventory |

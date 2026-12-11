@@ -24,13 +24,19 @@ func TestCurrentRecoveryKeepsCheckoutAuthoritySeparate(t *testing.T) {
 		failure        string
 	}{
 		{name: "same snapshot", protocol: api.CurrentProtocol},
-		{name: "older host", failure: "LifecycleProtocolMismatch"},
+		{name: "missing current capability", failure: "LifecycleProtocolMismatch"},
+		{name: "older host", protocol: "current/3", failure: "LifecycleProtocolMismatch"},
 		{name: "repeated authority", protocol: api.CurrentProtocol, repeat: true, failure: "protocol_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v2/current" || r.Header.Get(api.CurrentProtocolHeader) != api.CurrentProtocol {
 					t.Error("missing current protocol on inventory request")
+				}
+				if tc.protocol == "current/3" {
+					w.Header().Set("Content-Type", "application/json")
+					w.Write([]byte(`{"currentProtocol":"current/3","rows":[{"legacyState":"recovering"}]}`))
+					return
 				}
 				row := api.CurrentRow{
 					Slot:  api.RecoverySlotRef{SessionID: "00000000-0000-4000-8000-000000000001", Revision: 1},

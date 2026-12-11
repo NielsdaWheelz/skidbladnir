@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 // An arm belongs to this browser and app thread. Its id prevents a late
@@ -75,7 +76,7 @@ func (p *passageView) clearProblem() string {
 	if p.freshArm().thread.ThreadID == "" || !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
 		return "fresh context unavailable in this conversation"
 	}
-	if p.hasBlockingInteraction() || p.recalledMainInput(false) != nil {
+	if p.hasOpenRequest() || p.recalledMainInput(false) != nil {
 		return "finish the pending question or queue edit first"
 	}
 	if p.latest.CurrentRoot == "" && p.latest.OlderCursor == "" &&
@@ -88,11 +89,11 @@ func (p *passageView) clearProblem() string {
 func (p *passageView) clearForNextMessage(words []api.ReviewSegment) tea.Cmd {
 	var cmd tea.Cmd
 	if words != nil {
-		cmd = p.changeEditor(0, passageDraftSize(words), nil)
+		cmd = p.changeEditor(0, textedit.SegmentsSize(words), nil)
 	}
 	if words == nil || len(p.local.Draft) == 0 {
 		p.armFresh("")
-		p.receipt("next message starts a fresh context · option+c cancels")
+		p.receipt("next message starts a fresh context · shift+tab to cancel")
 	}
 	return cmd
 }

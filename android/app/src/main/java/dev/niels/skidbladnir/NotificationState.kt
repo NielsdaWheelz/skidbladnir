@@ -20,7 +20,7 @@ import kotlinx.serialization.json.Json
     val openRef: String? = null,
 )
 @Serializable internal data class NotificationDecision(
-    val account: String, val thread: String, val epoch: String, val id: String, val requestId: String? = null,
+    val account: String, val thread: String, val handle: String, val summary: String, val requester: String,
 )
 @Serializable internal enum class NotificationDelivery { @SerialName("post") Post, @SerialName("keep") Keep, @SerialName("clear") Clear }
 /** disabled | unconfigured | active | unavailable; sent only to phones. */

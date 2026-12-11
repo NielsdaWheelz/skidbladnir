@@ -15,6 +15,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 const savedPageSize = 30
@@ -25,7 +26,7 @@ func settledBrowserKey() browserRowKey {
 	return browserRowKey{kind: browserSource, id: "settled"}
 }
 
-func shelfRoom(body int) int {
+func savedRowBudget(body int) int {
 	if body < 4 {
 		return 0
 	}
@@ -51,16 +52,18 @@ func (m *model) shelfStart() int {
 	return len(m.rows)
 }
 
-func (m *model) reconcileShelfRoom() {
-	if !m.standalone && shelfRoom(m.listBody().body) != m.savedBrowser.room {
+func (m *model) reconcileSavedRows() {
+	if !m.standalone && savedRowBudget(m.listBody().body) != m.savedBrowser.room {
 		m.rebuild()
 	}
 }
 
 type recoveryChoice struct {
-	slot      api.RecoverySlotRef
-	scope     retainedScope
-	authority api.HostIdentity
+	query              string
+	useProfileSettings bool
+	slot               api.RecoverySlotRef
+	scope              retainedScope
+	authority          api.HostIdentity
 }
 type savedBrowser struct {
 	recovery                      *recoveryChoice
@@ -75,7 +78,8 @@ type savedBrowser struct {
 	backKey, actionFocus          browserRowKey
 	haveBackKey, focusing, typing bool
 	limit, room                   int
-	shelf, query                  string
+	shelf                         string
+	query                         field
 	groups                        map[savedIdentity]group.Label
 	selected                      []retainedSelection
 	pending                       []fleetclient.SavedConversationChange
@@ -139,10 +143,10 @@ func (m *model) savedScopeProblem(scope retainedScope) string {
 		return "machine inventory unavailable"
 	}
 	if choice := m.savedBrowser.recovery; choice != nil && scope == choice.scope {
-		if m.peers[i].LifecycleAuthority != nil && m.peers[i].LifecycleAuthority.HostIdentity == choice.authority {
+		if m.currentRecoveryPeer(*choice, false) != nil {
 			return ""
 		}
-		return "host enrollment changed · select the session again"
+		return "recovery changed · select the session again"
 	}
 	for _, p := range m.peers[i].Profiles {
 		if p.Supports(api.LaunchManaged) && p.Key == scope.profile && p.Provider == scope.provider && p.RetainedAccountScope() == scope.account && api.ValidSHA256(scope.account) {
@@ -190,6 +194,10 @@ func (m *model) observeSavedGroups() {
 func (m *model) savedGroup() (group.Label, bool) {
 	v := m.view
 	if v.kind == viewResume {
+		if m.savedBrowser.recovery != nil {
+			// Native history belongs to the provider account and can lack a Skid group.
+			return group.Label{}, false
+		}
 		v = m.savedBrowser.back
 	}
 	if v.kind == viewSearch {
@@ -282,13 +290,13 @@ func (m *model) refreshSavedCatalog(force bool) tea.Cmd {
 	m.observeSavedGroups()
 	shelf, query, scope := "settled", "", retainedScope{}
 	if m.view.kind == viewResume {
-		shelf, query = cmp.Or(b.shelf, "recent"), b.query
+		shelf, query = cmp.Or(b.shelf, "recent"), b.query.text()
 		scope = b.scope
 	}
 	closedOnly := m.view.kind != viewResume || b.closedOnly
 	roster := savedEnrollments(m.peers, closedOnly)
 	if choice := b.recovery; choice != nil && scope == choice.scope {
-		roster = []savedEnrollment{{scope: scope}}
+		roster = []savedEnrollment{{scope: scope, problem: m.savedScopeProblem(scope)}}
 	}
 	if scope != (retainedScope{}) {
 		roster = slices.DeleteFunc(roster, func(e savedEnrollment) bool {
@@ -402,7 +410,8 @@ func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedS
 	} else {
 		b.haveBackKey = false
 	}
-	b.shelf, b.query, b.limit, b.typing, b.focusing = shelf, "", savedPageSize, false, false
+	b.shelf, b.limit, b.typing, b.focusing = shelf, savedPageSize, false, false
+	query := ""
 	b.landAfter = &browserRowKey{}
 	if shelf == "settled" && closedOnly {
 		b.limit = settledPreviewSize + settledMoreSize
@@ -412,10 +421,13 @@ func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedS
 				break
 			}
 		}
+	} else if b.recovery != nil {
+		query = b.recovery.query
 	} else if m.view.kind == viewSearch {
-		b.query = m.view.words
+		query = m.view.words
 	}
-	if b.catalog != nil && (b.catalog.shelf != shelf || b.catalog.query != b.query || b.catalog.closedOnly != b.closedOnly || b.catalog.scope != scope) {
+	b.query = newField(query, textedit.Line, acceptConversationSearch)
+	if b.catalog != nil && (b.catalog.shelf != shelf || b.catalog.query != query || b.catalog.closedOnly != b.closedOnly || b.catalog.scope != scope) {
 		for _, s := range b.catalog.sources {
 			s.stopRead()
 		}
@@ -550,7 +562,7 @@ func (m *model) distinguishSavedTitles(rows []browserRow) {
 func (m *model) savedBrowserRows() []browserRow {
 	b := &m.savedBrowser
 	full := m.view.kind == viewResume
-	b.room = shelfRoom(m.listBody().body)
+	b.room = savedRowBudget(m.listBody().body)
 	if !full && (b.room == 0 || m.view.kind == viewNeedsInput) {
 		return nil
 	}
@@ -558,8 +570,8 @@ func (m *model) savedBrowserRows() []browserRow {
 	source := func(id, title, detail string) {
 		rows = append(rows, browserRow{key: browserRowKey{kind: browserSource, id: id}, title: title, detail: detail})
 	}
-	if full && (b.typing || b.query != "") {
-		source("search", "search  "+b.query, "enter to finish")
+	if query := b.query.text(); full && (b.typing || query != "") {
+		source("search", "search  "+query, "enter to finish")
 	}
 	var shown *savedCatalog
 	if c := b.catalog; c != nil {
@@ -674,7 +686,7 @@ func (m *model) landSavedRows(received bool) {
 		b.landAfter = nil
 		// A queued second enter still belongs to the search or page request.
 		// Keep the cursor immediately before the new results for the next down.
-		if received && (after.kind == browserSaved || b.query != "") {
+		if received && (after.kind == browserSaved || b.query.text() != "") {
 			if after.kind == browserSaved {
 				m.navigateRow(start - 1)
 			} else if index := m.browserKeyIndex(browserRowKey{kind: browserSource, id: "search"}); index >= 0 {
