@@ -382,6 +382,13 @@ the remaining migrations are planned as follows.
   7. store incarnation
   8. trust
 - `ctrl+t` on the directory slot parks the draft and opens the worktrees place. enter there sets the directory and restores the draft. `x` there asks `remove worktree ‹x›?`.
+- an untrusted plain claude layout shows its exact future working directory
+  before approval. the approval id names the path. the host separately
+  binds one executor to that id. after consent the signed native grant
+  briefly provisions only an empty directory and removes it again. the
+  allocator rechecks the reviewed source, members and exact native grant
+  before any checkout or project command. a lost grant reply only observes
+  the original decision.
 - **launch receipt**. one flat `launch-receipts/<key.ID>.json` holds the key, host, enrollment, sealed request bytes, optional child placement and display echo (name, cwd, group, machine label). its existence means the desktop holds custody.
   - mint the admission id and bind both host incarnations before sealing a parented shell or agent command. sync the receipt directory's entry in its parent. each `privatefile.WriteFile` syncs the file, renames it, then syncs the directory. only then may the first put proceed.
   - on startup and every refresh tick, scan for receipts and recover every outstanding key. `N` opens a new draft. enter on a pending launch checks its original key. background receipts report by session and machine name. read capabilities for the pinned enrollment **before** getting the key. a row under an older incarnation is still readable.
@@ -508,6 +515,14 @@ tlc `ee917f6` checked 2,964,912 distinct strong states. the click, reply, paste 
 **`ChildFirstInput.tla`** follows the same painted manifest from the home reservation through one born writer to native dispatch. a different writer cannot inherit the action. an older worker cannot accept the request as text-only. an unobserved reply does not authorize another dispatch. retirement removes staging without revoking the native file owner. tlc `ee917f6` checked 58 strong states. the paint, retarget, older-worker and retry variants respectively violate `PaintedManifest`, `ExactWriter`, `NoDowngrade`, and `OneDispatch`. the witness reaches retirement. these models abstract content hashes, filesystem operations and native receipt observation. they do not prove native file access or the latency of the desktop.
 
 **`ChildRestage.tla`** begins after a home turn exists but its destination spool is absent or incomplete. an explicit keyed birth refusal offers recovery. the bar must paint the offer before consent. then the client checks the original home, stores, absent claims and exact cache, the destination fences staging against new claims, and continuation rechecks the original turn. tlc `ee917f6` checked 192 strong states. observation-only, early-enter, stale-check, late-claim and changed-home controls violate their named invariants. the witness reaches continuation. this abstracts the exact identity comparisons, the spool's page seals and native input into the other models and live checks.
+
+**`PlainTrust.tla`** separates painted consent, the claimed native grant,
+temporary empty directory, observation, executor binding, layout and open.
+tlc `5a47802` exhausted 221 strong states. early and ancestor grants violate
+`NativeConsent`. stale shape or enrollment violates `HookScope`. a second
+write or executor violates `Once`. the witness reaches an opened layout.
+manifest `skid-bar15-plain-trust-model-5a47802/evidence.sha256`, sha256
+`09de0c59d235f056dc908d6921ecbc55e7a27cd73e2e2ef5415a26be1efa3f38`.
 
 the cumulative check of these models, the close owner and the desktop text,
 focus, request and status models passed 24 strong configs. all 108 weak and
@@ -644,6 +659,28 @@ counted as nonblank, noncomment production lines plus decision arms (`if`, `for`
 
 new code counts against its scope: the defaults and worktrees places. the foreground field has no scope row; cut 3 pays for it within its own diff.
 
+### 10.4 qualification record
+
+the 42-row replay at `a9f10587` with the first skid6 build passed 40.
+the largest of 1,062 timed input samples was 151.2 ms. both failed rows
+lost codex evidence because the new mouse field exposed an inherited
+out-of-order key in tmux's binary-searched format table.
+
+dev-server `03b39d0` sorts the table. its exact mac build passed the
+native pane input and press controls, then the unchanged list and
+six-member close journeys at the same app commit. the source pair still
+needs a full replay. all named fixtures and detached checkouts cleaned up.
+the reopened evidence lives under `~/.local/state/dev-server/evidence`.
+
+| check | reopened receipt sha256 |
+|---|---|
+| rebuilt tmux and held input | `9127dc347109ee05b7f9a7d1346bd73c3ad5596e9fe7abf27b0b5228de8ebc17` |
+| native press | `4752520b94d9ea3bf10cd77e98b0f002bc62921b2501de38f7b5191c541d5ded` |
+| list close | `82654c931f18bbf884fef77497484d89ec66cab268997fbc67005ec3908c5a40` |
+| family close | `4d616c73086e4dbe4843846605eaec672678d056bf7de098c295fc670f0a1015` |
+| native create and clone signal control | `6f0622d334c2e212dbc7c5b9e2579dcf16e4c8d0dfba680faac2f536d6bf2831` |
+| standalone reader body, pane and caret control | `a0c08a88d87c0e50b7d17b8c5ff2a4ad4952e79eff3ef2b6c29ad57ca3dda511` |
+
 ## 11. acceptance
 
 1. outside the transcript's provider questions, no skid question paints anywhere but the three bar rows, at 80×24, 120×40 and 170×36.
@@ -721,8 +758,12 @@ new code counts against its scope: the defaults and worktrees places. the foregr
 - signed codex 0.174.0 cannot condition archive deletion on exact membership.
   do not offer a native destructive grant that the provider cannot enforce.
   app-only deletion has its own exact scope. [counterexample](issues/saved-history-live-controls.md)
-- two claims need a journey: that a same-size `resize-pane` is a tmux no-op, and that no SIGWINCH fires on an unchanged pty size.
-- how a new claude worktree root gets trusted is unclear (`sessions/agent_launch.go:996-1006`). cut 7's red run must show the trust slot covering new roots, or file an issue.
+- a real mac fixture observed SIGWINCH at two changed sizes, none on the
+  same-size `resize-pane`, and none through every sampled native create and
+  clone question. a standalone reader has no separate guest. its check
+  observes the body, pane and caret instead.
+- the fresh plain claude trust slot needs signed mac qualification.
+  [worktree trust](issues/claude-plain-worktree-trust.md)
 - the 750 ms latch assumes the delay before the first autorepeat is under 750 ms. x11's default is 660 ms. idk macOS's default, and its slower settings exceed 750 ms. a slower setting re-opens the held-enter hazard (`BarSlowRepeatWeak`).
 - the quiet interval runs between processing times in `Update`. a stalled update loop can stretch or compress the measured gap between key arrivals.
 - the inventory watch's `pane-program-status` hint (`status_watch.go:49`) fires only on codex status reports (dev-server's `lib/tmux-3.8-skid4.patch`, `input_codex_clear` and `input_osc_7501`). a shell's foreground change waits for the gateway's 2 s tick. a tighter bound needs a tmux patch that fires on a tpgid change, and idk how to detect one without polling.
