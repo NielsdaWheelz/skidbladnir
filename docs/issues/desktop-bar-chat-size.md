@@ -1,10 +1,10 @@
 # chat questions exceed the desktop bar size target
 
-at `7509c69d`, the 65 changed sessionui production go files contain 3,147
-added lines and 2,789 deleted lines since `e1302d69` (the end of the text and
-approvals work). the cut 12 portion since `ac66e6ce` adds 2,185 and deletes
-1,991. these are raw git deltas over whole changed files. they do not prove
-the symbol-level target of 720 lines and 240 arms in desktop-bar §10.3.
+after cut 13 at `b767c3c4`, the 71 changed sessionui production go files
+contain 4,240 added lines and 3,467 deleted lines since `e1302d69` (the end
+of text and approvals work). cuts 12–13 since `ac66e6ce` add 3,332 and delete
+2,723 across 61 files. these are raw deltas, not a measurement of the 720
+line and 240 arm symbol target. the broad scope grew by 773 lines.
 
 the old model, palette, lifecycle and action-confirm grammars are removed.
 remaining growth includes exact reader custody for asynchronous choices,
@@ -16,5 +16,4 @@ work still available to simplify those boundaries.
 resolve by freezing the symbols of the old and new chat chrome and input
 owners, counting nonblank noncomment production lines and decision arms, and
 cutting the measured scope without dropping required owner evidence,
-provider forms, receipt reconciliation or live journeys. recompute after cut
-13.
+provider forms, receipt reconciliation or live journeys.
