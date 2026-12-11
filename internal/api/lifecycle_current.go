@@ -9,7 +9,7 @@ import (
 
 const (
 	CurrentProtocolHeader = "X-Skid-Current"
-	CurrentProtocol       = "current/3"
+	CurrentProtocol       = "current/4"
 	CurrentPageRows       = 128
 	CurrentPageBytes      = 1 << 20
 )
@@ -37,10 +37,10 @@ type CurrentRow struct {
 	Name             string               `json:"name" required:"true"`
 	Group            string               `json:"group,omitempty"`
 	Workspace        string               `json:"workspace,omitempty"`
-	Status           *TerminalStatus      `json:"status,omitempty"`
+	StatusThread     string               `json:"statusThread,omitempty"`
+	StatusObservedAt time.Time            `json:"statusObservedAt,omitzero"`
 	ObservedAt       time.Time            `json:"observed_at" required:"true"`
 	Display          *Session             `json:"display,omitempty"` // cached metadata, never an admission witness
-	ManagedAgent     *Agent               `json:"agent,omitempty"`   // observed writer, outside the durable display
 	Parent           *LiveTarget          `json:"parent,omitempty"`
 	ParentRevision   string               `json:"parentRevision,omitempty"`
 	ParentUnresolved bool                 `json:"parentUnresolved,omitempty"`
@@ -56,6 +56,12 @@ type CurrentFamily struct {
 type currentRowWire CurrentRow
 
 func (r CurrentRow) Valid() bool {
+	if r.StatusThread != "" && (!ValidUUID(r.StatusThread) || r.StatusObservedAt.IsZero()) {
+		return false
+	}
+	if !r.StatusObservedAt.IsZero() && (r.Display == nil || !r.Display.TerminalStatus.Valid()) {
+		return false
+	}
 	if !r.Slot.Valid() || !r.State.Valid() || r.ObservedAt.IsZero() || r.Scope != nil && !r.Scope.Valid() {
 		return false
 	}
@@ -98,7 +104,7 @@ func (r CurrentRow) Valid() bool {
 		}
 		return true
 	}
-	return !r.Detached && r.Display == nil && r.ManagedAgent == nil && r.Parent == nil && r.ParentRevision == "" && !r.ParentUnresolved && r.Status == nil && r.Family == nil
+	return !r.Detached && r.Display == nil && r.Parent == nil && r.ParentRevision == "" && !r.ParentUnresolved && r.Family == nil
 }
 
 func (r CurrentRow) MarshalJSON() ([]byte, error) {

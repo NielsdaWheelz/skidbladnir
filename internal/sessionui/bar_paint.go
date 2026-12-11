@@ -12,6 +12,9 @@ import (
 
 // Escape invisible characters without conflating them with spaces or literal escapes.
 func barValue(text string) string {
+	if !strings.ContainsFunc(text, func(r rune) bool { return r == '\\' || displaytext.ReplacedOnDisplay(r) }) {
+		return text
+	}
 	var out strings.Builder
 	for _, r := range text {
 		if r == '\\' || displaytext.ReplacedOnDisplay(r) {
@@ -76,7 +79,9 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 			if s.kind == textSlot && len(matches) > 0 {
 				keys = appendHint(keys, key{show: "↑↓", label: "suggest"})
 			}
-			caption = s.strip(matches, len(f.options), anchor, width)
+			if f.note == "" && q.said == "" {
+				caption = s.strip(matches, len(f.options), anchor, width)
+			}
 		}
 	} else {
 		status = append(status, span{text: "?"})
@@ -110,7 +115,7 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 }
 
 // Keep the selected option in the strip and give the count its right margin.
-func (s slot) strip(options []barOption, total, anchor, width int) line {
+func (s *slot) strip(options []barOption, total, anchor, width int) line {
 	count := ""
 	if s.query != "" {
 		count = fmt.Sprintf("%d/%d", len(options), total)

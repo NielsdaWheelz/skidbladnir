@@ -41,7 +41,7 @@ func (m *model) blurCloseBar() {
 		m.home = homePending{q.origin}
 		m.fail("window lost focus · question ended")
 	}
-	m.bar = nil
+	m.closeBar()
 }
 
 func (m *model) closeReturnInput(message tea.Msg) (tea.Cmd, bool) {

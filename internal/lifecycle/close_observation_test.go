@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
@@ -66,23 +67,30 @@ func TestImportedObservationUpdatesWithoutAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := sessions.NewCurrentService(store)
-	check := func(observed map[api.SessionBinding]bool, want api.Session) {
+	at := time.Now().UTC()
+	check := func(sample *api.Session, want api.Session) {
 		t.Helper()
-		current.PublishNative(nil, observed)
+		var observations map[api.SessionBinding]sessions.NativeObservation
+		var timestamp time.Time
+		if sample != nil {
+			observations = map[api.SessionBinding]sessions.NativeObservation{admitted.Target.Binding: {Display: *sample}}
+			timestamp = at
+		}
+		current.PublishNative(observations, timestamp)
 		page, err := current.Snapshot(ctx, enrollment, "")
-		if err != nil || len(page.Rows) != 1 || !reflect.DeepEqual(page.Rows[0].Display, &want) {
-			t.Fatalf("observed = %v: rows = %+v, err = %v, want display %+v", observed, page.Rows, err, want)
+		if err != nil || len(page.Rows) != 1 || !reflect.DeepEqual(page.Rows[0].Display, &want) ||
+			!page.Rows[0].StatusObservedAt.Equal(timestamp) {
+			t.Fatalf("sample = %v: rows = %+v, err = %v, want display %+v", sample, page.Rows, err, want)
 		}
 	}
-	unknown := *row.Display
-	unknown.ForegroundUnknown = true
+	unknown := row.Display.WithoutObservation()
 	check(nil, unknown)
 	row.Display.Foreground = "vim"
+	row.Display.TerminalStatus = api.UnknownStatus(api.ReasonProviderUnrecognized)
 	sample(1)
-	observed := map[api.SessionBinding]bool{admitted.Target.Binding: true}
-	check(observed, *row.Display)
+	check(row.Display, *row.Display)
 	check(nil, unknown)
-	check(observed, *row.Display)
+	check(row.Display, *row.Display)
 }
 
 type delayedCloseExit struct {

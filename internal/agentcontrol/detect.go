@@ -26,6 +26,7 @@ const (
 // grammar order. The reason reports how much the screen established.
 type reading struct {
 	source           api.StatusSource
+	reason           api.StatusReason // provider lookup failure or disagreement with the screen
 	activity         api.Activity
 	activityCause    unknownCause // given only when activity is unknown
 	interaction      api.Interaction
@@ -57,7 +58,10 @@ func readProvider(provider agentruntime.Provider, frame tmux.PaneObservation) re
 	switch provider {
 	case agentruntime.ProviderCodex:
 		read := detectCodex(parsed)
-		if frame.Codex == (tmux.CodexPaneStatus{}) {
+		if frame.Codex.Diagnostic != "" {
+			read.rules = append(read.rules, frame.Codex.Diagnostic)
+		}
+		if frame.Codex.Main == "" && frame.Codex.Dialog == "" {
 			return read
 		}
 		read.source = api.SourceCodexPane
@@ -65,8 +69,10 @@ func readProvider(provider agentruntime.Provider, frame tmux.PaneObservation) re
 		switch frame.Codex.Main {
 		case tmux.CodexWorking:
 			read.activity = api.ActivityWorking
+			read.rules = append(read.rules, "codex.pane.working")
 		case tmux.CodexIdle, tmux.CodexDone:
 			read.activity = api.ActivityIdle
+			read.rules = append(read.rules, "codex.pane."+string(frame.Codex.Main))
 		case tmux.CodexError:
 			read.notice = api.NoticeError
 			read.rules = append(read.rules, "codex.pane.error")
@@ -102,5 +108,5 @@ func (read reading) status() api.TerminalStatus {
 	case activityUnknown || interactionUnknown:
 		reason = api.ReasonPartial
 	}
-	return api.TerminalStatus{Activity: read.activity, Interaction: read.interaction, Notice: read.notice, Source: cmp.Or(read.source, api.SourceScreen), Reason: reason}
+	return api.TerminalStatus{Activity: read.activity, Interaction: read.interaction, Notice: read.notice, Source: cmp.Or(read.source, api.SourceScreen), Reason: cmp.Or(read.reason, reason)}
 }

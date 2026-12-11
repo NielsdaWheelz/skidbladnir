@@ -320,13 +320,13 @@ func (m *model) settleBar() {
 	if q := m.bar; q != nil && (q.place == nil || !q.place.current(m) || !m.rail.moving && q.origin != nil && !m.closeOriginCurrent(q.origin) || !m.outerFocused() ||
 		m.rail.err != nil || m.side.popup != popupNone ||
 		m.navOpening != nil || m.rail.waitingReader != nil) {
-		m.bar = nil
+		m.closeBar()
 	}
 	var next barFrame
 	if q := m.bar; q != nil {
 		facts := q.check(m)
 		if facts.ended != nil {
-			m.bar = nil
+			m.closeBar()
 			m.enterUntil = m.now.Add(enterQuiet)
 			if q.origin != nil {
 				m.home = homePending{q.origin}

@@ -27,11 +27,16 @@ func (service *Service) TerminalSend(ctx context.Context, target sessions.Termin
 	if workspace != "" && session.CWD != workspace || !matchesNativeForeground(a, expected) || a.Profile == "" || (a.Provider != agentruntime.ProviderCodex && a.Provider != agentruntime.ProviderClaude) {
 		return api.WriteResult{}, sessions.ErrTerminalTargetChanged
 	}
-	frame, err := service.sessions.ObserveNativeScreen(ctx, session)
+	selected := service.claudeTarget(ctx, session)
+	var roster []claudeEntry
+	if selected.thread != "" {
+		// Admission requires a query started after this send observed its target.
+		roster = readClaudeList(ctx, selected.profile)
+	}
+	read, frame, err := service.readNativeFrame(ctx, session, selected, roster, false)
 	if err != nil {
 		return api.WriteResult{}, err
 	}
-	read := readProvider(a.Provider, frame)
 	switch {
 	case read.interaction != api.InteractionNone && read.interaction != api.InteractionUnknown:
 		return api.WriteResult{}, &TerminalInputBlockedError{"dialog"}
@@ -42,7 +47,7 @@ func (service *Service) TerminalSend(ctx context.Context, target sessions.Termin
 	case initialProfile != "" && (string(a.Profile) != initialProfile || read.activity != api.ActivityIdle || read.notice != ""):
 		return api.WriteResult{}, &TerminalInputBlockedError{"initial_not_ready"}
 	}
-	return terminalWriteResult(service.sessions.SendToNativeComposer(ctx, target, text, workspace, session, frame))
+	return terminalWriteResult(service.sessions.SendToNativeComposer(ctx, target, text, workspace, session, frame, selected.thread))
 }
 
 var ErrReplyUnavailable = errors.New("reply address is unavailable")

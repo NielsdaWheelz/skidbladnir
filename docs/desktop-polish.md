@@ -533,5 +533,6 @@ after the journeys:
 1. physical J0 bytes for cmd+shift+z, cmd+shift+←, ctrl+/ and ctrl+-.
 2. [physical and managed pty acceptance](issues/desktop-polish-live-acceptance.md), including short-draft typing parity.
 3. [child-question file delivery](issues/desktop-paste-file-scope.md) and [the source-size goal](issues/desktop-polish-size.md).
+4. the status bar now owns rename, group, and parent selection. its fields use the shared editor and undoable ctrl+c. [the bar's custody changes still discard text](issues/closers-drop-text.md), and the old lost-draft field was retired with its fold.
 
-on the mac, `81c4311e` passed the full go suite, the temporary desktop journeys, `scripts/check verify host`, and real tmux fixtures for browser cancellation and title transport. `e380568f` passed the signed codex 0.174 writer probe and a 17-sample process/socket audit. the checks and cleanup receipts are in `desktop-polish-acceptance-81c4311e-20261210` and `desktop-polish-signed-writer-e380568f-20261210` under the mac's dev-server evidence directory.
+on the mac, `81c4311e` passed the full go suite, the temporary desktop journeys, `scripts/check verify host`, and real tmux fixtures for browser cancellation and title transport. `e380568f` passed the signed codex 0.174 writer probe and a 17-sample process/socket audit.

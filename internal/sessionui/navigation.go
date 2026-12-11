@@ -225,7 +225,7 @@ func (m *model) chooseView(view selectedView) {
 		return
 	}
 	previous := m.selectedRef()
-	m.bar = nil
+	m.closeBar()
 	m.searchCollapsed = nil
 	m.wantedDecision = nil
 	m.view = view

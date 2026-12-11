@@ -96,6 +96,15 @@ func (m *model) openBar(q *question, place questionPlace) {
 	}
 }
 
+func (m *model) closeBar() {
+	if m.bar == nil {
+		return
+	}
+	m.fieldDrag = nil
+	m.selectField(nil)
+	m.bar = nil
+}
+
 func (m *model) outerFocused() bool {
 	if m.rail.client != nil {
 		return m.rail.state.Focused
@@ -134,9 +143,7 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 		return observed, true
 	}
 	if clicked || k == "f2" || k == "esc" || k == "ctrl+c" {
-		m.bar = nil
-		m.fieldDrag = nil
-		m.selectField(nil)
+		m.closeBar()
 		if clicked || k == "f2" {
 			return observed, false
 		}
@@ -186,7 +193,7 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 			q.said = ""
 			break
 		}
-		m.bar = nil
+		m.closeBar()
 		return tea.Batch(observed, q.perform(m)), true
 	}
 	return observed, true

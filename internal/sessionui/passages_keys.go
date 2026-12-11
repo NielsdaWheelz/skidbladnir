@@ -29,6 +29,9 @@ func (p *passageView) cancelComposer() tea.Cmd {
 		p.note = false
 		return nil
 	}
+	if offer, ok := p.stopOffer(); ok {
+		return p.stopCurrentOffer(offer)
+	}
 	if p.latest.CurrentRoot != "" {
 		if offer, ok := p.stopOffer(); ok {
 			return p.stopCurrentOffer(offer)

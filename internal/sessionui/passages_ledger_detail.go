@@ -69,7 +69,7 @@ func (p *passageView) openLedgerDetail(section ledgerSection) tea.Cmd {
 	if r.block.ID == "" {
 		return nil
 	}
-	p.detail = &passageDetail{ledger: r, conversation: r.scope.conversation, epoch: r.scope.epoch}
+	p.detail = &passageDetail{ledger: r, conversation: scope.conversation, epoch: scope.epoch}
 	return nil
 }
 

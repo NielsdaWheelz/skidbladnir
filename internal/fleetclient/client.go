@@ -19,6 +19,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	"github.com/coder/websocket"
 )
@@ -72,9 +73,6 @@ func success(value any) Result {
 }
 
 type Client struct {
-	// LegacyStatus selects v0.38 status for existing CLI JSON consumers.
-	// Set it before using the client.
-	LegacyStatus    bool
 	triageSync      atomic.Bool
 	quotaLocal      fleet.Local
 	routeGeneration uint64
@@ -483,14 +481,8 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 func (client *Client) info(ctx context.Context, resolved resolved, request Request) Result {
 	explain := request.Explain
 	observed := resolved.observed
-	if observed.Session.Connection != nil {
-		rows := []Session{observed.Session}
-		client.EnrichContexts(ctx, rows, nil)
-		observed.Session = rows[0]
-	} else {
-		current := Row{Label: observed.Label, Machine: observed.Machine, Session: observed.Session}.Current()
-		observed.Session.Execution = &current
-	}
+	live, _ := observed.Session.ManagedLiveTarget()
+	binding, managed := live.Binding.(api.ManagedBinding)
 	if explain {
 		// The explained status replaces the inventory's, so the printed
 		// status and its evidence come from one sample. The inspect
@@ -501,11 +493,52 @@ func (client *Client) info(ctx context.Context, resolved resolved, request Reque
 			return inspected
 		}
 		value := inspected.Value.(api.Inspect)
-		observed.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if managed {
+			review := value.Review
+			if review == nil || review.Target.Account != binding.Account.Scope() || review.Target.Thread != binding.Conversation ||
+				review.Epoch != "" && review.Epoch != binding.Epoch {
+				return Failed("ReviewStale", "not_sent")
+			}
+			observed.Session.Agent = nil
+			observed.Session.Selection = sessionselection.Selection{}
+			if review.Epoch == binding.Epoch {
+				fg := review.Target.Foreground
+				label := review.Target.Profile
+				for _, profile := range observed.Profiles {
+					if profile.Key == review.Target.Profile && profile.Provider == fg.Provider {
+						label = profile.Label
+						break
+					}
+				}
+				observed.Session.Agent = &Agent{Provider: fg.Provider, PID: fg.PID, StartIdentity: fg.StartIdentity, Profile: review.Target.Profile, Label: label}
+			}
+		}
+		if !managed {
+			observed.Session.Agent = nil
+			observed.Session.Selection = sessionselection.Selection{}
+			if a := value.Agent; a != nil {
+				observed.Session.Agent = &Agent{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity, Profile: a.Profile, Label: a.Label}
+				observed.Session.Selection = a.Selection
+			}
+		}
+		now := time.Now().UTC()
+		observed.ObservedAt = now.Format(time.RFC3339Nano)
+		observed.Session.StatusObservedAt = time.Time{}
+		if value.TerminalStatus.Source != api.SourceUnavailable {
+			observed.Session.StatusObservedAt = now
+		}
 		observed.Session.TerminalStatus, observed.Diagnostics = value.TerminalStatus, value.Diagnostics
 	}
+	if observed.Session.Connection != nil {
+		rows := []Session{observed.Session}
+		client.EnrichContexts(ctx, rows, nil)
+		observed.Session = rows[0]
+	} else {
+		current := Row{Label: observed.Label, Machine: observed.Machine, Session: observed.Session}.Current()
+		observed.Session.Execution = &current
+	}
 	if observed.Session.Open.Kind == "managed" {
-		if view, err := client.managedView(ctx, resolved.ref, nil, ""); err == nil {
+		if view, err := client.managedView(ctx, resolved.ref, nil, binding.Epoch); err == nil {
 			if request.UsageLimits {
 				target := view.Target
 				in := api.ReviewPageRequest{
@@ -814,9 +847,7 @@ func (client *Client) openBoundResponse(ctx context.Context, target peer, operat
 		request.Header.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
 		request.Header.Set(api.CurrentProtocolHeader, api.CurrentProtocol)
 	}
-	if !client.LegacyStatus {
-		request.Header.Set(api.StatusProtocolHeader, api.ScreenStatusProtocol)
-	}
+	request.Header.Set(api.StatusProtocolHeader, api.ScreenStatusProtocol)
 	if reader != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

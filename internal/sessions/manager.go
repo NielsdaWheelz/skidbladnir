@@ -214,7 +214,7 @@ func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample,
 		session.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
 		rows = append(rows, session)
 	}
-	return NativeSample{ObservedAt: time.Now().UTC(), Sessions: rows, capture: capture, owners: owners}, nil
+	return NativeSample{ObservedAt: time.Now(), Sessions: rows, capture: capture, owners: owners}, nil
 }
 
 func classifyForeground(fg *processinfo.Observation, root processinfo.PID, shells map[string]struct{}) (string, bool) {

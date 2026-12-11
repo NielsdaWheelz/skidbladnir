@@ -34,6 +34,7 @@ func sameAnswerConversation(original, current api.ReviewTarget) bool {
 }
 
 func (p *passageView) focusMessageQuestion(prompt api.MessageQuestion, target api.ReviewTarget, epoch string) {
+	p.browser.selectField(nil)
 	p.answer, p.answerTarget, p.answerEpoch = &prompt, target, epoch
 	p.answerTop, p.answerField = -1, 0
 	p.answerInputs = make([]field, len(prompt.Fields))
@@ -97,7 +98,7 @@ func (p *passageView) settleAnswer(result passageAnswerResult) {
 	failed := true
 	if result.err == nil && receipt.Valid() && receipt.QuestionID == a.QuestionID && receipt.ActionID == id && receipt.Epoch == a.Answer.Epoch {
 		a.Status = receipt.State
-		notice = messageQuestionStatus(string(receipt.State))
+		notice = messageQuestionStatus(receipt.State)
 		failed = receipt.State == api.MessageQuestionRefused || receipt.State == api.MessageQuestionUnknown
 		switch receipt.State {
 		case api.MessageQuestionClaimed, api.MessageQuestionQueued, api.MessageQuestionUnknown:
@@ -145,7 +146,15 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 	case attachmentChord:
 		if p.questionAllowsFiles() {
 			p.openMessageQuestionFiles()
+		} else {
+			p.fail("files unavailable for this question")
 		}
+		return nil
+	case "pgup":
+		p.answerTop = max(0, p.answerTop-max(1, p.height/2-1))
+		return nil
+	case "pgdown":
+		p.answerTop += max(1, (p.height-8)/2)
 		return nil
 	case imagePasteChord:
 		return p.pasteClipboardImage()
@@ -165,13 +174,4 @@ func (p *passageView) cancelPending() tea.Cmd {
 		err := p.client.Review(p.ctx, p.ref.Machine, http.MethodDelete, path, input, nil)
 		return passageControlAnswer{operation, p, err}
 	}
-}
-
-func (p *passageView) retryPending() tea.Cmd {
-	page := p.latest
-	if !p.candidatePage() || page.Target == nil || page.Editor == nil || page.Editor.Pending == "" || page.Editor.PendingClaimed || p.local.Delivery != nil {
-		return nil
-	}
-	p.fail("check delivery " + page.Editor.Pending + " before sending again")
-	return nil
 }

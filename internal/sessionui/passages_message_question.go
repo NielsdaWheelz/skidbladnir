@@ -24,37 +24,33 @@ func (p *passageView) messageQuestionWritable() bool {
 		p.answerAttempt() == nil && (p.currentMessageQuestion() || p.latest.Activity == "offline" || p.latestFailure == "offline")
 }
 
-func messageQuestionStatus(state string) string {
+func messageQuestionStatus(state api.MessageQuestionState) string {
 	switch state {
-	case "claimed":
+	case api.MessageQuestionClaimed:
 		return "sending answers"
-	case "queued":
+	case api.MessageQuestionQueued:
 		return "answer queued"
-	case "superseded":
+	case api.MessageQuestionSuperseded:
 		return "answer edited before sending"
-	case "removed":
+	case api.MessageQuestionRemoved:
 		return "answer removed from queue"
-	case "sent":
+	case api.MessageQuestionSent:
 		return "answer sent"
-	case "dismissed":
+	case api.MessageQuestionDismissed:
 		return "dismissed without answering"
-	case "refused":
+	case api.MessageQuestionRefused:
 		return "answer not sent"
 	default:
 		return "check status"
 	}
 }
 
-func questionQueueChanged(state string) bool {
-	return state == "superseded" || state == "removed"
-}
-
 func messageQuestionCardLabel(q *api.MessageQuestion) string {
 	if q.Status == "" {
 		return "optional question"
 	}
-	label := messageQuestionStatus(string(q.Status))
-	if q.Status == "refused" && q.Reason != "" {
+	label := messageQuestionStatus(q.Status)
+	if q.Status == api.MessageQuestionRefused && q.Reason != "" {
 		label += " · " + q.Reason
 	}
 	return label
@@ -110,6 +106,9 @@ func (p *passageView) messageQuestionKey(key tea.KeyPressMsg) tea.Cmd {
 		if key.String() == "ctrl+p" {
 			next = max(0, p.answerField-1)
 		}
+		if next == p.answerField {
+			return nil
+		}
 		d.Field = next
 		if !writable || p.saveQuestion(d) {
 			p.answerField, p.answerTop = next, 0
@@ -125,7 +124,7 @@ func (p *passageView) messageQuestionKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 
 	v := &d.Fields[p.answerField]
-	if v.Choice == -1 || key.Text != "" {
+	if k := key.String(); k != "enter" && k != "tab" && (v.Choice == -1 || key.Text != "") {
 		if input, command := p.editMessageQuestion(d, key); input.handled && input.edge == 0 {
 			return command
 		}
@@ -135,6 +134,9 @@ func (p *passageView) messageQuestionKey(key tea.KeyPressMsg) tea.Cmd {
 		// Free text is always available. Arrows cycle through the offered
 		// choices and back to the user's existing text.
 		n := len(field.Choices) + 1
+		if n == 1 {
+			return nil
+		}
 		if key.String() == "down" {
 			v.Choice = (v.Choice+2)%n - 1
 		} else {
@@ -264,19 +266,20 @@ func (p *passageView) messageQuestionPanel() *passagePanel {
 		add(wrapped(q.Message, p.textW))
 	}
 	if !writable {
+		attempt := p.answerAttempt()
 		switch {
 		case p.answerBusy != "":
 			status = "working…"
-		case p.answerAttempt() != nil:
-			if questionQueueChanged(string(q.Status)) {
+		case attempt != nil:
+			if q.Status == api.MessageQuestionSuperseded || q.Status == api.MessageQuestionRemoved {
 				status = messageQuestionCardLabel(q)
 			} else if status == "" {
-				status = messageQuestionStatus(string(p.answerAttempt().Status))
+				status = messageQuestionStatus(attempt.Status)
 			}
 			hints = append([]string{"r check status"}, hints...)
 		case status == "" && q.Status != "":
 			status = messageQuestionCardLabel(q)
-			if q.Status == "claimed" || q.Status == "queued" || q.Status == "unknown" {
+			if q.Status == api.MessageQuestionClaimed || q.Status == api.MessageQuestionQueued || q.Status == api.MessageQuestionUnknown {
 				hints = append([]string{"r check status"}, hints...)
 			}
 		case status == "" && q.Reason != "":

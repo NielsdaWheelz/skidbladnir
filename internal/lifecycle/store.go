@@ -365,7 +365,7 @@ func (s *Store) ReadLiveRows(ctx context.Context) (revision uint64, rows []LiveR
 }
 
 func (s *Store) readLiveRows(ctx context.Context, tx *sql.Tx) (rows []LiveRow, result error) {
-	query, err := tx.QueryContext(ctx, `SELECT id,phase,binding,name,group_name,workspace,status,display,observed_at,COALESCE(recovery_slot,'')
+	query, err := tx.QueryContext(ctx, `SELECT id,phase,binding,name,group_name,workspace,display,observed_at,COALESCE(recovery_slot,'')
 		FROM instance WHERE phase IN ('active','closing') ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -373,20 +373,15 @@ func (s *Store) readLiveRows(ctx context.Context, tx *sql.Tx) (rows []LiveRow, r
 	defer func() { result = errors.Join(result, query.Close()) }()
 	for query.Next() {
 		var row LiveRow
-		var binding, status, display []byte
+		var binding, display []byte
 		var observed int64
-		if err := query.Scan(&row.Target.Address.Instance, &row.Phase, &binding, &row.Name, &row.Group, &row.Workspace, &status, &display, &observed, &row.SessionID); err != nil {
+		if err := query.Scan(&row.Target.Address.Instance, &row.Phase, &binding, &row.Name, &row.Group, &row.Workspace, &display, &observed, &row.SessionID); err != nil {
 			return nil, err
 		}
 		row.Target.Address.Enrollment, row.Target.Address.Host = s.enrollment, s.host
 		row.Target.Binding, err = api.DecodeSessionBinding(binding)
 		if err != nil {
 			return nil, err
-		}
-		if status != nil {
-			if err := json.Unmarshal(status, &row.Status); err != nil {
-				return nil, err
-			}
 		}
 		if display != nil {
 			if err := json.Unmarshal(display, &row.Display); err != nil {

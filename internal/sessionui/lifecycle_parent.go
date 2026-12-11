@@ -107,7 +107,7 @@ func (m *model) onParentRead(msg parentReadMsg) {
 		}
 		return
 	}
-	m.bar = nil
+	m.closeBar()
 	m.enterUntil = m.now.Add(enterQuiet)
 	switch {
 	case msg.err != nil:

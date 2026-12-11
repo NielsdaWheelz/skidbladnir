@@ -35,26 +35,25 @@ func (s *Store) ReconcileCurrentNative(ctx context.Context, previous uint64, obs
 		}
 		for _, row := range observations {
 			binding, bindingErr := api.EncodeSessionBinding(row.Target.Binding)
-			status, statusErr := api.EncodeJSON(row.Status)
 			display, displayErr := api.EncodeJSON(row.Display)
-			if err := errors.Join(bindingErr, statusErr, displayErr); err != nil {
+			if err := errors.Join(bindingErr, displayErr); err != nil {
 				return err
 			}
 			observed := row.ObservedAt.UnixMilli()
-			if _, err := tx.ExecContext(ctx, `UPDATE instance SET name=?,group_name=?,workspace=?,status=?,display=?,observed_at=?
+			if _, err := tx.ExecContext(ctx, `UPDATE instance SET name=?,group_name=?,workspace=?,display=?,observed_at=?
 				WHERE binding=? AND phase IN ('active','closing') AND
-				(name!=? OR group_name!=? OR workspace!=? OR status IS NOT ? OR display IS NOT ? OR observed_at<?)`,
-				row.Name, row.Group, row.Workspace, status, display, observed, binding,
-				row.Name, row.Group, row.Workspace, status, display, observed-30_000); err != nil {
+				(name!=? OR group_name!=? OR workspace!=? OR display IS NOT ? OR observed_at<?)`,
+				row.Name, row.Group, row.Workspace, display, observed, binding,
+				row.Name, row.Group, row.Workspace, display, observed-30_000); err != nil {
 				return err
 			}
 			if _, imported := row.Target.Binding.(api.ImportedBinding); !imported || row.UpdateOnly {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO instance(id,phase,binding,name,group_name,workspace,status,display,observed_at)
-				SELECT ?, 'active', ?, ?, ?, ?, ?, ?, ?
+			if _, err := tx.ExecContext(ctx, `INSERT INTO instance(id,phase,binding,name,group_name,workspace,display,observed_at)
+				SELECT ?, 'active', ?, ?, ?, ?, ?, ?
 				WHERE NOT EXISTS(SELECT 1 FROM instance WHERE binding=?)
-				ON CONFLICT DO NOTHING`, api.NewUUID(), binding, row.Name, row.Group, row.Workspace, status, display, observed, binding); err != nil {
+				ON CONFLICT DO NOTHING`, api.NewUUID(), binding, row.Name, row.Group, row.Workspace, display, observed, binding); err != nil {
 				return err
 			}
 		}

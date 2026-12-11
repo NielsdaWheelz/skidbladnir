@@ -188,6 +188,18 @@ func (p *passageView) commands() []passageCommand {
 		add("save-feedback", "save Codex feedback zip", p.feedbackAvailable(scope, false), func() tea.Cmd { return p.openTranscript("feedback") })
 	}
 	add("model", "model and effort", main, p.openModel)
+	if editable && p.work == nil {
+		context := p.contextToggle()
+		if context.id != "" {
+			list = append(list, passageCommand{id: "context-mode/" + context.id + "/" + context.label(), name: "context-mode",
+				label: context.label(), owner: "skid", run: func(string) tea.Cmd {
+					if p.contextToggle() == context {
+						p.setContextMode(context.mode)
+					}
+					return nil
+				}})
+		}
+	}
 	add("tasks", "tasks", main, p.openTasks)
 	add("tools", "tools and settings", main, p.openTools)
 	add("changes", "all changes", p.canReadDiff("workspace-diff"), func() tea.Cmd { return p.openPassageDiff("workspace-diff", api.ReviewWork{}) })
@@ -331,8 +343,15 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			}
 			return true, p.openTranscriptMatch(p.transcript.index + by)
 		}
+	case compactChord:
+		if p.focus == passageEditor && p.child == nil && p.answer == nil {
+			if context := p.contextToggle(); context.id != "" {
+				p.setContextMode(context.mode)
+				return true, nil
+			}
+		}
 	case withdrawChord:
-		if p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed {
+		if p.focus == passageEditor && p.child == nil && p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed {
 			return true, p.cancelPending()
 		}
 	case imagePasteChord:
@@ -341,4 +360,51 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		}
 	}
 	return false, nil
+}
+
+type contextToggle struct {
+	mode toggle
+	id   string
+}
+
+func (p *passageView) contextToggle() contextToggle {
+	var mode toggle
+	switch c := p.composerContract().(type) {
+	case contractEmpty:
+		mode = c.toggle
+	case contractReady:
+		mode = c.toggle
+	case contractBlocked:
+		mode = c.toggle
+	}
+	switch mode {
+	case toggleKeepFullHistory, toggleCompactFirst:
+		return contextToggle{mode, p.latest.ResumeCompaction.Item}
+	case toggleCancelFresh:
+		return contextToggle{mode, p.freshArm().id}
+	default:
+		return contextToggle{}
+	}
+}
+
+func (c contextToggle) label() string {
+	switch c.mode {
+	case toggleKeepFullHistory:
+		return "keep full history"
+	case toggleCompactFirst:
+		return "compact first"
+	case toggleCancelFresh:
+		return "cancel fresh context"
+	}
+	return ""
+}
+
+func (p *passageView) setContextMode(mode toggle) {
+	switch mode {
+	case toggleKeepFullHistory, toggleCompactFirst:
+		p.answerCompaction(mode == toggleKeepFullHistory)
+	case toggleCancelFresh:
+		p.disarmFresh(p.freshArm())
+		p.sendAfterEdit = nil
+	}
 }

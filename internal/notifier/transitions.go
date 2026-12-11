@@ -26,6 +26,7 @@ type record struct {
 	Key                  fleetclient.Reference `json:"key"`
 	NativeOpenRef        string                `json:"-"` // only while this observer knows how the episode was captured
 	Foreground           *attention.Foreground `json:"foreground,omitempty"`
+	Scope                string                `json:"scope,omitempty"`
 	ParentRevision       string                `json:"parentRevision,omitempty"`
 	Phase                phase                 `json:"phase"`
 	ReadyGeneration      int64                 `json:"readyGeneration"`
@@ -44,6 +45,9 @@ type cause struct {
 
 // valid checks records read from disk, including causes from the screen observer.
 func (r record) valid() bool {
+	if r.Scope != "" && !api.ValidUUID(r.Scope) {
+		return false
+	}
 	if r.Phase != quiet && r.Phase != armed && r.Phase != ready && r.Phase != baseline {
 		return false
 	}
@@ -98,7 +102,7 @@ func idle(status api.TerminalStatus) bool {
 }
 
 func terminalSource(source api.StatusSource) bool {
-	return source == api.SourceTerminal || source == api.SourceScreen || source == api.SourceCodexPane
+	return source == api.SourceTerminal || source == api.SourceScreen || source == api.SourceCodexPane || source == api.SourceClaude
 }
 
 func (c cause) text() string {
@@ -131,22 +135,25 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 	}
 	clickTarget := nativeOpenRef(session)
 	foreground := fleetclient.NotificationForeground(session)
-	status := session.TerminalStatus
+	status, scope := session.TerminalStatus, session.StatusThread
+	if live, ok := session.ManagedLiveTarget(); ok {
+		scope = live.Binding.(api.ManagedBinding).Epoch
+	}
 	terminal := terminalSource(status.Source)
 	// A session can leave the root and return between two inventory reads.
 	// Only a replacement foreground within this same clear can end its baseline.
 	sameRevision := present && previous.ParentRevision == session.Revision
 	if session.Revision != "" && session.Revision != api.BaseParentRevision && (!sameRevision || previous.Phase == baseline) {
 		replaced := sameRevision && previous.Foreground != nil && foreground != nil &&
-			!attention.SameForeground(previous.Foreground, foreground)
+			(!attention.SameForeground(previous.Foreground, foreground) || scope != "" && previous.Scope != scope)
 		if !replaced {
-			next := record{Key: ref, NativeOpenRef: clickTarget, Foreground: foreground, Phase: baseline, ParentRevision: session.Revision}
+			next := record{Key: ref, NativeOpenRef: clickTarget, Foreground: foreground, Scope: scope, Phase: baseline, ParentRevision: session.Revision}
 			// A clean sample or a proven replacement ends the baseline. A
 			// sampling gap alone cannot forget the old foreground.
 			if terminal && (foreground == nil || idle(status)) {
 				next.Phase = quiet
 			} else if foreground == nil && sameRevision {
-				next.Foreground = previous.Foreground
+				next.Foreground, next.Scope = previous.Foreground, previous.Scope
 			}
 			return next, true
 		}
@@ -154,8 +161,8 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 	identityKnown := foreground != nil || session.Connection != nil || terminal
 	// A new binding or enrollment cannot inherit an earlier attention episode.
 	sameTarget := clickTarget == "" || previous.NativeOpenRef == "" || clickTarget == previous.NativeOpenRef
-	same := present && previous.Key == ref && sameTarget && (!identityKnown || attention.SameForeground(previous.Foreground, foreground))
-	next := record{Key: ref, NativeOpenRef: clickTarget, Foreground: foreground, Phase: quiet, ParentRevision: session.Revision}
+	same := present && previous.Key == ref && sameTarget && (scope == "" || scope == previous.Scope) && (!identityKnown || attention.SameForeground(previous.Foreground, foreground))
+	next := record{Key: ref, NativeOpenRef: clickTarget, Foreground: foreground, Scope: scope, Phase: quiet, ParentRevision: session.Revision}
 	if same {
 		next = previous
 		next.ParentRevision = session.Revision
