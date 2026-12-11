@@ -79,7 +79,7 @@ func processSockets(pid int) ([]socket, error) {
 	return result, nil
 }
 
-func terminate(pid int, verify func() bool) string {
+func terminate(pid int, verify func() bool) (refusal string) {
 	fd, err := unix.PidfdOpen(pid, 0)
 	if err != nil {
 		return "cannot verify process identity"
@@ -91,5 +91,5 @@ func terminate(pid int, verify func() bool) string {
 	if unix.PidfdSendSignal(fd, unix.SIGTERM, nil, 0) != nil {
 		return "could not signal the selected process"
 	}
-	return "stop requested"
+	return ""
 }
