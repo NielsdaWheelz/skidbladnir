@@ -216,6 +216,7 @@ func (p *passageView) commands() []passageCommand {
 	add("stash", "prompt stash", p.stashCommandAvailable(), func() tea.Cmd { return p.promptStash(true) })
 	add("visibility", "visibility", chat && p.latest.Conversation != nil && p.latest.Lifecycle != nil, p.openVisibility)
 	add("queue", "queued inputs", main, p.openQueue)
+	add("waiting", "waiting for you", len(p.waitingRequests()) != 0, p.askWaiting)
 	add("history", "prompt history", main && !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability), p.openInputHistory)
 	if p.local.Switch != nil {
 		add("switch", "check provider switch", true, p.openSwitch)

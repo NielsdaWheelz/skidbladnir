@@ -29,6 +29,10 @@ type pendingHit struct {
 	choice int
 }
 
+func (p *passageView) pendingID(kind pendingKind, id string) pendingID {
+	return pendingID{kind: kind, id: id, scope: p.latest.Epoch}
+}
+
 func (p *passageView) pendingHidden() bool {
 	return p.child != nil || p.window.WorkID != "" || p.window.WorkInspection != nil
 }
@@ -48,12 +52,12 @@ func (p *passageView) pendingRows() (rows, queued, tasks []pendingRow, moreQueue
 	}
 	requests := p.openCardRequests()
 	for i, request := range requests {
-		rows = append(rows, pendingRow{id: pendingID{kind: pendingRequest, id: request.Handle},
+		rows = append(rows, pendingRow{id: p.pendingID(pendingRequest, request.Handle),
 			card: p.requestCard(request, i, len(requests))})
 	}
 	if p.pendingPageCurrent() {
 		for _, question := range p.latest.Awaiting.MessageQuestions {
-			rows = append(rows, pendingRow{id: pendingID{kind: pendingMessageQuestion, id: question.ID}, card: p.questionCard(question)})
+			rows = append(rows, pendingRow{id: p.pendingID(pendingMessageQuestion, question.ID), card: p.questionCard(question)})
 		}
 		target := *p.latest.Target
 		offers := p.latest.AvailableActions
@@ -68,21 +72,19 @@ func (p *passageView) pendingRows() (rows, queued, tasks []pendingRow, moreQueue
 		}
 		for _, w := range p.latest.Work {
 			id := pendingID{id: w.ID, scope: p.latest.Epoch}
-			if w.Kind == "question" && w.State == "waiting" {
-				if offer, ok := offer("workflows.answer", w.ID); ok && offer.Reason == "" && actionFormSupported(offer) {
-					id.kind = pendingWorkflow
-					rows = append(rows, pendingRow{
-						id: id, label: "? " + offer.Label,
-						actions: []pendingAction{{"enter", "answer", func() tea.Cmd {
-							cmd := p.openOfferedAction(offer)
-							if p.work != nil {
-								p.work.formOnly = true
-							}
-							return cmd
-						}}},
-					})
-					continue
-				}
+			if offer, ok := pendingWorkflowOffer(offers, w); ok {
+				id.kind = pendingWorkflow
+				rows = append(rows, pendingRow{
+					id: id, label: "? " + offer.Label,
+					actions: []pendingAction{{"enter", "answer", func() tea.Cmd {
+						cmd := p.openOfferedAction(offer)
+						if p.work != nil {
+							p.work.formOnly = true
+						}
+						return cmd
+					}}},
+				})
+				continue
 			}
 			switch {
 			case queuedWorkKind(w.Kind):
@@ -127,6 +129,92 @@ func (p *passageView) pendingRows() (rows, queued, tasks []pendingRow, moreQueue
 	return p.appendRecoveryRows(rows), queued, tasks,
 		pendingOverflow(queued, pendingMoreQueue, "queued inputs", p.openQueue),
 		pendingOverflow(tasks, pendingMoreTasks, "tasks", p.openTasks)
+}
+
+func pendingWorkflowOffer(offers []api.ReviewAvailableAction, work api.ReviewWork) (api.ReviewAvailableAction, bool) {
+	if work.Kind == "question" && work.State == "waiting" {
+		for _, offer := range offers {
+			if offer.Operation == "workflows.answer" && offer.Target == work.ID {
+				return offer, offer.Reason == "" && actionFormSupported(offer)
+			}
+		}
+	}
+	return api.ReviewAvailableAction{}, false
+}
+
+type waitingRequest struct {
+	id    pendingID
+	label string
+}
+
+func (p *passageView) waitingRequests() []waitingRequest {
+	if p.pendingHidden() || !p.pendingPageCurrent() || p.local.Switch != nil {
+		return nil
+	}
+	var rows []waitingRequest
+	add := func(kind pendingKind, id, label string) {
+		rows = append(rows, waitingRequest{p.pendingID(kind, id), ansi.Truncate(displaytext.SingleLine(label), 54, "…")})
+	}
+	for _, request := range p.latest.Awaiting.Requests {
+		add(pendingRequest, request.Handle, request.Display.Summary)
+	}
+	for _, question := range p.latest.Awaiting.MessageQuestions {
+		add(pendingMessageQuestion, question.ID, question.Message)
+	}
+	for _, work := range p.latest.Work {
+		if offer, ok := pendingWorkflowOffer(p.latest.AvailableActions, work); ok {
+			add(pendingWorkflow, work.ID, offer.Label)
+		}
+	}
+	return rows
+}
+
+func (p *passageView) askWaiting() tea.Cmd {
+	if len(p.waitingRequests()) == 0 {
+		p.fail("no request is waiting here")
+		return nil
+	}
+	target, epoch := *p.latest.Target, p.latest.Epoch
+	q := &question{verb: "open", slot: &slot{}}
+	var selected pendingID
+	q.check = func(*model) barFacts {
+		if !p.workScope(target, epoch) {
+			return barFacts{ended: statusFailure{"request writer changed"}}
+		}
+		rows := p.waitingRequests()
+		if len(rows) == 0 {
+			return barFacts{ended: statusFailure{"no request is waiting here"}}
+		}
+		counts := make(map[string]int, len(rows))
+		for _, row := range rows {
+			counts[row.label]++
+		}
+		f := barFacts{}
+		for _, row := range rows {
+			label := row.label
+			if counts[label] > 1 {
+				label = ansi.Truncate(label, 31, "…") + " #" + row.id.id
+			}
+			f.options = append(f.options, barOption{key: strconv.Itoa(int(row.id.kind)) + ":" + row.id.id, label: label})
+		}
+		if q.slot.selected.key == "" && q.slot.query == "" {
+			q.slot.selected = f.options[0]
+		}
+		if at := q.slot.index(f.options); at >= 0 {
+			selected = rows[at].id
+		} else if q.slot.selected.key != "" {
+			return barFacts{ended: statusFailure{"selected request is no longer waiting"}}
+		} else {
+			f.why = "choose an open request"
+		}
+		return f
+	}
+	q.perform = func(*model) tea.Cmd {
+		p.readerFocus = readerFocus{focus: passagePending, item: selected}
+		return nil
+	}
+	p.askInBar(q)
+	return nil
 }
 
 func pendingOverflow(group []pendingRow, kind pendingKind, label string, open func() tea.Cmd) *pendingRow {

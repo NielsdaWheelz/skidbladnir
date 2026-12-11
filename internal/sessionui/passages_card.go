@@ -83,7 +83,7 @@ func (c passageRequestCard) surface(pick int) requestCardSurface {
 }
 
 func (p *passageView) requestCard(request api.Request, index, total int) pendingCard {
-	id := pendingID{kind: pendingRequest, id: request.Handle, scope: p.latest.Epoch}
+	id := p.pendingID(pendingRequest, request.Handle)
 	c := passageRequestCard{request: request, owner: id, receipt: p.requestFailure[request.Handle]}
 	if total > 1 {
 		c.position = fmt.Sprintf("%d of %d", index+1, total)
