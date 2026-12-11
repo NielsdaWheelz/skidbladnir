@@ -42,14 +42,14 @@ func (m *model) askSavedOptions(p *conversationPicker, verb string, options []sa
 }
 
 func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
-	l := p.lifecycle
-	if l == nil || !m.savedDetailCurrent(p) {
+	l, target := p.lifecycle, p.target
+	if l == nil || target == nil || !m.savedDetailCurrent(p) {
 		return nil
 	}
 	if l.problem != "" {
 		m.fail(l.problem)
 	}
-	if l.id != "" || l.current == nil {
+	if l.id != "" || l.current == nil || l.problem != "" {
 		return m.askSavedOptions(p, "visibility", []savedOption{
 			{key{label: "check again", act: func(*model) tea.Cmd { return l.send(nil) }}, "check"},
 		})
@@ -67,26 +67,35 @@ func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
 	for i, item := range items {
 		choices[i] = barOption{key: item.change.Operation, label: item.label}
 	}
-	q := &question{verb: "visibility", slot: &slot{selected: choices[0]}}
-	q.check = func(m *model) barFacts {
-		if !m.savedDetailCurrent(p) || p.lifecycle != l || l.current != r {
+	const deletion = "app history and side chats · native history kept"
+	factsFor := func(m *model, deleting bool) barFacts {
+		if !m.savedDetailCurrent(p) || p.target != target || p.lifecycle != l ||
+			l.current != r || l.busy || l.id != "" || l.problem != "" {
 			return barFacts{ended: statusFailure{"conversation changed · choose it again"}}
 		}
-		if why := cmp.Or(p.host.refusal(m), m.savedScopeProblem(p.scope)); why != "" {
+		if why := cmp.Or(l.host.refusal(m), m.savedScopeProblem(target.scope)); why != "" {
 			return barFacts{ended: statusFailure{why}}
 		}
-		facts := barFacts{subject: cmp.Or(r.Title, p.target.title()) + " on " + p.scope.machine, options: choices}
-		q.destructive = q.slot.selected.key == "delete"
-		if q.slot.selected.key == "undo" && !slices.EqualFunc(undo, m.triage.lastGroup(), func(a, b triageAction) bool { return a.id == b.id }) {
-			facts.why = "reversible change expired · choose again"
-		}
-		if q.destructive {
-			now := m.currentSaved(*p.target)
-			if p.anchor.kind == browserSaved && (now == nil || !savedDeleteSame(p.target.row, now.row)) {
+		if deleting && p.anchor.kind == browserSaved {
+			now := m.currentSaved(*target)
+			if now == nil || !savedDeleteSame(target.row, now.row) {
 				return barFacts{ended: statusFailure{"saved history changed · choose it again"}}
 			}
-			facts.note = "app history and side chats · native history kept"
-			facts.evidence = []string{facts.note}
+		}
+		return barFacts{subject: cmp.Or(r.Title, target.title()) + " on " + target.scope.machine}
+	}
+	q := &question{verb: "visibility", slot: &slot{selected: choices[0]}}
+	q.check = func(m *model) barFacts {
+		deleting := q.slot.selected.key == "delete"
+		facts := factsFor(m, deleting)
+		facts.options = choices
+		q.verb = "visibility"
+		if deleting {
+			q.verb = "review"
+			facts.note = deletion
+		}
+		if q.slot.selected.key == "undo" && !slices.EqualFunc(undo, m.triage.lastGroup(), func(a, b triageAction) bool { return a.id == b.id }) {
+			facts.why = "reversible change expired · choose again"
 		}
 		if q.slot.index(choices) < 0 {
 			facts.why = "choose an available action"
@@ -98,6 +107,16 @@ func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
 		switch change.Operation {
 		case "undo":
 			return m.triage.reverse(m.ctx, m.client)
+		case "delete":
+			m.ask(&question{verb: "delete", destructive: true, check: func(m *model) barFacts {
+				facts := factsFor(m, true)
+				facts.evidence = []string{"#" + shortID(l.thread) + " · " + deletion}
+				if p.live != nil {
+					facts.why = "close this session and wait for confirmed retirement first"
+				}
+				return facts
+			}, perform: func(*model) tea.Cmd { return l.send(&change) }})
+			return nil
 		case "time":
 			return m.askSavedWake(p, func(_ *model, at string) tea.Cmd {
 				return l.send(&api.AppLifecycleChange{Operation: "snooze", Until: at})
