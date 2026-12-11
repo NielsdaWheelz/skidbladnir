@@ -36,6 +36,7 @@ type passageAttachmentPicker struct {
 	windowPicker  string
 	cancelCapture context.CancelFunc
 	paste         *pastedFileOffer
+	add           *attachmentAdd
 	note          bool
 	row           int
 	mime          string
@@ -363,15 +364,6 @@ func (p *passageView) openAttachmentPicker() {
 	p.offerWindowCapture(p.attachmentPicker)
 }
 
-func (p *passageView) preparePastedFiles() tea.Cmd {
-	picker, offer := p.attachmentPicker, p.currentPastedFiles()
-	if picker == nil || offer == nil {
-		return nil
-	}
-	picker.paste = offer
-	return p.preparePaths(picker, offer.paths)
-}
-
 func (p *passageView) currentFollowClipboardScope() (followClipboardScope, bool) {
 	editor := p.latest.Editor
 	if !p.visible() || !p.workCurrent || !p.candidatePage() || p.latest.Target == nil || editor == nil ||
@@ -406,11 +398,14 @@ func (p *passageView) pasteClipboardImage() tea.Cmd {
 		p.answer != nil && (!p.questionAllowsFiles() || p.answerBusy != ""):
 		p.fail("image attachments unavailable here")
 		return nil
-	default:
-		p.sendAfterEdit = nil
 	}
+	if picker.question == nil {
+		p.askAttachmentAdd(picker, "clipboard")
+		return nil
+	}
+	p.sendAfterEdit = nil
 	p.attachmentPicker = picker
-	return p.readPickerImage(p.attachmentPicker)
+	return p.readPickerImage(picker)
 }
 
 func (p *passageView) readPickerImage(picker *passageAttachmentPicker) tea.Cmd {
@@ -483,8 +478,9 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 			picker.row = max(0, min(firstRecovery+len(recoveries)-1, picker.row+1))
 		case "enter":
 			if picker.row < len(picker.choices) && len(files) < api.ReviewAttachmentCount {
-				if picker.choices[picker.row] == "pasted paths" {
-					return p.preparePastedFiles()
+				if picker.question == nil {
+					p.askAttachmentAdd(picker, picker.choices[picker.row])
+					return nil
 				}
 				if picker.choices[picker.row] == "window" {
 					return p.pickWindow(picker)
@@ -590,6 +586,14 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 	picker.paste = nil
 	picker.loading = false
 	picker.cancelCapture = nil
+	if add := picker.add; add != nil {
+		picker.add = nil
+		if p.activeOverlay() != attachmentPickerOverlay || !add.current(p, picker) {
+			discard()
+			p.fail("attachment destination changed · files kept out of draft")
+			return nil
+		}
+	}
 	if event.captureTarget != nil && (p.latest.Target == nil || *p.latest.Target != *event.captureTarget || p.latest.Epoch != event.epoch) {
 		discard()
 		p.fail("conversation changed during attachment selection")
