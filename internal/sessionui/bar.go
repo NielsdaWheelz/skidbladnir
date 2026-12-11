@@ -52,11 +52,13 @@ type readerQuestion struct {
 	epoch   string
 	focus   passageFocus
 	overlay passageOverlay
+	visit   uint64
 }
 
 func (o readerQuestion) current(m *model) bool {
 	p := o.reader
-	return m.chat() == p && m.keysOwner() == keysTenant && m.shown() == o.shown &&
+	return p != nil && m.chat() == p && m.keysOwner() == keysTenant && m.outerFocused() &&
+		!m.rail.moving && p.questionVisit == o.visit && m.shown() == o.shown &&
 		p.latest.Epoch == o.epoch && p.focus == o.focus && p.activeOverlay() == o.overlay
 }
 
@@ -64,9 +66,13 @@ func (m *model) ask(q *question) {
 	m.openBar(q, listQuestion{m.page()})
 }
 
+func (p *passageView) questionPlace() readerQuestion {
+	return readerQuestion{p, p.tenantKey(), p.latest.Epoch, p.focus, p.activeOverlay(), p.questionVisit}
+}
+
 func (p *passageView) askInBar(q *question) {
 	m := p.browser
-	place := readerQuestion{p, p.tenantKey(), p.latest.Epoch, p.focus, p.activeOverlay()}
+	place := p.questionPlace()
 	if place.current(m) {
 		m.openBar(q, place)
 	}

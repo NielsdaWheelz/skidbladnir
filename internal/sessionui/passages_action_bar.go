@@ -35,6 +35,7 @@ func (p *passageView) askAction(c *passageWorkConfirmation) {
 			s := &slot{kind: pickSlot, label: spec.Label}
 			if formTextField(spec) {
 				s.kind, s.input = textSlot, &form.textSlot(offer, spec).input
+				s.input.format = barValue
 				if spec.Required {
 					s.placeholder = "required"
 				}

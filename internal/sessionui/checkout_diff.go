@@ -216,7 +216,7 @@ func (m *checkoutDiff) fetchBase(base, cursor string) tea.Cmd {
 	var comparison *diffComparison
 	if base == "list" && m.owner != nil {
 		p := m.owner
-		comparison = &diffComparison{readerQuestion{p, p.tenantKey(), p.latest.Epoch, p.focus, p.activeOverlay()}, m.readStamp()}
+		comparison = &diffComparison{p.questionPlace(), m.readStamp()}
 	}
 	if request.Kind == "edits" {
 		request.Latest = cursor == ""

@@ -73,6 +73,7 @@ type passageChip struct {
 
 type passageView struct {
 	readerFocus
+	questionVisit   uint64
 	painted         []paintedRow
 	pendingHits     map[int]pendingHit
 	clickedPending  pendingHit

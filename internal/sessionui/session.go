@@ -271,6 +271,13 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, m.updateTitle()
 	}
 
+	var reader readerQuestion
+	if p := m.chat(); p != nil {
+		if place := p.questionPlace(); place.current(m) {
+			reader = place
+		}
+	}
+
 	var enterFrame uint64
 	if enter, ok := message.(paintedEnter); ok {
 		message, enterFrame = enter.press, enter.frame
@@ -292,6 +299,10 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 	}
 	defer func() {
+		// Leaving and returning to a cached reader is still a new grant.
+		if reader.reader != nil && !reader.current(m) {
+			reader.reader.questionVisit++
+		}
 		if m.rowPrefix != nil && (m.keysOwner() != keysList || m.page() != nil || m.bar != nil) {
 			m.rowPrefix = nil
 		}
