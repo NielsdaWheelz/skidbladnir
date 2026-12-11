@@ -503,6 +503,8 @@ tlc `ee917f6` checked 2,964,912 distinct strong states. the click, reply, paste 
 
 **`ChildFirstInput.tla`** follows the same painted manifest from the home reservation through one born writer to native dispatch. a different writer cannot inherit the action. an older worker cannot accept the request as text-only. an unobserved reply does not authorize another dispatch. retirement removes staging without revoking the native file owner. tlc `ee917f6` checked 58 strong states. the paint, retarget, older-worker and retry variants respectively violate `PaintedManifest`, `ExactWriter`, `NoDowngrade`, and `OneDispatch`. the witness reaches retirement. these models abstract content hashes, filesystem operations and native receipt observation. they do not prove native file access or the latency of the desktop.
 
+**`ChildRestage.tla`** begins after a home turn exists but the destination spool is gone. an explicit keyed birth refusal offers recovery. the bar must paint the offer before consent. then the client checks the original home, stores, absent claims and exact cache, the destination fences staging against new claims, and continuation rechecks the original turn. tlc `ee917f6` checked 192 strong states. observation-only, early-enter, stale-check, late-claim and changed-home controls violate their named invariants. the witness reaches continuation. this abstracts the exact identity comparisons, the spool's page seals and native input into the other models and live checks.
+
 ## 8. content
 
 every feature gets a designer agent before its green step. the features are: close, create, rename/group/parent, the confirms, defaults, worktrees, each chat question group, and the place frame. the designer writes:
