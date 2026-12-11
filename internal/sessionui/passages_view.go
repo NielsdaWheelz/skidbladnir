@@ -115,7 +115,7 @@ type passageView struct {
 	terminalDrawer                   *passageTerminal
 	lifecycle                        *lifecycleMenu
 	commandsMenu                     *passageCommandMenu
-	modelPicker                      *passageModelPicker
+	modelNext                        *modelFollow
 	historyCycle                     *passageHistoryCycle
 	historyHint                      *passageHistoryHint
 	stashPicker                      *passageStashPicker
@@ -719,7 +719,7 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case passageWorkResult:
 		pending := p.local.WorkReceipt
 		cmd := p.settleWork(event)
-		p.observeModelResult(event)
+		model := p.observeModelResult(event)
 		if event.view == p && pending != nil && pending.ID == event.id && pending.Action.Operation == api.ReviewWorkspaceEditorOperation {
 			p.editorResult, p.editorResultText = pending, editorLabel(pending)+" · "+p.workNotice
 			if p.workNoticeFailed {
@@ -729,7 +729,7 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 				p.receipt(p.editorResultText)
 			}
 		}
-		return p, cmd
+		return p, tea.Batch(cmd, model)
 	case passageQuestionStaged:
 		if event.view == p {
 			return p, p.finishQuestionUpload(event)
@@ -1002,7 +1002,6 @@ const (
 	linkedFileOverlay
 	attachmentPreviewOverlay
 	commandsOverlay
-	modelOverlay
 	outputOverlay
 	lifecycleOverlay
 	stashOverlay
@@ -1029,8 +1028,6 @@ func (p *passageView) activeOverlay() passageOverlay {
 		return attachmentPreviewOverlay
 	case p.commandsMenu != nil:
 		return commandsOverlay
-	case p.modelOpen():
-		return modelOverlay
 	case p.outputActions != nil:
 		return outputOverlay
 	case p.lifecycle != nil:
@@ -1093,8 +1090,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	switch overlay {
 	case commandsOverlay:
 		return p.actionPanelKey(key)
-	case modelOverlay:
-		return p.modelKey(key)
 	case linkedFileOverlay:
 		v := p.linkedFile
 		switch key.String() {

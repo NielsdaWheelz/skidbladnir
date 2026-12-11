@@ -429,7 +429,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		stage(bottom, p.ground.renderLine(frameLine(live, stop, p.textW)))
 	}
 	if p.child == nil || p.focus != passageEditor {
-		if overlay != commandsOverlay && overlay != modelOverlay && overlay != messageQuestionOverlay && p.window.WorkInspection == nil {
+		if overlay != commandsOverlay && overlay != messageQuestionOverlay && p.window.WorkInspection == nil {
 			bottom = p.paintReadingActions(bottom, stage)
 		}
 		if p.window.OmittedBefore {
@@ -971,28 +971,21 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 	}
 	var suggestion *api.ReviewPromptSuggestion
 	footY, ink := bottom-1, quietRole
-	if p.modelOpen() {
-		footY -= 2
-		for i, row := range p.modelFoot(p.textW) {
-			stage(footY+i, p.ground.renderLine(row.filled(p.ground.raise, p.textW)))
-		}
-	} else {
-		contract := p.composerContract()
-		address := p.fitAddress(contract, typing, p.textW)
-		ink = address.ink
-		if scope := p.modelScope(); address.selection != "" && scope.epoch != "" && p.terminalDrawer == nil {
-			address.row[len(address.row)-1].under = ansi.UnderlineSingle
-			cells := ansi.StringWidth(address.selection)
-			p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + p.textW - cells, y: footY, width: cells,
-				target: pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: address.selection}})
-		}
-		if c, ok := contract.(contractEmpty); ok && address.keys&composerTab != 0 {
-			suggestion = c.suggestion
-			p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + address.suggestionX, y: footY, width: len(usePromptLabel),
-				target: pointerTarget{kind: pointerUsePrompt, source: p.ref, value: suggestion.RunID}})
-		}
-		stage(footY, p.ground.renderLine(address.row.filled(p.ground.raise, p.textW)))
+	contract := p.composerContract()
+	address := p.fitAddress(contract, typing, p.textW)
+	ink = address.ink
+	if scope := p.modelScope(); address.selection != "" && scope.epoch != "" && p.terminalDrawer == nil {
+		address.row[len(address.row)-1].under = ansi.UnderlineSingle
+		cells := ansi.StringWidth(address.selection)
+		p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + p.textW - cells, y: footY, width: cells,
+			target: pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: address.selection}})
 	}
+	if c, ok := contract.(contractEmpty); ok && address.keys&composerTab != 0 {
+		suggestion = c.suggestion
+		p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + address.suggestionX, y: footY, width: len(usePromptLabel),
+			target: pointerTarget{kind: pointerUsePrompt, source: p.ref, value: suggestion.RunID}})
+	}
+	stage(footY, p.ground.renderLine(address.row.filled(p.ground.raise, p.textW)))
 
 	var names []string
 	for _, file := range p.composerDraft().files {
@@ -1029,7 +1022,7 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 		rows = []line{{{text: ansi.Truncate(text, width, "…"), role: faintRole, italic: true}}}
 	}
 	y := footY - len(rows)
-	if !p.modelOpen() && (p.child == nil || p.child.editable()) {
+	if p.child == nil || p.child.editable() {
 		p.composerHit = composerHit{image.Rect(p.startX+2, y, p.startX+2+width, footY), top, p.activeComposer().segments}
 	}
 	p.composerY = y - attachments - lip

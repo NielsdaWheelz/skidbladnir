@@ -26,6 +26,7 @@ type barFacts struct {
 	grant                     string
 	evidence                  []string // widest first, the last level is required
 	ended                     statusResult
+	refusalSlot               *slot
 	lips                      []browserRowKey
 	warning                   bool
 }
@@ -162,6 +163,10 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	case facts.why != "":
 		if d := q.create; d != nil && d.setup == nil && d.target != nil && d.focus != d.refusalField {
 			d.focusField(d.refusalField)
+		} else if s := facts.refusalSlot; s != nil && s != q.slot && slices.Contains(q.slots, s) {
+			q.slot = s
+			m.fieldDrag = nil
+			m.selectField(nil)
 		}
 		q.said = facts.why
 	default:

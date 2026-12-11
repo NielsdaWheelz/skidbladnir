@@ -34,9 +34,6 @@ func (p *passageView) bottomPanel() *passagePanel {
 	if p.commandsMenu != nil {
 		return p.commandPanel()
 	}
-	if p.modelOpen() {
-		return nil
-	}
 	if p.answer != nil {
 		return p.messageQuestionPanel()
 	}
@@ -47,12 +44,12 @@ func (p *passageView) paintPanel(panel *passagePanel, bottom int, stage func(int
 	room := max(0, min(bottom-2, p.height/2-1))
 	n := min(room, len(panel.rows))
 	start := min(max(0, panel.cursor-n+1), len(panel.rows)-n)
-	if p.commandsMenu == nil && !p.modelOpen() && p.answer != nil && p.answerTop >= 0 {
+	if p.commandsMenu == nil && p.answer != nil && p.answerTop >= 0 {
 		start = min(p.answerTop, len(panel.rows)-n)
 	}
 	top := bottom - n - 1
 	color := quietRole
-	if p.commandsMenu == nil && !p.modelOpen() && p.answer != nil {
+	if p.commandsMenu == nil && p.answer != nil {
 		color = emberRole
 	}
 	title := line{{text: " " + panel.title, role: color, bold: true}}
