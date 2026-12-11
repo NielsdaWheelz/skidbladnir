@@ -41,6 +41,7 @@ type State struct {
 	Returns       int
 	Focused       bool
 	FocusEvents   uint64
+	StagePresses  uint64
 }
 
 type Client struct {
@@ -59,7 +60,10 @@ func Open(directory, tmux, command, config string) (*Client, error) {
 	// The rail rereads tmux state. One pending signal covers every change before that read.
 	client.woken = make(chan os.Signal, 1)
 	signal.Notify(client.woken, syscall.SIGUSR1)
-	if capture, err := client.run("show-options", "-gv", "mouse-capture"); err != nil || strings.TrimSpace(capture) != "on" {
+	capture, captureErr := client.run("show-options", "-gv", "mouse-capture")
+	presses, pressErr := client.run("display-message", "-p", "-t", "%0", "#{pane_mouse_presses}")
+	_, counterErr := strconv.ParseUint(strings.TrimSpace(presses), 10, 64)
+	if captureErr != nil || strings.TrimSpace(capture) != "on" || pressErr != nil || counterErr != nil {
 		client.Close()
 		issue := errors.New("skid needs its pane-client tmux build for desktop terminal input")
 		_ = WriteHandoff(filepath.Join(directory, "startup-error"), []byte(issue.Error()))
@@ -88,13 +92,14 @@ func (client *Client) Woken() <-chan os.Signal { return client.woken }
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
 		"#{E:@skid_stage_left}\t#{E:@skid_stage_top}\t#{E:@skid_stage_width}\t#{E:@skid_stage_height}\t" +
-		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}\t#{@skid_notice}"
+		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}\t#{@skid_notice}\t" +
+		"#{P:#{?#{==:#{pane_id},%1},#{pane_mouse_presses},}}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 15 {
+	if len(fields) != 16 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -119,6 +124,12 @@ func (client *Client) State() (State, error) {
 		return State{}, errors.New("invalid compositor state")
 	}
 	state.Live, state.StageKeys, state.Focused = fields[7] == "1", fields[8] == "1", fields[11] == "1"
+	if fields[15] != "" || state.Live {
+		state.StagePresses, err = strconv.ParseUint(fields[15], 10, 64)
+		if err != nil {
+			return State{}, errors.New("invalid compositor state")
+		}
+	}
 	state.Visit, state.End, state.Notice = fields[9], fields[10], fields[14]
 	state.Presented = state.Visit != "" && fields[12] == state.Visit
 	return state, nil

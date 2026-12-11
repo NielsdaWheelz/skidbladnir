@@ -170,6 +170,14 @@ func (m *model) waitForCompositor() tea.Cmd {
 	}
 }
 
+func (m *model) endBrowserFocus() {
+	m.status.disarmCancel()
+	if p := m.savedBrowser.detail; p != nil {
+		p.stop()
+	}
+	m.clearDirectorySearchCommand()
+}
+
 // Only a key handoff can be in flight. Read and discard any queued rail input
 // until its result has been reconciled against the compositor.
 func (m *model) moveKeys(change func() movementResult) tea.Cmd {
@@ -472,8 +480,10 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	}
 	// A rail read can be followed by dispatch in the same input event.
 	defer m.reconcileSavedRows()
-	returned := state.Returns != m.rail.state.Returns
-	if old := m.rail.state; state.Columns != old.Columns || state.Rows != old.Rows ||
+	old := m.rail.state
+	returned := state.Returns != old.Returns
+	outerChanged := !state.Focused || state.FocusEvents != old.FocusEvents
+	if state.Columns != old.Columns || state.Rows != old.Rows ||
 		state.Live != old.Live || state.StageKeys != old.StageKeys || state.Visit != old.Visit || returned {
 		m.touch = touch{}
 	} else if state.Focused != old.Focused {
@@ -484,20 +494,27 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.touch.pressed = pointerTarget{}
 		}
 	}
-	if state.StageKeys || !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
+	if state.StageKeys || outerChanged {
 		m.savedBrowser.prefix = nil
 	}
-	if state.StageKeys {
-		m.bar, m.home = nil, nil
-	} else if !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
+	// Pane selection changes physical delivery, not the question's place.
+	// A captured stage press still counts when the rail is selected again
+	// before this read.
+	if state.StagePresses != old.StagePresses || returned && state.StageKeys {
+		m.closeBar()
+		m.home = nil
+	} else if outerChanged {
 		m.blurCloseBar()
 	}
-	previous := m.rail.state
+	m.blurred = !state.Focused
+	if old.Focused && outerChanged {
+		m.endBrowserFocus()
+	}
 	if state.End == "size" && !state.Stage.Fits() {
 		state.Notice = attachSize
 	}
 	m.rail.state = state
-	if previous.Focused && (!state.Focused || previous.FocusEvents != state.FocusEvents) {
+	if old.Focused && outerChanged {
 		m.revokePaneOpening()
 	}
 	m.width, m.height = state.Columns, state.Rows

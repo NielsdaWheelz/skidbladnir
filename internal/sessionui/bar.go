@@ -43,7 +43,7 @@ type questionPlace interface{ current(*model) bool }
 type listQuestion struct{ page *page }
 
 func (o listQuestion) current(m *model) bool {
-	return o.page == m.page() && (m.rail.moving || m.keysOwner() == keysList) &&
+	return o.page == m.page() && (m.rail.moving || m.keysOwner() == keysList || m.nativeVisit() != nil && m.nav == nil) &&
 		(m.chat() == nil || m.chat().diff == nil)
 }
 
@@ -139,7 +139,7 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	}
 	m.settleBar()
 	q := m.bar
-	if q == nil || m.rail.moving || m.height < minimumHeight {
+	if q == nil || m.rail.moving || m.rail.state.StageKeys || m.height < minimumHeight {
 		return observed, true
 	}
 	if clicked || k == "f2" || k == "esc" || k == "ctrl+c" {

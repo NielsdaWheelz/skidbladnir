@@ -287,7 +287,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if input.String() != "ctrl+c" {
 			m.status.disarmCancel()
 		}
-	case tea.MouseClickMsg, tea.PasteMsg, tea.BlurMsg:
+	case tea.MouseClickMsg, tea.PasteMsg:
 		m.status.disarmCancel()
 	}
 	if m.rail.client == nil {
@@ -559,14 +559,10 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case movementResult:
 		command = m.finishMovement(message)
 	case tea.BlurMsg:
-		m.blurred = true
-		m.touch = touch{}
-		if p := m.savedBrowser.detail; p != nil {
-			p.stop()
+		if m.rail.client == nil {
+			m.touch = touch{}
+			m.endBrowserFocus()
 		}
-		m.clearDirectorySearchCommand()
-	case tea.FocusMsg:
-		m.blurred = false
 	case tickMsg:
 		proof := m.checkOutstandingCloses(true)
 		if m.rail.client == nil {
