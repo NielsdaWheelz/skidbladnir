@@ -252,7 +252,7 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 				}
 				return nil
 			case "enter":
-				return p.saveQueueEdit(confirm)
+				return p.askQueueEdit(confirm)
 			}
 		}
 		if confirm.offer.Operation == "queue.edit" && confirm.queueBase == "" {
@@ -709,6 +709,9 @@ func (p *passageView) paintWorkQuestion(stage func(int, string)) {
 	}
 	stage(end-1, form.status)
 	p.keysPaint.words = form.hint
+	if confirm.queue != nil {
+		p.keysPaint.words = "enter review save · tab field · esc back"
+	}
 }
 
 func (p *passageView) workDetailPage() pageContent {
