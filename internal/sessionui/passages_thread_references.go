@@ -14,7 +14,6 @@ import (
 type passageThreadPicker struct {
 	pulls        *api.ThreadPullRequests
 	pullStart    int
-	watchPull    string
 	history      *pullCommentHistory
 	typedPull    bool
 	queue        *passageWorkConfirmation
@@ -39,6 +38,8 @@ type passageThreadResponse struct {
 	query     string
 	threads   fleetclient.ThreadReferences
 	err       error
+
+	pullAddress string
 }
 
 func (p *passageView) editorPending() bool {
@@ -105,7 +106,7 @@ func (p *passageView) searchThreadPicker() tea.Cmd {
 	picker.loading = true
 
 	if picker.pulls != nil {
-		return p.queryPullPicker(picker, "", "", "")
+		return p.queryPullPicker(picker, api.ReviewPullRequestQuery{})
 	}
 	return func() tea.Msg {
 		page, err := p.client.ReviewThreadReferences(p.ctx, picker.target, picker.epoch, query)
@@ -154,7 +155,14 @@ func (p *passageView) receiveThreadPicker(event passageThreadResponse) {
 	}
 	if event.pulls != nil {
 		picker.pulls, picker.row, picker.loaded = event.pulls, 0, event.query
-
+		if event.pullAddress != "" {
+			for i, row := range pullChoices(picker.pulls, picker.loaded) {
+				if strings.EqualFold(row.URL, event.pullAddress) {
+					picker.row = i
+					break
+				}
+			}
+		}
 		if event.pulls.Unavailable {
 			p.fail("some pull requests could not be refreshed")
 		}

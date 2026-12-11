@@ -26,6 +26,8 @@ type ThreadPullRequestQuery struct {
 	Until     string                   `json:"until,omitempty"`
 	Snapshot  *api.PullRequestContext  `json:"snapshot,omitempty"`
 	Refresh   []api.PullRequestContext `json:"refresh,omitempty"`
+
+	ExpectedRevision *string `json:"expectedRevision,omitempty"`
 }
 
 type ThreadPullRequestLinks struct {

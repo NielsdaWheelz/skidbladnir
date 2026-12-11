@@ -889,7 +889,7 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		case threadPickerOverlay:
 			picker := p.threadPicker
 			if picker.pulls != nil {
-				if picker.history != nil || picker.watchPull != "" {
+				if picker.history != nil {
 					return p, nil
 				}
 				next := picker.query
