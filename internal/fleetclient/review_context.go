@@ -129,7 +129,7 @@ func (client *Client) OpenPreparedAside(ctx context.Context, route AsideRoute, m
 	}
 	parent := manifest.Destination.Supervisor
 	path := asideTurnPath(parent.Handle(), aside, manifest.ActionID)
-	intent := &asideIntent{manifest: manifest, perform: attempt}
+	intent := &asideIntent{route: route, manifest: manifest, perform: attempt}
 	if attempt == AsideBeforeBirth || attempt == AsideBeforeInput {
 		return client.reconcileAside(ctx, review, parent.Machine, parent.Handle(), aside, manifest.ActionID, intent)
 	}
@@ -154,28 +154,8 @@ func (client *Client) OpenPreparedAside(ctx context.Context, route AsideRoute, m
 		}
 	}
 	if len(manifest.Files) != 0 {
-		if openFile == nil {
-			return turn, Failed("ReviewStale", "not_sent").Error
-		}
-		if err = stageAsideContext(ctx, review, manifest, aside); err != nil {
+		if err := stageAsideFiles(ctx, review, manifest, aside, openFile); err != nil {
 			return turn, err
-		}
-		for index, expected := range manifest.Files {
-			file, err := openFile(index)
-			if err != nil {
-				return turn, err
-			}
-			if file == nil || !file.MatchDraft(expected, true) {
-				if file != nil {
-					_ = file.Close()
-				}
-				return turn, Failed("attachment_changed", "not_sent").Error
-			}
-			err = stageAsideFile(ctx, review, manifest, aside, index, file)
-			_ = file.Close()
-			if err != nil {
-				return turn, err
-			}
 		}
 	}
 	request := api.ReviewAsideTurnRequest{SessionProtocol: api.ManagedSessionProtocol, Context: &manifest, Mode: "direct"}
@@ -191,6 +171,89 @@ func (client *Client) OpenPreparedAside(ctx context.Context, route AsideRoute, m
 		return turn, err
 	}
 	return client.reconcileAside(ctx, review, parent.Machine, parent.Handle(), aside, manifest.ActionID, intent)
+}
+
+// AsideStageMissing is evidence from an exact birth PUT that the file transfer
+// is gone and the birth was not sent. Observing a receipt cannot create it.
+type AsideStageMissing struct {
+	route       AsideRoute
+	manifest    api.ReviewContextManifest
+	aside       string
+	birthDigest string
+}
+
+func (*AsideStageMissing) Error() string { return "original destination stage missing" }
+
+func (offer *AsideStageMissing) Matches(route AsideRoute, manifest api.ReviewContextManifest, aside string) bool {
+	return offer != nil && offer.birthDigest != "" && offer.route == route && offer.aside == aside && reflect.DeepEqual(offer.manifest, manifest)
+}
+
+// RestagePreparedAside replaces only the original absent destination spool.
+// A retained home turn is never written again.
+func (client *Client) RestagePreparedAside(ctx context.Context, offer *AsideStageMissing, openFile func(int) (*ReviewAttachmentFile, error)) (api.ReviewAsideTurn, error) {
+	var turn api.ReviewAsideTurn
+	if offer == nil || offer.birthDigest == "" {
+		return turn, Failed("InvalidRequest", "not_sent").Error
+	}
+	route, manifest, aside := offer.route, offer.manifest, offer.aside
+	review, err := client.asideRoutes(route, manifest.Destination.Placement)
+	if err != nil {
+		return turn, err
+	}
+	if err := checkAsideStores(ctx, review, route); err != nil {
+		return turn, err
+	}
+	parent := manifest.Destination.Supervisor
+	path := asideTurnPath(parent.Handle(), aside, manifest.ActionID)
+	if err := review(ctx, parent.Machine, http.MethodGet, path, nil, &turn); err != nil {
+		return turn, err
+	}
+	intent := &asideIntent{route: route, manifest: manifest, birthDigest: offer.birthDigest, perform: AsideBeforeBirth}
+	if turn.AsideID != aside || turn.ActionID != manifest.ActionID || !intent.unadmittedFileBirth(turn, offer.birthDigest) {
+		return turn, Failed("ReviewStale", "not_sent").Error
+	}
+	if err := requireAsideAbsent(ctx, review, manifest.Destination.Machine, aside, manifest.ActionID); err != nil {
+		return turn, err
+	}
+	if err := stageAsideFiles(ctx, review, manifest, aside, openFile); err != nil {
+		return turn, err
+	}
+	return client.reconcileAside(ctx, review, parent.Machine, parent.Handle(), aside, manifest.ActionID, intent)
+}
+
+func (intent *asideIntent) unadmittedFileBirth(turn api.ReviewAsideTurn, digest string) bool {
+	return api.ValidSHA256(digest) && turn.LaunchDigest == digest && intent.matches(turn) && reflect.DeepEqual(turn.Launch.Context, &intent.manifest) &&
+		turn.Child == nil && turn.LaunchReceipt == nil && turn.Input == nil && turn.Receipt == nil && turn.Result == nil
+}
+
+func stageAsideFiles(ctx context.Context, review asideReview, manifest api.ReviewContextManifest, aside string, openFile func(int) (*ReviewAttachmentFile, error)) error {
+	if openFile == nil {
+		return Failed("ReviewStale", "not_sent").Error
+	}
+	files := make([]*ReviewAttachmentFile, len(manifest.Files))
+	for index, expected := range manifest.Files {
+		file, err := openFile(index)
+		if err != nil {
+			return err
+		}
+		if file == nil {
+			return Failed("attachment_changed", "not_sent").Error
+		}
+		defer file.Close()
+		if !file.MatchDraft(expected, true) {
+			return Failed("attachment_changed", "not_sent").Error
+		}
+		files[index] = file
+	}
+	if err := stageAsideContext(ctx, review, manifest, aside); err != nil {
+		return err
+	}
+	for index, file := range files {
+		if err := stageAsideFile(ctx, review, manifest, aside, index, file); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // The returned offset describes bytes already durable at the destination. Exact

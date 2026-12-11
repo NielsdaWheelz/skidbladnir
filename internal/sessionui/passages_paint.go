@@ -314,11 +314,17 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 				p.keysPaint.words = "esc back"
 				return lines, nil
 			}
-			stage(4, "original question kept · enter checks result")
-			if p.child.phase == childResuming {
+			switch p.child.phase {
+			case childResuming:
 				stage(4, "original question kept · enter reviews resume")
+				p.keysPaint.words = "enter review resume · esc back"
+			case childRestageOffered:
+				stage(4, "destination stage missing · original question kept")
+				p.keysPaint.words = "enter review restage · esc back"
+			default:
+				stage(4, "original question kept · enter checks result")
+				p.keysPaint.words = "enter check · esc back"
 			}
-			p.keysPaint.words = "enter check · esc back"
 			return lines, nil
 		}
 	}

@@ -13,7 +13,7 @@ import (
 )
 
 // AsideContinuation names the admission boundary that the exact original
-// stores reported missing. A known turn never authorizes file staging.
+// stores reported missing. It does not authorize staging for a known turn.
 type AsideContinuation uint8
 
 const (
@@ -25,9 +25,11 @@ const (
 )
 
 type asideIntent struct {
-	manifest api.ReviewContextManifest
-	perform  AsideContinuation
-	next     AsideContinuation
+	route       AsideRoute
+	manifest    api.ReviewContextManifest
+	birthDigest string // set only for explicit restage
+	perform     AsideContinuation
+	next        AsideContinuation
 }
 
 func (i *asideIntent) matches(t api.ReviewAsideTurn) bool {
@@ -50,8 +52,13 @@ func asideFailure(err error, code string) bool {
 	return errors.As(err, &f) && f.Code == code
 }
 
-// A missing home turn can authorize replacing its absent transfer only
-// when the original destination has neither a birth claim nor an input claim.
+func asideClaimMissing(err error) bool {
+	f, ok := errors.AsType[*Failure](err)
+	return ok && f.fromGateway && f.HTTPStatus == http.StatusNotFound && f.Code == "ReviewNotFound"
+}
+
+// Replacing an absent transfer requires no birth or input claim at the
+// original destination.
 func requireAsideAbsent(ctx context.Context, review asideReview, host, aside, action string) error {
 	var child api.ReviewAsideChild
 	var input api.ReviewReceipt
@@ -63,7 +70,7 @@ func requireAsideAbsent(ctx context.Context, review asideReview, host, aside, ac
 		{"/v1/review-input/" + url.PathEscape(action), &input},
 	} {
 		err := review(ctx, host, http.MethodGet, lookup.path, nil, lookup.out)
-		if asideFailure(err, "ReviewNotFound") {
+		if asideClaimMissing(err) {
 			continue
 		}
 		if err != nil {
@@ -91,7 +98,8 @@ func (client *Client) reconcileAside(ctx context.Context, review asideReview, ho
 		}
 		return t, err
 	}
-	if t.AsideID != id || t.ActionID != action || !intent.matches(t) {
+	if t.AsideID != id || t.ActionID != action || !intent.matches(t) ||
+		intent != nil && intent.birthDigest != "" && !intent.unadmittedFileBirth(t, intent.birthDigest) {
 		return t, Failed("ReviewStale", "not_sent").Error
 	}
 	submit := intent != nil && intent.perform != AsideObserve
@@ -209,6 +217,9 @@ func (client *Client) bindAside(ctx context.Context, review asideReview, home, p
 	var child api.ReviewAsideChild
 	err := review(ctx, setup.Machine, http.MethodGet, dest, nil, &child)
 	missing := asideFailure(err, "ReviewNotFound")
+	if intent != nil && intent.birthDigest != "" && err == nil {
+		return t, Failed("ReviewStale", "not_sent").Error
+	}
 	if missing || err == nil && child.State == "launching" {
 		if t.LaunchReceipt != nil {
 			return t, nil
@@ -220,21 +231,26 @@ func (client *Client) bindAside(ctx context.Context, review asideReview, home, p
 			return t, nil
 		}
 		// A child already seen ready cannot be replaced by a missing birth.
-		// A retained launching receipt is not proof that a file child's birth
-		// was never claimed. Keep observing the existing reservation.
-		if intent.perform == AsideBeforeInput || !missing && len(intent.manifest.Files) != 0 {
+		if intent.perform == AsideBeforeInput {
 			return t, Failed("ReviewStale", "not_sent").Error
 		}
 		if !setup.Placement.Launch.Valid() || setup.Placement.Launch.ID != t.AsideID {
 			return t, Failed("ReviewStale", "not_sent").Error
 		}
-		if len(t.Context.Files) == 0 {
-			if err := stageAsideContext(ctx, review, *t.Context, t.AsideID); err != nil {
-				return t, err
+		hasFiles := len(t.Context.Files) != 0
+		if hasFiles {
+			if !asideClaimMissing(err) || !intent.unadmittedFileBirth(t, t.LaunchDigest) {
+				return t, Failed("ReviewStale", "not_sent").Error
 			}
+		} else if err := stageAsideContext(ctx, review, *t.Context, t.AsideID); err != nil {
+			return t, err
 		}
 		body := api.ReviewAsideLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Context: t.Launch.Context, Setup: setup}
 		err = review(ctx, setup.Machine, http.MethodPut, "/v2/review-asides/"+setup.Placement.Launch.String(), body, &child)
+		if f, ok := errors.AsType[*Failure](err); hasFiles && ok && f.fromGateway && f.HTTPStatus == http.StatusConflict &&
+			f.Code == "ReviewContextStageMissing" && f.Dispatch == "not_sent" {
+			return t, &AsideStageMissing{route: intent.route, manifest: intent.manifest, aside: t.AsideID, birthDigest: t.LaunchDigest}
+		}
 	}
 	if err != nil {
 		return t, err

@@ -62,6 +62,7 @@ const (
 	childObserving
 	childRecovering
 	childResuming
+	childRestageOffered
 )
 
 type passageChild struct {
@@ -73,6 +74,7 @@ type passageChild struct {
 	previewTop int
 	phase      childPhase
 	resume     fleetclient.AsideContinuation
+	restage    *fleetclient.AsideStageMissing
 }
 
 type passageChildResponse struct {
@@ -294,13 +296,13 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 		p.fail("child destination or parent route changed · reopen before asking")
 		return
 	}
-	verb := "ask"
+	verb, attempt := "ask", fleetclient.AsideInitial
 	if child.Confirmed {
-		verb = "resume"
+		verb, attempt = "resume", child.resume
 	}
-	attempt := fleetclient.AsideInitial
-	if child.Confirmed {
-		attempt = child.resume
+	restage := child.restage
+	if restage != nil {
+		verb = "restage and resume"
 	}
 	q := &question{verb: verb}
 	q.check = func(*model) barFacts {
@@ -326,10 +328,21 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			}) {
 			return barFacts{ended: statusFailure{"child destination or parent changed · prepare the question again"}}
 		}
-		if child.Confirmed && (child.phase != childResuming || child.resume != attempt || attempt == fleetclient.AsideObserve) ||
-			!child.Confirmed && (child.phase != childReviewing || !reflect.DeepEqual(child.page.Manifest, *manifest) ||
-				!slices.Equal(manifest.Files, attachmentDescriptors(child.Files))) {
-			return barFacts{ended: statusFailure{"review the exact child preview first"}}
+		switch {
+		case restage != nil:
+			if !child.Confirmed || child.phase != childRestageOffered || child.restage != restage || !restage.Matches(route, *manifest, child.AsideID) ||
+				!slices.Equal(manifest.Files, attachmentDescriptors(child.Files)) {
+				return barFacts{ended: statusFailure{"original child files unavailable · receipt kept"}}
+			}
+		case child.Confirmed:
+			if child.phase != childResuming || child.resume != attempt || attempt == fleetclient.AsideObserve {
+				return barFacts{ended: statusFailure{"check the original question first"}}
+			}
+		default:
+			if child.phase != childReviewing || !reflect.DeepEqual(child.page.Manifest, *manifest) ||
+				!slices.Equal(manifest.Files, attachmentDescriptors(child.Files)) {
+				return barFacts{ended: statusFailure{"review the exact child preview first"}}
+			}
 		}
 		proof := fmt.Sprintf("%s · %d bytes · account %s", setup.CWD, manifest.Length, shortID(setup.Account))
 		if len(manifest.Files) != 0 {
@@ -339,7 +352,7 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			}
 		}
 		return barFacts{subject: identity.Configured(setup.Provider, child.Profile.Profile.Label).Mark() + " on " + peer.Label + " · " + defaultLabel(setup.Model, "profile default"),
-			grant: manifest.ActionID + "/" + manifest.SHA256 + "/" + strconv.Itoa(int(attempt)), evidence: []string{proof}}
+			grant: manifest.ActionID + "/" + manifest.SHA256 + "/" + verb + "/" + strconv.Itoa(int(attempt)), evidence: []string{proof}}
 	}
 	q.perform = func(*model) tea.Cmd {
 		confirmed, phase := child.Confirmed, child.phase
@@ -348,16 +361,24 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			child.phase, child.Confirmed = phase, confirmed
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
+		child.restage = nil
 		sealed, id, files := *manifest, child.AsideID, slices.Clone(child.Files)
 		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
 			defer cancel()
-			turn, err := p.client.OpenPreparedAside(ctx, route, sealed, id, attempt, func(index int) (*fleetclient.ReviewAttachmentFile, error) {
+			openFile := func(index int) (*fleetclient.ReviewAttachmentFile, error) {
 				if index >= len(files) || files[index].Descriptor != sealed.Files[index] || !api.ValidUUID(files[index].CacheID) {
 					return nil, errors.New("the original child file is unavailable")
 				}
 				return fleetclient.OpenReviewAttachment(p.attachmentPath(files[index]), "file")
-			})
+			}
+			var turn api.ReviewAsideTurn
+			var err error
+			if restage != nil {
+				turn, err = p.client.RestagePreparedAside(ctx, restage, openFile)
+			} else {
+				turn, err = p.client.OpenPreparedAside(ctx, route, sealed, id, attempt, openFile)
+			}
 			return passageChildResponse{view: p, child: child, turn: &turn, err: err}
 		}
 	}
@@ -485,6 +506,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	if !child.busy() {
 		return nil
 	}
+	submitted := child.phase == childSending
 	switch child.phase {
 	case childReadingPreview:
 		child.phase = childEditing
@@ -531,6 +553,18 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		return nil
 	}
 	if response.err != nil {
+		if missing, ok := errors.AsType[*fleetclient.AsideStageMissing](response.err); ok && submitted && child.Confirmed && child.Manifest != nil {
+			route, current := p.asideRoute(child.Manifest.Destination.Placement)
+			if current && missing.Matches(route, *child.Manifest, child.AsideID) {
+				if !slices.Equal(child.Manifest.Files, attachmentDescriptors(child.Files)) {
+					p.fail("original child files unavailable · receipt kept")
+				} else {
+					child.phase, child.restage = childRestageOffered, missing
+					p.receipt("destination stage missing · enter to review restage")
+				}
+				return nil
+			}
+		}
 		p.fail(reviewError(response.err))
 		if child.Confirmed {
 			p.fail("child result unknown · enter to inspect · " + reviewError(response.err))
@@ -712,7 +746,7 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 	if child.Confirmed {
 		switch k.String() {
 		case "enter":
-			if child.phase == childResuming {
+			if child.phase == childResuming || child.phase == childRestageOffered {
 				p.askPreparedChild(child)
 				return true, nil
 			}
