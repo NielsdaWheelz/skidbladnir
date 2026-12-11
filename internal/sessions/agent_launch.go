@@ -861,7 +861,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if err == nil {
 			profile, _ := manager.Profile(agentruntime.ProfileKey(request.Profile))
 			account, err := agentruntime.AccountScope(profile)
-			if err != nil || grant.Scope != "project" || grant.LaunchID != selectionID ||
+			if err != nil || grant.Scope != "project" || grant.Worktree != (api.WorktreeTrustPlan{}) || grant.LaunchID != selectionID ||
 				grant.Profile != request.Profile || grant.Account != account ||
 				grant.State != "applied" && grant.State != "observed" {
 				birth.Receipt.State, birth.Receipt.Reason = "refused", "workspace_selection_changed"
