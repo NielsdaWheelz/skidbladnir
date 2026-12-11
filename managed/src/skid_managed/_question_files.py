@@ -41,12 +41,23 @@ def prompt_files(request: dict[str, Any]) -> Iterator[tuple[int, dict[str, Any]]
             yield index, part
 
 
+def context_file_source(root: Path, aside: str, action: str) -> Path:
+    return root / "staged" / aside / f"{action}.files"
+
+
+def prompt_file_source(root: Path, socket_name: str, request: dict[str, Any]) -> Path:
+    action = request["action_id"]
+    if aside := request.get("staged_aside"):
+        return context_file_source(root, aside, action)
+    return root / "attachments" / socket_name / request.get("upload_id", action)
+
+
 def retain_prompt_files(results: Path, socket_name: str, request: dict[str, Any]) -> None:
     parts = list(prompt_files(request))
     if not parts:
         return
     root = results.parent / "review-passages"
-    staged = root / "attachments" / socket_name / request.get("upload_id", request["action_id"])
+    staged = prompt_file_source(root, socket_name, request)
     destination = root / "question-files" / request["thread"] / request["action_id"]
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The pending action owns this directory before the first link. Recovery

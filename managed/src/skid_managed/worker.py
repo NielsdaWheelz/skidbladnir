@@ -47,6 +47,7 @@ from ._context_transfer import valid_context_request
 from ._conversations import ConversationBinding, find_conversation
 from ._input_attachments import (
     CAPABILITY as _ATTACHMENTS_PROTOCOL,
+    provider_text,
 )
 from ._input_attachments import (
     CODEX_ROOT_QUESTION_STEER,
@@ -211,7 +212,7 @@ def _valid_review_input(request: dict[str, Any], public_thread: str) -> bool:
     if request.keys() - {
         "op", "session_protocol", "action_id", "thread", "epoch", "digest", "mode",
         "brief", "observed_root", "editor_revision", "want_result", "fresh_context",
-        "compact_before_send", "compact_command", "goal_command", "scope", "sealed_input",
+        "compact_before_send", "compact_command", "goal_command", "scope", "sealed_input", "sealed_context_files",
         "attachments", "thread_references", "verified_thread_references", "source_segments", "source_offsets",
         "output_schema", "automatic", "home", "mcp_app_source", "message_question", "interactive", "author", "expected_workspace",
         "orchestration_mode", "orchestration_notice", "orchestration_task_return", "orchestration_provenance",
@@ -311,6 +312,8 @@ def _valid_review_input(request: dict[str, Any], public_thread: str) -> bool:
     ):
         return False
 
+    if "sealed_context_files" in request and "sealed_input" not in request:
+        return False
     if "sealed_input" in request:
         if (
             "brief" in request or "attachments" in request or "thread_references" in request
@@ -2651,7 +2654,20 @@ class Worker:
 
                 try:
                     text = load_context(self.results, request, self.socket_name)
-                except (OSError, ValueError):
+                    reference = request["sealed_input"]
+                    if files := reference["manifest"].get("files"):
+                        draft = {
+                            "action_id": action, "thread": self.conversation.public,
+                            "attachments": files, "staged_aside": reference["asideId"],
+                        }
+                        composed = ComposedInput(
+                            provider_text(self.results, self.socket_name, {**draft, "brief": text}), (),
+                            has_files=True,
+                        )
+                        self.provider.validate_input(composed, "send")
+                        self.inputs.bind_attachments(action, draft, composed)
+                        text = composed
+                except (InvalidAgentRequest, OSError, ValueError):
                     self._record(action, "refused", reason="sealed_input_invalid")
                     return self.inputs.receipt(entry)
             else:
