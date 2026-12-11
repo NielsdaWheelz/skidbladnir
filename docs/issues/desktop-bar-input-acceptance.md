@@ -17,6 +17,18 @@ the inner fixture and detached checkout cleaned up. reopened receipt
 `skid-bar15-green-c9543122-673cae19-bar2_input_supplement`, sha256
 `06df1f0810994c5542dbd04b7dad0e1e7c70718ca472c4e25afd8e6deae08235`.
 
+a separate delayed-wake control observed the rail lose then regain physical
+selection. `c9543122` dropped its first ordinary edit. `1fef58ee` put the
+exact character into the retained question once, with no guest byte,
+resize, focus event or host write. reopened green receipt
+`skid-bar15-green-1fef58ee-9223982f-bar2_raw_return_edit`, sha256
+`c4cb3f6ed25759c856396377092b030687a9eda2064184958718812295c718a5`.
+the saved-row held resume also passed its two confirmation boundaries.
+the first held key only showed the named resume question. a fresh key did
+one exact writer check and opened the separate draft, without creating a
+session. receipt `skid-bar15-green-1fef58ee-99bb5fb6-bar10_saved_held_resume`
+sha256 `ead5352c24b19d5385fa2440d839760fb45534b3a076235898d79420000e2beb`.
+
 physical keyboard repeat, genuine active parent and stale subject
 transitions, and held confirmation after native close/create remain open.
 these six timed kinds do not establish the global §11.5 bound. report
