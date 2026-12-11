@@ -23,4 +23,14 @@ remaining native proof is claude files-only intake and interruption partway
 through a codex restage. use the retained bytes and original keys. opening
 a receipt alone must upload nothing.
 
-checking a known home turn never replays it. ordinary resume uses the existing spool. if the original keyed birth refuses because staging is absent or exactly matched but unfinished, a separate painted action can restage and resume the same turn. it requires the original stores, no birth or input claim, and all original file bytes. changed or missing local bytes leave the home receipt inspectable. the partial durable prefix still needs its live interruption check.
+checking a known home turn never replays it. ordinary resume uses the existing spool. if the original keyed birth refuses because staging is absent or exactly matched but unfinished, a separate painted action can restage and resume the same turn. it requires the original stores, no birth or input claim, and all original file bytes. changed or missing local bytes leave the home receipt inspectable.
+
+on macbook `c9543122` lost the reply to a real first durably staged
+32 kib page. inspection wrote nothing. the unfinished spool refused the
+original birth before claiming it. a fresh explicit restage replayed that
+same page and appended the exact tail using the same home, birth, and input
+ids. the signed codex worker received one file-path input with the same
+inode, not the file contents inline. the original parent and draft stayed
+intact. the fixture and checkout cleaned up. receipt
+`skid-bar15-green-c9543122-3bb1e4ec-bar13_child_partial_stage` sha256
+`601682e29fe93d57cae03339b8ac50b734e00d9947b5c69cd7eddc70a69e5cfd`.

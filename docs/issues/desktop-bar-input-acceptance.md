@@ -7,9 +7,18 @@ the active parent grant before using the real stop and finish endpoints.
 it did not time f2, either click route, focus changes or resize, and did
 not observe every conflict, vanished-target and refusal variant.
 
-this leaves §11.4–5 unqualified for those inputs even though the effects
-that were checked are correct. close after timing meaningful feedback on
-10 samples per outstanding input kind, observing physical repeat on the
-actual supported keyboard, and exercising genuine active parent and stale
-subject transitions. report host settlement separately. keep the fixture and
-checkout teardown receipts distinct.
+the dwelled raw pane switch reproduced the cancellation on `c4488059`.
+`c9543122` paired with skid6 kept the question through both raw pane
+selections. a real click still handed input to the guest, and outer focus
+still canceled. all 60 samples were at most 137.2 ms, with ten each for
+outer focus loss, stage click, browser click, f2 from a question, active
+resize and width refusal. the exact native origin retirement also passed.
+the inner fixture and detached checkout cleaned up. reopened receipt
+`skid-bar15-green-c9543122-673cae19-bar2_input_supplement`, sha256
+`06df1f0810994c5542dbd04b7dad0e1e7c70718ca472c4e25afd8e6deae08235`.
+
+physical keyboard repeat, genuine active parent and stale subject
+transitions, and held confirmation after native close/create remain open.
+these six timed kinds do not establish the global §11.5 bound. report
+host settlement separately and keep the fixture and checkout teardown
+receipts distinct.
