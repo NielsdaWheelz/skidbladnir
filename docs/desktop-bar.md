@@ -490,7 +490,7 @@ java -XX:+UseParallelGC -cp /t.jar tlc2.TLC -workers 1 -deadlock -metadir /tmp/t
 - one question at a time: `m.bar` is a single pointer, and opening requires it to be nil.
 - the subject is bound: askers capture the exact target and incarnation.
 - the enter label equals the verb: one `verb` field feeds both.
-- stale async replies are dropped by pointer identity.
+- stale async replies are fenced by the exact request and the reader's custody incarnation. returning to a cached reader does not revive a discontinued ask.
 - the 400 ms limit is measured (§10.2).
 
 **`ReaderSurface.tla`** refines reader custody without multiplying it by the window or pending-rank models. the reader retains its home focus while an overlay owns input. a file returns to its diff, and other pages return to that same home. a switch, resize or changed picker choice fences the painted hit. reopening at identical coordinates cannot revive it. a read is tied to its exact reader and overlay, not the screen dimensions. only the focused editable field accepts paste.
@@ -498,6 +498,10 @@ java -XX:+UseParallelGC -cp /t.jar tlc2.TLC -workers 1 -deadlock -metadir /tmp/t
 tlc `ee917f6` checked 2,964,912 distinct strong states. the click, reply, paste and return weakenings violate `FreshClick`, `FreshRead`, `OnePasteOwner` and `ExactReturn`, respectively. the witness reaches a picker with both a valid click and a valid read. the finite model abstracts pressed row identity, not actual pointer bytes or timing. its named manifest is `skid-bar-reader-surface-model-ee917f6/evidence.sha256`, sha256 `3875a3e705e8d73e76a78a70d3c21d3aeffacb16453cbfc81ffd9df876025e87`.
 
 **`ReaderAsk.tla`** checks the narrow reader refinement of `Bar`. opening by enter arms the existing latch. a change of reader closes its question without forwarding an already read key. the performed choice must match the evidence actually visible when the tty read the key. tlc `ee917f6` checked 3,330 strong states. the late-frame and hidden-evidence configs violate `PaintedEvidence`, the unarmed opener violates `NoHeldEffect`, and the retarget config violates `ExactReader`. the witness reaches a real effect in the model. the named manifest is `skid-bar-reader-ask-model-ee917f6/evidence.sha256`, sha256 `72f9e1157592d3b14fb6f63a4adc58835bb8f25b8177b2a59eb78664646b14be`.
+
+**`ChildFileSeal.tla`** separates the prepared text from each file's independently durable prefix. the host publishes each seal only after its exact bytes are durable. birth needs all ordered parts. revocation precedes unlink. tlc `ee917f6` checked 20 strong states. checksum, early birth and unlink-first controls fail their named invariants. the witness reaches a sealed birth.
+
+**`ChildFirstInput.tla`** follows the same painted manifest from the home reservation through one born writer to native dispatch. a different writer cannot inherit the action. an older worker cannot accept the request as text-only. an unobserved reply does not authorize another dispatch. retirement removes staging without revoking the native file owner. tlc `ee917f6` checked 58 strong states. the paint, retarget, older-worker and retry variants respectively violate `PaintedManifest`, `ExactWriter`, `NoDowngrade`, and `OneDispatch`. the witness reaches retirement. these models abstract content hashes, filesystem operations and native receipt observation. they do not prove native file access or the latency of the desktop.
 
 ## 8. content
 
