@@ -568,7 +568,7 @@ second. the full path needs truecolor, both colours before that reply and
 default ink with at least 4.5:1 contrast on both fills. all other cases use plain.
 
 raise mixes seven percent default ink into the ground. it fills the cursor row,
-open folds, the current view label, the composer and the author’s message strips. forge mixes ten percent gold into the ground for the active tab and new-session fold. a ground darker than its ink uses the dark pigments below.
+ordinary bar questions, the current view label, the composer and the author’s message strips. forge mixes ten percent gold into the ground for the active tab and create, resume and restore questions. a ground darker than its ink uses the dark pigments below.
 quiet takes the first one-percent step from raise toward ink with 4.5:1 contrast
 on both fills and at least half the default ink's contrast on raise. adjust
 each pigment toward white on dark ground, black on light ground, in one-percent
@@ -599,10 +599,9 @@ dotted beneath the weekly gauge's cells, gold while current and quiet when
 faded. the control under the pointer carries a single underline in its text's
 colour.
 the cursor's lip in column 1 is gold `▌` while the browser has the keys and
-quiet `▏` while the session has them. every fold line carries gold `▌`, but
-on the usage page only the cursor's block or row carries it and the raise.
+quiet `▏` while the session has them. an active bar question carries gold `▌` in its status row. on the usage page the cursor's block or row carries the lip and the raise.
 every browser row reserves a lip, a sign or attention cell, one blank and a
-disclosure cell. names and fold text begin in column 5 at the root. children
+disclosure cell. names begin in column 5 at the root. children
 indent two cells per level. immediately before its name, a parent shows a
 muted `▸` when collapsed and `▾` when expanded. leaves reserve that cell.
 space and the arrow reveal children inline. while any tab exists, a column of a blank and one
@@ -737,17 +736,7 @@ machine not yet answered. ember `no answer` marks a machine that failed and
 `not counted` one that answered for another range. two words never stand in
 for each other: `refill` is the scheduled event, `banked reset` the credit.
 
-the new-session fold has six rows. machine, profile, interface, directory
-and group each have a row. parent, name and extra dirs share the last row
-until one has the keys. labels and alternate candidates are quiet, values
-use ink, typed text is bold, and gold bold chevrons mark the pick. a strip
-shows all choices when they fit, otherwise starts at the pick and fits as
-many as the row allows. a drawer below 40 cells shows one pick, with no
-spaces inside its chevrons. the value starts 12 cells into the form, or 11
-in the drawer. when the pick starts the strip, its chevron starts 10 cells in.
-a focused path keeps its tail. an unavailable reason follows its selection
-and is repeated in status when creation is refused. the caption names the
-destination and status carries `starting…`. the first hint is `enter create`.
+[the desktop bar](desktop-bar.md#43-material) reserves three rows. idle, they show status, selection caption and keys. when asking, they show the verb and active slot, required evidence or refusal, and keys. status and caption use forge for create, resume and restore, raise for other asks. destructive verbs and affected close rows use ember. slot values use ink, labels are quiet, and the bold focused value sits inside gold chevrons. the text caret is a steady terminal bar cursor. places use `›`, take the stage and say `esc back`. a question says `esc cancel` and never covers or resizes the stage.
 
 ### managed conversation
 

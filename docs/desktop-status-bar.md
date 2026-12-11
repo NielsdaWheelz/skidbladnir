@@ -1,6 +1,6 @@
 # desktop status bar
 
-the [window notices contract](desktop-window-notices.md) governs the current desktop. it preserves the close-reconciliation, consent and input ownership guarantees described here.
+historical record. [the desktop bar](desktop-bar.md) owns consent, geometry and key custody. [window notices](desktop-window-notices.md) owns operation status and issues. the two-row geometry and y/n examples below describe the previous design.
 
 ## historical design record
 

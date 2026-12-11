@@ -10,7 +10,9 @@ the [desktop bar contract](desktop-bar.md#65-create) owns the question, approval
 
 a clone copies setup, not name, parent, conversation, private settings or trust. native clone opens the question immediately and reads the exact live pane's setup. no guess from the previous inventory's cwd. managed clone verifies the focused writer and configured profile against the source account binding. a stale or incomplete sample cannot launch.
 
-`tab` and `shift+tab` move between present slots. arrows choose or suggest. an explicit eligible field stays set when its default changes. an unavailable interface or dirs slot has no effect. in directory, `ctrl+t` opens worktrees with the draft suspended. esc restores the same draft and enter changes its directory. choosing a path does not implicitly resume a saved writer. saved conversations retain their separate exact reopen flow.
+`tab` and `shift+tab` move between present slots. arrows choose or suggest. an explicit eligible field stays set when its default changes. enter performs the named verb from any slot only after the current complete frame has painted. an unavailable interface or dirs slot has no effect. in directory, `ctrl+t` opens worktrees with the draft suspended. esc restores the same draft and enter changes its directory. choosing a path does not implicitly resume a saved writer. saved conversations retain their separate exact reopen flow.
+
+create starts empty. it has no initial prompt, attachments, model fan-out, base branch, layout approval or captured window. worktrees and defaults are separate places.
 
 the same painted question grants both ordinary creation and the affirmative trust choice. claude trust inspection starts as soon as its inputs settle. an old reply cannot approve changed inputs. the question shows the exact approval roots and whether consent is account- or launch-scoped. a clipped root cannot be approved. no ends the draft without launching. after yes, the desktop must observe all required grants before sealing. a lost grant reply can be checked under its existing decision id without another grant.
 
