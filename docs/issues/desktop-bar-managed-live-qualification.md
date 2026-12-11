@@ -26,17 +26,28 @@ the removal evidence is `remove-from-source.json`, sha256
 an exact-key observation published no target, `launch-observe-e4a7ced4.json`,
 sha256 `6b02d28d3bb0477f3d1da3d01e4e4589a33e6ac2a967046f1a68f126d619f660`.
 
-separately, the isolated codex fixture reached the private host and
-observed its original launch key on both `0f5ae669` and `e1302d69`. both
-remained `unresolved`. the pinned 0.174.0 app server exited with `EPERM` before
-binding. its unix transport needs the per-uid daemon directory outside the
-fixture's original isolation boundary. the fixtures used no installed
-account, and their checkouts and processes were removed. no close assertion
-ran. mac evidence `skid-bar-managed-admission-e1302d69-26788609/receipt.json`,
-sha256 `4ccc086e7de2e678d3b87bf4655d231303609cbe4ad6d3f5d8db482efa52c0c7`.
+the isolated codex fixture later bound only preclaimed private sockets with
+stock signed 0.174.0. the earlier EPERM was a fixture isolation issue. a
+distinct default full-access launch and exact retirement passed after the
+[transferable settings checkpoint fix](managed-launch-permission-race.md).
+receipt `skid-bar-managed-checkpoint-3c2d5f3f-616ce1c3/receipt.json`, sha256
+`1ea3dc8866e70b986fd459cc93d59d8a86048602a29bb113c5c88d8470d9bcdf`.
+this fixture does not use an installed account or make provider model calls.
 
-resolve by settling the original key, archiving that exact thread and
-removing only its clean registered worktree. then
-qualify the three close origins and create/restore against disposable
-admitted managed writers on the compatible macbook host. retain exact
-receipts, no-spill observations and ten latency samples per input kind.
+the scoped read-only fixture passed list, browser chat and direct managed
+close on `05a16551`. each held the original sibling worker alive, checked the
+same operation key to terminal release, and verified private and incumbent
+socket cleanup. the three journeys took 60 input samples, all at most
+95.7 ms. named receipts are under the macbook evidence root:
+
+| journey | receipt directory | receipt sha256 |
+|---|---|---|
+| list | `skid-bar-managed-list-green-05a16551-dbba5da1` | `661175fb1f0de4354efaab7fe9f9f78b52e4d21364b21dfc6011326e6bfe17bc` |
+| chat | `skid-bar-managed-chat-green-05a16551-dbba5da1` | `d2429ffd7c5f1c3effdf17d79844e3c4be90046d97847658b5b41379ee4519c2` |
+| direct | `skid-bar-managed-direct-green-05a16551-dbba5da1` | `0adaab53954f4a3573456a173d0bd7009cc2597b5f9d62bd54fc61ead8f422f6` |
+
+the signed fixture did not qualify a live drawer, working or pending managed
+evidence, authentic provider accounts or create/restore. resolve the
+installed claude issue by settling the original key, archiving that exact
+thread and removing only its clean registered worktree. qualify the other
+paths separately with bounded disposable writers and exact retained receipts.
