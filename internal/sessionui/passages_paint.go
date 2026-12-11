@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -303,20 +302,24 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		return lines, nil
 	}
 	if p.child != nil && p.focus == passageEditor && overlay == noOverlay {
-		stage(2, bold("new session"))
-		if p.child.preview || p.child.Trust != nil {
-			for i, text := range p.childLines() {
-				if 4+i >= p.height {
-					break
-				}
-				stage(4+i, displaytext.SingleLine(text))
-			}
-			p.keysPaint.words = "esc back"
+		if c := p.child; c.Manifest != nil && (c.phase == childReviewing || c.phase == childReadingPreview && len(c.page.Data) != 0) {
+			drawPage(c.previewPage(p.textW), c.previewTop, c.previewTop)
+			p.keysPaint.words = "↑↓ read · ←→ page · enter review ask · esc back"
 			return lines, nil
 		}
-		for i, row := range p.childFormRows() {
-			p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, 4+i)
-			stage(4+i, p.ground.renderLine(row))
+		stage(2, bold("child question"))
+		if p.child.Confirmed {
+			if p.child.busy() {
+				stage(4, "checking the original question…")
+				p.keysPaint.words = "esc back"
+				return lines, nil
+			}
+			stage(4, "original question kept · enter checks result")
+			if p.child.phase == childResuming {
+				stage(4, "original question kept · enter reviews resume")
+			}
+			p.keysPaint.words = "enter check · esc back"
+			return lines, nil
 		}
 	}
 	var panel *passagePanel
@@ -328,7 +331,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 	var footer, right string
 	draftKeys := ownsKeys && p.focus == passageEditor && overlay == noOverlay && !p.editorTransferPending()
 	typing := draftKeys && p.local.Switch == nil &&
-		(p.child == nil || p.child.field == childQuestion && !p.child.busy() && !p.child.Confirmed)
+		(p.child == nil || p.child.editable())
 	if panel != nil {
 		bottom, footer = p.paintPanel(panel, bottom, stage)
 		if ownsKeys {
@@ -353,6 +356,9 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		bottom, caret = p.paintComposer(bottom, typing, stage)
 		bottom = p.paintPending(bottom, stage)
 		footer = p.footerHint()
+		if p.child != nil {
+			footer = "enter review preview · shift+enter newline · esc back"
+		}
 		if draftKeys && p.child == nil && !typing {
 			footer = "shift+tab pending · ctrl+g switch to check · ctrl+] d leave"
 		} else if typing && p.child == nil {
@@ -371,12 +377,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 			if p.note {
 				footer = "esc main draft · " + footer
 			}
-		}
-	}
-	if p.child != nil && p.composerY >= 0 {
-		p.panelFieldHits = slices.DeleteFunc(p.panelFieldHits, func(hit fieldHit) bool { return hit.y >= p.composerY })
-		if caret == nil && ownsKeys {
-			caret = p.ground.fieldCaret(p.panelFieldHits)
 		}
 	}
 	if p.canGoLive() && footer != "" {

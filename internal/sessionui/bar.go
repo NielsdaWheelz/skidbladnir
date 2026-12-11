@@ -18,6 +18,7 @@ type question struct {
 	create      *createDraft
 	check       func(*model) barFacts
 	perform     func(*model) tea.Cmd
+	changed     func(*model) tea.Cmd
 }
 
 type barFacts struct {
@@ -159,7 +160,11 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 			m.selectField(nil)
 			return observed, true
 		}
-		return tea.Batch(observed, q.edit(m, message, facts)), true
+		edit := q.edit(m, message, facts)
+		if q.changed != nil {
+			return tea.Batch(observed, edit, q.changed(m)), true
+		}
+		return tea.Batch(observed, edit), true
 	}
 	switch {
 	case painted == 0 || painted != m.status.version || !m.statusPainted():
