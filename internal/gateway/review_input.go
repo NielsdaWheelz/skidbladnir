@@ -231,7 +231,10 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,
 		EditorRevision: input.EditorRevision, Scope: input.Scope, Epoch: input.Epoch,
 		Home: input.Home, SealedInput: input.SealedInput,
-		Attachments: input.Attachments, SourceSegments: source, SourceOffsets: offsets,
+		// An older worker rejects this top-level field rather than accepting
+		// a sealed prompt while ignoring its nested file descriptors.
+		SealedContextFiles: input.SealedInput != nil && len(input.SealedInput.Manifest.Files) != 0,
+		Attachments:        input.Attachments, SourceSegments: source, SourceOffsets: offsets,
 	}
 	if input.Orchestration != nil {
 		request.OrchestrationMode = input.Orchestration.Mode
