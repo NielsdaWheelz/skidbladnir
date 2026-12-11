@@ -1022,15 +1022,24 @@ class CodexWorker:
         roots = [cwd, *self.launch_writable_roots]
         try:
             with rollout.open("rb") as stream:
-                stream.seek(0, os.SEEK_END)
+                offset = stream.seek(0, os.SEEK_END)
                 # A same-policy update writes the native settings record without
                 # emitting a change notification or altering the permission profile.
                 await self.client.request("thread/settings/update", {
                     "threadId": self.thread_id, "approvalPolicy": policy, "approvalsReviewer": reviewer,
                 })
-                line = stream.readline(_MAX_MESSAGE_BYTES)
-                if not line.endswith(b"\n") or not os.path.samestat(os.fstat(stream.fileno()), rollout.stat()):
-                    return False
+                # The RPC acknowledges the update before the native event is appended.
+                async with asyncio.timeout(0.25):
+                    while True:
+                        line = stream.readline(_MAX_MESSAGE_BYTES)
+                        if not os.path.samestat(os.fstat(stream.fileno()), rollout.stat()):
+                            return False
+                        if line.endswith(b"\n"):
+                            break
+                        if len(line) == _MAX_MESSAGE_BYTES:
+                            return False
+                        stream.seek(offset)
+                        await asyncio.sleep(0.025)
             record = json.loads(line)
         except (OSError, ValueError):
             return False
