@@ -367,16 +367,7 @@ func (m *model) nativeCreateStroke(event compositor.NavEvent) tea.Cmd {
 
 func (m *model) openCreatedSession(index int, origin navBinding, value fleetclient.ObservedSession) tea.Cmd {
 	if !m.standalone {
-		if origin != nil {
-			m.nav = &paneSelection{origin: origin}
-		}
-		cmd := m.adoptCreated(index, value)
-		if o := m.navOpening; o != nil {
-			if _, managed := o.destination.(paneManagedOpening); managed && o.input == nil {
-				return tea.Batch(cmd, m.holdOpeningInput(o))
-			}
-		}
-		return cmd
+		return m.adoptCreated(index, value, origin)
 	}
 	if len(value.Session.LiveTargets) != 1 || !value.Session.LiveTargets[0].Valid() {
 		m.fail("session created · exact target unavailable")

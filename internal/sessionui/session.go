@@ -790,7 +790,7 @@ func (m *model) onAction(msg actionMsg) tea.Cmd {
 		switch request.Operation {
 		case "shell":
 			if index >= 0 {
-				enter = m.adoptCreated(index, msg.result.Value.(fleetclient.ObservedSession))
+				enter = m.adoptCreated(index, msg.result.Value.(fleetclient.ObservedSession), nil)
 			}
 		case "stop":
 			if msg.result.Value.(api.WriteResult).Outcome == "unknown" {
@@ -813,31 +813,49 @@ func (m *model) interruptUnconfirmed(ref fleetclient.Reference, subject string) 
 	}
 }
 
-func (m *model) recordCreated(index int, session fleetclient.Session) {
+// A managed receipt can supply a missing row, but it cannot replace inventory.
+func (m *model) recordCreated(index int, session fleetclient.Session) (fleetclient.Session, bool) {
 	if index < 0 {
-		return
+		return fleetclient.Session{}, false
 	}
 	created := session.Ref.Reference
 	isCreated := func(session fleetclient.Session) bool { return session.Ref.SessionEqual(created) }
-	if row := slices.IndexFunc(m.peers[index].Sessions, isCreated); row >= 0 {
-		m.peers[index].Sessions[row] = session
+	peer := &m.peers[index]
+	if row := slices.IndexFunc(peer.Sessions, isCreated); row >= 0 {
+		if created.ConversationID != "" {
+			current := peer.Sessions[row]
+			if len(session.LiveTargets) != 1 || len(current.LiveTargets) != 1 ||
+				current.LiveTargets[0] != session.LiveTargets[0] || slices.ContainsFunc(peer.Sessions[row+1:], isCreated) {
+				return fleetclient.Session{}, false
+			}
+			return current, true
+		}
+		peer.Sessions[row] = session
 	} else {
-		m.peers[index].Sessions = append(m.peers[index].Sessions, session)
-		slices.SortStableFunc(m.peers[index].Sessions, fleetclient.CompareSessions)
+		peer.Sessions = append(peer.Sessions, session)
+		slices.SortStableFunc(peer.Sessions, fleetclient.CompareSessions)
 	}
+	return session, true
 }
 
 // adoptCreated reveals and selects the new session, then attaches it unless the
 // session shown has the keys.
-func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.Cmd {
+func (m *model) adoptCreated(index int, value fleetclient.ObservedSession, origin navBinding) tea.Cmd {
 	// Creation is a separate sample. Do not attach its observation metadata
 	// to this peer's earlier inventory receipt.
-	m.endSearch()
-	if m.view.kind == viewNeedsInput || m.view.kind == viewGroup && m.view.label != value.Session.Group {
-		m.view = selectedView{kind: viewGroup, label: value.Session.Group}
+	row, open := m.recordCreated(index, value.Session)
+	if !open {
+		m.receipt("session created · open it from sessions")
+		return m.closeHome(origin)
 	}
-	m.recordCreated(index, value.Session)
-	created := value.Session.Ref.Reference
+	if origin != nil {
+		m.nav = &paneSelection{origin: origin}
+	}
+	m.endSearch()
+	if m.view.kind == viewNeedsInput || m.view.kind == viewGroup && m.view.label != row.Group {
+		m.view = selectedView{kind: viewGroup, label: row.Group}
+	}
+	created := row.Ref.Reference
 	m.rebuildRevealing(created)
 	if row := m.rowIndex(created); row >= 0 {
 		m.selectRow(row)
@@ -853,7 +871,14 @@ func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.C
 		m.fail("terminal created on " + value.Label + "; " + attachSize + ".")
 		return nil
 	}
-	return m.enter(created)
+	before := m.navOpening
+	cmd := m.enter(created)
+	if opening := m.navOpening; opening != nil && opening != before && opening.input == nil {
+		if _, managed := opening.destination.(paneManagedOpening); managed {
+			return tea.Batch(cmd, m.holdOpeningInput(opening))
+		}
+	}
+	return cmd
 }
 
 func (m *model) onSearch(message searchMsg) tea.Cmd {
