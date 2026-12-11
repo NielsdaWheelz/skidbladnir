@@ -798,13 +798,6 @@ func modeUnavailableLabel(reason string) string {
 
 func (p *passageView) submit(key composerKey) tea.Cmd {
 	contract := p.composerContract()
-	if _, child := contract.(contractChild); child {
-		if key == composerEnter {
-			p.browser.status.begin()
-			return p.submitChild()
-		}
-		return nil
-	}
 	if p.fitAddress(contract, true, p.width).keys&key == 0 {
 		return nil
 	}

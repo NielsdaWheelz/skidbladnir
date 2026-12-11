@@ -932,13 +932,7 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			p.fail(p.switchNotice())
 			return p, nil
 		}
-		if p.focus == passageEditor && p.child != nil {
-			if _, input := p.editChildText(func(f *field) fieldInput { return fieldInput{handled: true, changed: f.paste(event.Content)} }); input.handled {
-				p.browser.selectField(nil)
-				return p, nil
-			}
-		}
-		if p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
+		if p.focus == passageEditor && (p.child == nil || p.child.editable()) {
 			return p, p.pasteComposer(event.Content)
 		}
 	case tea.KeyPressMsg:

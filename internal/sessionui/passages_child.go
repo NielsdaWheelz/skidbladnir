@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,13 +12,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview/identity"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
-	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
-	"github.com/charmbracelet/x/ansi"
 )
 
 type passageChildProfile struct {
@@ -41,57 +37,55 @@ type passageChildDraft struct {
 	Model            string                     `json:"model"`
 	CWD              string                     `json:"cwd"`
 	Include          bool                       `json:"include"`
+	Endpoints        []api.ReviewSource         `json:"endpoints,omitempty"`
 	Start            *api.ReviewSource          `json:"start,omitempty"`
 	Manifest         *api.ReviewContextManifest `json:"manifest,omitempty"`
 	Confirmed        bool                       `json:"confirmed,omitempty"`
 	RetryDestination *api.ReviewAsideSetup      `json:"retryDestination,omitempty"`
 	Trust            *workspaceApproval         `json:"trust,omitempty"`
+	Preparation      *api.ReviewContextPrepare  `json:"preparation,omitempty"`
+	TrustHost        api.HostIdentity           `json:"trustHost,omitzero"`
 }
 
+type childPhase uint8
+
 const (
-	childMachine = iota
-	childLaunch
-	childModel
-	childDirectory
-	childInclude
-	childQuestion
-	childOpen
+	childEditing childPhase = iota
+	childReadingTrust
+	childPreparing
+	childReadingPreview
+	childReviewing
+	childSending
+	childObserving
+	childRecovering
+	childResuming
 )
 
 type passageChild struct {
-	modelNotice string
-	modelRead   int
-	resumeReady bool
-	knownChild  bool
-	trustOffset int
 	*passageChildDraft
-	modelInput     field
-	directoryInput field
-	profiles       []passageChildProfile
-	models         []string
-	field          int
-	page           api.ReviewContextPage
-	pageText       string
-	previewTop     int
-	preview        bool
-	pending        bool
+	endpoint   childEndpoint
+	origin     *passageReturn
+	page       api.ReviewContextPage
+	pageText   string
+	previewTop int
+	phase      childPhase
 }
 
 type passageChildResponse struct {
-	modelRead    int
-	view         *passageView
-	child        *passageChild
-	profiles     []passageChildProfile
-	models       []string
-	modelProfile passageChildProfile
-	manifest     *api.ReviewContextManifest
-	page         *api.ReviewContextPage
-	pageText     string
-	turn         *api.ReviewAsideTurn
-	observed     bool
-	trust        *workspaceApproval
-	trustProblem string
-	err          error
+	view               *passageView
+	child              *passageChild
+	setup              *childSetup
+	choice             childChoiceScope
+	modelRead, dirRead uint64
+	models, paths      []string
+	manifest           *api.ReviewContextManifest
+	page               *api.ReviewContextPage
+	pageText           string
+	turn               *api.ReviewAsideTurn
+	observed           bool
+	trust              *workspaceApproval
+	trustProblem       string
+	err                error
 }
 
 type passageOpened struct {
@@ -108,150 +102,178 @@ type passageOpened struct {
 }
 
 func (p *passageView) ask() tea.Cmd {
-	if p.local.Child == nil {
-		if p.local.LastChild != nil {
-			p.local.Child, p.local.LastChild = p.local.LastChild, nil
-			p.persist()
-		} else {
-			p.local.Child = &passageChildDraft{AsideID: newUUID(), CWD: p.cwd}
-		}
+	endpoint, present := p.currentChildEndpoint()
+	if p.local.Child == nil && p.local.LastChild != nil {
+		p.local.Child, p.local.LastChild = p.local.LastChild, nil
+		p.persist()
 	}
-	if p.child == nil {
-		p.child = &passageChild{passageChildDraft: p.local.Child, field: childQuestion}
-	}
-	child := p.child
-	p.focus = passageEditor
-	if child.Confirmed {
-		return p.inspectChild()
-	}
-	if child.Manifest != nil {
-		return p.childPage(0)
-	}
-	if len(child.profiles) != 0 {
+	if !present && (p.local.Child == nil || !p.local.Child.Confirmed) {
+		p.fail("live parent unavailable for a child question")
 		return nil
 	}
-	client, ctx := p.client, p.ctx
-	return func() tea.Msg {
-		inventory := client.Execute(ctx, fleetclient.Request{Operation: "list"})
-		var profiles []passageChildProfile
-		if inventory.OK {
-			for _, peer := range inventory.Value.(fleetclient.Inventory).Peers {
-				for _, profile := range peer.Profiles {
-					if peer.OK && profile.Supports(api.LaunchManaged) && profile.AccountScope != "" {
-						profiles = append(profiles, passageChildProfile{peer.Machine, peer.Label, profile})
-					}
+	if p.local.Child == nil {
+		p.local.Child = &passageChildDraft{AsideID: newUUID(), CWD: defaultLabel(p.latest.WorkspaceCWD, p.cwd), Model: p.latest.Model}
+		for part := range p.book.selectionParts {
+			if part.sealed {
+				p.local.Child.Endpoints = append(p.local.Child.Endpoints, part.Source)
+			}
+		}
+		if len(p.local.Child.Endpoints) == 0 && p.focus == passageConversation {
+			if block := p.selectedLiveBlock(); block != nil && block.Sealed {
+				p.local.Child.Endpoints = []api.ReviewSource{block.Source}
+			}
+		}
+		if peer := p.browser.createWorld().peer(p.ref.Machine); peer != nil {
+			for _, choice := range childProfiles(*peer) {
+				if choice.Profile.Key == endpoint.writer.Profile && choice.Profile.Provider == endpoint.writer.Foreground.Provider && choice.Profile.AccountScope == endpoint.writer.Account {
+					p.local.Child.Profile = choice
+					break
 				}
 			}
 		}
-		return passageChildResponse{view: p, child: child, profiles: profiles}
+	}
+	p.child = &passageChild{passageChildDraft: p.local.Child, endpoint: endpoint, origin: p.readerReturn()}
+	p.focus = passageEditor
+	switch {
+	case p.child.Confirmed:
+		return p.inspectChild()
+	case p.child.Manifest != nil:
+		return p.childPage(0)
+	}
+	return nil
+}
+
+func (p *passageView) leaveChild() {
+	child := p.child
+	p.child = nil
+	if child.origin != nil {
+		p.restoreReader(child.origin)
 	}
 }
 
 func (p *passageView) childRange(child *passageChild) *api.ReviewContextRange {
-	if p.latest.Target == nil || !child.Include {
+	if p.latest.Target == nil {
 		return nil
 	}
 	target := *p.latest.Target
 	var items []api.ReviewSource
 	seen := make(map[api.ReviewSource]bool)
+	add := func(source api.ReviewSource) {
+		if !source.DisplayOnly && !source.ExportOnly && source.Kind == "item" && source.Thread == target.Thread &&
+			source.Account == target.Account && strings.EqualFold(source.Provider, target.Foreground.Provider) &&
+			source.Cutoff != "" && source.Turn != "" && source.Item != "" && !seen[source] {
+			items = append(items, source)
+			seen[source] = true
+		}
+	}
+	for _, source := range child.Endpoints {
+		add(source)
+	}
 	for _, segment := range child.Segments {
 		if segment.Citation == nil {
 			continue
 		}
 		for _, part := range segment.Citation.Parts {
-			source := part.Source
-			if source.Kind == "item" && source.Thread == target.Thread && source.Account == target.Account &&
-				source.Cutoff != "" && !seen[source] {
-				items = append(items, source)
-				seen[source] = true
-			}
+			add(part.Source)
 		}
 	}
 	if len(items) == 0 {
 		return nil
 	}
-	return &api.ReviewContextRange{Target: target, Start: child.Start, Candidates: items}
+	return &api.ReviewContextRange{Target: target, Candidates: items}
 }
 
-func (p *passageView) submitChild() tea.Cmd {
-	child := p.child
-	if child == nil || child.pending {
-		return nil
-	}
-	if child.Confirmed && (!child.resumeReady || child.Manifest == nil) {
-		return p.inspectChild()
-	}
-	if child.Profile.Machine == "" || len(child.Segments) == 0 || child.CWD == "" {
-		p.fail("choose a profile and enter a question")
-		return nil
-	}
+func (p *passageView) prepareChild(child *passageChild, choice childDestination) tea.Cmd {
 	if _, err := review.RenderSegments(child.Segments); err != nil {
-		p.fail("edit the question before opening")
+		p.fail("edit the question before preparing it")
 		return nil
 	}
-	cp := child.Profile
-	destination := api.ReviewAsideSetup{Machine: cp.Machine, Profile: cp.Profile.Key, Provider: cp.Profile.Provider, Account: cp.Profile.AccountScope,
-		CWD: child.CWD, Supervisor: p.ref.SessionRef(), Model: child.Model}
-	if child.Manifest != nil {
-		destination.Placement = child.Manifest.Destination.Placement
+	parent, ok := p.currentChildEndpoint()
+	peer := p.browser.createWorld().peer(p.ref.Machine)
+	if !ok || parent != child.endpoint || peer == nil || !peer.OK || peer.LifecycleAuthority == nil ||
+		peer.LifecycleAuthority.Enrollment != parent.parent.Address.Enrollment {
+		p.fail("parent changed · reopen before preparing a child")
+		return nil
 	}
-	if child.RetryDestination != nil && *child.RetryDestination != destination && child.Manifest == nil {
-		child.AsideID, child.RetryDestination, child.Trust = newUUID(), nil, nil
+	original := *child.passageChildDraft
+	child.Profile, child.CWD, child.Model = choice.profile, choice.dir, choice.model
+	child.Include, child.Start = choice.history != nil, nil
+	if choice.history != nil {
+		child.Start = choice.history.Start
 	}
-	reusingChild := child.knownChild || child.RetryDestination != nil && *child.RetryDestination == destination
-	if cp.Profile.Provider == "Claude" && !reusingChild {
-		if child.Trust == nil {
+	init := api.ReviewAsideSetup{Machine: choice.profile.Machine, Profile: choice.profile.Profile.Key, Provider: choice.profile.Profile.Provider,
+		Account: choice.profile.Profile.AccountScope, CWD: choice.dir, Supervisor: p.ref.SessionRef(), Model: choice.model}
+	retry := child.RetryDestination
+	if retry != nil {
+		init.Placement = retry.Placement
+		if *retry != init || retry.Placement.Parent != parent.parent || retry.Placement.Launch.Incarnation != choice.host.StoreIncarnation ||
+			retry.Placement.DestinationEnrollment != choice.host.Enrollment {
+			child.AsideID, child.Trust, child.RetryDestination, init.Placement = newUUID(), nil, nil, api.ChildAdmission{}
+		}
+	}
+	if init.Provider == "Claude" && child.RetryDestination == nil {
+		if trust := child.Trust; trust == nil || !trust.matches(init.Profile, init.Account, init.CWD, child.AsideID) ||
+			!choice.profile.same(original.Profile) || child.TrustHost != choice.host || trust.State == "refused" {
+			child.Trust, child.TrustHost = nil, choice.host
+			if !p.persist() {
+				*child.passageChildDraft = original
+				return nil
+			}
 			return p.readChildTrust(child, false)
 		}
-		if !child.Trust.ready() || !child.Trust.matches(destination.Profile, destination.Account, child.CWD, child.AsideID) {
-			return nil
+		if !child.Trust.ready() {
+			if !p.persist() {
+				*child.passageChildDraft = original
+				return nil
+			}
+			return p.openChildTrust(child)
 		}
-		destination.CWD = child.Trust.Target.CWD
-		if child.Manifest != nil && child.Manifest.Destination != destination {
-			p.fail("preview destination changed · prepare the question again")
-			return nil
-		}
+		init.CWD = child.Trust.Target.CWD
 	}
-	if child.Manifest != nil {
-		p.askPreparedChild(child)
-		return nil
+	parentHost := peer.LifecycleAuthority.HostIdentity
+	key := api.OperationKey{Incarnation: choice.host.StoreIncarnation, ID: child.AsideID}
+	init.Placement = api.ChildAdmission{
+		ID: api.WorkflowID("review aside admission", key.String()), Parent: parent.parent, ParentIncarnation: parentHost.StoreIncarnation,
+		DestinationHost: choice.host.Host, DestinationEnrollment: choice.host.Enrollment, Launch: key,
 	}
-	selectedRange := p.childRange(child)
-	if child.Include && selectedRange == nil {
-		p.fail("choose a finished reply for history")
-		return nil
+	request := api.ReviewContextPrepare{SessionProtocol: api.ManagedSessionProtocol, Source: p.ref.SessionRef(), Range: choice.history,
+		Question: slices.Clone(child.Segments), Destination: init}
+	if child.Preparation == nil || !reflect.DeepEqual(*child.Preparation, request) {
+		child.ActionID = newUUID()
 	}
-	if p.live == nil {
-		p.fail("conversation changed · reopen before preparing a child")
-		return nil
-	}
-	parent, aside := *p.live, child.AsideID
-	request := api.ReviewContextPrepare{Source: p.ref.SessionRef(), Range: selectedRange, Question: slices.Clone(child.Segments),
-		Destination: destination}
-	child.ActionID = newUUID()
+	child.Preparation = &request
 	if !p.persist() {
+		*child.passageChildDraft = original
 		return nil
 	}
-	child.pending = true
-	action := child.ActionID
+	child.phase = childPreparing
+	action, client, parentRoute := child.ActionID, p.client, p.client.CurrentRoute(p.ref.Machine)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(p.ctx, 40*time.Second)
 		defer cancel()
-		caps, err := p.client.HostIdentity(ctx, request.Destination.Machine)
-		if err != nil {
-			return passageChildResponse{view: p, child: child, err: err}
+		response := passageChildResponse{view: p, child: child}
+		if client.CurrentRoute(parentHost.Host) != parentRoute || client.CurrentRoute(choice.host.Host) != choice.route {
+			response.err = errors.New("child machine route changed")
+			return response
 		}
-		key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: aside}
-		request.Destination.Placement, err = p.client.ChildAdmission(ctx, parent, caps, key, api.WorkflowID("review aside admission", key.String()))
-		if err != nil {
-			return passageChildResponse{view: p, child: child, err: err}
+		caps, err := client.HostIdentity(ctx, choice.host.Host)
+		if err != nil || caps != choice.host {
+			response.err = errors.New("child destination changed")
+			return response
 		}
-		manifest, err := p.client.PrepareAsideContext(ctx, request, action)
+		admission, err := client.ChildAdmission(ctx, parent.parent, choice.host, key, init.Placement.ID)
+		if err != nil || admission != init.Placement {
+			response.err = errors.New("parent changed before preparing the question")
+			return response
+		}
+		manifest, err := client.PrepareAsideContext(ctx, request, action)
 		if err != nil {
-			return passageChildResponse{view: p, child: child, err: err}
+			response.err = err
+			return response
 		}
 		page, text, err := p.contextPreviewPage(ctx, manifest, 0)
-		return passageChildResponse{view: p, child: child, manifest: &manifest, page: &page, pageText: text, err: err}
+		response.manifest, response.page, response.pageText, response.err = &manifest, &page, text, err
+		return response
 	}
 }
 
@@ -273,7 +295,7 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			bound, managed = p.live.Binding.(api.ManagedBinding)
 		}
 		peer := p.browser.createWorld().peer(setup.Machine)
-		if p.child != child || p.local.Child != child.passageChildDraft || child.pending || child.Manifest != manifest ||
+		if p.child != child || p.local.Child != child.passageChildDraft || child.busy() || child.Manifest != manifest ||
 			!review.ValidContextManifest(*manifest) || placement.Launch.ID != child.AsideID || manifest.ActionID != child.ActionID ||
 			!managed || *p.live != placement.Parent || bound.Epoch != p.latest.Epoch || p.latest.Target == nil ||
 			!p.workScope(*p.latest.Target, p.latest.Epoch) || p.ref.SessionRef() != manifest.Source ||
@@ -287,7 +309,7 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			}) {
 			return barFacts{ended: statusFailure{"child destination or parent changed · prepare the question again"}}
 		}
-		if child.Confirmed && !child.resumeReady || !child.Confirmed && (!child.preview || !reflect.DeepEqual(child.page.Manifest, *manifest)) {
+		if child.phase != childResuming && (child.phase != childReviewing || !reflect.DeepEqual(child.page.Manifest, *manifest)) {
 			return barFacts{ended: statusFailure{"review the exact child preview first"}}
 		}
 		return barFacts{subject: identity.Configured(setup.Provider, child.Profile.Profile.Label).Mark() + " on " + peer.Label + " · " + defaultLabel(setup.Model, "profile default"),
@@ -295,13 +317,12 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			evidence: []string{fmt.Sprintf("%s · %d bytes · account %s", setup.CWD, manifest.Length, shortID(setup.Account))}}
 	}
 	q.perform = func(*model) tea.Cmd {
-		confirmed := child.Confirmed
-		child.pending, child.Confirmed = true, true
+		confirmed, phase := child.Confirmed, child.phase
+		child.phase, child.Confirmed = childSending, true
 		if !p.persist() {
-			child.pending, child.Confirmed = false, confirmed
+			child.phase, child.Confirmed = phase, confirmed
 			return nil
 		}
-		child.resumeReady = false
 		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
 		sealed, id := *manifest, child.AsideID
 		return func() tea.Msg {
@@ -311,6 +332,40 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 		}
 	}
 	p.askInBar(q)
+}
+
+func (p *passageView) openChildTrust(child *passageChild) tea.Cmd {
+	approval := child.Trust
+	if approval == nil || approval.ready() {
+		return nil
+	}
+	if approval.State == "unknown" {
+		return p.readChildTrust(child, false)
+	}
+	pick := &slot{kind: pickSlot, label: "allow", selected: barOption{key: "no"}}
+	q := &question{verb: "trust", slot: pick}
+	host := child.TrustHost
+	route := p.client.CurrentRoute(host.Host)
+	q.check = func(*model) barFacts {
+		endpoint, ok := p.currentChildEndpoint()
+		peer := p.browser.createWorld().peer(host.Host)
+		if !ok || endpoint != child.endpoint || p.child != child || child.busy() || child.Trust != approval ||
+			p.client.CurrentRoute(host.Host) != route || approval.State != "needs_approval" || !approval.matches(child.Profile.Profile.Key, child.Profile.Profile.AccountScope, child.CWD, child.AsideID) ||
+			peer == nil || !peer.OK || peer.LifecycleAuthority == nil || peer.LifecycleAuthority.HostIdentity != host ||
+			!slices.ContainsFunc(childProfiles(*peer), child.Profile.same) {
+			return barFacts{ended: statusFailure{"workspace trust scope changed · reopen preview"}}
+		}
+		f := barFacts{subject: "Claude folder on " + peer.Label, grant: approval.ID,
+			options:  []barOption{{key: "no", label: "not yet"}, {key: "yes", label: "approve"}},
+			evidence: []string{approval.Target.Root + " · account " + shortID(approval.Target.Account)}}
+		if pick.selected.key != "yes" {
+			f.why = "choose approve for this exact folder"
+		}
+		return f
+	}
+	q.perform = func(*model) tea.Cmd { return p.readChildTrust(child, true) }
+	p.askInBar(q)
+	return nil
 }
 
 func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
@@ -325,10 +380,19 @@ func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
 		return nil
 	}
 	client, ctx, cwd, launchID := p.client, p.ctx, child.CWD, child.AsideID
+	authority, route := child.TrustHost, p.client.CurrentRoute(cp.Machine)
+	peer := p.browser.createWorld().peer(cp.Machine)
+	if peer == nil || !peer.OK || peer.LifecycleAuthority == nil || peer.LifecycleAuthority.HostIdentity != authority {
+		p.fail("workspace trust machine changed · reopen preview")
+		return nil
+	}
+	execute := func(ctx context.Context, request fleetclient.Request) fleetclient.Result {
+		return client.WorkspaceTrustAt(ctx, authority, route, request)
+	}
 	if child.Trust == nil {
-		child.pending = true
+		child.phase = childReadingTrust
 		return func() tea.Msg {
-			trust, problem := inspectWorkspace(ctx, client.Execute, host, cp.Profile.Key, cp.Profile.AccountScope, cwd, launchID, false, false)
+			trust, problem := inspectWorkspace(ctx, execute, host, cp.Profile.Key, cp.Profile.AccountScope, cwd, launchID, false, false)
 			return passageChildResponse{view: p, child: child, trust: trust, trustProblem: problem}
 		}
 	}
@@ -343,19 +407,19 @@ func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
 		child.Trust.State = approval.State
 		return nil
 	}
-	child.pending = true
+	child.phase = childReadingTrust
 	return func() tea.Msg {
-		outcome := approval.observe(ctx, client.Execute, host, grant)
+		outcome := approval.observe(ctx, execute, host, grant)
 		return passageChildResponse{view: p, child: child, trust: &outcome}
 	}
 }
 
 func (p *passageView) inspectChild() tea.Cmd {
 	child := p.child
-	if child.pending || child.Manifest == nil {
+	if child.busy() || child.Manifest == nil {
 		return nil
 	}
-	child.pending = true
+	child.phase = childObserving
 	manifest, id := *child.Manifest, child.AsideID
 	return func() tea.Msg {
 		turn, err := p.client.ReadAside(p.ctx, manifest.Source.Machine, manifest.Source.Handle(), id, manifest.ActionID)
@@ -368,16 +432,32 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		return nil
 	}
 	child := p.child
-	if response.modelProfile.Machine != "" {
-		if response.modelRead == child.modelRead && response.modelProfile.same(child.Profile) {
-			child.models, child.modelNotice = response.models, ""
-			if response.err != nil {
-				child.modelNotice = reviewError(response.err)
+	if setup := response.setup; setup != nil {
+		current, _ := setup.choice(p)
+		if p.browser.bar == setup.q && current == response.choice {
+			if response.modelRead != 0 && response.modelRead == setup.modelRead {
+				setup.models = response.models
+			}
+			if response.dirRead != 0 && response.dirRead == setup.dirRead {
+				setup.paths = response.paths
 			}
 		}
 		return nil
 	}
-	child.pending = false
+	if !child.busy() {
+		return nil
+	}
+	switch child.phase {
+	case childReadingPreview:
+		child.phase = childEditing
+		if len(child.page.Data) != 0 {
+			child.phase = childReviewing
+		}
+	case childSending, childObserving:
+		child.phase = childRecovering
+	default:
+		child.phase = childEditing
+	}
 	if response.trustProblem != "" {
 		p.fail(response.trustProblem)
 		return nil
@@ -386,18 +466,18 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		trust := response.trust
 		var canceled *api.ReviewContextManifest
 		previous := *child.passageChildDraft
-		preview := child.preview
+		phase := child.phase
 		if child.Manifest != nil && child.Manifest.Destination.CWD != trust.Target.CWD {
 			if child.Confirmed {
 				p.fail("the original child destination is no longer canonical")
 				return nil
 			}
 			canceled = child.Manifest
-			child.Manifest, child.ActionID, child.preview = nil, "", false
+			child.Manifest, child.Preparation, child.ActionID, child.phase = nil, nil, "", childEditing
 		}
 		child.Trust = trust
 		if !p.persist() {
-			*child.passageChildDraft, child.preview = previous, preview
+			*child.passageChildDraft, child.phase = previous, phase
 			return nil
 		}
 
@@ -407,6 +487,12 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 				return nil
 			}
 		}
+		if trust.State == "needs_approval" && p.browser.bar == nil && p.visible() {
+			return p.openChildTrust(child)
+		}
+		if trust.ready() {
+			p.receipt("folder trust verified · enter to preview")
+		}
 		return nil
 	}
 	if response.err != nil {
@@ -414,39 +500,37 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		var failure *fleetclient.Failure
 		if errors.As(response.err, &failure) && (failure.Code == "ReviewContextRestart" ||
 			response.observed && failure.Code == "ReviewNotFound" && response.turn != nil && response.turn.ActionID == "") {
-			child.resumeReady = true
+			child.phase = childResuming
 			p.fail("question not dispatched · enter to resume")
 		} else if child.Confirmed {
 			p.fail("child delivery unknown · enter to inspect")
 		}
 		return nil
 	}
-	if response.profiles != nil {
-		child.profiles = response.profiles
-		if child.Profile.Machine == "" {
-			i := slices.IndexFunc(child.profiles, func(candidate passageChildProfile) bool {
-				return candidate.Machine == p.ref.Machine && candidate.Profile.Key == p.profile
-			})
-			if i < 0 {
-				p.fail("choose the account for this question")
-				return nil
-			}
-			child.Profile = child.profiles[i]
-			child.Model = p.latest.Model
-			p.persist()
-			return p.readChildModels(child)
-		}
-	}
+
 	if response.manifest != nil {
-		child.Manifest, child.preview = response.manifest, true
-		p.persist()
+		endpoint, ok := p.currentChildEndpoint()
+		if !ok || endpoint != child.endpoint || response.manifest.ActionID != child.ActionID ||
+			child.Preparation == nil || response.manifest.Destination != child.Preparation.Destination {
+			p.fail("child preparation no longer matches this parent or draft")
+			return nil
+		}
+		child.Manifest = response.manifest
+		if !p.persist() {
+			child.Manifest = nil
+			return nil
+		}
 	}
 	if response.page != nil {
 		child.page, child.pageText, child.previewTop = *response.page, response.pageText, 0
-		child.preview = true
+		child.phase = childReviewing
 	}
 	turn := response.turn
 	if turn == nil {
+		return nil
+	}
+	if turn.AsideID != child.AsideID || turn.ActionID != child.ActionID {
+		p.fail("child receipt does not match the original question")
 		return nil
 	}
 	capacity := turn.Result != nil && turn.Result.Reason == "capacity_refused"
@@ -467,15 +551,14 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		} else {
 			child.AsideID, child.RetryDestination = newUUID(), nil
 		}
-		child.Confirmed, child.preview, child.resumeReady, child.knownChild = false, false, false, false
+		child.Confirmed, child.phase = false, childEditing
 		child.Trust = nil
-		child.ActionID, child.Manifest = "", nil
-		child.field = childQuestion
+		child.ActionID, child.Manifest, child.Preparation = "", nil, nil
 		p.persist()
 		return nil
 	}
 	if turn.Receipt == nil && turn.Child != nil && turn.LaunchReceipt != nil && turn.LaunchReceipt.State == "created" {
-		child.resumeReady, child.knownChild = true, true
+		child.phase = childResuming
 		p.fail("child opened · question not sent · enter to resume")
 		return nil
 	}
@@ -484,21 +567,47 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		return nil
 	}
 	destination := child.Manifest.Destination
-	ref := fleetclient.ReferenceFromTarget(destination.Machine, *turn.Child)
+	birth := turn.LaunchReceipt
+	if birth.AsideID != child.AsideID ||
+		birth.Operation != destination.Placement.Launch || birth.Destination == nil || *birth.Destination != destination ||
+		birth.State != "created" || birth.Live == nil || !birth.Live.Valid() || birth.Ready == nil || birth.Ready.Address() != *turn.Child ||
+		birth.Live.Address.Host != destination.Machine || birth.Live.Address.Enrollment != destination.Placement.DestinationEnrollment {
+		p.fail("child opened but its exact writer is not verified · enter to inspect")
+		return nil
+	}
+	binding, managed := birth.Live.Binding.(api.ManagedBinding)
+	if !managed || binding.Conversation != birth.Ready.Thread || binding.Epoch != birth.ReadyEpoch ||
+		binding.Account.Scope() != destination.Account || birth.Ready.Foreground.Provider != destination.Provider ||
+		birth.Ready.Profile != destination.Profile || birth.Ready.Account != destination.Account || birth.Ready.Session.Machine != destination.Machine || birth.EffectiveModel == "" {
+		p.fail("child writer does not match the reviewed destination · enter to inspect")
+		return nil
+	}
 	name := identity.Configured(destination.Provider, child.Profile.Profile.Label).Words()
-	if turn.Result == nil {
+	parent, current := p.currentChildEndpoint()
+	if turn.Result == nil || !current || parent != child.endpoint || !p.visible() {
 		p.local.LastChild = child.passageChildDraft
 	}
-	p.local.Child, p.child = nil, nil
-	p.persist()
-	return func() tea.Msg {
-		return passageOpened{from: p, profile: destination.Profile, ref: ref, name: name, cwd: destination.CWD}
+	p.local.Child = nil
+	if !p.persist() {
+		p.local.Child = child.passageChildDraft
+		p.local.LastChild = nil
+		return nil
 	}
+	if !current || parent != child.endpoint || !p.visible() {
+		p.child = nil
+		return nil
+	}
+	p.leaveChild()
+	return func() tea.Msg {
+		return passageOpened{from: p, profile: destination.Profile, live: birth.Live, name: name, cwd: destination.CWD,
+			conversation: &api.ReviewConversation{Provider: destination.Provider, Account: destination.Account, Thread: binding.Conversation}}
+	}
+
 }
 
 func (p *passageView) childPage(direction int) tea.Cmd {
 	child := p.child
-	if child == nil || child.Manifest == nil || child.pending {
+	if child == nil || child.Manifest == nil || child.busy() {
 		return nil
 	}
 	manifest := *child.Manifest
@@ -506,7 +615,7 @@ func (p *passageView) childPage(direction int) tea.Cmd {
 	if offset < 0 || offset >= manifest.Length {
 		return nil
 	}
-	child.pending = true
+	child.phase = childReadingPreview
 	return func() tea.Msg {
 		page, text, err := p.contextPreviewPage(p.ctx, manifest, offset)
 		return passageChildResponse{view: p, child: child, page: &page, pageText: text, err: err}
@@ -514,91 +623,26 @@ func (p *passageView) childPage(direction int) tea.Cmd {
 }
 
 func (c *passageChild) editable() bool {
-	return !c.busy() && !c.preview && !c.Confirmed && c.Trust == nil
-}
-
-func (c *passageChild) textField(index int) (*string, *field) {
-	value, f := &c.Model, &c.modelInput
-	if index == childDirectory {
-		value, f = &c.CWD, &c.directoryInput
-	} else if index != childModel {
-		return nil, nil
-	}
-	if f.text() != *value {
-		*f = newField(*value, textedit.Line, nil)
-	}
-	f.accept = func(text string) bool { return !strings.ContainsRune(text, 0) }
-	return value, f
-}
-
-func (p *passageView) editChildText(edit func(*field) fieldInput) (*field, fieldInput) {
-	c := p.child
-	if c == nil || !c.editable() {
-		return nil, fieldInput{}
-	}
-	value, f := c.textField(c.field)
-	if f == nil {
-		return nil, fieldInput{}
-	}
-	before, manifest := *f, c.Manifest
-	input := edit(f)
-	if input.changed {
-		previous := *value
-		*value, c.Manifest = f.text(), nil
-		if !p.persist() {
-			*value, *f, c.Manifest = previous, before, manifest
-			return f, fieldInput{handled: true}
-		}
-	}
-	return f, input
+	return c.phase == childEditing && !c.Confirmed
 }
 
 func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 	child := p.child
 	if child.busy() {
+		if k.String() == "esc" {
+			p.leaveChild()
+		}
 		return k.String() != "ctrl+]", nil
 	}
-	if trust := child.Trust; trust != nil && (!trust.ready() || !child.preview) {
-		switch k.String() {
-		case "y":
-			if trust.State == "needs_approval" {
-				return true, p.readChildTrust(child, true)
-			}
-		case "enter":
-			switch {
-			case trust.State == "unknown":
-				return true, p.readChildTrust(child, false)
-			case trust.ready():
-				return true, p.submitChild()
-			}
-		case "up":
-			child.trustOffset = max(0, child.trustOffset-1)
-		case "down":
-			child.trustOffset++
-		case "esc":
-			if trust.State == "unknown" {
-				return false, nil
-			}
-			child.Trust, child.trustOffset = nil, 0
-			p.persist()
+	if child.phase == childReviewing {
+		if step := pageReadStep(k.String(), p.height-pageBody); step != 0 {
+			last := max(0, len(child.previewPage(p.textW).rows)-1)
+			child.previewTop = min(max(0, min(child.previewTop, last)+step), last)
+			return true, nil
 		}
-		return true, nil
-	}
-	if child.preview {
 		switch k.String() {
 		case "enter":
-			return true, p.submitChild()
-		case "up":
-			child.previewTop = max(0, child.previewTop-1)
-			return true, nil
-		case "down":
-			child.previewTop++
-			return true, nil
-		case "pgup":
-			child.previewTop = max(0, child.previewTop-max(1, p.height-10))
-			return true, nil
-		case "pgdown":
-			child.previewTop += max(1, p.height-10)
+			p.askPreparedChild(child)
 			return true, nil
 		case "left":
 			return true, p.childPage(-1)
@@ -608,9 +652,13 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 			if child.Confirmed {
 				return true, nil
 			}
+			previous, page := *child.passageChildDraft, child.page
 			manifest := child.Manifest
-			child.Manifest, child.preview, child.Trust = nil, false, nil
-			p.persist()
+			child.Manifest, child.Preparation, child.phase, child.page = nil, nil, childEditing, api.ReviewContextPage{}
+			if !p.persist() {
+				*child.passageChildDraft, child.page, child.phase = previous, page, childReviewing
+				return true, nil
+			}
 			return true, func() tea.Msg {
 				if manifest != nil {
 					_ = p.client.CancelAsideContext(p.ctx, *manifest)
@@ -624,154 +672,57 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 	if child.Confirmed {
 		switch k.String() {
 		case "enter":
-			return true, p.submitChild()
-		case "esc":
-			return false, nil
-		default:
-			return true, nil
-		}
-	}
-	if f, input := p.editChildText(func(f *field) fieldInput { return f.key(tea.Key(k)) }); f != nil && input.handled {
-		return true, p.browser.fieldEffect(f, input)
-	}
-	switch k.String() {
-	case "tab", "shift+tab":
-		delta := 1
-		if k.String() == "shift+tab" {
-			delta = -1
-		}
-		p.browser.selectField(nil)
-		child.field = (child.field + childOpen + 1 + delta) % (childOpen + 1)
-		return true, nil
-	case "enter":
-		if child.field >= childQuestion {
-			path, _, problem := parseDirectoryDraft(child.CWD)
-			if problem != "" || !filepath.IsAbs(path) {
-				child.field = childDirectory
-				p.fail("enter an absolute directory on the destination machine")
+			if child.phase == childResuming {
+				p.askPreparedChild(child)
 				return true, nil
 			}
-			return true, p.submitChild()
+			return true, p.inspectChild()
+		case "esc":
+			p.leaveChild()
+		default:
+			return k.String() != "ctrl+]", nil
 		}
-		p.browser.selectField(nil)
-		child.field++
 		return true, nil
-	case "esc":
-		return false, nil
 	}
-	if child.field >= childQuestion {
-		return child.field == childOpen, nil
-	}
-	direction := 0
 	switch k.String() {
-	case "up":
-		direction = -1
-	case "down":
-		direction = 1
-	}
-	switch child.field {
-	case childMachine, childLaunch:
-		if direction == 0 || len(child.profiles) == 0 {
+	case "enter":
+		return true, p.openChildSetup(child)
+	case "esc":
+		if p.collapseComposerSelection() {
 			return true, nil
 		}
-		previous := child.Profile
-		if child.field == childMachine {
-			var machines []string
-			for _, profile := range child.profiles {
-				if !slices.Contains(machines, profile.Machine) {
-					machines = append(machines, profile.Machine)
-				}
-			}
-			next := cycleChoice(machines, previous.Machine, direction)
-			if next != previous.Machine {
-				index := slices.IndexFunc(child.profiles, func(profile passageChildProfile) bool { return profile.Machine == next })
-				child.Profile = child.profiles[index]
-				child.CWD = ""
-			}
-		} else {
-			var choices []passageChildProfile
-			for _, profile := range child.profiles {
-				if profile.Machine == previous.Machine {
-					choices = append(choices, profile)
-				}
-			}
-			if len(choices) > 0 {
-				i := slices.IndexFunc(choices, previous.same)
-				if i < 0 && direction < 0 {
-					i = 0
-				}
-				child.Profile = choices[(i+len(choices)+direction)%len(choices)]
-			}
-		}
-		if !child.Profile.same(previous) {
-			child.Manifest, child.Model, child.models = nil, "", nil
-			p.persist()
-			return true, p.readChildModels(child)
-		}
-	case childModel:
-		if direction != 0 && len(child.models) != 0 {
-			value := cycleChoice(append([]string{""}, child.models...), child.Model, direction)
-			p.editChildText(func(f *field) fieldInput { return fieldInput{changed: f.replace(value)} })
-		}
-	case childInclude:
-		if k.String() == " " || k.String() == "space" {
-			child.Include = p.latest.Target != nil && !child.Include
-		} else if direction != 0 {
-			p.shiftContextStart(child, direction > 0)
-		} else {
-			return true, nil
-		}
-		child.Manifest = nil
-		p.persist()
+		p.leaveChild()
+		return true, nil
+	case "tab", "shift+tab":
+		return true, nil
 	}
-	return true, nil
+	return false, nil
 }
 
-func (p *passageView) shiftContextStart(child *passageChild, forward bool) {
-	rng := p.childRange(child)
-	if rng == nil {
-		return
-	}
+func (p *passageView) childStarts(rng *api.ReviewContextRange) []api.ReviewSource {
 	var starts []api.ReviewSource
-	lastSelected := -1
+	last := -1
 	for _, block := range p.book.page.Blocks {
-		if block.Sealed && block.Source.Kind == "item" && block.StartByte == 0 {
+		if block.Sealed && block.Source.Kind == "item" && block.StartByte == 0 &&
+			block.Source.Thread == rng.Target.Thread && block.Source.Account == rng.Target.Account && block.Source.Cutoff != "" {
 			starts = append(starts, block.Source)
 		}
 		if slices.Contains(rng.Candidates, block.Source) {
-			lastSelected = len(starts)
+			last = len(starts)
 		}
 	}
-	if lastSelected >= 0 {
-		starts = starts[:lastSelected]
+	if last < 0 {
+		return nil
 	}
-	position := -1
-	if child.Start != nil {
-		position = slices.Index(starts, *child.Start)
-	}
-	if forward && position+1 < len(starts) {
-		child.Start = new(starts[position+1])
-	} else if !forward && position >= 0 {
-		child.Start = nil
-		if position > 0 {
-			child.Start = new(starts[position-1])
-		}
-	}
+	return starts[:last]
 }
 
-func (c *passageChild) busy() bool { return c.pending }
-
-func (p *passageView) childLines() []string {
-	c := p.child
-	profile := identity.Configured(c.Profile.Profile.Provider, c.Profile.Profile.Label)
-	if trust := c.Trust; trust != nil && (!trust.ready() || !c.preview) {
-		action := "enter previews the question"
-		if c.Manifest != nil {
-			action = "enter opens the child"
-		}
-		return trust.lines(c.Profile.Host, profile, action, p.textW, p.height-6, &c.trustOffset)
+func (c *passageChild) busy() bool {
+	switch c.phase {
+	case childReadingTrust, childPreparing, childReadingPreview, childSending, childObserving:
+		return true
 	}
-	return nil
+	return false
 }
 
 func (c *passageChild) previewPage(width int) pageContent {
@@ -799,96 +750,11 @@ func (c *passageChild) previewPage(width int) pageContent {
 	}
 }
 
-func (p *passageView) childFormRows() []line {
-	c := p.child
-	mode := "off"
-	if c.Include {
-		mode = "on"
-		if c.Start != nil {
-			mode += " · shorter range"
-		}
-	}
-	var rows []line
-	for index, pair := range [...][2]string{
-		{"machine", c.Profile.Host},
-		{"launch", identity.Configured(c.Profile.Profile.Provider, c.Profile.Profile.Label).Mark()},
-		{"model", c.Model},
-		{"directory", c.CWD},
-		{"include chat through this reply", mode},
-		{"question", ""},
-		{"preview question", ""},
-	} {
-		focused := c.field == index
-		if value, f := c.textField(index); f != nil {
-			prefix := "  " + pair[0] + "  "
-			if focused {
-				prefix = "› " + pair[0] + "  "
-			}
-			var focus func() bool
-			if c.editable() {
-				focus = func() bool { c.field = index; return true }
-			}
-			rows = appendAnswerRows(rows, f, prefix, p.textW, 1, focused && c.editable(), focus)
-			if index == childModel && len(rows) != 0 {
-				label := c.modelNotice
-				if *value == "" {
-					label = strings.TrimSuffix("profile default · "+label, " · ")
-				}
-				if label != "" {
-					row := rows[len(rows)-1]
-					rows[len(rows)-1] = append(row, span{text: ansi.Truncate(" "+displaytext.SingleLine(label), max(0, p.textW-row.width()), "…"), role: quietRole})
-				}
-			}
-			continue
-		}
-		var text string
-		switch index {
-		case childInclude:
-			rows = append(rows, line{{text: displaytext.SingleLine("parent     " + p.name)}})
-			text = pair[0] + "  " + pair[1]
-		case childQuestion, childOpen:
-			text = pair[0]
-		default:
-			row := sessionFormField(pair[0], pair[1], p.textW-2, focused, true, true)
-			text = row[0].text + row[1].text
-		}
-		if focused && index > childLaunch {
-			text = "› " + text
-		}
-		rows = append(rows, line{{text: displaytext.SingleLine(text)}})
-	}
-	focus := c.field
-	if c.field >= childInclude {
-		focus++
-	}
-	room := max(1, p.height-11)
-	start := max(0, focus-room+1)
-	rows = rows[start:min(len(rows), start+room)]
-	hint := "tab next field"
-	switch {
-	case c.field == childMachine || c.field == childLaunch || c.field == childModel && len(c.models) != 0:
-		hint = "↑↓ choose · " + hint
-	case c.field == childInclude:
-		hint = "space toggle · ↑↓ range · " + hint
-	}
-	return append(rows, line{{text: hint, role: quietRole}})
-}
-
 func defaultLabel(text, fallback string) string {
 	if text != "" {
 		return text
 	}
 	return fallback
-}
-
-func (p *passageView) readChildModels(child *passageChild) tea.Cmd {
-	child.modelRead++
-	child.modelNotice = "reading suggestions…"
-	read, profile := child.modelRead, child.Profile
-	return func() tea.Msg {
-		models, err := p.client.AsideModels(p.ctx, profile.Machine, profile.Profile.Key, profile.Profile.AccountScope)
-		return passageChildResponse{view: p, child: child, modelProfile: profile, modelRead: read, models: models, err: err}
-	}
 }
 
 func (p *passageView) contextPreviewPage(ctx context.Context, manifest api.ReviewContextManifest, offset int) (api.ReviewContextPage, string, error) {
