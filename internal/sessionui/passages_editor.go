@@ -1102,12 +1102,10 @@ func (p *passageView) restoreFollowUp() tea.Cmd {
 }
 
 func (p *passageView) openFeedback(offer api.ReviewAvailableAction, reason string, source *passageFeedbackDraft) tea.Cmd {
-	cmd := p.openOfferedAction(offer)
-	if p.work != nil && p.work.confirm != nil && p.work.confirm.offer.Operation == offer.Operation && p.work.confirm.offer.Target == offer.Target {
-		p.work.confirm.feedback = source
-		p.work.confirm.form.set("reason", reason)
-	}
-	return cmd
+	return p.openAction(offer, func(c *passageWorkConfirmation) {
+		c.feedback = source
+		c.form.set("reason", reason)
+	})
 }
 
 // Palette text owns no editor revision. Send just its explicit command through the
