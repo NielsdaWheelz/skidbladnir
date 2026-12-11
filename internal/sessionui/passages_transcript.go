@@ -53,7 +53,7 @@ func (p *passageView) feedbackAvailable(scope transcriptScope, logs bool) bool {
 type passageTranscript struct {
 	scope          transcriptScope
 	mode           string
-	query          field
+	query          string // last admitted search in this transcript scope
 	path           field
 	feedbackPath   field
 	feedbackReport field
@@ -83,8 +83,6 @@ type passageTranscriptResult struct {
 }
 
 func (p *passageView) openTranscript(mode string) tea.Cmd {
-	p.cancelScroll()
-	p.browser.status.begin()
 	scope, ok := p.transcriptScope()
 	if !ok {
 		return nil
@@ -93,13 +91,18 @@ func (p *passageView) openTranscript(mode string) tea.Cmd {
 		if p.transcript != nil && p.transcript.cancel != nil {
 			p.transcript.cancel()
 		}
-		p.transcript = &passageTranscript{scope: scope, index: -1,
-			query: readerQuery("", transcriptQueryBytes), path: readerQuery("skid-transcript.txt", 4096)}
+		p.transcript = &passageTranscript{scope: scope, index: -1, path: readerQuery("skid-transcript.txt", 4096)}
 	}
 	state := p.transcript
 	if state.busy {
 		return nil
 	}
+	if mode == "find" {
+		p.askFind(state)
+		return nil
+	}
+	p.cancelScroll()
+	p.browser.status.begin()
 	switch mode {
 	case api.ReviewTranscriptLastResponse:
 		return p.fetchTranscript(mode)
@@ -113,6 +116,32 @@ func (p *passageView) openTranscript(mode string) tea.Cmd {
 	}
 	state.mode = mode
 	return nil
+}
+
+func (p *passageView) askFind(state *passageTranscript) {
+	input := newBarField(state.query)
+	input.accept = func(text string) bool { return len(text) <= transcriptQueryBytes && validReaderQuery(text) }
+	generation := p.windowGeneration
+	q := &question{verb: "find", slot: &slot{kind: textSlot, input: input, placeholder: "text"}}
+	q.check = func(*model) barFacts {
+		scope, ok := p.transcriptScope()
+		switch {
+		case !ok || scope != state.scope || p.transcript != state || p.windowGeneration != generation:
+			return barFacts{ended: statusFailure{"transcript changed · open find again"}}
+		case state.busy:
+			return barFacts{why: "transcript transfer still pending"}
+		case input.text() == "":
+			return barFacts{why: "type text to find"}
+		}
+		return barFacts{grant: scope.epoch}
+	}
+	q.perform = func(m *model) tea.Cmd {
+		state.query = input.text()
+		p.cancelScroll()
+		m.status.begin()
+		return p.findTranscript()
+	}
+	p.askInBar(q)
 }
 
 func (p *passageView) paintTranscript(stage func(int, string)) {
@@ -143,10 +172,6 @@ func (p *passageView) paintTranscript(stage func(int, string)) {
 		stage(7, "enter saves")
 	case "saving feedback":
 		stage(4, "preparing local feedback…")
-	case "find":
-		stage(4, "find in transcript (exact text)")
-		p.paintReaderField(stage, 5, "", &state.query, 1, true)
-		stage(7, "enter searches")
 	case "export":
 		stage(4, "export transcript to a file on this computer")
 		p.paintReaderField(stage, 5, "", &state.path, 1, true)
@@ -167,8 +192,6 @@ func (p *passageView) paintTranscript(stage func(int, string)) {
 
 func (state *passageTranscript) activeField() *field {
 	switch state.mode {
-	case "find":
-		return &state.query
 	case "export":
 		return &state.path
 	case "feedback report":
@@ -192,7 +215,7 @@ func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 		if state.mode == "saving feedback" {
 			return nil
 		}
-		if input != nil && state.mode != "find" && input.clear() {
+		if input != nil && input.clear() {
 			p.browser.selectField(nil)
 			p.receipt("cleared · cmd+z restores")
 			return nil
@@ -217,13 +240,11 @@ func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 			state.mode = "feedback report"
 		case "feedback report":
 			state.mode = "feedback path"
-		case "find", "export", "feedback path":
+		case "export", "feedback path":
 			if input.text() == "" || state.busy {
 				return nil
 			}
 			switch state.mode {
-			case "find":
-				return p.findTranscript()
 			case "feedback path":
 				return p.saveNativeFeedback()
 			default:
@@ -288,7 +309,7 @@ func (p *passageView) findTranscript() tea.Cmd {
 	state.matches, state.index = nil, -1
 
 	request := p.transcriptRequest(state.scope)
-	client, scope, query := p.client, state.scope, state.query.text()
+	client, scope, query := p.client, state.scope, state.query
 	generation := p.windowGeneration
 	operation := p.browser.status.operation
 	return func() tea.Msg {
