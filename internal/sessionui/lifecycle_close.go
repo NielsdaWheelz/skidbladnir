@@ -247,7 +247,7 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 			notice = statusFailure{"can't close " + d.name + " · " + strings.ReplaceAll(cmp.Or(reason, "refused"), "_", " ")}
 		}
 	}
-	returnFromList := m.closing == d && !msg.observation && msg.receipt.Closed()
+	selectSuccessor := m.closing == d && !msg.observation && msg.receipt.Closed()
 	m.finishClose(d, notice, retired)
 	for i := range m.peers {
 		peer := &m.peers[i]
@@ -293,7 +293,7 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 			}
 		}
 		m.rebuild()
-		if returnFromList {
+		if selectSuccessor && (d.origin == nil || m.chat() == nil) {
 			for _, next := range d.returnRows {
 				if i := slices.IndexFunc(m.rows, func(row browserRow) bool {
 					return row.key == next || next.kind == browserSession && next.slot.Valid() &&

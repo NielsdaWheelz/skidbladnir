@@ -156,13 +156,22 @@ func (m *model) askClose(row *fleetclient.Row, pane *fleetclient.RawTerminalTarg
 	}
 	q.perform = func(m *model) tea.Cmd {
 		w := d.lifecycle
-		if origin == nil && m.selectedEntry() != nil {
-			for _, row := range m.rows[m.cursor+1:] {
+		anchor := m.cursor
+		if origin != nil {
+			anchor = m.browserKeyIndex(sessionBrowserRow(row).key)
+			if pane != nil {
+				if drawn := m.browserKeyIndex(rawTabKey(*pane)); drawn >= 0 {
+					anchor = drawn
+				}
+			}
+		}
+		if anchor >= 0 && anchor < len(m.rows) {
+			for _, row := range m.rows[anchor+1:] {
 				if row.key.kind == browserSession || row.key.kind == browserRaw {
 					d.returnRows = append(d.returnRows, row.key)
 				}
 			}
-			for _, row := range slices.Backward(m.rows[:m.cursor]) {
+			for _, row := range slices.Backward(m.rows[:anchor]) {
 				if row.key.kind == browserSession || row.key.kind == browserRaw {
 					d.returnRows = append(d.returnRows, row.key)
 				}
