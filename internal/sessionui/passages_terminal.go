@@ -285,28 +285,7 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 			if d.row < len(d.choices) {
 				return p.visitShell(d.choices[d.row])
 			}
-			source := p.live
-			d.mode = "loading"
-			return func() tea.Msg {
-				event := passageTerminalEvent{view: p, drawer: d}
-				res := p.client.Execute(d.ctx, fleetclient.Request{Operation: "shell", Ref: p.ref, ShellSource: source})
-				if !res.OK {
-					event.err = res.Error
-					return event
-				}
-				row := res.Value.(fleetclient.ObservedSession).Session
-				if len(row.RawPanes) != 1 {
-					event.err = fmt.Errorf("shell created · reopen the list to choose its pane")
-					return event
-				}
-				target, ok := drawerTarget(row, row.RawPanes[0])
-				if !ok {
-					event.err = fmt.Errorf("shell created · its live pane binding is unavailable")
-					return event
-				}
-				event.created = &shellChoice{row.Name + " · " + target.PaneID, target}
-				return event
-			}
+			p.askDrawerShell(d)
 		}
 	case "listeners", "listener-wait":
 		return p.listenerKey(k)
@@ -563,6 +542,9 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		at, top := pagePosition(page, d.row, 0, p.height-pageBody)
 		draw(page, at, top)
 		p.keysPaint.words = "↑↓ choose · enter open · a project actions · esc back"
+		if d.row == len(d.choices) {
+			p.keysPaint.words = "↑↓ choose · enter review new shell · a project actions · esc back"
+		}
 	default:
 		write(0, "host terminal")
 		write(1, d.choice.label)

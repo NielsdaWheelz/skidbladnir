@@ -241,17 +241,6 @@ func (m *model) tableKeys() []key {
 				subject := m.barSubject(*row)
 				return m.execute(fleetclient.Request{Operation: "stop", Ref: row.Session.Ref.Reference}, subject, "interrupting "+subject+"…")
 			}},
-		{keys: []string{"T"}, show: "T", label: "terminal here", group: "create", rank: 10,
-			can: func(m *model) string {
-				if refusal := localRowGuard(m); refusal != "" {
-					return refusal
-				}
-				return m.attachRefusal()
-			},
-			act: func(m *model) tea.Cmd {
-				row := m.selectedRow()
-				return m.execute(fleetclient.Request{Operation: "shell", Ref: row.Session.Ref.Reference}, row.Session.Name+" on "+row.Label, "opening terminal…")
-			}},
 		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: renameGuard, act: func(m *model) tea.Cmd { m.ask(m.newRename(*m.selectedRow())); return nil }},
 		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: metadataGuard, act: func(m *model) tea.Cmd { m.ask(m.newGroup(*m.selectedRow())); return nil }},
 		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: rowGuard, act: (*model).openParent},

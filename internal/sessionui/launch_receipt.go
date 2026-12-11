@@ -228,8 +228,19 @@ func (m *model) loadLaunches() tea.Cmd {
 
 type launchForeground struct {
 	watch *question
-	draft *question
+	after launchLanding
 }
+
+type launchLanding interface{ launchLanding() }
+
+type createLanding struct{ draft *question }
+type drawerLanding struct {
+	reader *passageView
+	drawer *passageTerminal
+}
+
+func (createLanding) launchLanding() {}
+func (drawerLanding) launchLanding() {}
 
 func (m *model) submitLaunch(q *question, request fleetclient.Request) tea.Cmd {
 	d := q.create
@@ -275,19 +286,6 @@ func (m *model) submitLaunch(q *question, request fleetclient.Request) tea.Cmd {
 			return refuse(d.focus, err.Error())
 		}
 	}
-	r.Request, err = api.EncodeCreateCommand(cmd)
-	if err != nil {
-		return refuse(d.focus, err.Error())
-	}
-	if err := r.decodeCommand(); err != nil {
-		return refuse(d.focus, err.Error())
-	}
-	// Both encoders use compact JSON with literal HTML. Marshaling the
-	// RawMessage with json.Marshal would change sealed bytes containing '<' or '&'.
-	data, err := api.EncodeJSON(r)
-	if err != nil || len(r.Request) > api.PromptWireLimit || len(data) > api.PromptWireLimit+api.RequestBodyLimit {
-		return refuse(d.focus, "launch receipt is too large")
-	}
 	f := &launchFlight{receipt: r, recall: d.captureRecall(request)}
 	watch := &question{verb: "check", origin: q.origin,
 		check: func(*model) barFacts {
@@ -301,12 +299,34 @@ func (m *model) submitLaunch(q *question, request fleetclient.Request) tea.Cmd {
 		m.ask(watch)
 		return m.checkLaunch(f, nil)
 	}
-	f.foreground = &launchForeground{watch, q}
+	f.foreground = &launchForeground{watch, createLanding{q}}
+	send, err := m.submitLaunchReceipt(f, cmd)
+	if err != nil {
+		return refuse(d.focus, err.Error())
+	}
 	m.ask(watch)
+	m.receipt("starting on " + d.machine.Label)
+	return send
+}
+
+func (m *model) submitLaunchReceipt(f *launchFlight, command api.CreateCommand) (tea.Cmd, error) {
+	r := &f.receipt
+	var err error
+	r.Request, err = api.EncodeCreateCommand(command)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.decodeCommand(); err != nil {
+		return nil, err
+	}
+	// Both encoders use literal HTML so sealing the envelope preserves the command bytes.
+	data, err := api.EncodeJSON(r)
+	if err != nil || len(r.Request) > api.PromptWireLimit || len(data) > api.PromptWireLimit+api.RequestBodyLimit {
+		return nil, errors.New("launch receipt is too large")
+	}
 	m.launches = append(m.launches, f)
 	m.rebuild()
-	m.receipt("starting on " + d.machine.Label)
-	return m.checkLaunch(f, data)
+	return m.checkLaunch(f, data), nil
 }
 
 type launchStep int
@@ -437,6 +457,9 @@ func (r launchReceipt) acceptsTarget(row api.LifecycleLaunchReceipt) bool {
 	switch cmd.Kind {
 	case "shell":
 		return native
+	case "shell_from":
+		_, owned := row.Target.Binding.(api.OwnedBinding)
+		return native && owned
 	case "resume", "resume_exact":
 		provider := cmp.Or(cmd.Value.Saved.Conversation.Provider, cmd.Value.Expected.Conversation.Provider)
 		if strings.EqualFold(provider, "Codex") && (native || row.Effects != nil && row.Effects.Interface == api.LaunchNative) {
@@ -612,6 +635,12 @@ func (m *model) settleLaunch(v launchSettled) tea.Cmd {
 	}
 	foreground := f.foreground != nil && m.bar == f.foreground.watch && m.outerFocused() && !m.rail.moving &&
 		(f.foreground.watch.origin == nil || m.closeOriginCurrent(f.foreground.watch.origin))
+	if foreground {
+		if drawer, ok := f.foreground.after.(drawerLanding); ok {
+			w := f.foreground.watch
+			foreground = drawer.reader.terminalDrawer == drawer.drawer && w.place.current(m) && w.check(m).ended == nil
+		}
+	}
 	if f.foreground != nil && m.bar == f.foreground.watch && !foreground {
 		m.bar = nil
 	}
@@ -647,15 +676,27 @@ func (m *model) settleLaunch(v launchSettled) tea.Cmd {
 		value := fleetclient.ObservedLifecycleLaunch(*v.target, r.Echo.Name, r.Echo.CWD, r.Echo.Group)
 		value.Label = label
 		if foreground {
-			command = m.openCreatedSession(index, f.foreground.watch.origin, value)
+			switch landing := f.foreground.after.(type) {
+			case createLanding:
+				command = m.openCreatedSession(index, f.foreground.watch.origin, value)
+			case drawerLanding:
+				m.recordCreated(index, value.Session)
+				target, _ := fleetclient.RawTerminalForLive(*v.target) // accepted shell_from is an owned pane
+				command = landing.reader.visitShell(shellChoice{r.Echo.Name + " · " + target.PaneID, target})
+			}
 		} else {
 			m.recordCreated(index, value.Session)
 			m.receipt(subject + " · created · open it from sessions")
 		}
 	} else {
 		reason := displaytext.SingleLine(v.reason)
-		if foreground && v.action == launchRefuse && (v.saveErr != nil || v.keepDraft || v.field != formFieldCount) {
-			q := f.foreground.draft
+		var draft *question
+		if foreground {
+			if landing, ok := f.foreground.after.(createLanding); ok {
+				draft = landing.draft
+			}
+		}
+		if q := draft; q != nil && v.action == launchRefuse && (v.saveErr != nil || v.keepDraft || v.field != formFieldCount) {
 			d := q.create
 			if v.field != formFieldCount {
 				d.focusField(v.field)

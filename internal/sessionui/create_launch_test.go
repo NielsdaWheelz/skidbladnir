@@ -249,7 +249,7 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 					m := &model{client: c, launches: []*launchFlight{f}}
 					d := &createDraft{createForm: createForm{name: "keep me", focus: formName}}
 					watch := &question{}
-					f.foreground = &launchForeground{watch, &question{create: d}}
+					f.foreground = &launchForeground{watch, createLanding{&question{create: d}}}
 					m.bar = watch
 					if replace {
 						m.bar = &question{}
@@ -365,7 +365,7 @@ func TestLaunchSaveFailureRestoresEditableDraft(t *testing.T) {
 	f := &launchFlight{receipt: launchReceipt{Key: api.OperationKey{ID: api.NewUUID()}}}
 	d := &createDraft{createForm: createForm{focus: formName}}
 	m.bar = &question{}
-	f.foreground = &launchForeground{m.bar, &question{create: d}}
+	f.foreground = &launchForeground{m.bar, createLanding{&question{create: d}}}
 	m.launches = []*launchFlight{f}
 	path := f.receipt.path(m.client)
 	if err := os.MkdirAll(path, 0700); err != nil {
@@ -383,7 +383,7 @@ func TestLaunchSaveFailureRestoresEditableDraft(t *testing.T) {
 	}
 	f = &launchFlight{receipt: f.receipt}
 	m.bar = &question{}
-	f.foreground = &launchForeground{m.bar, &question{create: d}}
+	f.foreground = &launchForeground{m.bar, createLanding{&question{create: d}}}
 	m.launches = []*launchFlight{f}
 	m.updateLaunch(m.checkLaunch(f, []byte("{}"))())
 	if !strings.Contains(d.refusal, "could not remove unsaved launch receipt") {
@@ -551,7 +551,7 @@ func TestLayoutUnapprovedRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.bar = &question{}
-	f.foreground = &launchForeground{m.bar, &question{create: d}}
+	f.foreground = &launchForeground{m.bar, createLanding{&question{create: d}}}
 	m.launches = []*launchFlight{f}
 	m.settleLaunch(launchSettled{flight: f, launchDecision: decideLaunch(putLaunch, false, api.LifecycleLaunchReceipt{Phase: api.LaunchRefused, Reason: layoutUnapprovedCode}, nil)})
 	if d.focus != formDirectory || d.refusal != layoutUnapproved || m.bar == nil || m.bar.create != d || len(m.launches) != 0 {
