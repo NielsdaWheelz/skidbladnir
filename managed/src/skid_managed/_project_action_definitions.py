@@ -113,6 +113,12 @@ def edit(results: Path, project: Path, request: dict) -> dict:
             raise LaunchRefused("invalid_project_action")
         if previous is not None and previous not in actions:
             raise LaunchRefused("project_action_changed")
+        for flag, field in (("runOnWorktreeCreate", "setupOwner"), ("runOnSettle", "settleOwner")):
+            if field not in request:
+                continue
+            current = next((action["id"] for action in actions if action.get(flag)), "")
+            if not values[flag] or request[field] != current:
+                raise LaunchRefused("project_action_hook_owner_changed")
         if op == "remove":
             actions.remove(raw)
         else:

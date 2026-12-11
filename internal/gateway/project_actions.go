@@ -39,6 +39,12 @@ func (g *Gateway) projectActions(w http.ResponseWriter, r *http.Request) {
 			writeError(w, errorInvalidRequest)
 			return
 		}
+		for _, owner := range []*string{body.SetupOwner, body.SettleOwner} {
+			if owner != nil && (op != "save" && op != "import" || *owner != "" && !api.ValidUUID(*owner)) {
+				writeError(w, errorInvalidRequest)
+				return
+			}
+		}
 		req = body
 	}
 	view, err := g.sessions.ProjectActions(r.Context(), thread, op, req)

@@ -869,13 +869,7 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		switch p.activeOverlay() {
 		case terminalOverlay:
 			d := p.terminalDrawer
-			if d.mode == "project-edit" && d.project.field < 2 {
-				if d.project.field == 0 {
-					d.project.name.paste(event.Content)
-				} else {
-					d.project.command.paste(event.Content)
-				}
-			} else if d.mode == "live" {
+			if d.mode == "live" {
 				if err := d.stage.Paste(d.ctx, event.Content); err != nil {
 					p.fail("shell paste unavailable")
 				}

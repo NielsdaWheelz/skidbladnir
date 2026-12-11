@@ -83,7 +83,7 @@ type passageTerminalEvent struct {
 	servers           *api.TerminalListeners
 	project           *api.ProjectActions
 	projectError      string
-	projectSaveFailed bool
+	projectSaved      bool
 	view              *passageView
 	drawer            *passageTerminal
 	stage             *compositor.ShellDrawer
@@ -211,8 +211,8 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 			d.project.selected = min(d.project.selected, max(0, len(event.project.Actions)+len(event.project.Available)-1))
 		}
 		d.project.problem = event.projectError
-		if event.projectSaveFailed {
-			d.mode = "project-edit"
+		if event.projectSaved {
+			d.project.form = nil
 		}
 		if event.created != nil {
 			return p.visitShell(*event.created)
@@ -274,7 +274,7 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 	case "choose":
 		switch k {
 		case "a":
-			return p.requestProjectAction("inspect", api.ProjectAction{})
+			return p.requestProjectAction("inspect", api.ProjectActionRequest{})
 		case "esc":
 			p.closeHostTerminal()
 		case "down":
@@ -524,8 +524,6 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 	switch d.mode {
 	case "project-wait":
 		draw(pageContent{title: "project actions", empty: "waiting for host"}, 0, 0)
-	case "project-edit":
-		p.paintProjectEdit(write, x, width)
 	case "project":
 		menu := d.project
 		page, keys := menu.page(width)
