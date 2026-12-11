@@ -84,7 +84,7 @@ func (m *model) openSavedActionPrefix(p *conversationPicker, name string) tea.Cm
 }
 
 func (m *model) savedDetailCurrent(p *conversationPicker) bool {
-	if p == nil || m.savedBrowser.detail != p || m.page() != nil || !m.outerFocused() || m.rail.moving || m.keysOwner() != keysList {
+	if p == nil || m.savedBrowser.detail != p || !m.outerFocused() || m.rail.moving || !(listQuestion{}).current(m) {
 		return false
 	}
 	row := m.selectedEntry()

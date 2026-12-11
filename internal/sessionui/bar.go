@@ -133,8 +133,10 @@ func (m *model) barInput(message tea.Msg, painted uint64) (tea.Cmd, bool) {
 	}
 	k := key.String()
 	var observed tea.Cmd
-	// Synchronous custody matters at dispatch, not for each pure edit.
-	if m.rail.client != nil && !m.rail.moving && (clicked || enterKey(k) || k == "f2" || k == "esc" || k == "ctrl+c") {
+	// Check custody at dispatch and on the first rail input after an
+	// observed raw stage selection. Ordinary edits need no synchronous read.
+	if m.rail.client != nil && !m.rail.moving &&
+		(m.rail.state.StageKeys || clicked || enterKey(k) || k == "f2" || k == "esc" || k == "ctrl+c") {
 		observed = m.readRail(nil)
 	}
 	m.settleBar()
