@@ -267,8 +267,8 @@ func (p *passageView) applyModelChoice(scope passageModelScope, offer api.Review
 		form.set("effort", effort)
 	}
 	args, problem := form.arguments(offer)
-	if problem != "" {
-		p.fail(problem)
+	if problem.text != "" {
+		p.fail(problem.text)
 		return nil
 	}
 	cmd := p.confirmWork(passageWorkConfirmation{offer: offer, target: scope.target, epoch: scope.epoch}, args)

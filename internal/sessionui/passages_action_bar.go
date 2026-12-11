@@ -57,7 +57,7 @@ func (p *passageView) askAction(c *passageWorkConfirmation) {
 		}) {
 			return barFacts{ended: statusFailure{"control changed · choose it again"}}
 		}
-		f := barFacts{subject: offer.Target, note: offer.Scope, grant: offer.Operation}
+		f := barFacts{subject: offer.Target, grant: offer.Operation}
 		if variant != nil {
 			if form.variant = variant.index(variants); form.variant < 0 {
 				q.slots, variant.steps = []*slot{variant}, false
@@ -71,6 +71,9 @@ func (p *passageView) askAction(c *passageWorkConfirmation) {
 			}
 		}
 		var evidence []string
+		if offer.Scope != "" {
+			evidence = append(evidence, offer.Scope)
+		}
 		for _, field := range fields[form.variant] {
 			s, spec := field.slot, field.spec
 			if s.kind == pickSlot {
@@ -115,9 +118,16 @@ func (p *passageView) askAction(c *passageWorkConfirmation) {
 		if len(evidence) > 0 {
 			f.evidence = []string{strings.Join(evidence, " · ")}
 		}
-		_, f.why = form.arguments(offer)
 		if p.local.WorkReceipt != nil {
 			f.why = "check the previous control result first"
+		} else if _, refusal := form.arguments(offer); refusal.text != "" {
+			f.why = refusal.text
+			for _, field := range fields[form.variant] {
+				if field.spec.Key == refusal.field {
+					f.refusalSlot = field.slot
+					break
+				}
+			}
 		}
 		return f
 	}

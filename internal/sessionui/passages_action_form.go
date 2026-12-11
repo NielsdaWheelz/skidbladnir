@@ -250,7 +250,9 @@ func (f *passageActionForm) edit(offer api.ReviewAvailableAction, event tea.KeyP
 	return nil, fieldInput{}
 }
 
-func (f *passageActionForm) arguments(offer api.ReviewAvailableAction) (api.ReviewArguments, string) {
+type formRefusal struct{ field, text string }
+
+func (f *passageActionForm) arguments(offer api.ReviewAvailableAction) (api.ReviewArguments, formRefusal) {
 	form := offer.Forms[f.variant]
 	args := make(api.ReviewArguments)
 	for _, field := range form.Fields {
@@ -265,13 +267,13 @@ func (f *passageActionForm) arguments(offer api.ReviewAvailableAction) (api.Revi
 		}
 		if offer.Operation == "queue.edit" && field.Key == "text" {
 			if problem := promptProblem(value); problem != "" {
-				return nil, problem
+				return nil, formRefusal{field.Key, problem}
 			}
 			blank = api.TrimPromptText(value) == ""
 		}
 		if blank {
 			if field.Required || field.MustBeTrue {
-				return nil, "enter " + field.Label
+				return nil, formRefusal{field.Key, "enter " + field.Label}
 			}
 			continue
 		}
@@ -279,34 +281,34 @@ func (f *passageActionForm) arguments(offer api.ReviewAvailableAction) (api.Revi
 		switch field.Kind {
 		case "choice":
 			if !slices.Contains(f.choices(field), value) {
-				return nil, "choose an offered " + field.Label
+				return nil, formRefusal{field.Key, "choose an offered " + field.Label}
 			}
 		case "integer":
 			number, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 			if err != nil || field.Min != nil && number < *field.Min {
 				if field.Min != nil {
-					return nil, fmt.Sprintf("%s needs an integer ≥ %d", field.Label, *field.Min)
+					return nil, formRefusal{field.Key, fmt.Sprintf("%s needs an integer ≥ %d", field.Label, *field.Min)}
 				}
-				return nil, field.Label + " needs a whole number"
+				return nil, formRefusal{field.Key, field.Label + " needs a whole number"}
 			}
 			typed = number
 		case "boolean":
 			if value != "true" && (value != "false" || field.MustBeTrue) {
-				return nil, "confirm " + field.Label
+				return nil, formRefusal{field.Key, "confirm " + field.Label}
 			}
 			typed = value == "true"
 		case "json":
 			if !json.Valid([]byte(value)) {
-				return nil, field.Label + " needs a valid JSON value"
+				return nil, formRefusal{field.Key, field.Label + " needs a valid JSON value"}
 			}
 			typed = json.RawMessage(value)
 		}
 		args[field.Key], _ = json.Marshal(typed)
 	}
 	if form.RequireAny && len(args) == 0 {
-		return nil, "enter at least one change"
+		return nil, formRefusal{text: "enter at least one change"}
 	}
-	return args, ""
+	return args, formRefusal{}
 }
 
 func (f *passageActionForm) panel(offer api.ReviewAvailableAction, width int) *passagePanel {

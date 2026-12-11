@@ -260,8 +260,8 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		}
 		if key == "enter" {
 			args, problem := confirm.form.arguments(confirm.offer)
-			if problem != "" {
-				confirm.form.problem = problem
+			if problem.text != "" {
+				confirm.form.problem = problem.text
 				return nil
 			}
 			panel.confirm = nil
