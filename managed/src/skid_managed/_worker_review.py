@@ -628,6 +628,7 @@ class ReviewInputs:
                     "brief",
                     "message_question",
                     "attachments",
+                    "staged_aside",
                 )
                 if k in request
             },

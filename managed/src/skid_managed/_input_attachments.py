@@ -19,6 +19,7 @@ from ._question_files import (
     link_file,
     named_file,
     prompt_files,
+    prompt_file_source,
     with_window_context,
 )
 from ._requests import (
@@ -205,6 +206,10 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
         or not attachments
     ):
         return False
+    return valid_attachments(attachments)
+
+
+def valid_attachments(attachments: list[Any]) -> bool:
     for part in attachments:
         if not isinstance(part, dict) or part.keys() - {"window", "animated"} != {
             "kind",
@@ -416,7 +421,7 @@ def load_composed_input(
 def provider_text(results: Path, socket_name: str, request: dict[str, Any]) -> str:
     root = results.parent / "review-passages"
     action = request["action_id"]
-    staged = root / "attachments" / socket_name / request.get("upload_id", action)
+    staged = prompt_file_source(root, socket_name, request)
     destination = root / "question-files" / request["thread"] / action
     text = request.get("brief", "")
     for index, part in prompt_files(request):
