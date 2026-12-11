@@ -492,11 +492,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	} else if !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
 		m.blurCloseBar()
 	}
-	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
-		if p := m.chat(); p != nil {
-			p.leaveStatusQuestion()
-		}
-	}
 	previous := m.rail.state
 	if state.End == "size" && !state.Stage.Fits() {
 		state.Notice = attachSize

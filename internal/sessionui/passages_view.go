@@ -463,9 +463,6 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			p.browser.status.finish(r.receiptOperation(), result)
 		}()
 	}
-	if _, blurred := msg.(tea.BlurMsg); blurred {
-		p.leaveStatusQuestion()
-	}
 	if _, mouse := msg.(tea.MouseMsg); mouse && p.fieldMouseHandled {
 		p.fieldMouseHandled = false
 		return p, nil
@@ -579,15 +576,8 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		p.drag = false
 	case triageBatch:
 		event.notice.accept(event)
-		if event.notice.problem != "" && p.lifecycle == nil {
+		if event.notice.problem != "" {
 			p.fail(event.notice.problem)
-		}
-		if p.lifecycle != nil {
-			return p, p.lifecycle.send(nil, true)
-		}
-	case triageSynced:
-		if p.lifecycle != nil {
-			return p, p.lifecycle.send(nil, true)
 		}
 	case lifecycleReply:
 		if p.lifecycle == event.menu {
@@ -894,21 +884,12 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if p.local.Switch != nil {
 			return p, nil
 		}
-		if p.lifecycle != nil {
-			return p, nil
-		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
 		switch p.activeOverlay() {
 		case commandsOverlay:
 			if p.commandsMenu.query.paste(event.Content) {
 				p.chooseCommand()
-			}
-			return p, nil
-		case lifecycleOverlay:
-			l := p.lifecycle
-			if l.custom && !l.busy && (l.undo == nil || !l.undo.busy) && l.date.paste(event.Content) {
-				p.browser.selectField(nil)
 			}
 			return p, nil
 		case terminalOverlay:
@@ -1008,7 +989,6 @@ const (
 	modelOverlay
 	outputOverlay
 	promptEditOverlay
-	lifecycleOverlay
 	stashOverlay
 	detailOverlay
 	switchOverlay
@@ -1040,8 +1020,6 @@ func (p *passageView) activeOverlay() passageOverlay {
 		return outputOverlay
 	case p.promptEdit != nil:
 		return promptEditOverlay
-	case p.lifecycle != nil:
-		return lifecycleOverlay
 	case p.stashPicker != nil:
 		return stashOverlay
 	case p.detail != nil:
@@ -1140,12 +1118,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.confirmPromptEdit(key.String())
 	case terminalOverlay:
 		return p.terminalKey(key)
-	case lifecycleOverlay:
-		cmd, back := p.lifecycle.key(key, p.browser)
-		if back {
-			p.lifecycle = nil
-		}
-		return cmd
 	case stashOverlay:
 		return p.stashKey(key.String())
 	case detailOverlay:

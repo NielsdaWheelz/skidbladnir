@@ -247,17 +247,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		}
 		p.keysPaint.words = "esc cancel"
 		return lines, nil
-	case lifecycleOverlay:
-		content := p.lifecycle.lines(p.textW)
-		for i, row := range content[:min(len(content)-1, max(0, height-4))] {
-			p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, 2+i)
-			stage(2+i, p.ground.renderLine(row))
-		}
-		p.keysPaint.words = content[len(content)-1][0].text
-		if ownsKeys {
-			return lines, p.ground.fieldCaret(p.panelFieldHits)
-		}
-		return lines, nil
 	case switchOverlay:
 		stage(2, bold("switch provider"))
 		stage(3, "keep this conversation and draft")

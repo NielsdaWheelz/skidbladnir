@@ -5,16 +5,7 @@ import "cmp"
 // Embedded in asynchronous replies whose outcome belongs to a deliberate command.
 func (s statusOperation) receiptOperation() statusOperation { return s }
 
-func (p *passageView) leaveStatusQuestion() {
-	if l := p.lifecycle; l != nil {
-		l.confirmDelete = false
-	}
-}
-
 func (p *passageView) statusForeground() statusForeground {
-	if l := p.lifecycle; l != nil && l.confirmDelete {
-		return l.deleteQuestion()
-	}
 	if d := p.terminalDrawer; d != nil && d.mode == "listener-wait" {
 		return statusWorking{"checking terminal listeners…"}
 	}

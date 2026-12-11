@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"slices"
 	"strconv"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -157,11 +156,9 @@ func (m *model) askSavedWake(p *conversationPicker, send func(*model, string) te
 		} else if p.target != nil {
 			facts.subject = p.target.title()
 		}
-		at, err := time.ParseInLocation("2006-01-02 15:04", slot.text(), time.Local)
-		if err != nil || !at.After(time.Now()) {
+		until = localWakeTime(slot.text())
+		if until == "" {
 			facts.why = "enter a future local date and time"
-		} else {
-			until = at.Format(time.RFC3339)
 		}
 		return facts
 	}

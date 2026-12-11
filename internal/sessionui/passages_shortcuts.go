@@ -47,15 +47,6 @@ func (p *passageView) composerEmpty() bool {
 	return textedit.SegmentsSize(p.local.Draft) == 0 && len(p.local.MainAttachments) == 0 && len(p.local.MainThreads) == 0
 }
 
-func (p *passageView) openVisibility() tea.Cmd {
-	p.browser.status.begin()
-	if p.latest.Conversation == nil || p.latest.Lifecycle == nil {
-		return nil
-	}
-	p.lifecycle = &lifecycleMenu{window: &p.browser.status, undo: p.triage, ctx: p.ctx, client: p.client, machine: p.ref.Machine, thread: p.latest.Conversation.Thread, current: p.latest.Lifecycle}
-	return p.lifecycle.send(nil, true)
-}
-
 func (p *passageView) openUsage() tea.Cmd {
 	p.browser.status.begin()
 	if p.latest.Conversation == nil {
