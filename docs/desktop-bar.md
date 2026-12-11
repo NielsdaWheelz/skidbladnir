@@ -407,6 +407,7 @@ the remaining migrations are planned as follows.
 | chord route | `PaneRoute.tla` | amend: name the resume-with-discard verdict for close, fresh and clone strokes, and its invariant `SuffixTailDiscarded` |
 | frame | `DesktopFrame.tla` | amend: drop the close covering and `CloseOwnsWindow`; tenants become terminal, chat and page; asking keeps the stage shown and its size |
 | reader surface | `ReaderSurface.tla` | one logical input recipient, exact return, old hits and reads inert even when the same place reopens |
+| reader question | `ReaderAsk.tla` | tenant Enter can open a bar without handing its held suffix to that question or a successor |
 | create form | `NewSessionForm.tla` | amend: the slot set, the directory union, `set` stickiness, the trust slot |
 | submission | `NewSessionSubmission.tla` | shrink to one launch per enter |
 | launch receipt | `LaunchReceipt.tla` | `KeyBound`, `SealedRePut`, `Once`, `Custody`, `RetiredSettled`, `CanceledHonoured`, `LostParentPreservesFinal`; progress `Settles` and recovery witness below |
@@ -495,6 +496,8 @@ java -XX:+UseParallelGC -cp /t.jar tlc2.TLC -workers 1 -deadlock -metadir /tmp/t
 **`ReaderSurface.tla`** refines reader custody without multiplying it by the window or pending-rank models. the reader retains its home focus while an overlay owns input. a file returns to its diff, and other pages return to that same home. a switch, resize or changed picker choice fences the painted hit. reopening at identical coordinates cannot revive it. a read is tied to its exact reader and overlay, not the screen dimensions. only the focused editable field accepts paste.
 
 tlc `ee917f6` checked 2,964,912 distinct strong states. the click, reply, paste and return weakenings violate `FreshClick`, `FreshRead`, `OnePasteOwner` and `ExactReturn`, respectively. the witness reaches a picker with both a valid click and a valid read. the finite model abstracts pressed row identity, not actual pointer bytes or timing. its named manifest is `skid-bar-reader-surface-model-ee917f6/evidence.sha256`, sha256 `3875a3e705e8d73e76a78a70d3c21d3aeffacb16453cbfc81ffd9df876025e87`.
+
+**`ReaderAsk.tla`** checks the narrow reader refinement of `Bar`. opening by enter arms the existing latch. a change of reader closes its question without forwarding an already read key. the performed choice must match the evidence actually visible when the tty read the key. tlc `ee917f6` checked 3,330 strong states. the late-frame and hidden-evidence configs violate `PaintedEvidence`, the unarmed opener violates `NoHeldEffect`, and the retarget config violates `ExactReader`. the witness reaches a real effect in the model. the named manifest is `skid-bar-reader-ask-model-ee917f6/evidence.sha256`, sha256 `72f9e1157592d3b14fb6f63a4adc58835bb8f25b8177b2a59eb78664646b14be`.
 
 ## 8. content
 
