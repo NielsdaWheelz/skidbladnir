@@ -12,6 +12,16 @@ type TerminalListener struct {
 }
 
 type TerminalListeners struct {
-	Rows   []TerminalListener `json:"rows,omitempty"`
-	Notice string             `json:"notice,omitempty"`
+	Outcome TerminalListenerOutcome `json:"outcome"`
+	Rows    []TerminalListener      `json:"rows,omitempty"`
+	Refusal string                  `json:"refusal,omitempty"`
 }
+
+type TerminalListenerOutcome string
+
+const (
+	TerminalListenersListed TerminalListenerOutcome = "listed"
+	// TerminalStopRequested acknowledges signal delivery, not process exit.
+	TerminalStopRequested   TerminalListenerOutcome = "stop_requested"
+	TerminalListenerRefused TerminalListenerOutcome = "refused"
+)

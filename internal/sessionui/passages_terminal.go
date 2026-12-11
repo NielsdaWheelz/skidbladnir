@@ -79,6 +79,7 @@ type passageTerminalEvent struct {
 	shellResult       *reviewedShellResult
 	shellAck          func()
 	listenerOperation statusOperation
+	listenerStop      bool
 	servers           *api.TerminalListeners
 	project           *api.ProjectActions
 	projectError      string
@@ -219,14 +220,7 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 		return nil
 	}
 	if event.servers != nil {
-		d.servers = event.servers.Rows
-		d.row = 0
-		d.mode = "listeners"
-		if event.err != nil {
-			p.browser.status.finish(event.listenerOperation, statusFailure{"listener request unconfirmed · refresh on the local host"})
-		} else {
-			p.browser.status.finish(event.listenerOperation, nil)
-		}
+		p.acceptListeners(event)
 		return nil
 	}
 	if event.err != nil {
@@ -314,12 +308,13 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 				return event
 			}
 		}
-	case "listeners", "listener-confirm", "listener-wait":
+	case "listeners", "listener-wait":
 		return p.listenerKey(k)
 	case "actions":
 		switch k {
 		case "l":
-			return p.requestListeners("")
+			d.servers, d.row = nil, 0
+			return p.requestListeners(d, "")
 		case "s":
 			// Freeze exactly the screen shown in the drawer, including its
 			// whitespace. Subsequent shell output never extends the range.
@@ -554,13 +549,6 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		draw(pageContent{title: "host terminal", empty: "running selected command…"}, 0, 0)
 	case "loading", "starting":
 		draw(pageContent{title: "host terminal", empty: "opening host terminal…"}, 0, 0)
-	case "listener-confirm":
-		write(0, "host terminal")
-		write(1, "local listeners · "+d.choice.label)
-		row := d.servers[d.row]
-		write(3, row.Command)
-		write(4, listenerAddress(row))
-		p.keysPaint.words = "y stop · n cancel"
 	case "listeners", "listener-wait":
 		page := p.listenersPage()
 		at, top := pagePosition(page, d.row, 0, p.height-pageBody)

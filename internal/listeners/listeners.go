@@ -112,10 +112,10 @@ func scan(ctx context.Context, root int, generation string) ([]api.TerminalListe
 func Read(ctx context.Context, root int, generation string, selection string, current func() bool) api.TerminalListeners {
 	rows, err := scan(ctx, root, generation)
 	if err != nil || !current() {
-		return api.TerminalListeners{Notice: "shell or listener inventory unavailable"}
+		return api.TerminalListeners{Outcome: api.TerminalListenerRefused, Refusal: "shell or listener inventory unavailable"}
 	}
 	if selection == "" {
-		return api.TerminalListeners{Rows: rows}
+		return api.TerminalListeners{Outcome: api.TerminalListenersListed, Rows: rows}
 	}
 	const stale = "listener changed · refresh and select again"
 	for _, row := range rows {
@@ -123,15 +123,18 @@ func Read(ctx context.Context, root int, generation string, selection string, cu
 			continue
 		}
 		if row.Refusal != "" {
-			return api.TerminalListeners{Notice: row.Refusal}
+			return api.TerminalListeners{Outcome: api.TerminalListenerRefused, Refusal: row.Refusal}
 		}
 		// Hold a kernel process identity across the final scan. Signalling that
 		// identity cannot dispatch to a replacement which acquired its PID.
-		notice := terminate(row.PID, func() bool {
+		refusal := terminate(row.PID, func() bool {
 			latest, err := scan(ctx, root, generation)
 			return err == nil && slices.Contains(latest, row) && current() && ctx.Err() == nil
 		})
-		return api.TerminalListeners{Notice: notice}
+		if refusal != "" {
+			return api.TerminalListeners{Outcome: api.TerminalListenerRefused, Refusal: refusal}
+		}
+		return api.TerminalListeners{Outcome: api.TerminalStopRequested}
 	}
-	return api.TerminalListeners{Notice: stale}
+	return api.TerminalListeners{Outcome: api.TerminalListenerRefused, Refusal: stale}
 }

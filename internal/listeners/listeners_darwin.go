@@ -80,7 +80,7 @@ func processSockets(pid int) ([]socket, error) {
 	return result, nil
 }
 
-func terminate(pid int, verify func() bool) string {
+func terminate(pid int, verify func() bool) (refusal string) {
 	var token C.audit_token_t
 	if C.listeners_token(C.int(pid), &token) != 0 {
 		return "cannot verify process identity"
@@ -91,5 +91,5 @@ func terminate(pid int, verify func() bool) string {
 	if C.proc_signal_with_audittoken(&token, C.SIGTERM) != 0 {
 		return "could not signal the selected process"
 	}
-	return "stop requested"
+	return ""
 }
