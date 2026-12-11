@@ -100,7 +100,7 @@ func (m *model) cancelBrowserInput() tea.Cmd {
 // press is an admitted key's entry pressed, by its key or by a click on a
 // tab: its refusal said, or its action.
 func (m *model) press(entry key) tea.Cmd {
-	if _, asking := m.actionStatus().(statusQuestion); !asking && !entry.keepsResult {
+	if !entry.keepsResult {
 		m.status.begin()
 	}
 	if refusal := entry.refusal(m); refusal != "" {

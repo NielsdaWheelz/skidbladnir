@@ -13,12 +13,6 @@ func (m *model) statusWidth() int {
 
 func (m *model) statusForeground() statusForeground {
 	action := m.actionStatus()
-	if q, asking := action.(statusQuestion); asking {
-		if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
-			q.bodyFits = false
-		}
-		return q
-	}
 	p := m.chat()
 	if p != nil && !p.fitsStage() {
 		return statusResize{attachSize}
@@ -157,11 +151,4 @@ func (m *model) ownsStatusKeys() bool {
 
 func (m *model) statusPainted() bool {
 	return m.navOutput == nil || m.navOutput.statusFrame.Load() == m.status.version
-}
-
-func (m *model) statusCanConfirm() bool {
-	q, ok := m.statusForeground().(statusQuestion)
-	return ok && m.ownsStatusKeys() && !m.blurred && !m.rail.moving &&
-		(m.chat() == nil || !m.chat().blurred) && q.fits(m.statusWidth()) &&
-		(m.navOutput == nil || q == m.status.question && m.statusPainted())
 }

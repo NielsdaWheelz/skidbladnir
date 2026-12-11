@@ -205,7 +205,6 @@ func (m *model) hideReader() {
 	m.cancelReaderOpen()
 	m.rail.unlistedReaderTab = 0
 	if p := m.chat(); p != nil {
-		p.leaveStatusQuestion()
 		if q := m.bar; q != nil && q.origin != nil {
 			m.bar = nil
 		}

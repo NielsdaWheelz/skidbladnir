@@ -224,17 +224,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 			drawPage(page, p.attachmentPicker.row, 0)
 		}
 		return lines, nil
-	case lifecycleOverlay:
-		content := p.lifecycle.lines(p.textW)
-		for i, row := range content[:min(len(content)-1, max(0, height-4))] {
-			p.panelFieldHits = row.fieldHits(p.panelFieldHits, p.startX, 2+i)
-			stage(2+i, p.ground.renderLine(row))
-		}
-		p.keysPaint.words = content[len(content)-1][0].text
-		if ownsKeys {
-			return lines, p.ground.fieldCaret(p.panelFieldHits)
-		}
-		return lines, nil
 	case detailOverlay:
 		side = p.ledgerSideWidth()
 		if side != 0 {

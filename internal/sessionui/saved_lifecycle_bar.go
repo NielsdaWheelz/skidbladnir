@@ -3,7 +3,6 @@ package sessionui
 import (
 	"cmp"
 	"slices"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -52,62 +51,17 @@ func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
 	}
 	if l.id != "" || l.current == nil {
 		return m.askSavedOptions(p, "visibility", []savedOption{
-			{key{label: "check again", act: func(*model) tea.Cmd { return l.send(nil, true) }}, "check"},
+			{key{label: "check again", act: func(*model) tea.Cmd { return l.send(nil) }}, "check"},
 		})
 	}
 	if l.current.State == "deleted" {
 		return m.closeSavedDetail(p)
 	}
 	r := l.current
-	type lifecycleChoice struct {
-		label  string
-		change api.AppLifecycleChange
-	}
-	var items []lifecycleChoice
-	add := func(op, label string) {
-		items = append(items, lifecycleChoice{label: label, change: api.AppLifecycleChange{Operation: op}})
-	}
-	if r.State == "archived" {
-		add("restore", "restore conversation")
-	} else {
-		if r.Read != nil {
-			op := "mark-read"
-			if *r.Read {
-				op = "mark-unread"
-			}
-			add(op, strings.ReplaceAll(op, "-", " "))
-			items[len(items)-1].change.CompletedRevision = r.CompletedRevision
-		}
-		op, label := "auto-settle-never", "never auto-settle"
-		if r.AutoSettleDisabled {
-			op, label = "auto-settle-follow", "follow auto-settle settings"
-		}
-		add(op, label)
-		op = "pin"
-		if r.PinnedAt != "" {
-			op = "unpin"
-		}
-		add(op, op)
-		add("archive", "archive conversation")
-		add("regenerate-title", "regenerate title")
-		if r.State == "settled" {
-			add("unsettle", "return to active")
-		} else {
-			add("settle", "settle when idle")
-			items[len(items)-1].change.ExpectedLatestRunID = r.LatestRunID
-			if r.SnoozedUntil != "" {
-				add("unsnooze", "wake now")
-			}
-			add("hour", "snooze for an hour")
-			add("tomorrow", "snooze until tomorrow at 9")
-			add("time", "choose wake time")
-		}
-	}
-	add("delete", "delete app conversation")
-	items[len(items)-1].change.Confirm = true
+	items := lifecycleChoices(r)
 	undo := slices.Clone(m.triage.lastGroup())
 	if label := m.triage.caption(); label != "" {
-		add("undo", label)
+		items = append(items, lifecycleChoice{label, api.AppLifecycleChange{Operation: "undo"}})
 	}
 	choices := make([]barOption, len(items))
 	for i, item := range items {
@@ -146,12 +100,12 @@ func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
 			return m.triage.reverse(m.ctx, m.client)
 		case "time":
 			return m.askSavedWake(p, func(_ *model, at string) tea.Cmd {
-				return l.send(&api.AppLifecycleChange{Operation: "snooze", Until: at}, false)
+				return l.send(&api.AppLifecycleChange{Operation: "snooze", Until: at})
 			})
 		case "hour", "tomorrow":
 			change = l.snoozeChange(change.Operation == "tomorrow")
 		}
-		return l.send(&change, false)
+		return l.send(&change)
 	}
 	m.ask(q)
 	return nil
@@ -159,13 +113,10 @@ func (m *model) askSavedLifecycle(p *conversationPicker) tea.Cmd {
 
 func (m *model) settleBrowserLifecycle(p *conversationPicker, r lifecycleReply) tea.Cmd {
 	l := r.menu
-	reading := l.id == ""
+	reading := l.change == nil
 	l.accept(r)
 	if reading && m.savedDetailCurrent(p) && p.lifecycle == l {
 		return m.askSavedLifecycle(p)
-	}
-	if m.savedDetailCurrent(p) && l.notice != "" && l.id == "" {
-		m.receipt(l.notice)
 	}
 	if reading {
 		return nil

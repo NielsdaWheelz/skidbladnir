@@ -13,26 +13,13 @@ import (
 )
 
 type statusForeground interface{ foregroundStatus() }
-type statusQuestion struct {
-	text, yes string
-	bodyFits  bool
-}
 type statusWorking struct{ text string }
 type statusProgress struct{ text string }
 type statusResize struct{ text string }
 
-func (statusQuestion) foregroundStatus() {}
 func (statusWorking) foregroundStatus()  {}
 func (statusProgress) foregroundStatus() {}
 func (statusResize) foregroundStatus()   {}
-
-func (q statusQuestion) prompt() string {
-	return displaytext.SingleLine(q.text) + " [" + q.yes + "/n]"
-}
-
-func (q statusQuestion) fits(width int) bool {
-	return q.bodyFits && ansi.StringWidth(q.prompt()) <= width
-}
 
 type statusResult interface{ resultStatus() }
 type statusReceipt struct{ text string }
@@ -84,7 +71,6 @@ type windowStatus struct {
 	scheduled   statusWake
 	inspection  *statusInspection
 	painted     statusInspectionKey
-	question    statusQuestion
 	version     uint64
 }
 
@@ -238,8 +224,6 @@ type statusPresentation struct {
 	selected, scroll, body int
 	top                    int
 	key                    statusInspectionKey
-	question               statusQuestion
-	questionFits           bool
 	issueCount             int
 }
 
@@ -284,17 +268,6 @@ func (s *windowStatus) frame(foreground statusForeground, conditions []statusCon
 			shown.inspectionHints = statusLine("esc back", quietRole, width)
 			return shown
 		}
-	}
-	if q, ok := foreground.(statusQuestion); ok {
-		question := q.prompt()
-		shown.questionFits = q.fits(width)
-		if shown.questionFits {
-			shown.question = q
-		} else {
-			question = "enlarge to confirm [n cancels]"
-		}
-		shown.row = statusLine(question, goldRole, width)
-		return shown
 	}
 	if resize, ok := foreground.(statusResize); ok {
 		shown.row = statusLine(resize.text, goldRole, width)
@@ -390,8 +363,8 @@ func (shown *statusPresentation) inspect(selection statusInspection, failure str
 }
 
 func (s *windowStatus) record(shown statusPresentation, changed bool) {
-	if changed || s.painted != shown.key || s.question != shown.question {
-		s.painted, s.question = shown.key, shown.question
+	if changed || s.painted != shown.key {
+		s.painted = shown.key
 		s.version++
 	}
 	if s.inspection != nil && s.inspection.armed != shown.key {

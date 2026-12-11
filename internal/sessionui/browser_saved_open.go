@@ -423,7 +423,7 @@ func (m *model) openSavedVisibility(p *conversationPicker) tea.Cmd {
 	}
 	p.lifecycle = &lifecycleMenu{browser: m, host: p.host, undo: &m.triage, ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: r.Conversation.Thread,
 		provider: p.scope.provider, current: r.Lifecycle, selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: p.scope.account, CWD: r.CWD}}
-	return p.lifecycle.send(nil, true)
+	return p.lifecycle.send(nil)
 }
 
 func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
