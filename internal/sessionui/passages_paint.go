@@ -255,8 +255,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		}
 		return lines, nil
 	case workOverlay:
-		fork := p.local.Fork
-		if p.work.confirm != nil || p.work.forkTrust && fork != nil && fork.Trust != nil && !fork.Opening {
+		if p.work.confirm != nil {
 			p.paintWorkQuestion(stage)
 		} else {
 			drawRows(p.workPage(height))

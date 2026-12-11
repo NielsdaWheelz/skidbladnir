@@ -23,16 +23,16 @@ type passageWorkRow struct {
 }
 
 type passageWorkPanel struct {
-	destination         string
-	target              api.ReviewTarget
-	epoch, id, detail   string
-	controls, forkTrust bool
-	formOnly            bool
-	offer               *api.ReviewAvailableAction
-	confirm             *passageWorkConfirmation
-	limits              []string
-	top                 int
-	hits                map[int]func() tea.Cmd
+	destination       string
+	target            api.ReviewTarget
+	epoch, id, detail string
+	controls          bool
+	formOnly          bool
+	offer             *api.ReviewAvailableAction
+	confirm           *passageWorkConfirmation
+	limits            []string
+	top               int
+	hits              map[int]func() tea.Cmd
 }
 
 type passageFeedbackDraft struct {
@@ -166,28 +166,6 @@ func rootStop(page api.ReviewPage, offer api.ReviewAvailableAction) bool {
 func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 	key := event.String()
 	panel := p.work
-	if fork := p.local.Fork; panel.forkTrust && fork != nil && fork.Trust != nil && !fork.Opening {
-		switch key {
-		case "esc":
-			panel.forkTrust, panel.top = false, 0
-		case "up":
-			panel.top = max(0, panel.top-1)
-		case "down":
-			panel.top++
-		case "y":
-			if fork.Trust.State == "needs_approval" {
-				return p.checkForkWorkspace(fork, true)
-			}
-		case "enter":
-			if fork.Trust.State == "unknown" {
-				return p.checkForkWorkspace(fork, false)
-			}
-			if fork.Trust.ready() {
-				return p.openFork()
-			}
-		}
-		return nil
-	}
 	if key != "esc" && key != "ctrl+c" && panel.confirm != nil && panel.confirm.queue != nil && panel.confirm.queue.staging {
 		return nil
 	}
@@ -277,14 +255,7 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		return p.checkControl()
 	}
 	if key == "o" && p.local.Fork != nil {
-		fork := p.local.Fork
-		if fork.Conversation.Provider == "Claude" && !fork.Opening {
-			panel.forkTrust, panel.top = true, 0
-			if fork.Trust != nil {
-				return nil
-			}
-		}
-		return p.openFork()
+		return p.askFork()
 	}
 	if panel.detail != "" {
 		if step := pageReadStep(key, p.height-pageBody); step != 0 {
@@ -672,13 +643,6 @@ func (p *passageView) taskLabel(label, id string) string {
 func (p *passageView) paintWorkQuestion(stage func(int, string)) {
 	panel := p.work
 	panel.hits = nil
-	if fork := p.local.Fork; panel.forkTrust && fork != nil && fork.Trust != nil && !fork.Opening {
-		for i, text := range fork.Trust.lines(p.ref.Machine, p.browser.profileIdentity(p.ref.Machine, fork.Trust.Target.Provider, fork.Trust.Target.Profile), "enter opens the conversation result", p.textW, p.height-4, &panel.top) {
-			stage(2+i, text)
-		}
-		p.keysPaint.words = "esc back"
-		return
-	}
 	confirm := panel.confirm
 	heading := actionOfferLabel(confirm.offer)
 	if panel.destination == "tasks" {
