@@ -119,10 +119,19 @@ def remark_history(db: sqlite3.Connection, thread: str, request: dict) -> dict:
     return result
 
 
+def link_revision(link: dict | None) -> str:
+    if link is None:
+        return ""
+    watch = link.get("watch")
+    state = [link["url"], link.get("watchId"), watch.get("until", "checks") if watch else None]
+    return hashlib.sha256(json.dumps(state, separators=(",", ":")).encode()).hexdigest()
+
+
 def public_links(links: dict) -> list[dict]:
     result: list[dict] = []
     for link in links.values():
         row = {key: link[key] for key in ("number", "url", "snapshot", "lastEvent", "events") if key in link}
+        row["revision"] = link_revision(link)
         if watch := link.get("watch"):
             row["watchUntil"] = watch.get("until", "checks")
             if "checksPending" in watch:
@@ -230,9 +239,11 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
                 or until not in ("", "checks", "merged")
             ):
                 raise ValueError("invalid pull request action")
-            command = json.dumps(
-                ["pullRequests", operation, request["reference"], until], separators=(",", ":")
-            )
+            revision = request.get("expectedRevision")
+            intent = ["pullRequests", operation, request["reference"], until]
+            if revision is not None:
+                intent.append(revision)
+            command = json.dumps(intent, separators=(",", ":"))
             prior = db.execute(
                 "SELECT request,result FROM lifecycle_receipts WHERE id=?", (ident,)
             ).fetchone()
@@ -249,6 +260,8 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
                 raise ValueError("open the conversation before starting a pull request watch")
             if not url and not batch:
                 return {"linked": public_links(links)}
+            if revision is not None and (not url or revision != link_revision(links.get(url.lower()))):
+                return {"linked": public_links(links), "conflict": True}
             if operation == "linkMany":
                 addresses = request["urls"]
             elif operation == "unlinkStates":

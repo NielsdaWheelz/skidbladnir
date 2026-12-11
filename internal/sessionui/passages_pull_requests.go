@@ -50,16 +50,13 @@ func (p *passageView) openPullPicker(typed bool, query string) tea.Cmd {
 	return p.searchThreadPicker()
 }
 
-func (p *passageView) queryPullPicker(picker *passageThreadPicker, op, address, until string) tea.Cmd {
-	req := api.ReviewPullRequestQuery{Target: picker.target, Epoch: picker.epoch, Query: picker.query.text(), Until: until}
-	if op != "" {
-		req.Operation, req.Reference, req.ID = op, address, newUUID()
-	}
+func (p *passageView) queryPullPicker(picker *passageThreadPicker, req api.ReviewPullRequestQuery) tea.Cmd {
+	req.Target, req.Epoch, req.Query = picker.target, picker.epoch, picker.query.text()
 	previous := *picker.pulls
 	picker.loading = true
 	return func() tea.Msg {
 		out, err := p.client.ReviewPullRequests(p.ctx, req)
-		if err == nil && op != "" {
+		if err == nil && req.Operation != "" {
 			refreshed, readErr := p.client.ReviewPullRequests(p.ctx, api.ReviewPullRequestQuery{Target: req.Target, Epoch: req.Epoch, Query: req.Query})
 			if readErr == nil {
 				out = refreshed
@@ -67,7 +64,7 @@ func (p *passageView) queryPullPicker(picker *passageThreadPicker, op, address, 
 				out.Repository, out.Matches, out.Unavailable = previous.Repository, previous.Matches, true
 			}
 		}
-		return passageThreadResponse{view: p, picker: picker, query: req.Query, pulls: &out, err: err}
+		return passageThreadResponse{view: p, picker: picker, query: req.Query, pullAddress: req.Reference, pulls: &out, err: err}
 	}
 }
 
@@ -144,27 +141,6 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	if picker.history != nil {
 		return p.pullHistoryKey(key)
 	}
-	if address := picker.watchPull; address != "" {
-		if !p.threadPickerCurrent() {
-			p.threadPicker = nil
-			return nil
-		}
-		switch key.String() {
-		case "1", "2", "3":
-			picker.watchPull = ""
-			if key.String() == "3" {
-				return p.queryPullPicker(picker, "unwatch", address, "")
-			}
-			until := "checks"
-			if key.String() == "2" {
-				until = "merged"
-			}
-			return p.queryPullPicker(picker, "watch", address, until)
-		case "esc", "ctrl+c":
-			picker.watchPull = ""
-		}
-		return nil
-	}
 	if picker.typedPull && picker.query.text() == "" && key.String() == "backspace" {
 		start, end, ok := p.pullRange(picker)
 		p.threadPicker = nil
@@ -206,21 +182,25 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		if len(rows) == 0 {
 			if _, n := api.GitHubPullRequest(picker.query.text()); n != 0 && key.String() == "ctrl+l" {
-				return p.queryPullPicker(picker, "link", picker.query.text(), "")
+				p.askPull(picker, "link", picker.query.text())
 			}
+			return nil
+		}
+		if picker.row >= len(rows) {
 			return nil
 		}
 		choice := rows[picker.row]
 		switch key.String() {
 		case compactChord:
-			picker.watchPull = choice.URL
+			p.askPull(picker, "watch", choice.URL)
 			return nil
 		case "ctrl+l":
 			op := "link"
-			if slices.ContainsFunc(picker.pulls.Linked, func(link api.ThreadPullRequestLink) bool { return strings.EqualFold(link.URL, choice.URL) }) {
+			if pullLink(picker.pulls, choice.URL) != nil {
 				op = "unlink"
 			}
-			return p.queryPullPicker(picker, op, choice.URL, "")
+			p.askPull(picker, op, choice.URL)
+			return nil
 		}
 		if choice.Snapshot == nil {
 			p.fail("details unavailable · the link is saved")
@@ -232,14 +212,84 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) paintPullWatchOffer(stage func(int, string)) {
-	picker := p.threadPicker
-	stage(2, "watch pull request")
-	stage(3, displaytext.SingleLine(picker.watchPull))
-	stage(5, "1  until checks finish")
-	stage(6, "2  until merged or closed")
-	stage(7, "3  stop watching")
-	p.keysPaint.words = "esc back"
+func pullLink(page *api.ThreadPullRequests, address string) *api.ThreadPullRequestLink {
+	if i := slices.IndexFunc(page.Linked, func(link api.ThreadPullRequestLink) bool {
+		return strings.EqualFold(link.URL, address)
+	}); i >= 0 {
+		return &page.Linked[i]
+	}
+	return nil
+}
+
+func (p *passageView) askPull(picker *passageThreadPicker, operation, address string) {
+	if _, n := api.GitHubPullRequest(address); n == 0 || !p.canPickPull() {
+		p.fail("pull request unavailable · choose it again")
+		return
+	}
+	page, index, query := picker.pulls, picker.row, picker.loaded
+	link := pullLink(page, address)
+	revision, watching := "", ""
+	if link != nil {
+		revision, watching = link.Revision, link.WatchUntil
+		if !api.ValidSHA256(revision) {
+			p.fail("pull request link unavailable · refresh first")
+			return
+		}
+	}
+	verb := operation + " pull request"
+	subject := ""
+	var options []barOption
+	var pick *slot
+	switch {
+	case operation == "watch":
+		verb = "set pull-request watch"
+		options = []barOption{{key: "checks", label: "until checks finish"}, {key: "merged", label: "until merged or closed"}}
+		pick = &slot{kind: pickSlot, stepped: true, selected: options[0]}
+		if watching != "" {
+			options = append(options, barOption{key: "stop", label: "stop watching"})
+			if watching == "merged" {
+				pick.selected = options[1]
+			}
+		}
+		if link == nil {
+			subject = "and link"
+		}
+	case operation == "unlink" && watching != "":
+		subject = "and stop watch"
+	}
+	composer := p.activeComposer()
+	content, caret := slices.Clone(*composer.segments), *composer.caret
+	editor, editRevision := "", int64(0)
+	if !p.note {
+		editor, editRevision = p.latest.Editor.ID, p.latest.Editor.Revision
+	}
+	id := newUUID()
+	p.askInBar(&question{verb: verb, slot: pick, destructive: operation == "unlink", check: func(*model) barFacts {
+		if p.threadPicker != picker || picker.pulls != page || picker.row != index || picker.loading ||
+			picker.history != nil || picker.loaded != query || picker.query.text() != query || !p.threadPickerCurrent() ||
+			!p.canPickPull() || !p.note && (p.latest.Editor.ID != editor || p.latest.Editor.Revision != editRevision) {
+			return barFacts{ended: statusFailure{"pull request or reader changed · choose it again"}}
+		}
+		current := p.activeComposer()
+		if current.segments != composer.segments || *current.caret != caret ||
+			!slices.EqualFunc(*current.segments, content, textedit.SameSegment) {
+			return barFacts{ended: statusFailure{"message draft changed · choose the pull request again"}}
+		}
+		facts := barFacts{subject: subject, options: options, grant: id, evidence: []string{address}}
+		if pick != nil {
+			facts.grant += "\x00" + pick.selected.key
+		}
+		return facts
+	}, perform: func(*model) tea.Cmd {
+		req := api.ReviewPullRequestQuery{Operation: operation, Reference: address, ID: id, ExpectedRevision: &revision}
+		if pick != nil {
+			req.Until = pick.selected.key
+			if req.Until == "stop" {
+				req.Operation, req.Until = "unwatch", ""
+			}
+		}
+		return p.queryPullPicker(picker, req)
+	}})
 }
 
 func (p *passageView) pullPage() (pageContent, string) {
@@ -262,7 +312,7 @@ func (p *passageView) pullPage() (pageContent, string) {
 		}
 		if choice.WatchUntil != "" {
 			state += " · watching " + choice.WatchUntil
-		} else if slices.ContainsFunc(picker.pulls.Linked, func(link api.ThreadPullRequestLink) bool { return strings.EqualFold(link.URL, choice.URL) }) {
+		} else if pullLink(picker.pulls, choice.URL) != nil {
 			state += " · linked"
 		}
 		page.rows = append(page.rows, line{{text: fmt.Sprintf("#%d · %s · %s", choice.Number, displaytext.SingleLine(title), state)}})

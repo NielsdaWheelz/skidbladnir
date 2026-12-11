@@ -95,7 +95,7 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 		case inputHistoryOverlay:
 			current = current && history == p.inputHistory
 		case threadPickerOverlay:
-			current = current && thread == p.threadPicker && thread.history == nil && thread.watchPull == ""
+			current = current && thread == p.threadPicker && thread.history == nil
 		}
 		p.fieldMouseHandled = !current && paintedField.marker != nil ||
 			current && (overlay == noOverlay && p.composerPointer(msg, composerHit) ||
@@ -280,8 +280,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 			} else {
 				drawPage(page, picker.history.scroll, picker.history.scroll)
 			}
-		case picker.watchPull != "":
-			p.paintPullWatchOffer(stage)
 		case picker.pulls != nil:
 			page, keys := p.pullPage()
 			p.keysPaint.words = keys
