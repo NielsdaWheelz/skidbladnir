@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -212,20 +213,8 @@ func (p *passageView) submitChild() tea.Cmd {
 		}
 	}
 	if child.Manifest != nil {
-		confirmed := child.Confirmed
-		child.pending, child.Confirmed = true, true
-		if !p.persist() {
-			child.pending, child.Confirmed = false, confirmed
-			return nil
-		}
-		child.resumeReady = false
-		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
-		manifest, id := *child.Manifest, child.AsideID
-		return func() tea.Msg {
-			defer cancel()
-			turn, err := p.client.OpenPreparedAside(ctx, manifest, id)
-			return passageChildResponse{view: p, child: child, turn: &turn, err: err}
-		}
+		p.askPreparedChild(child)
+		return nil
 	}
 	selectedRange := p.childRange(child)
 	if child.Include && selectedRange == nil {
@@ -264,6 +253,64 @@ func (p *passageView) submitChild() tea.Cmd {
 		page, text, err := p.contextPreviewPage(ctx, manifest, 0)
 		return passageChildResponse{view: p, child: child, manifest: &manifest, page: &page, pageText: text, err: err}
 	}
+}
+
+func (p *passageView) askPreparedChild(child *passageChild) {
+	manifest := child.Manifest
+	if manifest == nil {
+		return
+	}
+	verb := "ask"
+	if child.Confirmed {
+		verb = "resume"
+	}
+	q := &question{verb: verb}
+	q.check = func(*model) barFacts {
+		setup := manifest.Destination
+		placement := setup.Placement
+		bound, managed := api.ManagedBinding{}, false
+		if p.live != nil {
+			bound, managed = p.live.Binding.(api.ManagedBinding)
+		}
+		peer := p.browser.createWorld().peer(setup.Machine)
+		if p.child != child || p.local.Child != child.passageChildDraft || child.pending || child.Manifest != manifest ||
+			!review.ValidContextManifest(*manifest) || placement.Launch.ID != child.AsideID || manifest.ActionID != child.ActionID ||
+			!managed || *p.live != placement.Parent || bound.Epoch != p.latest.Epoch || p.latest.Target == nil ||
+			!p.workScope(*p.latest.Target, p.latest.Epoch) || p.ref.SessionRef() != manifest.Source ||
+			manifest.Range != nil && manifest.Range.Target != *p.latest.Target ||
+			peer == nil || !peer.OK || peer.LifecycleAuthority == nil ||
+			peer.LifecycleAuthority.Enrollment != placement.DestinationEnrollment ||
+			peer.LifecycleAuthority.StoreIncarnation != placement.Launch.Incarnation ||
+			!slices.ContainsFunc(peer.Profiles, func(profile api.Profile) bool {
+				return profile.Key == setup.Profile && profile.Provider == setup.Provider &&
+					profile.AccountScope == setup.Account && profile.Supports(api.LaunchManaged)
+			}) {
+			return barFacts{ended: statusFailure{"child destination or parent changed · prepare the question again"}}
+		}
+		if child.Confirmed && !child.resumeReady || !child.Confirmed && (!child.preview || !reflect.DeepEqual(child.page.Manifest, *manifest)) {
+			return barFacts{ended: statusFailure{"review the exact child preview first"}}
+		}
+		return barFacts{subject: identity.Configured(setup.Provider, child.Profile.Profile.Label).Mark() + " on " + peer.Label + " · " + defaultLabel(setup.Model, "profile default"),
+			grant:    manifest.ActionID + "/" + manifest.SHA256,
+			evidence: []string{fmt.Sprintf("%s · %d bytes · account %s", setup.CWD, manifest.Length, shortID(setup.Account))}}
+	}
+	q.perform = func(*model) tea.Cmd {
+		confirmed := child.Confirmed
+		child.pending, child.Confirmed = true, true
+		if !p.persist() {
+			child.pending, child.Confirmed = false, confirmed
+			return nil
+		}
+		child.resumeReady = false
+		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
+		sealed, id := *manifest, child.AsideID
+		return func() tea.Msg {
+			defer cancel()
+			turn, err := p.client.OpenPreparedAside(ctx, sealed, id)
+			return passageChildResponse{view: p, child: child, turn: &turn, err: err}
+		}
+	}
+	p.askInBar(q)
 }
 
 func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
@@ -724,44 +771,32 @@ func (p *passageView) childLines() []string {
 		}
 		return trust.lines(c.Profile.Host, profile, action, p.textW, p.height-6, &c.trustOffset)
 	}
-	if c.preview && c.Manifest != nil {
-		rangeLabel := "excerpts and question"
-		if c.Manifest.Range != nil {
-			rangeLabel = "selected chat, excerpts and question"
-			if bounds := c.Manifest.Bounds; bounds != nil {
-				rangeLabel = "from " + shortID(bounds.First.Item) + " through reply " + shortID(bounds.Last.Item)
-			}
-			if c.Manifest.Bounds != nil && c.Manifest.Bounds.MissingBefore {
-				rangeLabel += " · beginning unavailable"
-			}
-		}
-		first := c.page.Offset + 1
-		if len(c.page.Data) == 0 {
-			first = 0
-		}
-		header := fmt.Sprintf("%s · %d bytes · %d–%d", rangeLabel, c.Manifest.Length, first, c.page.Offset+len(c.page.Data))
-		var rows []string
-		for _, line := range strings.Split(c.pageText, "\n") {
-			line = displaytext.SingleLine(line)
-			if line == "" {
-				rows = append(rows, "")
-				continue
-			}
-			for line != "" {
-				fragment := ansi.Truncate(line, p.textW, "")
-				if fragment == "" {
-					break
-				}
-				rows = append(rows, fragment)
-				line = line[len(fragment):]
-			}
-		}
-		c.previewTop = min(c.previewTop, max(0, len(rows)-1))
-		return append([]string{header, "to " + profile.Mark() + " on " + c.Profile.Host +
-			" · " + defaultLabel(c.Model, "profile default") + " · account " + shortID(c.Profile.Profile.AccountScope),
-			"↑↓ scroll · ←→ change page"}, rows[c.previewTop:]...)
-	}
 	return nil
+}
+
+func (c *passageChild) previewPage(width int) pageContent {
+	manifest := c.Manifest
+	context := "excerpts and question"
+	if bounds := manifest.Bounds; bounds != nil {
+		context = "from " + shortID(bounds.First.Item) + " through reply " + shortID(bounds.Last.Item)
+		if bounds.MissingBefore {
+			context += " · beginning unavailable"
+		}
+	}
+	first := c.page.Offset + 1
+	if len(c.page.Data) == 0 {
+		first = 0
+	}
+	setup := manifest.Destination
+	destination := identity.Configured(setup.Provider, c.Profile.Profile.Label)
+	return pageContent{
+		title: "question preview",
+		lead:  line{{text: fmt.Sprintf("%s · %d bytes · %d–%d", context, manifest.Length, first, c.page.Offset+len(c.page.Data))}},
+		rows: pageTextRows(slices.Concat(
+			[]string{"to " + destination.Mark() + " on " + c.Profile.Host, "account " + shortID(setup.Account) + " · " + defaultLabel(setup.Model, "profile default"),
+				"in " + setup.CWD, ""},
+			wrapped(c.pageText, width-2))),
+	}
 }
 
 func (p *passageView) childFormRows() []line {

@@ -306,8 +306,13 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool, overlay passag
 		return lines, nil
 	}
 	if p.child != nil && p.focus == passageEditor && overlay == noOverlay {
+		if c := p.child; c.preview && c.Manifest != nil {
+			drawPage(c.previewPage(p.textW), c.previewTop, c.previewTop)
+			p.keysPaint.words = "↑↓ read · ←→ page · enter review ask · esc back"
+			return lines, nil
+		}
 		stage(2, bold("new session"))
-		if p.child.preview || p.child.Trust != nil {
+		if p.child.Trust != nil {
 			for i, text := range p.childLines() {
 				if 4+i >= p.height {
 					break
