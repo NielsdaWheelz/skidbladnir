@@ -88,7 +88,7 @@ func (p *passageView) commands() []passageCommand {
 	editable := p.focus == passageEditor && chat && p.answer == nil
 	if scope, ok := p.transcriptScope(); ok {
 		add("find", "find in transcript", true, func() tea.Cmd { return p.openTranscript("find") })
-		if search := p.transcript; search != nil && search.scope == scope && !search.busy {
+		if search := p.transcript; search != nil && search.scope == scope && search.cancel == nil {
 			add("earlier", "earlier transcript match", search.index > 0, func() tea.Cmd { return p.openTranscriptMatch(search.index - 1) })
 			add("later", "later transcript match", search.index+1 < len(search.matches), func() tea.Cmd { return p.openTranscriptMatch(search.index + 1) })
 		}
@@ -102,7 +102,7 @@ func (p *passageView) commands() []passageCommand {
 		list = append(list, passageCommand{id: "copy-last", name: copyName, label: "copy last response", owner: "skid",
 			run: func(string) tea.Cmd { return p.openTranscript(api.ReviewTranscriptLastResponse) }})
 		add("export", "export transcript", true, func() tea.Cmd { return p.openTranscript("export") })
-		add("save-feedback", "save Codex feedback zip", p.feedbackAvailable(scope, false), func() tea.Cmd { return p.openTranscript("feedback consent") })
+		add("save-feedback", "save Codex feedback zip", p.feedbackAvailable(scope, false), func() tea.Cmd { return p.openTranscript("feedback") })
 	}
 	add("model", "model and effort", main, p.openModel)
 	add("tasks", "tasks", main, p.openTasks)

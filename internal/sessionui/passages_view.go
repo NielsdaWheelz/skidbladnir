@@ -954,9 +954,6 @@ func (p *passageView) Update(msg tea.Msg) (_ tea.Model, next tea.Cmd) {
 			}
 			return p, nil
 		case transcriptOverlay:
-			if input := p.transcript.activeField(); input != nil {
-				input.paste(event.Content)
-			}
 			return p, nil
 		case attachmentPickerOverlay:
 			picker := p.attachmentPicker
