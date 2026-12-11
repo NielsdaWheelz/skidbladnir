@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
@@ -268,6 +269,42 @@ def worktree_sources(source, selection, tracked_roots=(), require_current_branch
     return project, top, tracked, selected, sources
 
 
+@dataclass(frozen=True)
+class WorktreeShape:
+    source: Path
+    project: Path
+    git: bool
+    requested: tuple[Path, ...] | None
+    tracked: tuple[Path, ...]
+    selected: tuple[Path, ...]
+    sources: tuple[Path, ...]
+    root: Path
+    anchor: Path
+
+    @property
+    def cwd(self) -> Path:
+        return self.root / self.source.relative_to(self.anchor)
+
+    def proof(self) -> str:
+        return sha256(json.dumps([
+            str(self.source), str(self.project), str(self.root), str(self.cwd),
+            None if self.requested is None else list(map(str, self.requested)),
+            *[list(map(str, values)) for values in (self.tracked, self.selected, self.sources)],
+        ]).encode()).hexdigest()
+
+
+def worktree_shape(results, source, selection, layout_id, tracked_roots=(), require_current_branch=False):
+    project, top, tracked, selected, sources = worktree_sources(source, selection, tracked_roots, require_current_branch)
+    root = (worktree_container(results, project).resolve() / layout_id)
+    if root.is_relative_to(project):
+        raise LaunchRefused("worktree_inside_source")
+    anchor = Path(os.path.commonpath([project, *tracked, *selected]))
+    return WorktreeShape(
+        source, project, top, None if selection is None else tuple(selection),
+        tuple(tracked), tuple(selected), tuple(sources), root, anchor,
+    )
+
+
 def plan(
     results,
     source,
@@ -282,24 +319,27 @@ def plan(
     *,
     delegation=None,
     check_trust=False,
+    trusted_layout: tuple[str, str] | None = None,
 ):
-    project, top, tracked, selected, sources = worktree_sources(source, selection, tracked_roots, require_current_branch)
+    shape = worktree_shape(results, source, selection, trusted_layout[0] if trusted_layout else launch_id,
+                           tracked_roots, require_current_branch)
+    project, top, tracked, selected, sources = shape.project, shape.git, shape.tracked, shape.selected, shape.sources
+    root, cwd, anchor = shape.root, shape.cwd, shape.anchor
+    if os.path.lexists(root) or trusted_layout and (
+        top or not check_trust or shape.proof() != trusted_layout[1]
+    ):
+        raise LaunchRefused("worktree_selection_changed")
     project_base = (delegation or {}).get("baseOid")
     if project_base and not top:
         raise LaunchRefused("parent_checkout_commit_unavailable")
     create = commands.command(results, project, "create", permitted=project_commands)
     if not top and not tracked and not selected and create is None:
         raise LaunchRefused("worktree_setup_required")
-    anchor = Path(os.path.commonpath([project, *tracked, *selected]))
-    root = (worktree_container(results, project) / launch_id).resolve()
-    if root.is_relative_to(project):
-        raise LaunchRefused("worktree_inside_source")
-    cwd = root / source.relative_to(anchor)
     if check_trust:
         from ._claude_trust import require_worktree_trust
 
         # Even base selection can fetch from a repository's configured remote.
-        require_worktree_trust(source, cwd, sources, plain=not top)
+        require_worktree_trust(source, cwd, sources, plain=not top, exact=trusted_layout is not None)
     if (
         git(project, "check-ref-format", "refs/heads/" + branch)
         or branch.startswith("-")

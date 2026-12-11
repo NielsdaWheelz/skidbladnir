@@ -22,6 +22,10 @@ func validWorkspaceDirectory(directory string) bool {
 }
 
 func validWorkspaceTrustTarget(target api.AgentWorkspaceTrustTarget) bool {
+	if target.Worktree != (api.WorktreeTrustPlan{}) &&
+		(target.Scope != "project" || !target.Worktree.Valid(target.LaunchID, target.CWD)) {
+		return false
+	}
 	return validWorkspaceDirectory(target.CWD) && validWorkspaceDirectory(target.Root) &&
 		target.Profile != "" && target.Provider == "Claude" && api.ValidSHA256(target.Account) &&
 		(target.LaunchID == "" || target.CWD == target.Root && api.ValidUUID(target.LaunchID)) &&
@@ -87,6 +91,7 @@ func (client *Client) workspaceTrustOn(ctx context.Context, host peer, request R
 		input = api.AgentWorkspaceTrustGrant{
 			Profile: target.Profile, Provider: target.Provider, Account: target.Account,
 			CWD: target.CWD, Root: target.Root, Scope: target.Scope, LaunchID: target.LaunchID,
+			Worktree: target.Worktree, WorktreeSource: request.CWD, WorktreeRepositories: request.WorktreeRepositories,
 			SessionProtocol: api.ManagedSessionProtocol,
 		}
 	case "observe":
@@ -114,12 +119,17 @@ func (client *Client) workspaceTrustOn(ctx context.Context, host peer, request R
 	}
 	if request.TrustVerb == "inspect-worktree" {
 		var view api.AgentWorktreeTrustView
-		if strictjson.Decode(encoded, &view) != nil || view.LaunchID != request.TrustLaunchID || view.Roots == nil || len(view.Roots) > 129 {
+		if strictjson.Decode(encoded, &view) != nil || view.LaunchID != request.TrustLaunchID || view.Roots == nil || len(view.Roots) > 130 {
 			return Failed("protocol_error", route.dispatch())
 		}
 		for i, row := range view.Roots {
+			if row.Worktree == (api.WorktreeTrustPlan{}) && row.LaunchID != "" ||
+				row.Worktree != (api.WorktreeTrustPlan{}) &&
+					(row.LaunchID != view.LaunchID || i != len(view.Roots)-1 || row.State != "needs_approval") {
+				return Failed("protocol_error", route.dispatch())
+			}
 			if !validWorkspaceTrustTarget(row.Target()) || row.Profile != request.Profile || row.Account != request.ExpectedAccount ||
-				row.CWD != row.Root || row.Scope != "project" || row.LaunchID != "" || row.ID != "" || row.Reason != "" ||
+				row.CWD != row.Root || row.Scope != "project" || row.ID != "" || row.Reason != "" ||
 				!(row.State == "trusted" && row.TrustedBy == row.Root || row.State == "needs_approval" && row.TrustedBy == "") ||
 				slices.ContainsFunc(view.Roots[:i], func(other api.AgentWorkspaceTrustView) bool { return other.Root == row.Root }) {
 				return Failed("protocol_error", route.dispatch())
@@ -140,7 +150,7 @@ func (client *Client) workspaceTrustOn(ctx context.Context, host peer, request R
 			id = request.TrustLaunchID
 		}
 		valid = valid && result.ID == "" && result.Profile == request.Profile && result.Reason == "" &&
-			result.LaunchID == id && (!request.Scratch || result.Scope == "project") &&
+			result.LaunchID == id && result.Worktree == (api.WorktreeTrustPlan{}) && (!request.Scratch || result.Scope == "project") &&
 			(result.State == "trusted" || result.State == "needs_approval")
 	} else {
 		valid = valid && result.ID == request.ID &&

@@ -115,7 +115,10 @@ func inspectCreateTrust(ctx context.Context, client *fleetclient.Client, b creat
 		for _, v := range res.Value.(api.AgentWorktreeTrustView).Roots {
 			a := workspaceApproval{Target: v.Target(), InputCWD: v.CWD, State: v.State, TrustedBy: v.TrustedBy}
 			if a.State == "needs_approval" {
-				a.ID = newUUID()
+				a.ID = v.LaunchID
+				if a.ID == "" {
+					a.ID = newUUID()
+				}
 			}
 			roots = append(roots, a)
 		}
@@ -159,7 +162,9 @@ func (d *createDraft) trustFacts(q *question, facts *barFacts) {
 		var roots []string
 		scope := "claude account " + t.basis.account[:12]
 		for _, a := range t.roots {
-			if a.Target.Scope == "session" || a.Target.LaunchID != "" {
+			if a.Target.Worktree != (api.WorktreeTrustPlan{}) {
+				scope = "this checkout · " + scope
+			} else if a.Target.LaunchID != "" {
 				scope = "this launch · " + scope
 			}
 			if !slices.Contains(roots, a.Target.Root) {
@@ -218,9 +223,6 @@ func (d *createDraft) perform(m *model, q *question) tea.Cmd {
 		ctx, client, roots, b := m.ctx, m.client, slices.Clone(t.roots), t.basis
 		return func() tea.Msg {
 			result := createTrustRead{q: q, trust: t, roots: roots, launch: &r}
-			execute := func(ctx context.Context, request fleetclient.Request) fleetclient.Result {
-				return client.WorkspaceTrustAt(ctx, b.caps, b.route, request)
-			}
 			for i, a := range roots {
 				if a.ready() {
 					continue
@@ -230,7 +232,12 @@ func (d *createDraft) perform(m *model, q *question) tea.Cmd {
 					result.why = "host state changed · select the machine again"
 					break
 				}
-				outcome := a.observe(ctx, execute, r.MachineID, a.State == "needs_approval")
+				outcome := a.observe(ctx, func(ctx context.Context, request fleetclient.Request) fleetclient.Result {
+					if request.TrustVerb == "grant" && a.Target.Worktree != (api.WorktreeTrustPlan{}) {
+						request.CWD, request.WorktreeRepositories = b.cwd, b.repos
+					}
+					return client.WorkspaceTrustAt(ctx, b.caps, b.route, request)
+				}, r.MachineID, a.State == "needs_approval")
 				roots[i] = outcome
 				if !outcome.ready() {
 					if outcome.State == "refused" {

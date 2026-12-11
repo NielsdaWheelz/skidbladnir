@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -4299,6 +4300,7 @@ async def _run_session(options: argparse.Namespace, owner_fd: int, resources: As
             provider=options.provider,
             account=account,
             check_trust=options.provider == "claude",
+            trusted_layout=tuple(options.reviewed_worktree_layout) if options.reviewed_worktree_layout else None,
         )
         try:
             mapped = _worktrees.external_roots(
@@ -4819,6 +4821,7 @@ def main() -> None:
         parser.add_argument("--results", type=Path, required=True)
         parser.add_argument("--executable")
         parser.add_argument("--birth-permit")
+        parser.add_argument("--reviewed-worktree-layout", nargs=2, metavar=("LAYOUT_ID", "PROOF"))
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--add-dir", action="append", type=Path, default=[])
@@ -4854,6 +4857,11 @@ def main() -> None:
         not options.worktree or not _valid_uuid(options.fork_from)
     ):
         parser.error("a worktree fork requires a saved conversation UUID")
+    if not checking and options.reviewed_worktree_layout:
+        layout_id, proof = options.reviewed_worktree_layout
+        if (options.provider != "claude" or options.worktree is not True or not options.birth_permit
+            or not _valid_uuid(layout_id) or re.fullmatch(r"[0-9a-f]{64}", proof) is None):
+            parser.error("the reviewed layout requires an admitted Claude worktree launch")
     if options.home_trust_launch and (
         options.provider != "claude" or not _valid_uuid(options.home_trust_launch)
     ):
