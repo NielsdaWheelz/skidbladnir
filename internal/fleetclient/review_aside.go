@@ -5,11 +5,34 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
+
+// AsideContinuation names the admission boundary that the exact original
+// stores reported missing. A known turn never authorizes file staging.
+type AsideContinuation uint8
+
+const (
+	AsideObserve AsideContinuation = iota
+	AsideInitial
+	AsideBeforeHome
+	AsideBeforeBirth
+	AsideBeforeInput
+)
+
+type asideIntent struct {
+	manifest api.ReviewContextManifest
+	perform  AsideContinuation
+	next     AsideContinuation
+}
+
+func (i *asideIntent) matches(t api.ReviewAsideTurn) bool {
+	return i == nil || reflect.DeepEqual(t.Context, &i.manifest) && t.Launch.Setup == i.manifest.Destination
+}
 
 func asideTurnPath(handle, id, action string) string {
 	return "/v1/reviews/" + url.PathEscape(handle) + "/asides/" + url.PathEscape(id) + "/turns/" + url.PathEscape(action)
@@ -19,7 +42,7 @@ func asideTurnPath(handle, id, action string) string {
 // and copies available results. Only an explicit resume can create
 // a child or dispatch input that its owner has never seen.
 func (client *Client) ReadAside(ctx context.Context, home, handle, id, action string) (api.ReviewAsideTurn, error) {
-	return client.reconcileAside(ctx, client.Review, home, handle, id, action, "")
+	return client.reconcileAside(ctx, client.Review, home, handle, id, action, nil)
 }
 
 func asideFailure(err error, code string) bool {
@@ -27,28 +50,67 @@ func asideFailure(err error, code string) bool {
 	return errors.As(err, &f) && f.Code == code
 }
 
-func (client *Client) reconcileAside(ctx context.Context, review asideReview, home, handle, id, action, literalDigest string) (api.ReviewAsideTurn, error) {
+// A missing home turn can authorize replacing its absent transfer only
+// when the original destination has neither a birth claim nor an input claim.
+func requireAsideAbsent(ctx context.Context, review asideReview, host, aside, action string) error {
+	var child api.ReviewAsideChild
+	var input api.ReviewReceipt
+	for _, lookup := range []struct {
+		path string
+		out  any
+	}{
+		{"/v2/review-asides/" + url.PathEscape(aside), &child},
+		{"/v1/review-input/" + url.PathEscape(action), &input},
+	} {
+		err := review(ctx, host, http.MethodGet, lookup.path, nil, lookup.out)
+		if asideFailure(err, "ReviewNotFound") {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		return Failed("ReviewStale", "not_sent").Error
+	}
+	return nil
+}
+
+func (client *Client) reconcileAside(ctx context.Context, review asideReview, home, handle, id, action string, intent *asideIntent) (api.ReviewAsideTurn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	path := asideTurnPath(handle, id, action)
 	var t api.ReviewAsideTurn
 	if err := review(ctx, home, http.MethodGet, path, nil, &t); err != nil {
+		if intent != nil && intent.perform == AsideObserve && asideFailure(err, "ReviewNotFound") {
+			if len(intent.manifest.Files) != 0 {
+				if err := requireAsideAbsent(ctx, review, intent.manifest.Destination.Machine, id, action); err != nil {
+					return t, err
+				}
+			}
+			intent.next = AsideBeforeHome
+			return t, nil
+		}
 		return t, err
 	}
-	if t.AsideID != id || t.ActionID != action {
+	if t.AsideID != id || t.ActionID != action || !intent.matches(t) {
 		return t, Failed("ReviewStale", "not_sent").Error
 	}
-	submit := literalDigest != ""
+	submit := intent != nil && intent.perform != AsideObserve
 	host := t.Launch.Setup.Machine
 	if t.Input == nil {
 		if t.Receipt != nil && t.Receipt.State == "refused" {
 			return t, nil
 		}
 		var err error
-		t, err = client.bindAside(ctx, review, home, path, t, literalDigest)
+		t, err = client.bindAside(ctx, review, home, path, t, intent)
 		if err != nil || t.Input == nil {
 			return t, err
 		}
+	}
+	if intent != nil && (!intent.matches(t) || t.Input != nil && (t.LaunchReceipt == nil || t.LaunchReceipt.Ready == nil ||
+		t.Input.Target != *t.LaunchReceipt.Ready || t.Input.Epoch != t.LaunchReceipt.ReadyEpoch || t.Input.SealedInput == nil ||
+		t.Input.SealedInput.AsideID != id || t.Input.SealedInput.EffectiveModel != t.LaunchReceipt.EffectiveModel ||
+		!reflect.DeepEqual(t.Input.SealedInput.Manifest, intent.manifest))) {
+		return t, Failed("ReviewStale", "not_sent").Error
 	}
 	inputPath := "/v1/review-input/" + url.PathEscape(t.ActionID)
 	if t.Receipt == nil || t.Receipt.State == "claimed" || t.Receipt.State == "unknown" ||
@@ -56,12 +118,14 @@ func (client *Client) reconcileAside(ctx context.Context, review asideReview, ho
 		var r api.ReviewReceipt
 		err := review(ctx, host, http.MethodGet, inputPath, nil, &r)
 		if asideFailure(err, "ReviewNotFound") {
-			if !submit || t.Receipt != nil {
+			if t.Receipt != nil {
 				return t, nil
 			}
-			if t.Context == nil || t.Input.SealedInput == nil || t.Context.SHA256 != literalDigest ||
-				t.Input.SealedInput.Manifest.SHA256 != literalDigest {
-				return t, Failed("ReviewStale", "not_sent").Error
+			if !submit {
+				if intent != nil {
+					intent.next = AsideBeforeInput
+				}
+				return t, nil
 			}
 			if len(t.Context.Files) == 0 {
 				if err := stageAsideContext(ctx, review, *t.Context, t.AsideID); err != nil {
@@ -135,20 +199,33 @@ func (client *Client) reconcileAside(ctx context.Context, review asideReview, ho
 	return t, nil
 }
 
-func (client *Client) bindAside(ctx context.Context, review asideReview, home, path string, t api.ReviewAsideTurn, literalDigest string) (api.ReviewAsideTurn, error) {
+func (client *Client) bindAside(ctx context.Context, review asideReview, home, path string, t api.ReviewAsideTurn, intent *asideIntent) (api.ReviewAsideTurn, error) {
 	setup := t.Launch.Setup
-	submit := literalDigest != ""
+	submit := intent != nil && intent.perform != AsideObserve
 	dest := "/v2/review-asides/" + url.PathEscape(t.AsideID)
 	if r := t.LaunchReceipt; r != nil && (r.State == "refused" || r.State == "ended") && !t.AdmissionPending {
 		return t, nil
 	}
 	var child api.ReviewAsideChild
 	err := review(ctx, setup.Machine, http.MethodGet, dest, nil, &child)
-	if asideFailure(err, "ReviewNotFound") || err == nil && child.State == "launching" {
-		if !submit || t.LaunchReceipt != nil {
+	missing := asideFailure(err, "ReviewNotFound")
+	if missing || err == nil && child.State == "launching" {
+		if t.LaunchReceipt != nil {
 			return t, nil
 		}
-		if t.Context == nil || t.Context.SHA256 != literalDigest || !setup.Placement.Launch.Valid() || setup.Placement.Launch.ID != t.AsideID {
+		if !submit {
+			if intent != nil && missing && t.Receipt == nil {
+				intent.next = AsideBeforeBirth
+			}
+			return t, nil
+		}
+		// A child already seen ready cannot be replaced by a missing birth.
+		// A retained launching receipt is not proof that a file child's birth
+		// was never claimed. Keep observing the existing reservation.
+		if intent.perform == AsideBeforeInput || !missing && len(intent.manifest.Files) != 0 {
+			return t, Failed("ReviewStale", "not_sent").Error
+		}
+		if !setup.Placement.Launch.Valid() || setup.Placement.Launch.ID != t.AsideID {
 			return t, Failed("ReviewStale", "not_sent").Error
 		}
 		if len(t.Context.Files) == 0 {

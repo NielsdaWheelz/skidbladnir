@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -71,6 +72,7 @@ type passageChild struct {
 	pageText   string
 	previewTop int
 	phase      childPhase
+	resume     fleetclient.AsideContinuation
 }
 
 type passageChildResponse struct {
@@ -84,7 +86,7 @@ type passageChildResponse struct {
 	page               *api.ReviewContextPage
 	pageText           string
 	turn               *api.ReviewAsideTurn
-	observed           bool
+	continuation       fleetclient.AsideContinuation
 	paste              *childFilePaste
 	trust              *workspaceApproval
 	trustProblem       string
@@ -296,6 +298,10 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 	if child.Confirmed {
 		verb = "resume"
 	}
+	attempt := fleetclient.AsideInitial
+	if child.Confirmed {
+		attempt = child.resume
+	}
 	q := &question{verb: verb}
 	q.check = func(*model) barFacts {
 		setup := manifest.Destination
@@ -320,8 +326,9 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			}) {
 			return barFacts{ended: statusFailure{"child destination or parent changed · prepare the question again"}}
 		}
-		if child.phase != childResuming && (child.phase != childReviewing || !reflect.DeepEqual(child.page.Manifest, *manifest) ||
-			!slices.Equal(manifest.Files, attachmentDescriptors(child.Files))) {
+		if child.Confirmed && (child.phase != childResuming || child.resume != attempt || attempt == fleetclient.AsideObserve) ||
+			!child.Confirmed && (child.phase != childReviewing || !reflect.DeepEqual(child.page.Manifest, *manifest) ||
+				!slices.Equal(manifest.Files, attachmentDescriptors(child.Files))) {
 			return barFacts{ended: statusFailure{"review the exact child preview first"}}
 		}
 		proof := fmt.Sprintf("%s · %d bytes · account %s", setup.CWD, manifest.Length, shortID(setup.Account))
@@ -332,7 +339,7 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 			}
 		}
 		return barFacts{subject: identity.Configured(setup.Provider, child.Profile.Profile.Label).Mark() + " on " + peer.Label + " · " + defaultLabel(setup.Model, "profile default"),
-			grant: manifest.ActionID + "/" + manifest.SHA256, evidence: []string{proof}}
+			grant: manifest.ActionID + "/" + manifest.SHA256 + "/" + strconv.Itoa(int(attempt)), evidence: []string{proof}}
 	}
 	q.perform = func(*model) tea.Cmd {
 		confirmed, phase := child.Confirmed, child.phase
@@ -345,7 +352,7 @@ func (p *passageView) askPreparedChild(child *passageChild) {
 		sealed, id, files := *manifest, child.AsideID, slices.Clone(child.Files)
 		return func() tea.Msg {
 			defer cancel()
-			turn, err := p.client.OpenPreparedAside(ctx, route, sealed, id, confirmed, func(index int) (*fleetclient.ReviewAttachmentFile, error) {
+			turn, err := p.client.OpenPreparedAside(ctx, route, sealed, id, attempt, func(index int) (*fleetclient.ReviewAttachmentFile, error) {
 				if index >= len(files) || files[index].Descriptor != sealed.Files[index] || !api.ValidUUID(files[index].CacheID) {
 					return nil, errors.New("the original child file is unavailable")
 				}
@@ -450,8 +457,8 @@ func (p *passageView) inspectChild() tea.Cmd {
 	}
 	child.phase = childObserving
 	return func() tea.Msg {
-		turn, err := p.client.ObservePreparedAside(p.ctx, route, manifest, id)
-		return passageChildResponse{view: p, child: child, turn: &turn, observed: true, err: err}
+		turn, continuation, err := p.client.ObservePreparedAside(p.ctx, route, manifest, id)
+		return passageChildResponse{view: p, child: child, turn: &turn, continuation: continuation, err: err}
 	}
 }
 
@@ -525,14 +532,14 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	if response.err != nil {
 		p.fail(reviewError(response.err))
-		var failure *fleetclient.Failure
-		if errors.As(response.err, &failure) && (failure.Code == "ReviewContextRestart" ||
-			response.observed && failure.Code == "ReviewNotFound" && response.turn != nil && response.turn.ActionID == "") {
-			child.phase = childResuming
-			p.fail("question not dispatched · enter to resume")
-		} else if child.Confirmed {
-			p.fail("child delivery unknown · enter to inspect")
+		if child.Confirmed {
+			p.fail("child result unknown · enter to inspect · " + reviewError(response.err))
 		}
+		return nil
+	}
+	if response.continuation != fleetclient.AsideObserve && child.Confirmed {
+		child.phase, child.resume = childResuming, response.continuation
+		p.receipt("original question not dispatched · enter to review resume")
 		return nil
 	}
 
@@ -585,15 +592,11 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		p.persist()
 		return nil
 	}
-	if turn.Receipt == nil && child.Manifest != nil && len(child.Manifest.Files) != 0 {
-		p.fail("original child turn present · check its receipt")
+	if turn.Receipt == nil {
+		p.fail("original child turn present · enter to inspect")
 		return nil
 	}
-	if turn.Receipt == nil && turn.Child != nil && turn.LaunchReceipt != nil && turn.LaunchReceipt.State == "created" {
-		child.phase = childResuming
-		p.fail("child opened · question not sent · enter to resume")
-		return nil
-	}
+
 	if turn.Child == nil || turn.LaunchReceipt == nil || child.Manifest == nil {
 		p.fail("child opening pending · enter to inspect")
 		return nil

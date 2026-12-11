@@ -110,8 +110,13 @@ func (client *Client) CancelAsideContext(ctx context.Context, route AsideRoute, 
 	return review(ctx, manifest.Source.Machine, http.MethodDelete, "/v1/review-context/"+manifest.ActionID, body, nil)
 }
 
-func (client *Client) OpenPreparedAside(ctx context.Context, route AsideRoute, manifest api.ReviewContextManifest, aside string, resume bool, openFile func(int) (*ReviewAttachmentFile, error)) (api.ReviewAsideTurn, error) {
+func (client *Client) OpenPreparedAside(ctx context.Context, route AsideRoute, manifest api.ReviewContextManifest, aside string, attempt AsideContinuation, openFile func(int) (*ReviewAttachmentFile, error)) (api.ReviewAsideTurn, error) {
 	var turn api.ReviewAsideTurn
+	switch attempt {
+	case AsideInitial, AsideBeforeHome, AsideBeforeBirth, AsideBeforeInput:
+	default:
+		return turn, Failed("InvalidRequest", "not_sent").Error
+	}
 	if !api.ValidUUID(aside) || !api.ValidUUID(manifest.ActionID) || !api.ValidSHA256(manifest.SHA256) {
 		return turn, Failed("InvalidRequest", "not_sent").Error
 	}
@@ -124,19 +129,28 @@ func (client *Client) OpenPreparedAside(ctx context.Context, route AsideRoute, m
 	}
 	parent := manifest.Destination.Supervisor
 	path := asideTurnPath(parent.Handle(), aside, manifest.ActionID)
-	if resume {
+	intent := &asideIntent{manifest: manifest, perform: attempt}
+	if attempt == AsideBeforeBirth || attempt == AsideBeforeInput {
+		return client.reconcileAside(ctx, review, parent.Machine, parent.Handle(), aside, manifest.ActionID, intent)
+	}
+	if attempt == AsideBeforeHome {
 		err := review(ctx, parent.Machine, http.MethodGet, path, nil, &turn)
 		if err == nil {
-			if turn.ActionID != manifest.ActionID || turn.AsideID != aside || !reflect.DeepEqual(turn.Context, &manifest) {
+			if turn.AsideID != aside || turn.ActionID != manifest.ActionID || !intent.matches(turn) {
 				return turn, Failed("ReviewStale", "not_sent").Error
 			}
-			if len(manifest.Files) == 0 {
-				return client.reconcileAside(ctx, review, parent.Machine, parent.Handle(), aside, manifest.ActionID, manifest.SHA256)
-			}
-			return client.reconcileAside(ctx, review, parent.Machine, parent.Handle(), aside, manifest.ActionID, "")
+			// The home appeared after its absence was painted. Do not silently
+			// turn a missing-home grant into a known-turn continuation.
+			intent.perform = AsideObserve
+			return client.reconcileAside(ctx, review, parent.Machine, parent.Handle(), aside, manifest.ActionID, intent)
 		}
 		if !asideFailure(err, "ReviewNotFound") {
 			return turn, err
+		}
+		if len(manifest.Files) != 0 {
+			if err := requireAsideAbsent(ctx, review, manifest.Destination.Machine, aside, manifest.ActionID); err != nil {
+				return turn, err
+			}
 		}
 	}
 	if len(manifest.Files) != 0 {
@@ -176,7 +190,7 @@ func (client *Client) OpenPreparedAside(ctx context.Context, route AsideRoute, m
 	if err != nil {
 		return turn, err
 	}
-	return client.reconcileAside(ctx, review, parent.Machine, parent.Handle(), aside, manifest.ActionID, manifest.SHA256)
+	return client.reconcileAside(ctx, review, parent.Machine, parent.Handle(), aside, manifest.ActionID, intent)
 }
 
 // The returned offset describes bytes already durable at the destination. Exact
@@ -254,12 +268,17 @@ func checkAsideStores(ctx context.Context, review asideReview, route AsideRoute)
 	return nil
 }
 
-func (client *Client) ObservePreparedAside(ctx context.Context, route AsideRoute, manifest api.ReviewContextManifest, aside string) (api.ReviewAsideTurn, error) {
+func (client *Client) ObservePreparedAside(ctx context.Context, route AsideRoute, manifest api.ReviewContextManifest, aside string) (api.ReviewAsideTurn, AsideContinuation, error) {
 	review, err := client.asideRoutes(route, manifest.Destination.Placement)
 	if err != nil {
-		return api.ReviewAsideTurn{}, err
+		return api.ReviewAsideTurn{}, AsideObserve, err
 	}
-	return client.reconcileAside(ctx, review, manifest.Source.Machine, manifest.Source.Handle(), aside, manifest.ActionID, "")
+	if err = checkAsideStores(ctx, review, route); err != nil {
+		return api.ReviewAsideTurn{}, AsideObserve, err
+	}
+	intent := &asideIntent{manifest: manifest}
+	turn, err := client.reconcileAside(ctx, review, manifest.Source.Machine, manifest.Source.Handle(), aside, manifest.ActionID, intent)
+	return turn, intent.next, err
 }
 
 // AsideModels returns no choices when the selected account has no live catalogue.
