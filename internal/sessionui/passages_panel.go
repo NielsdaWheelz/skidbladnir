@@ -14,9 +14,6 @@ type passagePanel struct {
 }
 
 func (p *passageView) bottomPanel() *passagePanel {
-	if p.modelOpen() {
-		return nil
-	}
 	if p.answer != nil {
 		return p.messageQuestionPanel()
 	}
