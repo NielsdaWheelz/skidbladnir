@@ -36,14 +36,17 @@ type ReviewContextManifest struct {
 	Range          *ReviewContextRange  `json:"range,omitempty"`
 	Bounds         *ReviewContextBounds `json:"bounds,omitempty"`
 	Destination    ReviewAsideSetup     `json:"destination"`
-	Length         int                  `json:"length"`
-	SHA256         string               `json:"sha256"`
-	MissingBefore  bool                 `json:"missingBefore,omitempty"`
+	Files          []ReviewAttachment   `json:"files,omitempty"`
+	// Length and SHA256 describe only the separately paged text preview.
+	Length        int    `json:"length"`
+	SHA256        string `json:"sha256"`
+	MissingBefore bool   `json:"missingBefore,omitempty"`
 }
 
 type ReviewContextStage struct {
 	SessionProtocol string                `json:"sessionProtocol,omitempty"`
 	Manifest        ReviewContextManifest `json:"manifest"`
+	FileIndex       *int                  `json:"fileIndex,omitempty"` // Absent selects the preview text.
 	Page            string                `json:"page"`
 }
 
@@ -78,6 +81,23 @@ type ReviewContextPrepare struct {
 	Range           *ReviewContextRange `json:"range,omitempty"`
 	Destination     ReviewAsideSetup    `json:"destination"`
 	Question        []ReviewSegment     `json:"question"`
+	Files           []ReviewAttachment  `json:"files,omitempty"`
+}
+
+// ValidReviewContextFiles bounds the whole child selection, not just each part.
+// Child paste uses host file paths, never inline native media.
+func ValidReviewContextFiles(provider string, files []ReviewAttachment) bool {
+	if len(files) > ReviewAttachmentCount {
+		return false
+	}
+	remaining := ReviewFileLimit
+	for _, file := range files {
+		if file.Kind != "file" || !file.Valid(provider) || file.Length > remaining {
+			return false
+		}
+		remaining -= file.Length
+	}
+	return true
 }
 
 // ReviewModels lists provider-observed choices from an existing managed worker.
