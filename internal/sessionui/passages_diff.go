@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -13,6 +14,32 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
+
+type diffReadStamp struct {
+	request api.ReviewPageRequest
+	first   *api.ReviewBlock
+	count   int
+	rev     string
+	root    string
+}
+
+func (m *checkoutDiff) readStamp() diffReadStamp {
+	blocks := m.book.page.Blocks
+	stamp := diffReadStamp{request: m.source(), count: len(blocks), rev: m.book.page.CodeRevision, root: m.owner.latest.WorkspaceCWD}
+	if len(blocks) != 0 {
+		stamp.first = &blocks[0]
+	}
+	return stamp
+}
+
+func (m *checkoutDiff) displays(want diffReadStamp) bool {
+	if m.owner.diff != m || m.scope != nil && !m.owner.diffHasWriter() {
+		return false
+	}
+	got := m.readStamp()
+	return got.first == want.first && got.count == want.count && got.rev == want.rev && got.root == want.root &&
+		reflect.DeepEqual(got.request, want.request)
+}
 
 func (p *passageView) canReadDiff(kind string) bool {
 	page := p.latest

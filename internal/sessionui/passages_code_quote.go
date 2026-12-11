@@ -3,12 +3,15 @@ package sessionui
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
@@ -19,9 +22,11 @@ func (p *passageView) codeQuoteProblem() string {
 	switch {
 	case p.child != nil:
 		return "close the side question to add lines"
-	case p.latest.Target == nil || !p.workCurrent || !p.candidatePage() || !api.ValidUUID(p.latest.Epoch) ||
+	case p.latest.Target == nil || !p.workScope(*p.latest.Target, p.latest.Epoch) || !p.candidatePage() || !api.ValidUUID(p.latest.Epoch) ||
 		p.localUnavailable || !p.note && p.latest.Editor == nil:
 		return "no message draft is open for these lines"
+	case p.diff == nil || p.latest.WorkspaceCWD != p.diff.workspace:
+		return "the checkout changed · reopen these lines"
 	}
 	return ""
 }
@@ -30,7 +35,7 @@ func (p *passageView) codeQuoteProblem() string {
 // only where codeQuoteProblem found one.
 func (p *passageView) codeComposer() codeComposer {
 	draft, caret := p.editorText()
-	c := codeComposer{target: *p.latest.Target, epoch: p.latest.Epoch, caret: *caret, note: p.note, followUp: draft == &p.local.FollowUp}
+	c := codeComposer{target: *p.latest.Target, epoch: p.latest.Epoch, caret: *caret, note: p.note, draft: draft}
 	if !p.note {
 		c.editor, c.revision = p.latest.Editor.ID, p.latest.Editor.Revision
 	}
@@ -74,6 +79,65 @@ func (p *passageView) startCodeQuote() {
 	}
 }
 
+func (p *passageView) askCodeQuote() {
+	m := p.diff
+	q := m.quote
+	selection, lines, problem := m.quoteSelection()
+	if problem != "" {
+		p.fail(problem)
+		return
+	}
+	stamp := m.readStamp()
+	// Normalize the exact source before editing the note. The real note is only
+	// supplied by the text slot at admission.
+	selection.Comment = "quote"
+	expected, err := review.CaptureCode(m.book.page, stamp.request, selection)
+	if err != nil {
+		p.fail(reviewError(err))
+		return
+	}
+	lo, hi := q.lines()
+	word := "lines"
+	if lines == 1 {
+		word = "line"
+	}
+	path := expected.Path
+	if expected.Start.Side == "old" && expected.OldPath != "" {
+		path = expected.OldPath
+	}
+	subject := fmt.Sprintf("%d %s of %s", lines, word, path)
+	p.askInBar(&question{verb: "quote", slot: &slot{kind: textSlot, input: q.note, placeholder: "note"},
+		check: func(*model) barFacts {
+			if a, b := q.lines(); !m.displays(stamp) || m.loading || m.quote != q || q.sent != nil || a != lo || b != hi {
+				return barFacts{ended: statusFailure{"the source changed · select the lines again"}}
+			}
+			if !p.codeQuoteComposerCurrent(q) {
+				return barFacts{ended: statusFailure{"the message draft changed · select the lines again"}}
+			}
+			facts := barFacts{subject: subject, grant: selection.ID,
+				evidence: []string{expected.Label() + " · " + q.composer.name()}}
+			if strings.TrimSpace(q.note.text()) == "" {
+				facts.why = "write a note for these lines"
+			}
+			return facts
+		},
+		perform: func(*model) tea.Cmd {
+			expected.Comment, selection.Comment = q.note.text(), q.note.text()
+			q.sent = &codeQuoteAdmission{&selection, expected, stamp}
+			request := stamp.request
+			request.CodeQuote = &selection
+			return m.ask(request)
+		}})
+}
+
+func (p *passageView) codeQuoteComposerCurrent(q *codeQuote) bool {
+	if p.codeQuoteProblem() != "" || p.codeComposer() != q.composer {
+		return false
+	}
+	draft, _ := p.editorText()
+	return slices.EqualFunc(*draft, q.draft, textedit.SameSegment)
+}
+
 // staleSource reports a refusal that means the source moved on from what was read.
 func staleSource(err error) bool {
 	var failure *fleetclient.Failure
@@ -91,35 +155,34 @@ func (p *passageView) acceptCodeQuote(r codeQuoteResult) tea.Cmd {
 		p.showCurrentLines(r)
 		return nil
 	}
-	if m.quote == nil || m.quote.sent != r.request.CodeQuote {
+	if m.quote == nil || m.quote.sent == nil || m.quote.sent.request != r.request.CodeQuote {
 		return nil
 	}
-	q, sent, chip := m.quote, r.request.CodeQuote, r.page.ReviewComment
+	q, admission, chip := m.quote, m.quote.sent, r.page.ReviewComment
 	q.sent = nil
+	sent := admission.request
 	const kept = " · note kept"
 	switch {
+	case !m.displays(admission.source):
+		p.fail("the source changed · select the lines again" + kept)
+		return nil
 	case staleSource(r.err),
 		r.err == nil && (chip != nil && chip.Revision != sent.Revision || r.page.CodeRevision != "" && r.page.CodeRevision != sent.Revision):
-		q.noting = false
 		return m.fetch(m.cursor)
 	case r.err != nil:
 		p.fail(reviewError(r.err) + kept)
 		return nil
-	case chip == nil || !m.verifiedQuote(*chip, r.request):
+	case !reflect.DeepEqual(chip, &admission.expected):
 		p.fail("the source did not verify these lines" + kept)
 		return nil
 	}
-	if problem := p.codeQuoteProblem(); problem != "" {
-		p.fail(problem + kept)
-		return nil
-	}
-	draft, caret := p.editorText()
-	if p.codeComposer() != q.composer || !slices.EqualFunc(*draft, q.draft, textedit.SameSegment) {
+	if !p.codeQuoteComposerCurrent(q) {
 		// Another draft is open now. Only a new, explicit start may choose it.
 		p.keptCodeNote, m.quote = q.note.text(), nil
-		p.fail("the message draft changed · a adds lines to the open " + p.codeComposer().name() + kept)
+		p.fail("the message draft changed · select the lines again" + kept)
 		return nil
 	}
+	_, caret := p.editorText()
 	edit, inserted := p.replaceEditor(*caret, *caret, []api.ReviewSegment{{ReviewComment: chip}})
 	if !inserted {
 		refusal, _ := p.resultText()

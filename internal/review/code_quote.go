@@ -59,10 +59,7 @@ func CodePage(page api.ReviewPage, request api.ReviewPageRequest) (api.ReviewPag
 	if request.CodeQuote == nil {
 		return page, nil
 	}
-	if request.CodeQuote.Revision != page.CodeRevision || page.CodeRevision == "" {
-		return api.ReviewPage{}, ErrStale
-	}
-	comment, err := selectedCode(page, request, *request.CodeQuote)
+	comment, err := CaptureCode(page, request, *request.CodeQuote)
 	if err != nil {
 		return api.ReviewPage{}, err
 	}
@@ -101,9 +98,14 @@ type codeRow struct {
 	begin, end    int // occupied bytes including the terminating newline
 }
 
-func selectedCode(page api.ReviewPage, req api.ReviewPageRequest, q api.ReviewCodeQuote) (api.ReviewComment, error) {
+// CaptureCode normalizes the whole lines of one already indexed source page.
+// A loaded window may start after the first code block.
+func CaptureCode(page api.ReviewPage, req api.ReviewPageRequest, q api.ReviewCodeQuote) (api.ReviewComment, error) {
 	var comment api.ReviewComment
-	if !q.Valid() || q.End.Block > len(page.Blocks) {
+	if q.Revision != page.CodeRevision || page.CodeRevision == "" {
+		return comment, ErrStale
+	}
+	if !q.Valid() {
 		return comment, ErrInvalid
 	}
 	workspace := page.WorkspaceCWD
