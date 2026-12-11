@@ -40,8 +40,9 @@ the native close and create journeys passed synthesized held confirmation.
 each admitted one operation without dispatch to either guest. a fresh
 enter attached the close successor, and the original create guest still
 accepted fresh input. reopened
-`skid-bar15-green-a9f10587-3035a865-bar7_native_held_confirm` receipt sha256
-`2ee451dd282355a800c8f2e833c60c3fa8ed0e9344813709bd35fe583f92b68e`.
+`skid-bar15-green-c0b6ccee-03b39d0-3035a865-bar7_native_held_confirm`
+receipt sha256
+`6e678f13e42d89ba028836f7de824351e19aabafd5aa2c871fbc7dbf53711350`.
 both fixture and checkout cleaned up.
 
 physical repeat remains unmeasured. close the gap with a physical

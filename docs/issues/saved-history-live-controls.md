@@ -23,8 +23,8 @@ up. receipt `skid-bar-native-archive-0174-c4488059-cdade856` sha256
 qualify these controls on macbook with isolated signed fixtures:
 
 - archive two real codex conversations in one disposable account. change the displayed archive after asking and check that no write follows. ask again on the correct archive, prove the painted enter deletes exactly that archive, and retain its sibling and the exact receipt.
-- after an observed writer replacement, prove the new writer cannot borrow
-  the old bar grant. also qualify restoring the exact retired app archive.
+- qualify restoring the exact retired app archive. the
+  [writer-replacement proof](live-visibility-replacement.md) is separate.
 
 the isolated `c4488059` macbook runs passed two real owner journeys. bulk
 deleted only the two selected app histories and their side chats, with the

@@ -668,9 +668,17 @@ out-of-order key in tmux's binary-searched format table.
 
 dev-server `03b39d0` sorts the table. its exact mac build passed the
 native pane input and press controls, then the unchanged list and
-six-member close journeys at the same app commit. the source pair still
-needs a full replay. all named fixtures and detached checkouts cleaned up.
+six-member close journeys at the same app commit. all named fixtures and
+detached checkouts cleaned up.
 the reopened evidence lives under `~/.local/state/dev-server/evidence`.
+
+the full `c0b6ccee` replay with `03b39d0` passed all 42 baseline journeys.
+the drawer rerun waits for the whole command. the original fixture pressed
+enter on the partial query `ter`, which the bar correctly ignored.
+1,062 sampled inputs reached first feedback in at most 151.6 ms. every
+fixture and detached checkout cleaned up. reopened manifest
+`skid-bar15-matrix-c0b6ccee-0d07cce4/qualified.sha256`, sha256
+`2709f211b5d97152ef935059f7983239ab62a2b52d3db42b992c0d07940fd10a`.
 
 | check | reopened receipt sha256 |
 |---|---|
