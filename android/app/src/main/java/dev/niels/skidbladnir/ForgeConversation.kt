@@ -20,7 +20,7 @@ internal data class RetainedConversation(
     val read: Boolean? = null,
     val pinOperation: String? = null,
     val readRevision: String? = null,
-    val deleteArchived: Boolean = false,
+    val deleteArchivedTree: Boolean = false,
     val lifecycle: ConversationVisibility? = null,
     val nativePrior: LifecycleOperationKey? = null,
 ) {

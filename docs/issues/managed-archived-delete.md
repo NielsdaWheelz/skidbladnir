@@ -9,12 +9,11 @@ provider `2d82d36` carried grants for all three enrolled profiles on codex
 parent. the fork, parent and same-title sibling remained readable after
 deletion of the other archive. these are historical results.
 
-the catalog now requires `0.174.0`. the old grants do not apply. a signed
-macbook probe showed the current native endpoint can delete a newly
-spawned descendant along with the previously inspected leaf. do not
-reenable exact-leaf deletion until the native owner enforces that scope.
-[reproduction and receipt](saved-history-live-controls.md)
+the catalog requires `0.174.0`. a signed macbook probe showed that native
+deletion can remove spawned descendants along with the chosen archive.
+the owner accepted that scope on 2026-12-11. both clients disclose it in
+the confirmation. [reproduction and receipt](saved-history-live-controls.md)
 
-after that owner change, qualify confirmation, exact deletion and sibling
+qualify confirmation, native subtree deletion and unrelated archive
 preservation on the packaged physical handset. prior retained-window
 behavior is tracked in [managed conversation lifecycle](managed-conversation-lifecycle.md).

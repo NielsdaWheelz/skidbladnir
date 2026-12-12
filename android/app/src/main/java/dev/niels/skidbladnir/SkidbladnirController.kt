@@ -1148,11 +1148,11 @@ internal class SkidbladnirController(
         val span = foreground ?: return
         val forge = activeForge() ?: return
         val picker = forge.surface as? ForgeSurface.Conversations ?: return
-        val op = if (confirmedDelete) "thread.delete_archived" else if (archive) "app.archive" else row.pinOperation ?: return
+        val op = if (confirmedDelete) "thread.delete_archived_tree" else if (archive) "app.archive" else row.pinOperation ?: return
         if (picker.request !== request || picker.pendingAction?.running == true || forge.form.conversationScope(machines[request.scope.machine]) != request.scope ||
             (picker.result as? GatewayResult.Success)?.value?.conversations?.contains(row) != true) return
         if (confirmedDelete) {
-            if (!row.archived || !row.deleteArchived || request.scope.provider != AgentProvider.Codex) return
+            if (!row.archived || !row.deleteArchivedTree || request.scope.provider != AgentProvider.Codex) return
         } else if (archive) {
             if (row.archived || row.lifecycle != null) return
         } else {

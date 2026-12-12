@@ -50,8 +50,10 @@ type AgentConversationRow struct {
 	Pinned         *bool             `json:"pinned,omitempty"`
 	Read           *bool             `json:"read,omitempty"`
 	PinOperation   string            `json:"pinOperation,omitempty"`
-	DeleteArchived bool              `json:"deleteArchived,omitempty"`
 	ReadRevision   string            `json:"readRevision,omitempty"`
+
+	// This native delete includes any spawned descendants selected by Codex.
+	DeleteArchivedTree bool `json:"deleteArchivedTree,omitempty"`
 }
 
 // CatalogTimestamp is the key used to order and continue a saved-history shelf.

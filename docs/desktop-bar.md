@@ -752,7 +752,8 @@ reopened `skid-bar15-saved-verbs-mac-3323eaf3/evidence.sha256`, sha256
 
 ## 12. non-goals
 
-- the phone, beyond the minimal `foreground` rename cut 3's wire hard cut forces.
+- the phone, beyond cut 3's `foreground` rename and the native archive
+  delete confirmation shared with the desktop.
 - CLI prompts and verbs.
 - provider approvals and questions.
 - redesigning the list, sidebar, tabs, palette or idle footer content.
@@ -781,13 +782,15 @@ reopened `skid-bar15-saved-verbs-mac-3323eaf3/evidence.sha256`, sha256
   removes it. nothing releases before cut 16 (O8).
 - the stage dims while the bar holds the keys (D8).
 - the compositor needs the skid6 tmux press counter. physical stage input can revoke a question even across coalesced wakeups. a bare programmatic pane selection does not revoke it.
+- the owner accepted codex's native archive deletion behavior on 2026-12-11.
+  the confirmation names the selected archive and says that codex may also
+  delete chats spawned from it. the provider chooses the affected descendants
+  at deletion. the catalog offers `deleteArchivedTree` and the client confirms
+  `thread.delete_archived_tree`. app-only deletion has its own scope.
 
 ## 14. risks and unknowns
 
 - macbook rehearsals use the reviewed dev-server detached runner from the pinned deployment tree. the checks wait for the mac when it is offline.
-- signed codex 0.174.0 cannot condition archive deletion on exact membership.
-  do not offer a native destructive grant that the provider cannot enforce.
-  app-only deletion has its own exact scope. [counterexample](issues/saved-history-live-controls.md)
 - a real mac fixture observed SIGWINCH at two changed sizes, none on the
   same-size `resize-pane`, and none through every sampled native create and
   clone question. a standalone reader has no separate guest. its check

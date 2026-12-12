@@ -64,7 +64,7 @@ CODEX_ACCOUNT_OPERATIONS = frozenset(
         "thread.pin",
         "thread.unpin",
         "thread.read",
-        "thread.delete_archived",
+        "thread.delete_archived_tree",
     }
 )
 ACCOUNT_OPERATIONS = {

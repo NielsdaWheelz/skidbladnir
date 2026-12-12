@@ -215,7 +215,7 @@ main() {
       --account-operation)
         [[ "$operation" == check && "$#" -eq 2 && "${#resume[@]}" -eq 0 ]] || return 64
         case "$provider/$2" in
-          codex/thread.pin | codex/thread.unpin | codex/thread.read | codex/thread.delete_archived | claude/workspace.trust) ;;
+          codex/thread.pin | codex/thread.unpin | codex/thread.read | codex/thread.delete_archived_tree | claude/workspace.trust) ;;
           *) return 64 ;;
         esac
         options+=(--account-operation "$2")

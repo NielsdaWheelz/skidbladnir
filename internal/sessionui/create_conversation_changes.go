@@ -241,7 +241,7 @@ func savedChangeLabel(change fleetclient.SavedConversationChange) string {
 	if _, name, ok := strings.Cut(op, "."); ok {
 		op = name
 	}
-	if op == "delete_archived" {
+	if op == "delete_archived_tree" {
 		op = "delete native archive"
 	}
 	return op + " · " + change.Label

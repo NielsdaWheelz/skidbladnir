@@ -99,7 +99,7 @@ internal fun ForgeConversationScreen(
         AlertDialog(
             onDismissRequest = { deleteSelection = null },
             title = { Text("Permanently delete archived conversation?") },
-            text = { Text("${row.selectionLabel}\nRemoves its saved native history.") },
+            text = { Text("${row.selectionLabel}\nCodex deletes its saved history and may also delete chats spawned from this one.") },
             dismissButton = { TextButton(onClick = { deleteSelection = null }) { Text("Cancel") } },
             confirmButton = {
                 TextButton(onClick = {
@@ -196,7 +196,7 @@ internal fun ForgeConversationScreen(
                                 enabled = enabled && picker.pendingAction?.running != true,
                                 onClick = { controller.changeForgeConversation(request, row) },
                             ) { Text(if (row.pinned == true) "Unpin" else "Pin") }
-                            if (row.archived && row.deleteArchived) TextButton(
+                            if (row.archived && row.deleteArchivedTree) TextButton(
                                 enabled = enabled && picker.pendingAction?.running != true,
                                 onClick = { deleteSelection = row },
                             ) { Text("Delete archive") }

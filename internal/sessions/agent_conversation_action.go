@@ -65,13 +65,13 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 	input := record.Request
 	appOp, appAction := strings.CutPrefix(input.Operation, "app.")
 	read := input.Operation == "thread.read"
-	deleteArchived := input.Operation == "thread.delete_archived"
+	deleteArchivedTree := input.Operation == "thread.delete_archived_tree"
 	if !api.ValidUUID(input.Conversation.Thread) || !api.ValidSHA256(input.Conversation.Account) ||
 		input.Profile == "" ||
 		(appAction && (appOp != "pin" && appOp != "unpin" && appOp != "archive")) ||
 		(!appAction && input.Conversation.Provider != "Codex") ||
-		(!appAction && !read && !deleteArchived && input.Operation != "thread.pin" && input.Operation != "thread.unpin") ||
-		input.Confirm != deleteArchived ||
+		(!appAction && !read && !deleteArchivedTree && input.Operation != "thread.pin" && input.Operation != "thread.unpin") ||
+		input.Confirm != deleteArchivedTree ||
 		read != (input.Revision != "") || len(input.Revision) > 256 || strings.ContainsFunc(input.Revision, displaytext.IsControl) ||
 		!filepath.IsAbs(input.CWD) || filepath.Clean(input.CWD) != input.CWD || len(input.CWD) > 4096 || strings.ContainsFunc(input.CWD, displaytext.IsControl) {
 		if !first {
@@ -160,7 +160,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 		}
 		selected.Thread, native = app, resolved
 		record.NativeThread = native
-		if deleteArchived {
+		if deleteArchivedTree {
 			if err := manager.requireRetiredAppWriter(ctx, selected.Thread); errors.Is(err, ErrAppLifecycleWriterLive) {
 				return result, store()
 			} else if err != nil {
@@ -172,7 +172,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 			if err != nil || page.Truncated {
 				return result, ErrRetainedUnavailable
 			}
-			if len(page.Conversations) != 1 || page.Conversations[0].Conversation != selected || !page.Conversations[0].DeleteArchived {
+			if len(page.Conversations) != 1 || page.Conversations[0].Conversation != selected || !page.Conversations[0].DeleteArchivedTree {
 				return result, store()
 			}
 			dormant, err := manager.conversationDormancy(ctx, selected)
@@ -197,7 +197,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 		return record.Receipt, nil
 	}
 	args := []string{"--cwd", input.CWD, "--thread", native, "--operation", input.Operation, "--revision", input.Revision}
-	if deleteArchived {
+	if deleteArchivedTree {
 		args = append(args, "--confirm")
 	}
 	if !first {

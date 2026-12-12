@@ -277,7 +277,7 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 		if p.screen == "visibility" && r.Lifecycle == nil && !r.Archived {
 			options = append(options, visibility("a", "archive", "archive conversation", func(m *model) tea.Cmd { return m.changeSavedConversation(r, "app.archive", false) }))
 		}
-		if r.Archived && r.DeleteArchived {
+		if r.Archived && r.DeleteArchivedTree {
 			options = append(options, visibility("d", "review", "delete native archive…", func(m *model) tea.Cmd { return m.askNativeHistoryDelete(p) }))
 		}
 		for _, change := range m.savedBrowser.pending {
