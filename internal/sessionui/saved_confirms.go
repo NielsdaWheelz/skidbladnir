@@ -91,7 +91,7 @@ func (m *model) askNativeHistoryDelete(p *conversationPicker) tea.Cmd {
 		if now == nil || !savedDeleteSame(s.row, now.row) {
 			return barFacts{ended: statusFailure{"saved archive changed · choose it again"}}
 		}
-		scope := "codex may also delete chats spawned from this one · #" + shortID(s.row.Conversation.Thread)
+		scope := "codex may delete spawned chats too · #" + s.row.Conversation.Thread
 		return barFacts{subject: s.title() + " on " + s.scope.machine,
 			evidence: []string{scope + " · last active " + savedActivity(s.row.UpdatedAt), scope}}
 	}
