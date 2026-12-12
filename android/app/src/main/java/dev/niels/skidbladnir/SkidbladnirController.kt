@@ -1170,7 +1170,7 @@ internal class SkidbladnirController(
             if (current.request !== request || current.pendingAction != pending) return@launch
             when {
                 receipt?.actionId != id || receipt.state == "unknown" ->
-                    updateForge { it.copy(surface = current.copy(pendingAction = pending.copy(running = false), notice = "Change unconfirmed. Choose the same action to check.")) }
+                    updateForge { it.copy(surface = current.copy(pendingAction = pending.copy(running = false), notice = "Change unconfirmed. Retry the same action.")) }
                 receipt.state in setOf("applied", "observed") && (receipt.conversation == row.conversation || receipt.nativeId == row.conversation.thread) -> {
                     if (op.startsWith("app.")) {
                         val scope=SavedVisibilityScope(request.scope.profile.encoded,row.conversation.account,row.cwd)
