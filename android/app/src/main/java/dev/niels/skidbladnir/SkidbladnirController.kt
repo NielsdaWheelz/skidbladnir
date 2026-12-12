@@ -1148,11 +1148,12 @@ internal class SkidbladnirController(
         val span = foreground ?: return
         val forge = activeForge() ?: return
         val picker = forge.surface as? ForgeSurface.Conversations ?: return
-        val op = if (confirmedDelete) "thread.delete_archived" else if (archive) "app.archive" else row.pinOperation ?: return
+        val op = if (confirmedDelete) "thread.delete_archived_tree" else if (archive) "app.archive" else row.pinOperation ?: return
         if (picker.request !== request || picker.pendingAction?.running == true || forge.form.conversationScope(machines[request.scope.machine]) != request.scope ||
             (picker.result as? GatewayResult.Success)?.value?.conversations?.contains(row) != true) return
+        val archiveRoot = row.archivedDeleteRoot.takeIf { confirmedDelete }
         if (confirmedDelete) {
-            if (!row.archived || !row.deleteArchived || request.scope.provider != AgentProvider.Codex) return
+            if (!row.archived || archiveRoot == null || request.scope.provider != AgentProvider.Codex) return
         } else if (archive) {
             if (row.archived || row.lifecycle != null) return
         } else {
@@ -1160,7 +1161,8 @@ internal class SkidbladnirController(
             if (row.archived || op !in setOf("thread.$pin", "app.$pin")) return
         }
         val credential = machines.credential(request.scope.machine) ?: return
-        val action = SavedConversationAction(request.scope.profile.encoded, row.cwd, row.conversation, op, confirm = confirmedDelete)
+        val action = SavedConversationAction(request.scope.profile.encoded, row.cwd, row.conversation, op,
+            confirm = confirmedDelete, archivedDeleteRoot = archiveRoot)
         val id = picker.pendingAction?.takeIf { it.action == action }?.id ?: UUID.randomUUID().toString()
         val pending = PendingSavedConversationAction(id, action, true)
         updateForge { it.copy(surface = picker.copy(pendingAction = pending, notice = null)) }
@@ -1168,10 +1170,15 @@ internal class SkidbladnirController(
             val receipt = (GatewayClient.changeConversation(credential, id, action) as? GatewayResult.Success)?.value
             val current = activeForge()?.surface as? ForgeSurface.Conversations ?: return@launch
             if (current.request !== request || current.pendingAction != pending) return@launch
+            val applied = receipt?.state in setOf("applied", "observed")
+            val matches = receipt?.let {
+                if (archiveRoot == null) it.conversation == row.conversation || it.nativeId == row.conversation.thread
+                else it.conversation == row.conversation && it.nativeId == archiveRoot
+            } == true
             when {
-                receipt?.actionId != id || receipt.state == "unknown" ->
-                    updateForge { it.copy(surface = current.copy(pendingAction = pending.copy(running = false), notice = "Change unconfirmed. Choose the same action to check.")) }
-                receipt.state in setOf("applied", "observed") && (receipt.conversation == row.conversation || receipt.nativeId == row.conversation.thread) -> {
+                receipt?.actionId != id || receipt.state == "unknown" || applied && !matches ->
+                    updateForge { it.copy(surface = current.copy(pendingAction = pending.copy(running = false), notice = "Change unconfirmed. Retry the same action.")) }
+                applied -> {
                     if (op.startsWith("app.")) {
                         val scope=SavedVisibilityScope(request.scope.profile.encoded,row.conversation.account,row.cwd)
                         reviewGateway.triage.remembered(TriageAction(request.scope.machine,row.conversation.thread,visibilityChange(op.removePrefix("app."),scope),row.lifecycle ?: ConversationVisibility("active"),id))

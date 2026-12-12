@@ -32,9 +32,6 @@ const (
 	NavWorkClick
 	NavClose
 	NavCloseKey
-	NavParked
-	NavParkUncertain
-	NavParkEarlyConfirm
 	NavFreshKey
 	NavCloneKey
 )
@@ -48,8 +45,7 @@ const (
 	NavLiteral
 	NavYield
 	NavDetach
-	NavParkClose
-	NavParkDraft
+	NavTakeBar
 )
 
 type NavAnchor struct {

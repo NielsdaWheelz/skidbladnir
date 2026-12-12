@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 )
 
 // start owns one bounded create/readiness/input composition. It never retries a write.
@@ -62,15 +63,25 @@ func (client *Client) startTerminal(ctx context.Context, request Request) Result
 	return success(result)
 }
 
-func ObservedLifecycleLaunch(target api.LiveTarget, name, workspace, group string) ObservedSession {
-	if name == "" {
-		name = "terminal"
-		if _, managed := target.Binding.(api.ManagedBinding); managed {
+func ObservedLifecycleLaunch(target api.LiveTarget, name, workspace, groupPath string) ObservedSession {
+	now := time.Now()
+	var row Session
+	if managed, ok := target.Binding.(api.ManagedBinding); ok {
+		if name == "" {
 			name = "conversation"
 		}
+		// A birth receipt proves the address, not observed activity or permissions.
+		ref := Reference{Machine: target.Address.Host, ConversationID: managed.Conversation}
+		opening := ref.Target()
+		label, _ := group.Parse(groupPath)
+		row = Session{Name: name, CWD: workspace, Group: label, Ref: Ref{ref}, TerminalHandle: ref.Handle(),
+			Open: api.SessionOpen{Kind: "managed", Target: &opening}, TerminalStatus: api.UnknownStatus(api.ReasonObservationMissing)}
+	} else {
+		if name == "" {
+			name = "terminal"
+		}
+		row, _ = currentSession(api.CurrentRow{Name: name, Workspace: workspace, Group: groupPath, ObservedAt: now}, target)
 	}
-	now := time.Now()
-	row, _ := currentSession(api.CurrentRow{Name: name, Workspace: workspace, Group: group, ObservedAt: now}, target)
 	row.LiveTargets = []api.LiveTarget{target}
 	return ObservedSession{Machine: target.Address.Host, ObservedAt: now.UTC().Format(time.RFC3339Nano), Session: row}
 }

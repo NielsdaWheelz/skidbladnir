@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -34,8 +33,8 @@ func (a workspaceApproval) matches(profile, account, cwd, launchID string) bool 
 		(t.Scope == "project" && t.LaunchID == "" || t.Scope == "session" && t.LaunchID == launchID)
 }
 
-func inspectWorkspace(ctx context.Context, client *fleetclient.Client, host machine.Handle, profile, account, cwd, launchID string, retained, scratch bool) (*workspaceApproval, string) {
-	result := client.Execute(ctx, fleetclient.Request{
+func inspectWorkspace(ctx context.Context, execute func(context.Context, fleetclient.Request) fleetclient.Result, host machine.Handle, profile, account, cwd, launchID string, retained, scratch bool) (*workspaceApproval, string) {
+	result := execute(ctx, fleetclient.Request{
 		Operation: "workspace-trust", TrustVerb: "inspect", Scratch: scratch, MachineID: host, Profile: profile, CWD: cwd, TrustLaunchID: launchID,
 	})
 	if !result.OK {
@@ -51,27 +50,27 @@ func inspectWorkspace(ctx context.Context, client *fleetclient.Client, host mach
 	approval := &workspaceApproval{Target: view.Target(), InputCWD: cwd, State: view.State, TrustedBy: view.TrustedBy}
 	if view.State == "needs_approval" {
 		approval.ID = view.LaunchID
-		if view.Scope == "project" {
+		if view.LaunchID == "" {
 			approval.ID = newUUID()
 		}
 	} else if view.Scope == "session" {
 		approval.ID = view.LaunchID
-		outcome := approval.observe(ctx, client, host, false)
+		outcome := approval.observe(ctx, execute, host, false)
 		return &outcome, ""
 	}
 	return approval, ""
 }
 
-func (a workspaceApproval) observe(ctx context.Context, client *fleetclient.Client, host machine.Handle, grant bool) workspaceApproval {
+func (a workspaceApproval) observe(ctx context.Context, execute func(context.Context, fleetclient.Request) fleetclient.Result, host machine.Handle, grant bool) workspaceApproval {
 	if grant {
 		body, _ := json.Marshal(a.Target)
 		// A lost or malformed reply is ambiguous. Read back the same decision,
 		// including when the host already returned a successful PUT.
-		client.Execute(ctx, fleetclient.Request{
+		execute(ctx, fleetclient.Request{
 			Operation: "workspace-trust", TrustVerb: "grant", MachineID: host, ID: a.ID, Text: string(body),
 		})
 	}
-	result := client.Execute(ctx, fleetclient.Request{Operation: "workspace-trust", TrustVerb: "observe", MachineID: host, ID: a.ID})
+	result := execute(ctx, fleetclient.Request{Operation: "workspace-trust", TrustVerb: "observe", MachineID: host, ID: a.ID})
 	a.State, a.Reason, a.TrustedBy = "unknown", "", ""
 	if result.OK {
 		receipt := result.Value.(api.AgentWorkspaceTrustView)
@@ -130,110 +129,4 @@ func (a workspaceApproval) lines(host string, profile identity.Identity, action 
 		action = "↑↓ details · " + action
 	}
 	return append([]string{ansi.Truncate(action, width, "…")}, details[*offset:min(len(details), *offset+room)]...)
-}
-
-type createTrust struct {
-	request fleetclient.Request
-	view    *workspaceApproval
-}
-
-type createTrustResponse struct {
-	attempt *createTrust
-	result  *workspaceApproval
-	problem string
-}
-
-func (m *model) inspectCreateWorkspace(request fleetclient.Request) tea.Cmd {
-	attempt := &createTrust{request: request}
-	m.form.trust, m.busy = attempt, true
-	ctx, client := m.ctx, m.client
-	return func() tea.Msg {
-		result, problem := inspectWorkspace(ctx, client, request.MachineID, request.Profile, request.ExpectedAccount, request.CWD, request.ID, request.Conversation != nil, request.Scratch)
-		return createTrustResponse{attempt, result, problem}
-	}
-}
-
-func (m *model) observeCreateWorkspace(grant bool) tea.Cmd {
-	attempt := m.form.trust
-	approval := *attempt.view
-	attempt.view.State, m.busy = "unknown", true
-	ctx, client, host := m.ctx, m.client, attempt.request.MachineID
-	return func() tea.Msg {
-		outcome := approval.observe(ctx, client, host, grant)
-		return createTrustResponse{attempt: attempt, result: &outcome}
-	}
-}
-
-func (m *model) settleCreateWorkspace(msg createTrustResponse) {
-	if m.form.trust != msg.attempt {
-		return
-	}
-	m.busy = false
-	msg.attempt.view = msg.result
-	if msg.problem != "" {
-		m.form.trust = nil
-		m.fail(msg.problem)
-	}
-}
-
-func (m *model) createTrustKeys() []key {
-	attempt := m.form.trust
-	view := attempt.view
-	if view == nil {
-		return nil
-	}
-	scopeCheck := func(m *model) string {
-		scope, refusal := m.retainedScope()
-		if refusal != "" {
-			return refusal
-		}
-		if scope.machine != attempt.request.MachineID.String() || scope.profile != view.Target.Profile ||
-			scope.account != view.Target.Account || scope.provider != "Claude" {
-			return "the selected Claude account changed · edit the draft and choose it again"
-		}
-		return ""
-	}
-	escapeLabel := "edit draft"
-	if view.State == "unknown" {
-		escapeLabel = "park draft"
-	}
-	keys := []key{
-		{keys: []string{"up"}, keepsResult: true, act: func(m *model) tea.Cmd { m.form.trustOffset = max(0, m.form.trustOffset-1); return nil }},
-		{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.form.trustOffset++; return nil }},
-		{keys: []string{"esc"}, show: "esc", label: escapeLabel, keep: true,
-			act: func(m *model) tea.Cmd {
-				if view.State == "unknown" {
-					return m.parkCreateDraft()
-				}
-				m.form.trust, m.form.trustOffset = nil, 0
-				return nil
-			}},
-	}
-	switch {
-	case view.State == "needs_approval":
-		keys = append(keys, key{keys: []string{"y"}, show: "y", label: "approve workspace", rank: 1, can: scopeCheck,
-			act: func(m *model) tea.Cmd { return m.observeCreateWorkspace(true) }})
-	case view.State == "unknown":
-		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "check approval", rank: 1,
-			act: func(m *model) tea.Cmd { return m.observeCreateWorkspace(false) }})
-	case view.ready():
-		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: m.draftCreateLabel(), rank: 1,
-			can: func(m *model) string {
-				if refusal := scopeCheck(m); refusal != "" {
-					return refusal
-				}
-				_, refusal, _ := m.draftRequest()
-				return refusal
-			},
-			act: func(m *model) tea.Cmd {
-				request := attempt.request
-				request.ExpectedAccount = view.Target.Account
-				if !request.Scratch {
-					request.CWD = view.Target.CWD
-				}
-				m.form.trust = nil
-				return m.submitLaunch(request)
-			}})
-	}
-	return keys
 }

@@ -34,12 +34,12 @@ func (m *model) moveConversation(p *conversationPicker, row, other api.AgentConv
 }
 
 func (m *model) acceptConversationOrder(msg conversationOrderMsg) tea.Cmd {
-	p := m.fold.conversations
+	p := m.savedBrowser.detail
 	if p != msg.picker {
 		return nil
 	}
 	p.planning = false
-	if p.query != msg.query || p.cwd != msg.cwd || p.worktrees != nil || p.screen != "order" || m.conversationScopeProblem() != "" {
+	if p.query != msg.query || p.cwd != msg.cwd || p.screen != "order" || m.conversationScopeProblem() != "" {
 		return nil
 	}
 	if !msg.ok || len(msg.page.OrderPlan) == 0 {
@@ -57,7 +57,7 @@ func (m *model) acceptConversationOrder(msg conversationOrderMsg) tea.Cmd {
 				op = "reorder-pinned"
 			}
 			change := api.AppLifecycleChange{Operation: op, OrderKey: a.Key, PreviousOrderKey: a.Previous, Selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: row.Conversation.Account, CWD: row.CWD}}
-			actions = append(actions, triageAction{p.scope.machine, a.Thread, newUUID(), change, row.Lifecycle, p.scope.provider})
+			actions = append(actions, triageAction{p.scope.machine, a.Thread, newUUID(), change, row.Lifecycle, p.scope.provider, savedHost{}})
 			break
 		}
 	}
@@ -65,7 +65,7 @@ func (m *model) acceptConversationOrder(msg conversationOrderMsg) tea.Cmd {
 		m.fail("saved selection changed")
 		return nil
 	}
-	p.screen, p.choice = "actions", ""
+	p.screen = "actions"
 	return m.triage.run(m.ctx, m.client, actions)
 }
 
@@ -78,7 +78,7 @@ func (m *model) readSavedOrder(p *conversationPicker) tea.Cmd {
 	if p.target == nil || m.conversationScopeProblem() != "" || p.planning {
 		return nil
 	}
-	p.screen, p.planning, p.choice, p.problem = "order", true, "", ""
+	p.screen, p.planning, p.problem = "order", true, ""
 	p.page, p.cursor = api.AgentConversationPage{}, -1
 	p.cwd, p.query = p.target.row.CWD, m.savedBrowser.query.text()
 	client, ctx, scope, cwd, query := m.client, m.ctx, p.scope, p.cwd, p.query
@@ -88,7 +88,7 @@ func (m *model) readSavedOrder(p *conversationPicker) tea.Cmd {
 }
 func (m *model) acceptSavedOrder(msg savedOrderRead) tea.Cmd {
 	p := msg.picker
-	if m.fold.conversations != p {
+	if m.savedBrowser.detail != p {
 		return nil
 	}
 	p.planning = false
@@ -117,7 +117,11 @@ func (m *model) acceptSavedOrder(msg savedOrderRead) tea.Cmd {
 	} else if len(m.savedOrderOptions(p)) == 0 {
 		p.problem = "no movable neighbor in this order"
 	}
-	return nil
+	if p.problem != "" {
+		m.fail(p.problem)
+		return m.closeSavedDetail(p)
+	}
+	return m.openSavedActionPrefix(p, "o")
 }
 
 func (m *model) savedOrderOptions(p *conversationPicker) []savedOption {
@@ -142,7 +146,7 @@ func (m *model) savedOrderOptions(p *conversationPicker) []savedOption {
 		if by > 0 {
 			k, label = "b", "move below "
 		}
-		options = append(options, savedOption{key{keys: []string{k}, show: k, label: label + retainedLabel(other), can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd { return m.moveConversation(p, row, other) }}, other.Conversation.Thread})
+		options = append(options, savedOption{key: key{keys: []string{k}, show: k, label: label + retainedLabel(other), can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd { return m.moveConversation(p, row, other) }}, id: other.Conversation.Thread})
 	}
 	return options
 }

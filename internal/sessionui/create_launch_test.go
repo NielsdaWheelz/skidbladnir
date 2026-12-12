@@ -21,32 +21,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
-	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 )
-
-func TestVisitLaunchBlurKeepsBusyDraft(t *testing.T) {
-	input, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer input.Close()
-	defer writer.Close()
-	v := &visitLaunch{paint: 1}
-	m := &model{launchVisit: v, fold: fold{kind: foldDraft}, inputTTY: &readerTerminal{
-		ctx: t.Context(), input: input, reviewInput: &terminalclient.ReviewInput{},
-	}}
-	defer m.releaseInput()
-	m.inspectCreateWorkspace(fleetclient.Request{})
-	attempt := m.form.trust
-
-	_, handled := m.updateVisitLaunch(launchKeys{visit: v, paint: v.paint, input: terminalclient.ParkedInput{Blurred: true}})
-	if !handled || m.launchVisit != nil || m.inputTTY.err != nil {
-		t.Fatalf("blur did not retire the visit and resume input: %v", m.inputTTY.err)
-	}
-	if m.fold.kind != foldDraft || !m.busy || m.form.trust != attempt {
-		t.Fatal("blur discarded the draft or its pending workspace inspection")
-	}
-}
 
 func TestLaunchDecision(t *testing.T) {
 	target := &api.LiveTarget{}
@@ -269,26 +244,25 @@ func TestResolveLaunchCallOrder(t *testing.T) {
 				t.Fatalf("got %+v and %v, want action %d and %v", got, actual, tc.want, want)
 			}
 			if tc.first && tc.placement == &lostParent && tc.want == launchRefuse {
-				for _, parked := range []bool{false, true} {
+				for _, replace := range []bool{false, true} {
 					f := &launchFlight{receipt: r}
-					m := &model{client: c, launches: []*launchFlight{f}, fold: fold{kind: foldDraft}}
-					m.form.name.replace("keep me")
-					m.form.focus, m.form.submission = formName, f
-					if parked {
-						m.parkCreateDraft()
+					m := &model{client: c, launches: []*launchFlight{f}}
+					d := &createDraft{createForm: createForm{name: "keep me", focus: formName}}
+					watch := &question{}
+					f.foreground = &launchForeground{watch, createLanding{&question{create: d}}}
+					m.bar = watch
+					if replace {
+						m.bar = &question{}
 					}
+					before := m.bar
 					m.settleLaunch(launchSettled{flight: f, launchDecision: got})
-					if parked {
-						index := slices.IndexFunc(m.rows, func(r browserRow) bool { return r.key.kind == browserCreateDraft })
-						if index < 0 {
-							t.Fatal("parked refusal lost its editable draft")
+					if replace {
+						if m.bar != before {
+							t.Fatal("late refusal overwrote the new question")
 						}
-						m.selectRow(index)
-						m.attach()
-					}
-					if m.fold.kind != foldDraft || m.form.name.text() != "keep me" || m.form.submission != nil ||
-						m.form.focus != formParent || m.form.refusal != "parent left the fleet · choose it again" {
-						t.Fatalf("settled draft (parked=%t): %+v", parked, m.form)
+					} else if m.bar == nil || m.bar.create != d || d.name != "keep me" ||
+						d.focus != formParent || d.refusal != "parent left the fleet · choose it again" {
+						t.Fatalf("settled draft: %+v", m.bar)
 					}
 				}
 			}
@@ -306,19 +280,20 @@ func TestSealedLaunchBytesSurviveReceiptEncoding(t *testing.T) {
 	m := &model{ctx: t.Context(), launchLocks: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{}),
 		peers: []fleetclient.Peer{{Machine: caps.Host, OK: true, LifecycleAuthority: &api.HostAdvertisement{HostIdentity: caps}}}}
 	m.updateLaunch(m.loadLaunches()())
-	m.form.machine.Handle, m.form.reviewed = caps.Host, &caps
+	d := &createDraft{reviewed: &caps}
+	d.machine.Handle = caps.Host
 	server := "v1-0123456789abcdef0123456789abcdef.1.1"
 	parent := api.LiveTarget{Address: api.LiveAddress{Host: caps.Host, Enrollment: caps.Enrollment, Instance: api.InstanceID(api.NewUUID())},
 		Binding: api.OwnedBinding{Server: server, Session: server + ".1", Pane: "%1", Generation: api.NewUUID()}}
-	m.form.parentTarget = &api.ParentEndpoint{Target: parent, Incarnation: caps.StoreIncarnation}
-	cmd := m.submitLaunch(fleetclient.Request{Kind: fleetclient.LaunchTerminal, MachineID: host, CWD: "/a<&b>", LiveParent: &parent})
+	d.parentTarget = &api.ParentEndpoint{Target: parent, Incarnation: caps.StoreIncarnation}
+	cmd := m.submitLaunch(&question{create: d}, fleetclient.Request{Kind: fleetclient.LaunchTerminal, MachineID: host, CWD: "/a<&b>", LiveParent: &parent})
 	if cmd == nil {
-		t.Fatal(m.form.refusal)
+		t.Fatal(d.refusal)
 	}
 	if result := cmd().(launchSettled); result.saveErr != nil || result.action != launchAbandon {
 		t.Fatalf("launch with missing roster entry: %+v", result)
 	}
-	r := m.form.submission.receipt
+	r := m.launches[0].receipt
 	file, err := privatefile.Open(r.path(m.client))
 	if err != nil {
 		t.Fatal(err)
@@ -345,19 +320,21 @@ func TestNewSessionWhileOriginalLaunchIsPending(t *testing.T) {
 		peers: []fleetclient.Peer{{Machine: caps.Host, OK: true, LifecycleAuthority: &api.HostAdvertisement{HostIdentity: caps}}}}
 	m.updateLaunch(m.loadLaunches()())
 	submit := func() *launchFlight {
-		m.form.name.replace("same name")
-		m.form.machine.Handle, m.form.reviewed = caps.Host, &caps
-		if m.submitLaunch(fleetclient.Request{Kind: fleetclient.LaunchTerminal, MachineID: host, Name: m.form.name.text(), CWD: "~"}) == nil {
-			t.Fatal(m.form.refusal)
+		q := m.bar
+		d := q.create
+		d.name, d.machine.Handle, d.reviewed = "same name", caps.Host, &caps
+		m.bar = nil
+		if m.submitLaunch(q, fleetclient.Request{Kind: fleetclient.LaunchTerminal, MachineID: host, Name: d.name, CWD: "~"}) == nil {
+			t.Fatal(d.refusal)
 		}
-		return m.form.submission
+		return m.launches[len(m.launches)-1]
 	}
-	m.openNewDraft()
+	m.openNewDraft(false, nil)
 	first := submit()
 	m.settleLaunch(launchSettled{flight: first, launchDecision: launchDecision{action: launchUnknown, reason: "outcome unknown"}})
-	m.onKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.barInput(tea.KeyPressMsg{Code: tea.KeyEscape}, 0)
 	row := slices.IndexFunc(m.rows, func(r browserRow) bool { return r.key.kind == browserLaunch && r.key.id == first.receipt.Key.String() })
-	if m.fold.kind != foldNone || row < 0 {
+	if m.bar != nil || row < 0 {
 		t.Fatal("escape lost the pending launch")
 	}
 	m.selectRow(row)
@@ -366,10 +343,9 @@ func TestNewSessionWhileOriginalLaunchIsPending(t *testing.T) {
 		t.Fatal("enter must check the selected launch")
 	}
 	m.onKey(tea.KeyPressMsg{Code: 'N', Text: "N"})
-	if m.fold.kind != foldDraft || m.form.submission != nil || m.form.name.text() != "" || m.form.refusal != "" {
-		t.Fatalf("new session inherited the pending form: %+v", m.form)
+	if m.bar == nil || m.bar.create == nil || m.bar.create.name != "" || m.bar.create.refusal != "" {
+		t.Fatalf("new session inherited the pending form: %+v", m.bar)
 	}
-	defer m.launchVisit.cancelPaint()
 	second := submit()
 	if first.receipt.Key == second.receipt.Key || len(m.launches) != 2 {
 		t.Fatal("an explicit second submission needs its own key")
@@ -379,50 +355,25 @@ func TestNewSessionWhileOriginalLaunchIsPending(t *testing.T) {
 		t.Fatalf("expected the old host lookup to settle only the first launch: %+v", result)
 	}
 	m.updateLaunch(result)
-	if m.form.submission != second || m.fold.kind != foldDraft || len(m.launches) != 1 || m.launches[0] != second {
+	if m.bar != second.foreground.watch || len(m.launches) != 1 || m.launches[0] != second {
 		t.Fatal("the original launch's late reply displaced the new one")
 	}
 }
 
-func TestParkedWorkspaceApprovalsKeepTheirOwnDecisions(t *testing.T) {
-	m := &model{client: fleetclient.New(t.TempDir(), fleet.Local{}), width: 100, height: 40}
-	var approvals []*createTrust
-	for _, name := range []string{"first", "second"} {
-		m.openNewDraft()
-		if m.form.trust != nil {
-			t.Fatal("new form inherited a parked approval")
-		}
-		m.form.name.replace(name)
-		m.form.trust = &createTrust{view: &workspaceApproval{State: "unknown", ID: api.NewUUID()}}
-		approvals = append(approvals, m.form.trust)
-		m.onKey(tea.KeyPressMsg{Code: tea.KeyEscape})
-	}
-	for _, approval := range approvals {
-		row := slices.IndexFunc(m.rows, func(r browserRow) bool { return r.key.kind == browserCreateDraft })
-		if row < 0 {
-			t.Fatal("missing parked approval")
-		}
-		m.selectRow(row)
-		m.attach()
-		if m.form.trust != approval {
-			t.Fatal("resumed a different workspace decision")
-		}
-		m.onKey(tea.KeyPressMsg{Code: tea.KeyEscape})
-	}
-}
-
 func TestLaunchSaveFailureRestoresEditableDraft(t *testing.T) {
-	m := &model{ctx: t.Context(), launchLocks: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{}), fold: fold{kind: foldDraft}}
+	m := &model{ctx: t.Context(), launchLocks: t.Context(), client: fleetclient.New(t.TempDir(), fleet.Local{})}
 	f := &launchFlight{receipt: launchReceipt{Key: api.OperationKey{ID: api.NewUUID()}}}
-	m.form.focus, m.form.submission = formName, f
+	d := &createDraft{createForm: createForm{focus: formName}}
+	m.bar = &question{}
+	f.foreground = &launchForeground{m.bar, createLanding{&question{create: d}}}
 	m.launches = []*launchFlight{f}
 	path := f.receipt.path(m.client)
 	if err := os.MkdirAll(path, 0700); err != nil {
 		t.Fatal(err)
 	}
 	m.updateLaunch(m.checkLaunch(f, []byte("{}"))())
-	if m.form.submission != nil || len(m.launches) != 0 || m.form.focus != formName || !strings.HasPrefix(m.form.refusal, "could not save launch receipt") {
-		t.Fatalf("draft after save failure: %+v with %d flights", m.form, len(m.launches))
+	if m.bar == nil || m.bar.create != d || len(m.launches) != 0 || d.focus != formName || !strings.HasPrefix(d.refusal, "could not save launch receipt") {
+		t.Fatalf("draft after save failure: %+v with %d flights", m.bar, len(m.launches))
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed save left an unclaimed path: %v", err)
@@ -431,10 +382,12 @@ func TestLaunchSaveFailureRestoresEditableDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	f = &launchFlight{receipt: f.receipt}
-	m.form.submission, m.launches = f, []*launchFlight{f}
+	m.bar = &question{}
+	f.foreground = &launchForeground{m.bar, createLanding{&question{create: d}}}
+	m.launches = []*launchFlight{f}
 	m.updateLaunch(m.checkLaunch(f, []byte("{}"))())
-	if !strings.Contains(m.form.refusal, "could not remove unsaved launch receipt") {
-		t.Fatalf("cleanup failure missing from refusal: %q", m.form.refusal)
+	if !strings.Contains(d.refusal, "could not remove unsaved launch receipt") {
+		t.Fatalf("cleanup failure missing from refusal: %q", d.refusal)
 	}
 }
 
@@ -506,8 +459,8 @@ func TestLaunchRescanKeepsBackgroundReceiptOffDraft(t *testing.T) {
 		t.Fatalf("fourth scan should recover without another notice: %+v", fourth)
 	}
 	cmd, _ := m.updateLaunch(fourth)
-	m.openNewDraft()
-	if cmd == nil || m.form.submission != nil || m.fold.kind != foldDraft || len(m.launches) != 1 || len(m.launchReadReports) != 0 {
+	m.openNewDraft(false, nil)
+	if cmd == nil || m.bar == nil || m.bar.create == nil || len(m.launches) != 1 || len(m.launchReadReports) != 0 {
 		t.Fatal("rescan must schedule recovery and leave the new draft editable")
 	}
 }
@@ -591,17 +544,18 @@ func TestLaunchReceiptLockSurvivesFailedRemoval(t *testing.T) {
 
 func TestLayoutUnapprovedRefusal(t *testing.T) {
 	m := &model{ctx: t.Context(), launchLocks: t.Context(), cursor: -1, client: fleetclient.New(t.TempDir(), fleet.Local{})}
-	m.fold = fold{kind: foldDraft}
-	m.form.machine.Handle = "desktop"
+	d := &createDraft{createForm: createForm{machine: fleetclient.Machine{Handle: "desktop"}}}
 	f := &launchFlight{receipt: launchReceipt{Key: api.OperationKey{ID: api.NewUUID()}}}
 	path := f.receipt.path(m.client)
 	if err := f.save(m.launchLocks, path, []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
-	m.form.submission, m.launches = f, []*launchFlight{f}
+	m.bar = &question{}
+	f.foreground = &launchForeground{m.bar, createLanding{&question{create: d}}}
+	m.launches = []*launchFlight{f}
 	m.settleLaunch(launchSettled{flight: f, launchDecision: decideLaunch(putLaunch, false, api.LifecycleLaunchReceipt{Phase: api.LaunchRefused, Reason: layoutUnapprovedCode}, nil)})
-	if m.form.focus != formDirectory || m.form.refusal != layoutUnapproved || m.form.submission != nil || len(m.launches) != 0 {
-		t.Fatalf("focus %d, refusal %q, submission %v", m.form.focus, m.form.refusal, m.form.submission)
+	if d.focus != formDirectory || d.refusal != layoutUnapproved || m.bar == nil || m.bar.create != d || len(m.launches) != 0 {
+		t.Fatalf("focus %d, refusal %q, submission %v", d.focus, d.refusal, m.bar)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("settled receipt remains: %v", err)

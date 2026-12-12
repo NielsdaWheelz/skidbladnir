@@ -79,10 +79,11 @@ type passageTerminalEvent struct {
 	shellResult       *reviewedShellResult
 	shellAck          func()
 	listenerOperation statusOperation
+	listenerStop      bool
 	servers           *api.TerminalListeners
 	project           *api.ProjectActions
 	projectError      string
-	projectSaveFailed bool
+	projectSaved      bool
 	view              *passageView
 	drawer            *passageTerminal
 	stage             *compositor.ShellDrawer
@@ -210,8 +211,8 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 			d.project.selected = min(d.project.selected, max(0, len(event.project.Actions)+len(event.project.Available)-1))
 		}
 		d.project.problem = event.projectError
-		if event.projectSaveFailed {
-			d.mode = "project-edit"
+		if event.projectSaved {
+			d.project.form = nil
 		}
 		if event.created != nil {
 			return p.visitShell(*event.created)
@@ -219,14 +220,7 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 		return nil
 	}
 	if event.servers != nil {
-		d.servers = event.servers.Rows
-		d.row = 0
-		d.mode = "listeners"
-		if event.err != nil {
-			p.browser.status.finish(event.listenerOperation, statusFailure{"listener request unconfirmed · refresh on the local host"})
-		} else {
-			p.browser.status.finish(event.listenerOperation, nil)
-		}
+		p.acceptListeners(event)
 		return nil
 	}
 	if event.err != nil {
@@ -280,7 +274,7 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 	case "choose":
 		switch k {
 		case "a":
-			return p.requestProjectAction("inspect", api.ProjectAction{})
+			return p.requestProjectAction("inspect", api.ProjectActionRequest{})
 		case "esc":
 			p.closeHostTerminal()
 		case "down":
@@ -291,35 +285,15 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 			if d.row < len(d.choices) {
 				return p.visitShell(d.choices[d.row])
 			}
-			source := p.live
-			d.mode = "loading"
-			return func() tea.Msg {
-				event := passageTerminalEvent{view: p, drawer: d}
-				res := p.client.Execute(d.ctx, fleetclient.Request{Operation: "shell", Ref: p.ref, ShellSource: source})
-				if !res.OK {
-					event.err = res.Error
-					return event
-				}
-				row := res.Value.(fleetclient.ObservedSession).Session
-				if len(row.RawPanes) != 1 {
-					event.err = fmt.Errorf("shell created · reopen the list to choose its pane")
-					return event
-				}
-				target, ok := drawerTarget(row, row.RawPanes[0])
-				if !ok {
-					event.err = fmt.Errorf("shell created · its live pane binding is unavailable")
-					return event
-				}
-				event.created = &shellChoice{row.Name + " · " + target.PaneID, target}
-				return event
-			}
+			p.askDrawerShell(d)
 		}
-	case "listeners", "listener-confirm", "listener-wait":
+	case "listeners", "listener-wait":
 		return p.listenerKey(k)
 	case "actions":
 		switch k {
 		case "l":
-			return p.requestListeners("")
+			d.servers, d.row = nil, 0
+			return p.requestListeners(d, "")
 		case "s":
 			// Freeze exactly the screen shown in the drawer, including its
 			// whitespace. Subsequent shell output never extends the range.
@@ -518,46 +492,62 @@ func (p *passageView) shellPointer(msg tea.MouseMsg, shown shellViewport) {
 
 func (p *passageView) paintTerminal(place func(int, int, int, string), x, width int) {
 	d := p.terminalDrawer
-	line := func(y int, s string) { place(x, y, width, displaytext.SingleLine(s)) }
-	line(0, "host terminal")
-	if strings.HasPrefix(d.mode, "project") {
-		p.paintProjectActions(line, x, width)
-		return
+	write := func(y int, s string) { place(x, y, width, displaytext.SingleLine(s)) }
+	draw := func(content pageContent, cursor, top int) {
+		for y, row := range pageFrame(content, cursor, top, width, p.height) {
+			if len(row) != 0 {
+				place(x, y, width, p.ground.renderLine(row))
+			}
+		}
 	}
 	switch d.mode {
+	case "project-wait":
+		draw(pageContent{title: "project actions", empty: "waiting for host"}, 0, 0)
+	case "project":
+		menu := d.project
+		page, keys := menu.page(width)
+		room := max(1, p.height-page.body())
+		offset := min(menu.scroll, max(0, len(page.more[menu.selected])+1-room))
+		draw(page, menu.selected, pageTop(page, page.lineAt(menu.selected)+offset, room))
+		p.keysPaint.words = keys
+		if len(page.more[menu.selected])+1 > room {
+			p.keysPaint.words += " · pgup/pgdn read"
+		}
 	case "reviewed-result":
 		result := d.shellResult
-		line(2, result.note)
-		line(3, result.key.String())
+		page := pageContent{title: "shell result", rows: pageTextRows([]string{displaytext.SingleLine(result.note), result.key.String()})}
+		draw(page, 0, 0)
 		hint := "n dismiss receipt for a new run · esc keep receipt"
 		if result.choice != nil {
 			hint = "enter inspect shell · " + hint
 		}
 		p.keysPaint.words = hint
 	case "running-command":
-		line(2, "running selected command…")
+		draw(pageContent{title: "host terminal", empty: "running selected command…"}, 0, 0)
 	case "loading", "starting":
-		line(2, "opening host terminal…")
-	case "listeners", "listener-confirm", "listener-wait":
-		p.paintListeners(line)
-	case "choose":
-		line(1, "choose a shell pane")
-		room := max(1, p.height-4)
-		top := max(0, d.row-room+1)
-		for i := top; i <= min(len(d.choices), top+room-1); i++ {
-			word := "new shell here"
-			if i < len(d.choices) {
-				word = d.choices[i].label
-			}
-			prefix := "  "
-			if i == d.row {
-				prefix = "› "
-			}
-			line(3+i-top, prefix+word)
+		draw(pageContent{title: "host terminal", empty: "opening host terminal…"}, 0, 0)
+	case "listeners", "listener-wait":
+		page := p.listenersPage()
+		at, top := pagePosition(page, d.row, 0, p.height-pageBody)
+		draw(page, at, top)
+		if d.mode == "listeners" {
+			p.keysPaint.words = "↑↓ choose · enter review stop · r refresh · esc back"
 		}
-		p.keysPaint.words = "↑↓ choose · enter open · a project actions · esc close"
+	case "choose":
+		page := pageContent{title: "host terminal"}
+		for _, choice := range d.choices {
+			page.rows = append(page.rows, line{{text: displaytext.SingleLine(choice.label)}})
+		}
+		page.rows = append(page.rows, line{{text: "new shell here"}})
+		at, top := pagePosition(page, d.row, 0, p.height-pageBody)
+		draw(page, at, top)
+		p.keysPaint.words = "↑↓ choose · enter open · a project actions · esc back"
+		if d.row == len(d.choices) {
+			p.keysPaint.words = "↑↓ choose · enter review new shell · a project actions · esc back"
+		}
 	default:
-		line(1, d.choice.label)
+		write(0, "host terminal")
+		write(1, d.choice.label)
 		rows, wraps := d.frame, d.wraps
 		if d.mode == "select" || d.mode == "picked" || d.mode == "drag" {
 			rows, wraps = d.frozen, d.frozenWrap
@@ -598,14 +588,14 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 					continue
 				}
 			}
-			line(3+i-top, prefix+rows[i])
+			write(3+i-top, prefix+rows[i])
 		}
 		hint := "shell input · drag to select · ctrl+g actions"
 		if d.mode == "drag" || d.mode == "picked" {
 			hint = "enter attach selection · esc cancel"
 		}
 		if d.mode == "actions" {
-			line(2, "l local listeners")
+			write(2, "l local listeners")
 			hint = "s select excerpt · i input · x detach · g sends ctrl+g"
 		}
 		if d.mode == "select" {

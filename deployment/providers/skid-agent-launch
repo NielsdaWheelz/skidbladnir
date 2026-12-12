@@ -167,7 +167,7 @@ main() {
     return
   fi
 
-  local -a resume=() options=() birth_permit=()
+  local -a resume=() options=() birth_permit=() reviewed_layout=()
   if [[ "$operation" == launch ]]; then
     [[ "$#" -ge 2 && "$1" == "$native" && "$2" == "$worker" ]] || return 78
     shift 2
@@ -186,6 +186,14 @@ main() {
         [[ "$operation" == launch && -z "${birth_permit[*]:-}" && -n "${2:-}" && "$2" == "$SKID_LAUNCH_ID" ]] || return 64
         birth_permit=("$1" "$2")
         shift 2
+        ;;
+      --reviewed-worktree-layout)
+        [[ "$operation" == launch && "$provider" == claude && "$worktree" == 1 &&
+          -n "${birth_permit[*]:-}" && -z "${reviewed_layout[*]:-}" &&
+          "${2:-}" =~ ^[0-9a-f-]{36}$ && "${3:-}" =~ ^[0-9a-f]{64}$ &&
+          "${#resume[@]}" -eq 0 ]] || return 64
+        reviewed_layout=("$1" "$2" "$3")
+        shift 3
         ;;
       --writer-image)
         [[ "$provider" == codex && "$operation" == launch && "${2:-}" =~ ^[0-9a-f]{64}$ ]] || return 64
@@ -207,7 +215,7 @@ main() {
       --account-operation)
         [[ "$operation" == check && "$#" -eq 2 && "${#resume[@]}" -eq 0 ]] || return 64
         case "$provider/$2" in
-          codex/thread.pin | codex/thread.unpin | codex/thread.read | codex/thread.delete_archived | claude/workspace.trust) ;;
+          codex/thread.pin | codex/thread.unpin | codex/thread.read | codex/thread.delete_archived_tree | claude/workspace.trust) ;;
           *) return 64 ;;
         esac
         options+=(--account-operation "$2")
@@ -355,7 +363,7 @@ main() {
     export SKID_REPLY_TO="$address"
   fi
   exec "$worker" "$provider" --executable "$native" --socket "$SKID_MANAGED_SOCKET" \
-    --results "$SKID_MANAGED_RESULTS" "${options[@]}" "${birth_permit[@]}"
+    --results "$SKID_MANAGED_RESULTS" "${options[@]}" "${birth_permit[@]}" "${reviewed_layout[@]}"
 }
 
 main "$@"

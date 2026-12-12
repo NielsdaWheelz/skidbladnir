@@ -116,7 +116,7 @@ func (g *Gateway) nativeLaunchSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), terminalStartupTimeout)
 	defer cancel()
-	target, ok := g.admitLifecycleVisit(w, r.WithContext(ctx))
+	target, ok := g.admitLifecycleTarget(w, r.WithContext(ctx))
 	if !ok {
 		return
 	}

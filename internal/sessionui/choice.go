@@ -1,8 +1,11 @@
 package sessionui
 
 import (
+	"cmp"
 	"slices"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 func rankChoices[T any](query string, choices []T, label func(T) string) []T {
@@ -90,27 +93,31 @@ const (
 )
 
 type barOption struct {
-	key, label, refusal string
+	key, label, refusal, search string
 }
 
 type slot struct {
 	kind               slotKind
 	label, placeholder string
-	input              field
-	query              string // last typed filter for text suggestions
+	input              *field
+	query              string // last filter; suggestions do not change it
 	before             string // text to restore after the last suggestion
 	selected           barOption
+	stepped, steps     bool
+	hints              []key
 }
 
-func (s *slot) filter() string {
-	if s.kind == pickSlot {
-		return s.input.text()
+func (s *slot) editor() *field {
+	if s.input == nil {
+		s.input = newBarField("")
 	}
-	return s.query
+	return s.input
 }
+
+func (s *slot) text() string { return s.editor().text() }
 
 func (s *slot) ranked(options []barOption) []barOption {
-	return rankChoices(s.filter(), options, func(o barOption) string { return o.label })
+	return rankChoices(s.query, options, func(o barOption) string { return cmp.Or(o.search, o.label) })
 }
 
 func (s slot) index(options []barOption) int {
@@ -120,42 +127,61 @@ func (s slot) index(options []barOption) int {
 func (s *slot) choose(o barOption) {
 	if s.kind == textSlot {
 		if s.selected.key == "" {
-			s.before = s.input.text()
+			s.before = s.text()
 		}
 		value := o.label
 		if o.key == "" {
 			value = s.before
 		}
-		s.input.replace(value)
+		s.editor().replace(value)
 	}
 	s.selected = o
 }
 
-func (s *slot) cycle(options []barOption, previous bool) {
-	choices := slices.DeleteFunc(s.ranked(options), func(o barOption) bool { return o.refusal != "" })
-	if len(choices) == 0 {
-		return
+func (q *question) edit(m *model, message tea.Msg, facts barFacts) tea.Cmd {
+	s := q.slot
+	if s == nil {
+		return nil
 	}
-	if s.kind == textSlot {
-		choices = append(choices, barOption{})
+	var pressed string
+	if k, ok := message.(tea.KeyPressMsg); ok {
+		pressed = k.String()
 	}
-	i, step := s.index(choices), 1
-	if previous {
-		i, step = max(0, i), -1
+	arrows := pressed == "left" || pressed == "right"
+	if s.stepped && !arrows {
+		return nil
 	}
-	s.choose(choices[(i+step+len(choices))%len(choices)])
-}
-
-func (s *slot) edited(options []barOption) {
-	s.selected = barOption{}
-	if s.kind == textSlot {
-		s.query = s.input.text()
-		return
+	if s.kind == pickSlot && arrows || s.kind == textSlot && (pressed == "up" || pressed == "down") {
+		delta := 1
+		if pressed == "left" || pressed == "up" {
+			delta = -1
+		}
+		choices := slices.DeleteFunc(s.ranked(facts.options), func(o barOption) bool { return o.refusal != "" })
+		if len(choices) == 0 {
+			return nil
+		}
+		if s.kind == textSlot {
+			choices = append(choices, barOption{})
+		}
+		i := s.index(choices)
+		if i < 0 && delta < 0 {
+			i = 0
+		}
+		s.choose(choices[(i+delta+len(choices))%len(choices)])
+		return nil
 	}
-	for _, o := range s.ranked(options) {
-		if o.refusal == "" {
-			s.selected = o
-			return
+	f := s.editor()
+	input := f.edit(message)
+	if input.changed {
+		s.query, s.selected = f.text(), barOption{}
+		if s.kind == pickSlot {
+			for _, o := range s.ranked(facts.options) {
+				if o.refusal == "" {
+					s.choose(o)
+					break
+				}
+			}
 		}
 	}
+	return m.fieldEffect(f, input)
 }

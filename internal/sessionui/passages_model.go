@@ -1,15 +1,11 @@
 package sessionui
 
 import (
-	"encoding/json"
 	"reflect"
 	"slices"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/charmbracelet/x/ansi"
 )
 
 type passageModelScope struct {
@@ -19,8 +15,8 @@ type passageModelScope struct {
 
 func (p *passageView) modelScope() passageModelScope {
 	t, c := p.latest.Target, p.latest.Conversation
-	if !p.workCurrent || t == nil || c == nil || p.latest.Epoch == "" || t.Account == "" || t.Thread == "" ||
-		t.Session != p.ref.SessionRef() || t.PaneID != p.ref.PaneID || t.Thread != c.Thread || !c.MatchesAccount(t.Foreground.Provider, t.Account) {
+	if t == nil || c == nil || !p.workScope(*t, p.latest.Epoch) || t.Account == "" || t.Thread == "" ||
+		t.Thread != c.Thread || !c.MatchesAccount(t.Foreground.Provider, t.Account) {
 		return passageModelScope{}
 	}
 	return passageModelScope{*t, p.latest.Epoch}
@@ -34,22 +30,21 @@ func modelOffers(page api.ReviewPage) (offers passageModelOffers) {
 	if page.Target == nil {
 		return
 	}
-	for i := range page.AvailableActions {
-		a := &page.AvailableActions[i]
+	for _, a := range page.AvailableActions {
 		if a.Target != page.Target.Thread {
 			continue
 		}
 		switch page.Target.Foreground.Provider {
 		case "Codex":
 			if a.Operation == "settings.update" {
-				offers.model, offers.effort = a, a
+				offers.model, offers.effort = &a, &a
 			}
 		case "Claude":
 			switch a.Operation {
 			case "model.set":
-				offers.model = a
+				offers.model = &a
 			case "effort.set":
-				offers.effort = a
+				offers.effort = &a
 			}
 		}
 	}
@@ -62,410 +57,283 @@ func modelChoices(offer *api.ReviewAvailableAction, key, model string) []string 
 	}
 	for _, field := range offer.Forms[0].Fields {
 		if field.Key == key && field.Kind == "choice" {
-			var form passageActionForm
-			form.set("model", model)
-			return form.choices(field)
+			if field.DependsOn == "model" && model != "" {
+				return field.ChoicesBy[model]
+			}
+			return field.Choices
 		}
 	}
 	return nil
 }
 
-type passageModelPicker struct {
-	scope                                passageModelScope
-	offers                               passageModelOffers
-	base, model, effort                  string
-	receipt                              *passageWorkReceipt // the editor journal owns the sole outstanding action
-	applied, status                      string
-	waiting, priorRead, stale, dismissed bool
-	statusFailed                         bool
+// A worker frame can poll repeatedly without a settings change. The scope,
+// effective values and whole advertised offers are the settings observation.
+type modelObservation struct {
+	scope         passageModelScope
+	model, effort string
+	offers        passageModelOffers
 }
 
-func (p *passageView) modelOpen() bool {
-	return p.modelPicker != nil && !p.modelPicker.dismissed
-}
-
-func (k *passageModelPicker) load(page api.ReviewPage) {
-	k.offers = modelOffers(page)
-	k.base, k.model, k.effort = page.Model, page.Model, ""
-	if a := k.offers.effort; a != nil {
-		if a.Operation == "effort.set" {
-			k.effort = a.Current
-		} else if slices.Contains(k.levels(), page.Effort) {
-			k.effort = page.Effort
-		}
-	}
+func (p *passageView) observedModel() modelObservation {
+	return modelObservation{p.modelScope(), p.latest.Model, p.latest.Effort, modelOffers(p.latest)}
 }
 
 func (p *passageView) openModel() tea.Cmd {
-	p.browser.status.begin()
-	if k := p.modelPicker; k != nil {
-		k.dismissed = false
-		return nil
-	}
-	k := &passageModelPicker{scope: p.modelScope()}
-	k.load(p.latest)
 	if r := p.local.WorkReceipt; r != nil {
 		switch r.Action.Operation {
 		case "settings.update", "model.set", "effort.set":
-			k.receipt = r
-			k.scope = passageModelScope{r.Target, r.Epoch}
-			// A reopened journal has the original action, but no retained pre-change model.
-			k.base = ""
+			return p.workRequest(r, false)
 		}
-	}
-	p.modelPicker = k
-	if k.scope.epoch == "" {
-		k.stale, k.status = true, "live model unavailable"
-	} else if p.modelScope() != k.scope {
-		k.stale, k.status = true, "writer changed"
-	}
-	return nil
-}
-
-func (k *passageModelPicker) outcome(message string) string {
-	if k.applied == "" {
-		return message
-	}
-	return k.applied + " · " + message
-}
-
-// Only an accepted root page can supply the effort offer after a Claude model change.
-// A read already in flight at settlement may still describe the previous model.
-func (p *passageView) refreshModel() tea.Cmd {
-	k := p.modelPicker
-	if k == nil || k.stale {
+		p.fail("check the previous control result first")
 		return nil
 	}
-	switch {
-	case k.scope.epoch == "" || p.modelScope() != k.scope:
-		k.stale, k.status = true, "writer changed · reopen model"
-	case k.receipt != nil:
+	p.browser.status.begin()
+	seen := p.observedModel()
+	if seen.scope.epoch == "" || seen.model == "" {
+		p.fail("live model unavailable")
 		return nil
-	case k.waiting:
-		if k.priorRead {
-			k.priorRead = false
-			return p.read(passageLatest, "", nil)
-		}
-		offers := modelOffers(p.latest)
-		// Claude offers aliases only for models other than its effective model.
-		// Always show the actual effective name before accepting a second enter.
-		if p.latest.Model == "" || p.latest.Model == k.base || offers.model != nil && offers.model.Current != p.latest.Model ||
-			p.latest.Model != k.model && (offers.model == nil || slices.Contains(offers.model.Choices, k.model)) {
-			k.stale, k.status = true, "model changed again · reopen model"
+	}
+	if next := p.modelNext; next != nil {
+		if next.owner.current(p.browser) {
+			p.fail("reading effective settings · reopen model when ready")
 			return nil
 		}
-		k.waiting = false
-		k.load(p.latest)
-		if len(modelChoices(k.offers.effort, "effort", k.model)) == 0 {
-			k.stale, k.status = true, "effort unavailable for this model"
-		} else {
-			k.status, k.statusFailed = "choose effort", false
+		p.modelNext = nil
+	}
+	models := modelChoices(seen.offers.model, "model", "")
+	if seen.scope.target.Foreground.Provider == "Codex" {
+		if len(models) == 0 || seen.offers.model.Current != seen.model {
+			p.fail("model or effort changes unavailable")
+			return nil
 		}
-	case p.latest.Model != k.base || !reflect.DeepEqual(k.offers, modelOffers(p.latest)):
-		k.stale, k.status = true, "choices changed · reopen model"
+		p.askCodexModel(seen, models)
+	} else {
+		efforts := modelChoices(seen.offers.effort, "effort", seen.model)
+		switch {
+		case len(models) != 0 && seen.offers.model.Current == seen.model:
+			p.askClaudeModel(seen, models, len(efforts) != 0)
+		case len(efforts) != 0:
+			p.askClaudeEffort(seen, efforts)
+		default:
+			p.fail("model or effort changes unavailable")
+		}
 	}
 	return nil
 }
 
-func stepModelChoice(choices []string, current string, step int) string {
-	if len(choices) == 0 {
-		return current
+func modelOptions(names []string) []barOption {
+	options := make([]barOption, len(names))
+	for i, name := range names {
+		options[i] = barOption{key: name, label: name}
 	}
-	i := slices.Index(choices, current)
-	if i < 0 && step < 0 {
-		i = 0
-	}
-	return choices[(i+step+len(choices))%len(choices)]
+	return options
 }
 
-func (k *passageModelPicker) levels() []string {
-	if a := k.offers.effort; a != nil && a.Operation == "settings.update" && k.model == a.Current {
-		return a.CurrentEfforts
+func (p *passageView) modelFacts(seen modelObservation) barFacts {
+	if !reflect.DeepEqual(seen, p.observedModel()) {
+		return barFacts{ended: statusFailure{"settings changed · reopen model"}}
 	}
-	return modelChoices(k.offers.effort, "effort", k.model)
-}
-
-func (p *passageView) modelChange(models, levels []string) *api.ReviewAvailableAction {
-	k := p.modelPicker
 	if p.local.WorkReceipt != nil || p.workBusy {
-		return nil
+		return barFacts{why: "check the previous control result first"}
 	}
-	switch {
-	case k.scope.target.Foreground.Provider == "Codex":
-		if (k.model != p.latest.Model || k.effort != p.latest.Effort) && slices.Contains(levels, k.effort) &&
-			slices.Contains(modelChoices(k.offers.effort, "effort", k.model), k.effort) {
-			return k.offers.model
-		}
-	case k.model != k.base:
-		if slices.Contains(models, k.model) {
-			return k.offers.model
-		}
-	case slices.Contains(levels, k.effort) && k.effort != k.offers.effort.Current:
-		return k.offers.effort
-	}
-	return nil
+	return barFacts{grant: seen.scope.epoch}
 }
 
-func (p *passageView) modelKey(key tea.KeyPressMsg) tea.Cmd {
-	k := p.modelPicker
-	code := key.String()
-	switch code {
-	case "esc", "ctrl+c":
-		if k.receipt != nil {
-			k.dismissed = true
-			p.fail(k.outcome("open model to check result"))
+func (p *passageView) askCodexModel(seen modelObservation, models []string) {
+	modelSlot := &slot{kind: pickSlot, selected: barOption{key: seen.model}}
+	effortSlot := &slot{kind: pickSlot, selected: barOption{key: seen.effort}}
+	if !slices.Contains(models, seen.model) {
+		models = append([]string{seen.model}, models...)
+	}
+	modelsShown := modelOptions(models)
+	effortModel := seen.model
+	q := &question{verb: "use", slots: []*slot{modelSlot, effortSlot}}
+	q.check = func(*model) barFacts {
+		f := p.modelFacts(seen)
+		if f.ended != nil || f.why != "" {
+			return f
+		}
+		name := modelSlot.selected.key
+		levels := modelChoices(seen.offers.effort, "effort", name)
+		if name == seen.model && len(seen.offers.effort.CurrentEfforts) != 0 {
+			levels = seen.offers.effort.CurrentEfforts
+		}
+		if name != effortModel {
+			effortModel = name
+			effortSlot.input, effortSlot.query = nil, ""
+			if !slices.Contains(levels, effortSlot.selected.key) {
+				effortSlot.selected = barOption{}
+			}
+		}
+		effort := effortSlot.selected.key
+		if q.slot == modelSlot {
+			f.options = modelsShown
+			if effort != "" {
+				f.evidence = []string{"at " + effort}
+			}
 		} else {
-			p.modelPicker = nil
-			if k.applied != "" {
-				p.receipt(k.applied)
-			}
+			f.subject, f.label, f.options = name, "at", modelOptions(levels)
 		}
-		return nil
-	case "r":
-		if k.receipt != nil && k.receipt == p.local.WorkReceipt {
-			return p.workRequest(k.receipt, false)
+		switch {
+		case !slices.Contains(models, name):
+			f.why, f.refusalSlot = "choose an offered model", modelSlot
+		case effort == "":
+			f.why, f.refusalSlot = "choose an effort", effortSlot
+		case name == seen.model && effort == seen.effort:
+			f.why = "model and effort already in use"
+		case !slices.Contains(modelChoices(seen.offers.effort, "effort", name), effort):
+			f.why, f.refusalSlot = "choose an offered effort for this model", effortSlot
 		}
-	case "p":
-		if k.receipt == nil && (p.local.Switch != nil || !k.stale && !k.waiting && p.modelScope() == k.scope && len(p.switchOptions()) > 0) {
-			p.modelPicker = nil
-			return p.openSwitch()
+		return f
+	}
+	q.perform = func(*model) tea.Cmd {
+		return p.applyModelChoice(seen.scope, *seen.offers.model, modelSlot.selected.key, effortSlot.selected.key)
+	}
+	p.askInBar(q)
+}
+
+func (p *passageView) askClaudeModel(seen modelObservation, models []string, canSetEffort bool) {
+	pick := &slot{kind: pickSlot}
+	if canSetEffort {
+		models = append([]string{seen.model}, models...)
+		pick.selected = barOption{key: seen.model}
+	}
+	options := modelOptions(models)
+	q := &question{verb: "use", slot: pick}
+	q.check = func(*model) barFacts {
+		f := p.modelFacts(seen)
+		f.options = options
+		if f.why == "" && !slices.Contains(models, pick.selected.key) {
+			f.why = "choose an offered model"
 		}
+		if pick.selected.key == seen.model {
+			f.evidence = []string{"keep model · choose effort next"}
+		}
+		return f
 	}
-	if k.stale || k.receipt != nil || k.waiting {
-		return nil
-	}
-	p.refreshModel()
-	if k.stale {
-		return nil
-	}
-	codex := k.scope.target.Foreground.Provider == "Codex"
-	models := modelChoices(k.offers.model, "model", "")
-	efforts := k.levels()
-	switch code {
-	case "left", "right":
-		if len(models) == 0 || k.applied != "" {
+	q.perform = func(*model) tea.Cmd {
+		name := pick.selected.key
+		if name == seen.model {
+			p.askClaudeEffort(seen, modelChoices(seen.offers.effort, "effort", name))
 			return nil
 		}
-		if k.base != "" && !slices.Contains(models, k.base) {
-			models = append([]string{k.base}, models...)
-		}
-		step := 1
-		if code == "left" {
-			step = -1
-		}
-		k.model = stepModelChoice(models, k.model, step)
-		if codex {
-			levels := k.levels()
-			if !slices.Contains(levels, k.effort) {
-				k.effort = stepModelChoice(levels, "", 1)
+		cmd := p.applyModelChoice(seen.scope, *seen.offers.model, name, "")
+		if cmd != nil {
+			p.modelNext = &modelFollow{
+				owner: q.place.(readerQuestion), id: p.local.WorkReceipt.ID, was: seen.model, requested: name,
 			}
-		}
-	case "up", "down":
-		if len(efforts) > 0 && (codex || k.model == k.base) {
-			i := slices.Index(efforts, k.effort)
-			if code == "down" {
-				i--
-			} else if i < 0 {
-				i = len(efforts) - 1
-			} else {
-				i++
-			}
-			k.effort = efforts[min(len(efforts)-1, max(0, i))]
-		}
-	case "enter":
-		offer := p.modelChange(models, efforts)
-		if offer == nil {
-			return nil
-		}
-		var form passageActionForm
-		form.set("model", k.model)
-		form.set("effort", k.effort)
-		args, problem := form.arguments(*offer)
-		if problem != "" {
-			k.status, k.statusFailed = problem, true
-			return nil
-		}
-		cmd := p.confirmWork(passageWorkConfirmation{offer: *offer, target: k.scope.target, epoch: k.scope.epoch}, args)
-		if cmd == nil {
-			k.status, k.statusFailed = p.workNotice, p.workNoticeFailed
-		} else {
-			k.receipt, k.status = p.local.WorkReceipt, ""
 		}
 		return cmd
 	}
+	p.askInBar(q)
+}
+
+func (p *passageView) askClaudeEffort(seen modelObservation, efforts []string) {
+	if len(efforts) == 0 {
+		return
+	}
+	pick := &slot{kind: pickSlot, label: "at"}
+	current := seen.offers.effort.Current
+	if slices.Contains(efforts, current) {
+		pick.selected = barOption{key: current}
+	}
+	options := modelOptions(efforts)
+	q := &question{verb: "use", slot: pick}
+	q.check = func(*model) barFacts {
+		f := p.modelFacts(seen)
+		f.subject, f.options = seen.model, options
+		if f.why == "" {
+			switch {
+			case !slices.Contains(efforts, pick.selected.key):
+				f.why = "choose an offered effort"
+			case pick.selected.key == current:
+				f.why = "effort already in use"
+			}
+		}
+		return f
+	}
+	q.perform = func(*model) tea.Cmd {
+		return p.applyModelChoice(seen.scope, *seen.offers.effort, "", pick.selected.key)
+	}
+	p.askInBar(q)
+}
+
+func (p *passageView) applyModelChoice(scope passageModelScope, offer api.ReviewAvailableAction, name, effort string) tea.Cmd {
+	var form passageActionForm
+	if name != "" {
+		form.set("model", name)
+	}
+	if effort != "" {
+		form.set("effort", effort)
+	}
+	args, problem := form.arguments(offer)
+	if problem.text != "" {
+		p.fail(problem.text)
+		return nil
+	}
+	cmd := p.confirmWork(passageWorkConfirmation{offer: offer, target: scope.target, epoch: scope.epoch}, args)
+	if cmd == nil {
+		p.fail(p.workNotice)
+	}
+	return cmd
+}
+
+type modelFollowPhase uint8
+
+const (
+	modelWriting modelFollowPhase = iota
+	modelDrainingRead
+	modelReading
+)
+
+// A Claude model write never carries an effort. The next bar can only use a
+// root read made after the settled receipt, and only in the same reader.
+type modelFollow struct {
+	owner              readerQuestion
+	id, was, requested string
+	phase              modelFollowPhase
+}
+
+func (p *passageView) observeModelResult(result passageWorkResult) tea.Cmd {
+	follow := p.modelNext
+	if follow == nil || result.view != p || result.id != follow.id || p.local.WorkReceipt != nil {
+		return nil
+	}
+	if result.refused != "" || result.receipt.State != "applied" || !follow.owner.current(p.browser) || !p.browser.outerFocused() {
+		p.modelNext = nil
+		return nil
+	}
+	if p.latestReading {
+		follow.phase = modelDrainingRead
+		return nil
+	}
+	follow.phase = modelReading
+	return p.read(passageLatest, "", nil)
+}
+
+func (p *passageView) refreshModel() tea.Cmd {
+	follow := p.modelNext
+	if follow == nil || follow.phase == modelWriting {
+		return nil
+	}
+	if !follow.owner.current(p.browser) || !p.browser.outerFocused() || p.browser.bar != nil {
+		p.modelNext = nil
+		return nil
+	}
+	if follow.phase == modelDrainingRead {
+		follow.phase = modelReading
+		return p.read(passageLatest, "", nil)
+	}
+	p.modelNext = nil
+	seen := p.observedModel()
+	if seen.scope.epoch == "" || seen.model == "" || seen.model == follow.was ||
+		seen.offers.model != nil && seen.offers.model.Current != seen.model ||
+		seen.model != follow.requested && (seen.offers.model == nil || slices.Contains(seen.offers.model.Choices, follow.requested)) {
+		p.fail("effective model not verified · reopen model")
+		return nil
+	}
+	if options := modelChoices(seen.offers.effort, "effort", seen.model); len(options) != 0 {
+		p.askClaudeEffort(seen, options)
+	}
 	return nil
-}
-
-func (p *passageView) observeModelResult(result passageWorkResult) {
-	k := p.modelPicker
-	if k == nil || k.receipt == nil || result.view != p || result.id != k.receipt.ID {
-		return
-	}
-	r := k.receipt
-	scope := passageModelScope{r.Target, r.Epoch}
-	var model, effort string
-	_ = json.Unmarshal(r.Action.Arguments["model"], &model)
-	_ = json.Unmarshal(r.Action.Arguments["effort"], &effort)
-	label := "model " + model
-	switch r.Action.Operation {
-	case "effort.set":
-		label = "effort " + effort
-	case "settings.update":
-		label += " · effort " + effort
-	}
-	if result.refused != "" && p.local.WorkReceipt == nil {
-		p.fail(k.outcome(label + " refused · " + displaytext.SingleLine(result.refused)))
-		p.modelPicker = nil
-		return
-	}
-	got := result.receipt
-	matched := result.err == nil && got.ActionID == r.ID && got.Target == r.Target && got.Epoch == r.Epoch
-	if !matched || p.local.WorkReceipt != nil {
-		k.status, k.statusFailed = label+" · result unknown", true
-		if matched {
-			k.status = label + " " + got.State
-		}
-		if k.dismissed {
-			p.fail(k.outcome(k.status + " · check result in model"))
-		}
-		return
-	}
-	k.receipt = nil
-	message := label + " " + got.State
-	if got.Reason != "" {
-		message += " · " + displaytext.NativeActionReason(got.Reason)
-	}
-	if r.Action.Operation == "model.set" && got.State == "applied" && !k.dismissed && !k.stale && p.modelScope() == scope {
-		k.applied, k.model, k.status, k.statusFailed = message, model, "reading allowed efforts…", false
-		k.waiting, k.priorRead = true, p.latestReading
-		return
-	}
-	p.result(k.outcome(message), got.State != "applied")
-	if k.stale || p.modelScope() != scope {
-		p.appendResult(" · original writer")
-	}
-	p.modelPicker = nil
-}
-
-func (p *passageView) modelFoot(width int) [3]line {
-	k := p.modelPicker
-	models := modelChoices(k.offers.model, "model", "")
-	levels := k.levels()
-	choosing := !k.stale && !k.waiting && k.receipt == nil
-	movable := choosing && k.applied == "" && len(models) > 0
-	model := line{{text: "  model   ", role: quietRole}, {text: displaytext.SingleLine(k.model), bold: true}}
-	if movable {
-		if k.base != "" && !slices.Contains(models, k.base) {
-			models = append([]string{k.base}, models...)
-		}
-		strip := line{model[0]}
-		var picked span
-		for _, name := range models {
-			part := span{text: displaytext.SingleLine(name), role: quietRole}
-			if name == k.model {
-				part.text, part.role, part.bold = "‹ "+part.text+" ›", goldRole, true
-				picked = part
-			}
-			if len(strip) > 1 {
-				strip = append(strip, span{text: "   "})
-			}
-			strip = append(strip, part)
-		}
-		model = strip
-		if strip.width() > width && picked.text != "" {
-			i := max(0, slices.Index(models, k.model))
-			label := displaytext.SingleLine(k.model)
-			room := width - ansi.StringWidth(model[0].text)
-			if room < 5 {
-				model[0].text, room = "model ", width-6
-			}
-			if room < ansi.StringWidth(picked.text) {
-				picked.text = "‹" + ansi.Truncate(label, room-2, "…") + "›"
-			}
-			model = line{model[0], picked}
-			for _, name := range models[i+1:] {
-				part := "   " + displaytext.SingleLine(name)
-				if model.width()+ansi.StringWidth(part) > width {
-					break
-				}
-				model = append(model, span{text: part, role: quietRole})
-			}
-		}
-	}
-	effort := line{{text: "  effort  ", role: quietRole}}
-	was := ""
-	var keys []string
-	switch {
-	case k.receipt != nil:
-		status := defaultLabel(k.status, "checking result…")
-		if k.stale {
-			status += " · original writer " + p.browser.profileIdentity(p.ref.Machine, k.scope.target.Foreground.Provider, k.scope.target.Profile).Mark()
-		}
-		effort = append(effort, span{text: displaytext.SingleLine(status), role: quietRole})
-		if k.receipt == p.local.WorkReceipt {
-			keys = append(keys, "r check result")
-		}
-	case k.stale || k.waiting:
-		effort = append(effort, span{text: displaytext.SingleLine(k.status), role: quietRole})
-		if p.local.Switch != nil {
-			keys = append(keys, "p check provider handoff")
-		}
-	default:
-		if offer := p.modelChange(models, levels); offer != nil {
-			label := "enter apply"
-			if offer.Operation == "model.set" {
-				label += " model"
-			}
-			keys = append(keys, label)
-		}
-		if movable {
-			keys = append(keys, "←→ model")
-		}
-		switch {
-		case k.scope.target.Foreground.Provider == "Claude" && k.model != k.base:
-			effort = append(effort, span{text: "effort after model change", role: quietRole})
-		case len(levels) == 0:
-			effort = append(effort, span{text: "effort unavailable", role: quietRole})
-		default:
-			if effort.width()+len(levels) > width {
-				effort = nil
-			}
-			pick := slices.Index(levels, k.effort)
-			bars := []rune("▁▂▃▄▅▆▇█")
-			for i := range levels {
-				role := quietRole
-				if i <= pick {
-					role = goldRole
-				}
-				bar := (8*(i+1)+len(levels)-1)/len(levels) - 1
-				effort = append(effort, span{text: string(bars[bar]), role: role})
-			}
-			if k.effort != "" {
-				effort = append(effort, span{text: "  " + displaytext.SingleLine(k.effort), bold: true})
-			}
-			if current := p.latest.Effort; current != "" && current != k.effort {
-				was = "was " + current
-			}
-			if k.statusFailed && k.status != "" {
-				effort = append(effort, span{text: " · " + displaytext.SingleLine(k.status), role: emberRole})
-			}
-			keys = append(keys, "↑↓ effort")
-		}
-		if p.local.Switch != nil {
-			keys = append(keys, "p check provider handoff")
-		} else if len(p.switchOptions()) != 0 {
-			keys = append(keys, "p provider…")
-		}
-	}
-	keys = append(keys, "esc close")
-	for len(keys) > 2 && ansi.StringWidth(strings.Join(keys, " · ")) > width {
-		keys = append(keys[:len(keys)-2], keys[len(keys)-1])
-	}
-	if len(keys) == 2 && ansi.StringWidth(strings.Join(keys, " · ")) > width {
-		keys = keys[:1]
-	}
-	if ansi.StringWidth(was)+effort.width()+1 > width {
-		was = ""
-	}
-	return [3]line{model, frameLine(effort, was, width), keyWords(strings.Join(keys, " · "))}
 }

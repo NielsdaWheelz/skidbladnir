@@ -555,6 +555,10 @@ all builds, tests and live runs happen on macbook, through a skid terminal (`ski
 
 ## cutover notes
 
+the o18 merge keeps the shared text editor for request text, numbers, notes and attachment paths. tab and shift+tab change fields in a native question, leaving the arrows to the text editor. option+o removes a staged path and option+i opens details, leaving ctrl+u and ctrl+d as edits. persisted message questions use ctrl+p and ctrl+n to change fields because their tab still queues the answer. ctrl+x dismisses a persisted question without competing with delete. private text stays masked and outside clipboard copies. compaction recovery stays on its pending row. one caret is terminal state, never a printed field glyph.
+
+the pending card compares the drawn request and edit revision before enter acts. an enter that keeps a note, path or other value cannot also send the answer. the window's existing quiet interval absorbs held enter on a pending item without changing the raw terminal's input or the ordinary draft's enter. `RequestEntry.tla` checks this bounded card transition. its weak variants admit unpainted values or let a held repeat send after a keep. it does not prove terminal flush timing or provider write settlement.
+
 - installed stock codex does not offer command-session approval for ordinary
   commands, and does not reliably expose whether a pending command will run
   within the sandbox. preserve the native set and do not grant standing

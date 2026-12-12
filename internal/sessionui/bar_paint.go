@@ -28,10 +28,17 @@ func barValue(text string) string {
 }
 
 func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
-	status := line{{text: "▌", role: goldRole}, {text: q.verb, role: goldRole, bold: true}, {text: " " + barValue(f.subject)}}
+	verb := goldRole
+	if q.destructive {
+		verb = emberRole
+	}
+	status := line{{text: "▌", role: goldRole}, {text: q.verb, role: verb, bold: true}}
+	if f.subject != "" {
+		status = append(status, span{text: " " + barValue(f.subject)})
+	}
 	keys := appendHint(nil, key{show: "enter", label: q.verb})
 	var caption line
-	whole := true
+	fits := true
 	if s := q.slot; s != nil {
 		if label := cmp.Or(f.label, s.label); label != "" {
 			status = append(status, span{text: " " + label, role: quietRole})
@@ -46,15 +53,28 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 				value = f.options[at].label
 			}
 			status = append(status, span{text: barValue(value), bold: true})
-			keys = appendHint(keys, key{show: "↑↓", label: "choose"})
+			keys = appendHint(keys, key{show: "←→", label: "choose"})
 		case textSlot:
-			room := width - status.width() - 1
-			need := s.inputWidth(s.placeholder)
-			whole = need <= room
-			status = append(status, s.inputRow(min(room, need), s.placeholder)...)
+			value := s.text()
+			// Keep the caret visible without granting a clipped value.
+			room := width - status.width()
+			cells := ansi.StringWidth(barValue(value)) + 1
+			fits = cells <= room
+			status = barFieldRow(status, s.editor(), min(cells, room))
+			if value == "" {
+				status = append(status, span{text: s.placeholder, role: quietRole})
+			}
 		}
 		status = append(status, span{text: "›", role: goldRole})
-		if f.options != nil || s.kind == pickSlot {
+		if s.steps {
+			keys = appendHint(keys, key{show: "tab", label: "field"})
+		}
+		for _, hint := range s.hints {
+			if keys.width()+len(hint.show)+len(hint.label)+18 <= width {
+				keys = appendHint(keys, hint)
+			}
+		}
+		if f.options != nil && !s.stepped {
 			matches := s.ranked(f.options)
 			if s.kind == textSlot && len(matches) > 0 {
 				keys = appendHint(keys, key{show: "↑↓", label: "suggest"})
@@ -66,7 +86,7 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 	} else {
 		status = append(status, span{text: "?"})
 	}
-	fits := whole && status.width() <= width
+	fits = fits && status.width() <= width
 	if f.note != "" {
 		caption = line{{text: " " + displaytext.SingleLine(f.note), role: quietRole}}
 	}
@@ -79,44 +99,25 @@ func (q *question) paint(f barFacts, width int, g *ground) ([3]line, bool) {
 			}
 		}
 		fits = fits && ansi.StringWidth(evidence) <= width-2
-		if len(caption) == 0 && evidence != "" {
+		if evidence != "" && (len(caption) == 0 || f.evidence[len(f.evidence)-1] != "") {
 			caption = line{{text: " " + evidence}}
 		}
 	}
 	if q.said != "" {
 		caption = line{{text: " " + displaytext.SingleLine(q.said), role: emberRole}}
 	}
-	if s := q.slot; s != nil && s.kind == pickSlot && (f.note != "" || q.said != "") {
-		prefix := append(line{{text: " "}}, s.inputRow(min(width/3, s.inputWidth("")), "")...)
-		caption = append(prefix, caption...)
-	}
 	keys = appendHint(keys, key{show: "esc", label: "cancel"})
+	if f.warning {
+		keys = append(keys, span{text: "  codex may stop unrelated programs"})
+		fits = fits && keys.width()+1 <= width
+	}
 	return [3]line{barClip(status, width).filled(g.raise, width), barClip(caption, width).filled(g.raise, width), barClip(append(line{{text: " "}}, keys...), width)}, fits
-}
-
-func (s *slot) inputWidth(placeholder string) int {
-	return max(ansi.StringWidth(barValue(s.input.text()))+1, ansi.StringWidth(placeholder))
-}
-
-func (s *slot) inputRow(width int, placeholder string) line {
-	row := s.input.appendRow(nil, width, true, nil)
-	if len(row) == 0 {
-		return nil
-	}
-	for i := range row {
-		row[i].bold = true
-	}
-	if len(s.input.doc) == 0 && placeholder != "" {
-		return append(row, span{text: ansi.Truncate(placeholder, width, "…"), role: quietRole})
-	}
-	return row
 }
 
 // Keep the selected option in the strip and give the count its right margin.
 func (s *slot) strip(options []barOption, total, anchor, width int) line {
-	query := s.filter()
 	count := ""
-	if query != "" {
+	if s.query != "" {
 		count = fmt.Sprintf("%d/%d", len(options), total)
 	}
 	end := width - 1 - len(count)
@@ -125,11 +126,12 @@ func (s *slot) strip(options []barOption, total, anchor, width int) line {
 		room = max(0, room-1)
 	}
 	var prefix line
-	if s.kind == pickSlot {
-		prefix = s.inputRow(min(room, s.inputWidth("")), "")
-		if query != "" && len(options) == 0 {
-			prefix = append(prefix, span{text: "  no match", role: quietRole})
-		}
+	if s.kind == pickSlot && s.query != "" {
+		query := barValue(s.query)
+		prefix = barFieldRow(nil, s.editor(), min(ansi.StringWidth(query)+1, room))
+	}
+	if len(prefix) != 0 && len(options) == 0 {
+		prefix = append(prefix, span{text: "  no match", role: quietRole})
 	}
 	first, last := 0, len(options)
 	current := s.index(options)
@@ -173,6 +175,14 @@ func (s *slot) strip(options []barOption, total, anchor, width int) line {
 	row = append(line{{text: strings.Repeat(" ", start)}}, row...)
 	if count != "" && end >= 1 {
 		row = append(row, span{text: strings.Repeat(" ", max(0, end-row.width())) + count, role: quietRole})
+	}
+	return row
+}
+
+func barFieldRow(prefix line, f *field, width int) line {
+	row := f.appendRow(prefix, width, true, nil)
+	for i := len(prefix); i < len(row); i++ {
+		row[i].bold = true
 	}
 	return row
 }

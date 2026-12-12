@@ -493,7 +493,9 @@ class AppHistory:
             (self.session, source["turn"]),
         ).fetchone())
 
-    def item_detail(self, selection: dict[str, Any], *, link_index: int | None = None) -> dict[str, Any] | None:
+    def item_detail(
+        self, selection: dict[str, Any], *, link_index: int | None = None, require_current: bool = False
+    ) -> dict[str, Any] | None:
         if selection["sourceItemId"].startswith("raw:"):
             return None
         found = self.db.execute(
@@ -506,15 +508,18 @@ class AppHistory:
         raw, session, account, native = found[0]
         row = json.loads(raw)
         row.pop("linkedFiles", None)
-        if row.get("figures") or row["source"]["itemKind"] in {"assistant", "agentMessage"}:
+        if require_current or row.get("figures") or row["source"]["itemKind"] in {"assistant", "agentMessage"}:
             current = self.db.execute(
                 """SELECT json_extract(source,'$.detail.revision'),json_extract(source,'$.linkedFileCatalog'),origin FROM messages
                    WHERE session=? AND item=? AND turn=? AND kind=?""",
                 (session, selection["sourceItemId"], row["source"]["turn"], row["source"]["itemKind"]),
             ).fetchone()
-            if current and current[0] and current[0] != selection["revision"]:
+            revision = current[0] if current else ""
+            if require_current and revision != selection["revision"]:
+                return None
+            if revision and revision != selection["revision"]:
                 row["superseded"] = True
-            if current and current[0] == selection["revision"] and current[1]:
+            if current and revision == selection["revision"] and current[1]:
                 source = row["source"]
                 catalog = _original_links(self.results, self.environment, self.thread, json.loads(current[1]),
                                           current[2], source["provider"], account, native, source["turn"], source["item"])

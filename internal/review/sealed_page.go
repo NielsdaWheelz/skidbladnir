@@ -26,9 +26,9 @@ func decodeSealedPage(offset, length int, page string) ([]byte, error) {
 // stageSealedPage runs under the spool owner's lock. The caller persists its
 // manifest before writing the first page and marks it sealed after success.
 func stageSealedPage(path string, offset, length int, digest string, data []byte, sealed bool) (out api.ReviewContextProgress, err error) {
-	flags := os.O_RDWR
+	flags := os.O_RDONLY
 	if !sealed {
-		flags |= os.O_CREATE
+		flags = os.O_RDWR | os.O_CREATE
 	}
 	file, err := os.OpenFile(path, flags, 0600)
 	if err != nil {

@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -9,25 +10,28 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 )
 
 type requestCardEdit struct {
-	handle, note string
-	editing      bool
-	details      bool
-	exiting      bool
-	scroll       int
+	owner    pendingID
+	note     *field
+	revision uint64
+	details  bool
+	exiting  bool
+	scroll   int
 }
 
 type passageRequestCard struct {
 	request  api.Request
+	owner    pendingID
 	position string
 	receipt  string
 	check    bool
 	locked   bool
 	edit     requestCardEdit
-	form     requestForm
+	form     *requestForm
 }
 
 type approvalURLResult struct {
@@ -48,7 +52,7 @@ const (
 type requestCardSurface struct {
 	panel         requestCardPanel
 	field, choice int
-	entry         string
+	entry         requestEntryKind
 	check         bool
 }
 
@@ -59,28 +63,44 @@ func (c passageRequestCard) surface(pick int) requestCardSurface {
 	case c.edit.details:
 		return requestCardSurface{panel: requestDetails}
 	case c.request.Question != nil && !c.edit.exiting:
-		return requestCardSurface{panel: requestFormPanel, field: c.form.field, choice: c.form.choice, entry: c.form.entry}
+		surface := requestCardSurface{panel: requestFormPanel}
+		if f := c.form; f != nil {
+			surface.field, surface.choice = f.field, f.choice
+			if f.entry != nil {
+				surface.entry = f.entry.kind
+			}
+		}
+		return surface
 	}
 	choice := pick - 1
 	if options := c.options(); pick == 0 && len(options) != 0 && options[0].Kind.Leads() {
 		choice = 0
 	}
-	if c.edit.editing {
+	if c.edit.note != nil {
 		return requestCardSurface{panel: requestNote, choice: choice}
 	}
 	return requestCardSurface{panel: requestOptions, choice: choice}
 }
 
 func (p *passageView) requestCard(request api.Request, index, total int) pendingCard {
-	c := passageRequestCard{request: request, receipt: p.requestFailure[request.Handle]}
+	id := p.pendingID(pendingRequest, request.Handle)
+	c := passageRequestCard{request: request, owner: id, receipt: p.requestFailure[request.Handle]}
 	if total > 1 {
 		c.position = fmt.Sprintf("%d of %d", index+1, total)
 	}
-	if p.requestEdit.handle == request.Handle {
+	if p.requestEdit.owner == id {
 		c.edit = p.requestEdit
 	}
-	if form := p.requestForms[request.Handle]; form != nil {
-		c.form = *form
+	if p.focus == passagePending && p.item == id && request.Question != nil {
+		f := p.requestForms[id]
+		if f == nil {
+			if p.requestForms == nil {
+				p.requestForms = make(map[pendingID]*requestForm)
+			}
+			f = &requestForm{values: make(api.FieldAnswers), files: make(map[string][]string), editors: make(map[string]*field)}
+			p.requestForms[id] = f
+		}
+		c.form = f
 	}
 	if a, ok := p.local.RequestAttempts.forHandle(request.Handle); ok {
 		c.locked = true
@@ -121,7 +141,7 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 	if !focused {
 		return cardFrame{rows: []cardRow{title(c.receipt)}}
 	}
-	input := cardInput{surface: c.surface(pick)}
+	input := cardInput{request: &c.request, surface: c.surface(pick), revision: c.edit.revision}
 	choice := input.surface.choice
 	if input.surface.panel == requestReceipt {
 		next := "esc draft"
@@ -176,13 +196,17 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 		if c.receipt != "" {
 			add(c.receipt, -1)
 		}
-		lines, selected := c.form.lines(*c.request.Question)
+		if c.form == nil {
+			return cardFrame{rows: rows}
+		}
+		input.revision = c.form.revision
+		lines, selected := c.form.lines(*c.request.Question, width, max(1, height-2))
 		header, active := len(rows), len(rows)
-		for i, line := range lines {
+		for i, row := range lines {
 			if i == selected {
 				active = len(rows)
 			}
-			add(line, -1)
+			rows = append(rows, cardRow{row, -1})
 		}
 		if len(rows) > height {
 			if height <= 2 {
@@ -221,7 +245,15 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 		if link {
 			keys = append([]string{"o open link", "y copy link"}, keys...)
 		}
-		hints := keyHintRows(width, keys...)
+		var hints []string
+		for _, hint := range keys {
+			last := len(hints) - 1
+			if last >= 0 && ansi.StringWidth(hints[last])+3+ansi.StringWidth(hint) <= width {
+				hints[last] += " · " + hint
+			} else {
+				hints = append(hints, wrapped(hint, width)...)
+			}
+		}
 		hints = hints[:min(len(hints), max(0, height-1))]
 		visible := max(1, height-len(hints))
 		end := max(0, len(rows)-visible)
@@ -257,8 +289,8 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 		}
 		addVerbatim(fmt.Sprintf("%s%d %s", mark, i+1, option.Label), i)
 	}
-	if c.edit.editing {
-		add("note · "+c.edit.note, -1)
+	if c.edit.note != nil {
+		rows = append(rows, cardRow{c.edit.note.appendRow(line{{text: "note · "}}, max(1, width-7), true, nil), -1})
 		add("enter send · esc back", -1)
 		focus = len(rows) - 1
 	} else {
@@ -281,7 +313,7 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 	}
 	if len(rows) > height {
 		if height == 1 {
-			if c.edit.editing {
+			if c.edit.note != nil {
 				return cardFrame{rows: rows[focus-1 : focus], input: input}
 			}
 			at := min(max(choice, 0), len(options)-1)
@@ -295,7 +327,7 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 		}
 		end := len(rows)
 		room := height - 1
-		if height >= 4 && !c.edit.editing {
+		if height >= 4 && c.edit.note == nil {
 			end--
 			room--
 		}
@@ -310,6 +342,9 @@ func (c passageRequestCard) view(width, height int, focused bool, pick int) card
 }
 
 func (c passageRequestCard) key(raw tea.Msg, pick int, input cardInput) (cardEffect, bool) {
+	if input.request == nil || !reflect.DeepEqual(*input.request, c.request) {
+		return nil, true
+	}
 	surface := c.surface(pick)
 	if _, clicked := raw.(tea.MouseClickMsg); clicked {
 		if input.surface.panel != requestOptions {
@@ -321,17 +356,51 @@ func (c passageRequestCard) key(raw tea.Msg, pick int, input cardInput) (cardEff
 	if input.surface != surface {
 		return nil, true
 	}
-	if surface.panel == requestFormPanel {
-		return c.formKey(raw)
-	}
-	key, ok := raw.(tea.KeyPressMsg)
-	if !ok {
-		if msg, pasted := raw.(tea.PasteMsg); pasted && c.edit.editing {
-			return func(p *passageView) tea.Cmd { p.requestEdit.note += displaytext.SingleLine(msg.Content); return nil }, true
+	key, pressed := raw.(tea.KeyPressMsg)
+	name, handle := key.String(), c.request.Handle
+	switch surface.panel {
+	case requestFormPanel:
+		if c.form == nil || name == "enter" && input.revision != c.form.revision {
+			return nil, true
 		}
+		return c.formKey(raw)
+	case requestNote:
+		options := c.options()
+		if surface.choice < 0 || surface.choice >= len(options) {
+			return nil, true
+		}
+		option := options[surface.choice]
+		return func(p *passageView) tea.Cmd {
+			note := p.requestEdit.note
+			switch {
+			case name == "enter":
+				if input.revision == p.requestEdit.revision {
+					return p.answerCard(c.request, api.Answer{Kind: api.AnswerOption, Option: &api.OptionAnswer{ID: option.ID, Note: note.text()}}, option.Label)
+				}
+			case name == "esc":
+				if !note.collapse() {
+					p.requestEdit = requestCardEdit{}
+				}
+				p.browser.selectField(nil)
+			case name == "ctrl+c" && len(note.doc) == 0:
+				p.requestEdit = requestCardEdit{}
+				p.browser.selectField(nil)
+			default:
+				edit := note.edit(raw)
+				if name == "ctrl+c" {
+					edit = fieldInput{handled: true, changed: note.clear()}
+				}
+				if edit.changed {
+					p.requestEdit.revision++
+				}
+				return p.browser.fieldEffect(note, edit)
+			}
+			return nil
+		}, true
+	}
+	if !pressed {
 		return nil, false
 	}
-	name, handle := key.String(), c.request.Handle
 	if surface.panel == requestReceipt {
 		if name == "r" && c.check {
 			return func(p *passageView) tea.Cmd { return p.observeCard(handle) }, true
@@ -340,25 +409,6 @@ func (c passageRequestCard) key(raw tea.Msg, pick int, input cardInput) (cardEff
 	}
 	options := c.options()
 	choice := surface.choice
-	if surface.panel == requestNote && choice >= 0 && choice < len(options) {
-		return func(p *passageView) tea.Cmd {
-			switch name {
-			case "esc":
-				p.requestEdit = requestCardEdit{}
-			case "enter":
-				note := p.requestEdit.note
-				p.requestEdit = requestCardEdit{}
-				option := options[choice]
-				return p.answerCard(c.request, api.Answer{Kind: api.AnswerOption, Option: &api.OptionAnswer{ID: option.ID, Note: note}}, option.Label)
-			case "backspace":
-				runes := []rune(p.requestEdit.note)
-				p.requestEdit.note = string(runes[:max(0, len(runes)-1)])
-			default:
-				p.requestEdit.note += key.Text
-			}
-			return nil
-		}, true
-	}
 	if a := c.request.Approval; a != nil && a.Operation.URL != nil {
 		url := a.Operation.URL.URL
 		switch name {
@@ -373,7 +423,7 @@ func (c passageRequestCard) key(raw tea.Msg, pick int, input cardInput) (cardEff
 	}
 	if name == "space" {
 		return func(p *passageView) tea.Cmd {
-			p.requestEdit = requestCardEdit{handle: handle, details: !c.edit.details, exiting: c.edit.exiting}
+			p.requestEdit = requestCardEdit{owner: c.owner, details: !c.edit.details, exiting: c.edit.exiting}
 			return nil
 		}, true
 	}
@@ -412,7 +462,8 @@ func (c passageRequestCard) key(raw tea.Msg, pick int, input cardInput) (cardEff
 	}
 	if name == "tab" && choice >= 0 && choice < len(options) && options[choice].Note {
 		return func(p *passageView) tea.Cmd {
-			p.requestEdit = requestCardEdit{handle: handle, editing: true}
+			note := newField("", textedit.Line, validAnswerText)
+			p.requestEdit = requestCardEdit{owner: c.owner, note: &note}
 			return nil
 		}, true
 	}

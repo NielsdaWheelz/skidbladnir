@@ -1,6 +1,6 @@
 # one desktop window status
 
-baseline `a586d754`. applies to skid-owned desktop views, including split shells and standalone checkout. supersedes [desktop status](desktop-status-bar.md) on placement, admission and inspection. retain its consent, close-reconciliation and key-ownership guarantees. excludes gateway, storage, phone, cli, os notifications and lent native tty. no release or deployment in the design step.
+baseline `a586d754`. applies to skid-owned desktop views, including split shells and standalone checkout. supersedes [desktop status](desktop-status-bar.md) on placement, admission and inspection. retain its consent, close-reconciliation and key-ownership guarantees. excludes gateway, storage, phone, cli, os notifications and lent native tty. [the desktop bar](desktop-bar.md#4-target-behaviour) owns the geometry and every skid question.
 
 ## what earns the row
 
@@ -13,36 +13,35 @@ baseline `a586d754`. applies to skid-owned desktop views, including split shells
 | failure or uncertainty | state what failed, on which target, and what remains unknown. definite foreground failures last until the next command. ongoing uncertainty lasts until authoritative reconciliation. |
 | catalog example | suppress `checking macbook / work2`. combine both personal warnings into `macbook / personal · saved-chat list incomplete`. f2 gives both reasons and offers `show saved chats` for unknown writer status. |
 
-**vertical order** — live work and pending changes → spare space → settled shelf → optional usage → window status → selection caption → keys. reserve status when blank. the shelf's last row stays just above usage, or status when usage is absent. live work scrolls above it. a fold leaves only the heading. chat preview and usage pages hide usage. full history still scrolls from the top. [settled layout](settled-shelf.md)
+**vertical order** — live work and pending changes → spare space → settled shelf → optional usage → window status → selection caption → keys. reserve status when blank. the shelf's last row stays just above usage, or status when usage is absent. live work scrolls above it. chat preview and usage pages hide usage. full history still scrolls from the top. [settled layout](settled-shelf.md)
 
 the caption describes the selection. session state, `settled 3+`, actionable pending changes, transcript gap markers, approval evidence and undo controls stay with their subjects. route skid’s operation feedback through status. remove redundant checking text, generic banners and routine success copy.
 
-**geometry.** zero-based at height h ≥ 2, draw hints at h−1, optional caption at h−2, full-width status at h−2−captionRows. full browser caption requires six rows. split caption text stays in the list columns. the shell ends above status. drop caption, then optional tab, to retain five usable shell rows. below seven physical rows or twenty usable shell columns, restore browser keys. use the same decision for tmux placement, paint and hit-testing. zero rows draw nothing. at one row occupied status wins over hints. incomplete consent allows cancellation only. f2 keeps footer geometry. if the body is too short, show “enlarge to inspect” and allow escape.
+**geometry.** the stage ends above the window's three reserved rows for status, caption and keys. when a question owns the bar those same rows show its sentence, evidence and keys. neither questions nor issues move the stage. the bar's geometry applies to measurement, paint and hit testing. f2 cancels a question and opens the issues place where there is room to inspect.
 
 ## capability contract
 
-one presenter and foreground slot per window. embedded views borrow them. standalone checkout owns its own. bubble tea supplies time, layout and wakes. domain owners supply facts and dispatch through their existing clients. painting and key eligibility use one pure decision.
+one presenter and foreground slot per window. embedded views borrow them. standalone checkout owns its own. bubble tea supplies time, layout and wakes. domain owners supply facts and dispatch through their existing clients. the bar independently grants effects that require painted consent.
 
 ```text
 slot       = idle | pending(id, start, copy, visibly acknowledged) | settled(id, outcome)
 outcome    = quiet | receipt(copy, expires) | failure(incident id, copy)
-question   = none | ask(question, allowed keys, evidence fit)
 issue      = problem(identity, summary, detail) | lateFailure(operation, target, reason)
            | partialCatalog(scope, nonempty reasons)
 condition  = issue | firstLoad(visible list)
-present(question, slot, visible conditions, inspection selection, now, geometry)
-        -> status line, inspector entries, allowed action keys, next wake if any
+present(slot, visible conditions, inspection selection, now, geometry)
+        -> status line, inspector entries, next wake if any
 ```
 
-use sealed go variants and existing operation ids, scopes, reason codes and history commands. calculate deadlines once on transition. wake with the operation id and recompute. a question overlays the slot. the first terminal reply matching the pending id settles it, even for silent success. expiry clears the text and preserves settlement. unsolicited, late or duplicate completions cannot replace the current result.
+use sealed go variants and existing operation ids, scopes, reason codes and history commands. calculate deadlines once on transition. wake with the operation id and recompute. a question temporarily owns the same rows without consuming the operation result. the first terminal reply matching the pending id settles it, even for silent success. expiry clears the text and preserves settlement. unsolicited, late or duplicate completions cannot replace the current result.
 
-- **priority.** question or resize instruction → overdue unacknowledged wait → foreground failure or receipt → late failure → other scoped issues → first load → quiet. `+n` counts additional issue groups. use existing focus/source order and stable identity to break ties. reserve room for `f2 issues` whenever skid owns input and a failure or issue is inspectable.
+- **priority.** without a question, resize instruction → overdue unacknowledged wait → foreground failure or receipt → late failure → other scoped issues → first load → quiet. `+n` counts additional issue groups. use existing focus/source order and stable identity to break ties. reserve room for `f2 issues` whenever skid owns input and a failure or issue is inspectable.
 - **overlap (owner-approved).** command b takes the foreground while a keeps ownership of its outstanding request. consume the first matching terminal reply once. a superseded explicit effect (close, copy, interrupt, save) is quiet on success. a definite failure becomes a window-scoped `lateFailure`. an unknown outcome goes to its existing reconciliation owner. obsolete searches and background refreshes create no receipts. retain only the outstanding ids needed to match replies and definite failures awaiting dismissal. f2’s `d dismiss` acknowledges one displayed late failure. dismissal performs no host action. duplicate replies cannot revive it. this costs one entry per unacknowledged late failure until dismissal or window exit.
 - **catalog.** scope by machine/profile/provider/account and shelf/query/group/closed filter. distinguish unobserved, complete, partial-with-reasons and failed. pagination keeps its existing meaning. publish one group per affected source and one issue per inventory outage. same-scope refresh retains last verified coverage and suspends recovery until new evidence arrives. replace on failure, retire on authorization or scope loss, and reject stale replies. a sibling profile cannot certify writer checks. use verified rows and lower-bound counts. only visible lists contribute conditions, including a folded shelf or visible rail.
-- **inspect.** f2 uses its invoking surface and available body width (the rail beside a shell). inspection preserves the result and cancels unanswered questions. show the current foreground failure as a read-only, scrollable header. select the first issue below it, late failures first. combine identical incidents by id. arrows select groups, page keys scroll wrapped details. escape restores the invoking selection and scroll with the existing guarded behavior if a row vanished.
+- **inspect.** f2 opens a place and remembers its invoking selection and scroll. inspection preserves the result and cancels unanswered questions. show the current foreground failure as a read-only, scrollable header. select the first issue below it, late failures first. combine identical incidents by id. arrows select groups, page keys scroll wrapped details. escape restores the invoking selection and scroll with the existing guarded behavior if a row vanished.
 - **act.** revalidate input ownership, invoking scope, selected issue id, reason and action against the last painted frame. disarm on refresh, replacement or disappearance. when eligible again, show `↑↓ select`. an explicit arrow can select the sole entry. reopening f2 selects the first current entry. a held enter cannot re-arm or open a destination chat. only a closed-only writer-unknown group offers `show saved chats`. open scoped settled history or retain the current history shelf, query and group, and turn closed-only off. leave ordinary session enter and shell-owned keys alone.
 
-## delivery by owner
+## original delivery by owner
 
 each designer authors copy and accepts the visible frames for their surface. one owner edits each file. other owners request the change through them. land the window contract first, then small dependent prs. ship together.
 
@@ -55,7 +54,7 @@ each designer authors copy and accepts the visible frames for their surface. one
 
 at red, freeze the replaced functions and decisions in admission, rendering and catalog rows. count nonblank noncomment production lines and decision arms (if, loop, case). include new helpers and changed callers. target final ≤20% of each replaced count and negative net production lines. publish both ratios and remaining irreducible checks.
 
-## acceptance and cutover
+## original acceptance and cutover
 
 1. **red.** use a disposable skid and private tmux. reproduce the three reported lines through the normal browser. capture the real selection, notice positions and footer order. write failing temporary end-to-end assertions before changing production.
 2. **green.** exercise full/group/search/history, split, reader, dialogs and standalone/embedded checkout. capture folded and expanded settled at spare, exact and overflowing heights, with usage on/off. verify first load, silent minute refresh, partial zero, two reasons on one profile, two profiles, outage during consent, visible close, uncertain close and invisible copy. inspect a clipped failure. resize from one row. recover a sole entry. clear writer-unknown under held enter. deliver an old timer after a second copy and duplicate/foreign success after failure. delay close a’s refusal behind copy b with a partial catalog present. check that the late failure wins after copy expires, inspect both, dismiss a once, then replay a’s reply and verify it stays dismissed. check effects, text, selection and actual tmux rectangles at 109/110/161/162 columns, 5–9 rows and 19/20 usable shell columns. verify literal shell keys, minimum size, explicit reattach and monochrome.

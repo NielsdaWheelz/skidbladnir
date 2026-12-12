@@ -612,35 +612,45 @@ type checkoutProgress struct {
 	DelegatedBaseOID  string `json:"delegatedBaseOid,omitempty"`
 	StartedFromOrigin bool   `json:"startedFromOrigin,omitempty"`
 
-	Project         string               `json:"project,omitempty"`
-	ProjectPath     string               `json:"projectPath,omitempty"`
-	Branch          string               `json:"branch,omitempty"`
-	RequestedBranch string               `json:"requestedBranch,omitempty"`
-	BaseRef         string               `json:"baseRef,omitempty"`
-	StartFromOrigin bool                 `json:"startFromOrigin,omitempty"`
-	TrackedRoots    []string             `json:"trackedRoots,omitempty"`
-	Tracked         []string             `json:"tracked,omitempty"`
-	Selection       []string             `json:"selection,omitempty"`
-	Repositories    []checkoutRepository `json:"repositories"`
-	LaunchID        string               `json:"launchId"`
-	State           string               `json:"state"`
-	Source          string               `json:"source"`
-	Root            string               `json:"root,omitempty"`
-	CWD             string               `json:"cwd,omitempty"`
-	Thread          string               `json:"thread,omitempty"`
-	Socket          string               `json:"socket"`
-	NativeThread    string               `json:"nativeThread,omitempty"`
-	Provider        string               `json:"provider"`
-	Account         string               `json:"account"`
-	Common          string               `json:"common"`
-	ForkFrom        string               `json:"forkFrom"`
-	Base            string               `json:"base"`
-	Registration    string               `json:"registration,omitempty"`
+	Project         string   `json:"project,omitempty"`
+	ProjectPath     string   `json:"projectPath,omitempty"`
+	Branch          string   `json:"branch,omitempty"`
+	RequestedBranch string   `json:"requestedBranch,omitempty"`
+	BaseRef         string   `json:"baseRef,omitempty"`
+	StartFromOrigin bool     `json:"startFromOrigin,omitempty"`
+	TrackedRoots    []string `json:"trackedRoots,omitempty"`
+	Tracked         []string `json:"tracked,omitempty"`
+	Selection       []string `json:"selection,omitempty"`
+	TrustedLayout   *struct {
+		ID     string `json:"id"`
+		Digest string `json:"digest"`
+	} `json:"trustedLayout,omitempty"`
+	Repositories []checkoutRepository `json:"repositories"`
+	LaunchID     string               `json:"launchId"`
+	State        string               `json:"state"`
+	Source       string               `json:"source"`
+	Root         string               `json:"root,omitempty"`
+	CWD          string               `json:"cwd,omitempty"`
+	Thread       string               `json:"thread,omitempty"`
+	Socket       string               `json:"socket"`
+	NativeThread string               `json:"nativeThread,omitempty"`
+	Provider     string               `json:"provider"`
+	Account      string               `json:"account"`
+	Common       string               `json:"common"`
+	ForkFrom     string               `json:"forkFrom"`
+	Base         string               `json:"base"`
+	Registration string               `json:"registration,omitempty"`
 }
 
 func (p checkoutProgress) hasLayout() bool {
 	if p.Repositories == nil || p.Project == "" || p.ProjectPath == "" || p.Branch == "" {
 		return false
+	}
+	if p.TrustedLayout != nil {
+		plan := api.WorktreeTrustPlan{Root: p.Root, Digest: p.TrustedLayout.Digest}
+		if p.Provider != "claude" || !plan.Valid(p.TrustedLayout.ID, p.CWD) {
+			return false
+		}
 	}
 	for _, repo := range p.Repositories {
 		if repo.Source == "" || repo.Root == "" || repo.Common == "" || repo.Base == "" ||
@@ -846,13 +856,28 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if request.CWD != "" || request.Conversation != nil || request.ForkFrom != nil || request.NewWorktree || request.ResumeFrom != "" {
 			return api.AgentLaunchReceipt{}, errors.New("scratch requires a fresh conversation")
 		}
-		// The idempotent folder allocation precedes the regular managed writer reservation.
+		var expected string
+		grant, err := manager.readTrust(selectionID)
+		if err == nil {
+			profile, _ := manager.Profile(agentruntime.ProfileKey(request.Profile))
+			account, err := agentruntime.AccountScope(profile)
+			if err != nil || grant.Scope != "project" || grant.Worktree != (api.WorktreeTrustPlan{}) || grant.LaunchID != selectionID ||
+				grant.Profile != request.Profile || grant.Account != account ||
+				grant.State != "applied" && grant.State != "observed" {
+				birth.Receipt.State, birth.Receipt.Reason = "refused", "workspace_selection_changed"
+				return birth.Receipt, manager.writeBirth(birth)
+			}
+			expected = grant.CWD
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return birth.Receipt, err
+		}
+		// The idempotent folder allocation precedes the managed writer reservation.
 		if permit.TrustOperation != "" {
 			if err = manager.bindLaunchSelection(permit); err != nil {
 				return api.AgentLaunchReceipt{}, err
 			}
 		}
-		request.CWD, err = manager.newScratch(selectionID)
+		request.CWD, err = manager.newScratch(selectionID, expected)
 		if err != nil {
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 			return birth.Receipt, manager.writeBirth(birth)
@@ -988,6 +1013,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		launch := request
 		launch.AdditionalDirectories = roots
 		var homeTrustLaunch string
+		var worktreeTrust api.WorktreeTrustPlan
 		var window int
 		if profile.Provider == agentruntime.ProviderClaude {
 			window, err = manager.launchCompactionWindow(request.Profile, birth.Account, launch.Conversation, original)
@@ -997,6 +1023,17 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			grant, readErr := manager.readTrust(selectionID)
 			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 				return readErr
+			}
+			if readErr == nil && grant.Worktree != (api.WorktreeTrustPlan{}) {
+				if !launch.NewWorktree || launch.DelegatedWorktree != nil || permit.TrustOperation == "" ||
+					grant.Profile != request.Profile || grant.Account != birth.Account ||
+					grant.State != "applied" && grant.State != "observed" {
+					return errors.New("workspace_selection_changed")
+				}
+				if err := manager.bindLaunchSelection(permit); err != nil {
+					return err
+				}
+				worktreeTrust = grant.Worktree
 			}
 			if readErr == nil && grant.State == "applied" && grant.Scope == "session" &&
 				grant.Profile == request.Profile && grant.Account == birth.Account {
@@ -1029,6 +1066,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 		input.Worker.ProfileCommand = compactionCommand(window, command)
 		input.Worker.ProfileCommand = "SKID_BIRTH_PUBLIC=" + quoteLaunchArgument(permit.Conversation.Thread) + " SKID_BIRTH_ACCOUNT=" + quoteLaunchArgument(permit.Conversation.Account) + " SKID_BIRTH_NATIVE=" + quoteLaunchArgument(permit.NativeThread) + " " + input.Worker.ProfileCommand + " --birth-permit " + quoteLaunchArgument(permit.Generation)
+		if worktreeTrust != (api.WorktreeTrustPlan{}) {
+			input.Worker.ProfileCommand += " --reviewed-worktree-layout " + quoteLaunchArgument(selectionID) + " " + quoteLaunchArgument(worktreeTrust.Digest)
+		}
 		if request.TrustAdditionalDirs {
 			input.Worker.ProfileCommand += " " + quoteLaunchArgument("--trust-additional-dirs")
 		}

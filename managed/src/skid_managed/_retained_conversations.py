@@ -478,9 +478,9 @@ async def codex_rows(
         if (
             archived
             and object_value(native.get("status")).get("type") == "notLoaded"
-            and "thread.delete_archived" in grants
+            and "thread.delete_archived_tree" in grants
         ):
-            row["deleteArchived"] = True
+            row["archivedDeleteRoot"] = item.native_id
         read = occurrence.states
         if read is not None and "firstUnread" in (position := object_value(read)):
             row["read"] = position["firstUnread"] is None
@@ -572,7 +572,7 @@ async def codex_account_action(
         or not uuid(thread)
         or not Path(cwd).is_absolute()
         or (operation == "thread.read") != bool(revision)
-        or (operation == "thread.delete_archived") != confirmed
+        or (operation == "thread.delete_archived_tree") != confirmed
         or not permits(operation)
     ):
         return {"state": "refused"}
@@ -581,8 +581,8 @@ async def codex_account_action(
         if not permits(operation):
             raise PermissionError
 
-    if operation == "thread.delete_archived":
-        return await _delete_archived(client, cwd, thread, dispatch, check)
+    if operation == "thread.delete_archived_tree":
+        return await _delete_archived_tree(client, cwd, thread, dispatch, check)
 
     async def current() -> dict[str, Any]:
         rows = (await codex_rows(client, account, cwd, "", thread))["conversations"]
@@ -630,7 +630,7 @@ async def codex_account_action(
     return {"state": "unknown"}
 
 
-async def _delete_archived(
+async def _delete_archived_tree(
     client: CodexAppServerClient,
     cwd: str,
     thread: str,
@@ -681,10 +681,12 @@ async def _delete_archived(
         )
     ):
         return {"state": "refused"}
+    # Codex derives the spawned subtree from this root. Saved side chats
+    # need separate authority, so the request does not include them.
     try:
         reply = await client.request("thread/delete", {"threadId": thread}, on_write=check)
     except CodexAppServerResponseError as error:
-        if error.is_referenced_delete(thread):
+        if error.is_referenced_delete():
             return {"state": "refused"}
         raise
     except PermissionError:
@@ -1002,7 +1004,12 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             snapshot=(records, retired),
         )
 
-    selected = (binding(thread) or binding(thread, native=True)) if thread else None
+    selected = None
+    if thread:
+        if options.operation == "thread.delete_archived_tree":
+            selected = binding(thread, native=True)
+        else:
+            selected = binding(thread) or binding(thread, native=True)
     preview = options.page_kind == "saved"
     def app_preview() -> dict:
         from ._app_history import reference_page
@@ -1306,7 +1313,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 confirmed=options.confirm,
             )
             if (
-                options.operation == "thread.delete_archived"
+                options.operation == "thread.delete_archived_tree"
                 and effect.get("state") in {"applied", "observed"}
                 and effect.get("nativeId") == thread
             ):

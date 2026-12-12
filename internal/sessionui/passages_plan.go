@@ -11,15 +11,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/charmbracelet/x/ansi"
 )
 
 type passagePlan struct {
 	selected api.ReviewItemDetail
 	export   *api.ReviewPlanExport
-	path     field
-	editing  bool
 }
 
 type passagePlanDownloaded struct {
@@ -30,27 +26,12 @@ type passagePlanDownloaded struct {
 	err    error
 }
 
-func (p *passageView) detailLabel(prefix string) string {
-	if b := p.selectedDetailBlock(); b != nil {
-		if b.IsProposedPlan() {
-			return prefix + "proposed plan"
-		}
-		if len(b.Figures) == 1 && b.Figures[0].Kind == "html" {
-			return p.figureLabel(prefix, *b.Detail, b.Figures[0])
-		}
-		if len(b.Figures) > 0 {
-			return prefix + fmt.Sprintf("item details · %d %s", len(b.Figures), figureCountLabel(b.Figures))
-		}
-	}
-	return prefix + "item details"
-}
-
 func (p *passageView) planCurrent() bool {
 	return p.workCurrent && p.latest.Conversation != nil && *p.latest.Conversation == p.detail.conversation && p.latest.Epoch == p.detail.epoch
 }
 
 func (p *passageView) canSavePlan() bool {
-	return p.planCurrent() && p.latest.WorkspaceCWD != "" && p.latest.Target != nil && !p.localUnavailable && slices.ContainsFunc(p.latest.AvailableActions, func(offer api.ReviewAvailableAction) bool {
+	return p.detailProblem() == "" && p.legacyActionsAllowed() && p.latest.WorkspaceCWD != "" && p.latest.Target != nil && !p.localUnavailable && slices.ContainsFunc(p.latest.AvailableActions, func(offer api.ReviewAvailableAction) bool {
 		return offer.Operation == "plan.save" && offer.Target == "" && offer.Reason == ""
 	})
 }
@@ -68,96 +49,66 @@ func (p *passageView) selectedPlanReceipt() *passageWorkReceipt {
 	return receipt
 }
 
-func (p *passageView) paintPlan(stage func(int, string)) {
-	plan := p.detail.plan
-	stage(2, "proposed plan")
-	hint := "esc back"
-	if p.detailProblem() != "" {
-		p.paintModalFooter(stage, hint)
-		return
+func (p *passageView) askPlanSave() {
+	detail, plan := p.detail, p.detail.plan
+	selected, export := plan.selected, *plan.export
+	target, epoch := *p.latest.Target, detail.epoch
+	workspace, environment := p.latest.WorkspaceCWD, p.latest.EnvironmentID
+	host := p.ref.Machine
+	for _, machine := range p.client.Machines() {
+		if machine.Handle == host {
+			host = machine.Label
+			break
+		}
 	}
-	switch {
-	case plan.export == nil:
-		stage(4, "opening proposed plan…")
-	case plan.editing:
-		stage(4, "save plan to workspace")
-		width := max(1, p.textW)
-		row := 6
-		for _, line := range strings.Split(ansi.Hardwrap("an existing file at this path will be replaced.", width, true), "\n") {
-			stage(row, line)
-			row++
+	input := readerQuery(export.Filename, 4096)
+	input.format = barValue
+	path := &slot{kind: textSlot, label: "path", input: &input}
+	q := &question{verb: "save plan", slot: path, destructive: true}
+	q.check = func(*model) barFacts {
+		if p.detail != detail || detail.plan != plan || plan.selected != selected || plan.export == nil || *plan.export != export ||
+			p.latest.WorkspaceCWD != workspace || p.latest.EnvironmentID != environment || !p.workScope(target, epoch) || !p.canSavePlan() {
+			return barFacts{ended: statusFailure{"plan or workspace changed · open save again"}}
 		}
-		host := p.ref.Machine
-		for _, machine := range p.client.Machines() {
-			if machine.Handle == host {
-				host = machine.Label
-				break
-			}
+		facts := barFacts{evidence: []string{host + ":" + workspace + " · replaces any existing file"}}
+		value := path.text()
+		switch {
+		case p.local.WorkReceipt != nil || p.workBusy:
+			facts.why = "check the previous control result first"
+		case !filepath.IsLocal(value) || value == "." || filepath.Clean(value) != value ||
+			strings.TrimSpace(value) != value:
+			facts.why = "enter a relative workspace path"
 		}
-		for _, line := range strings.Split(ansi.Hardwrap("workspace  "+displaytext.SingleLine(host+":"+p.latest.WorkspaceCWD), width, true), "\n") {
-			if row >= p.height-7 {
-				break
-			}
-			stage(row, line)
-			row++
-		}
-		row++
-		p.paintReaderField(stage, row, "> ", &plan.path, 1, true)
-		hint = "enter save · esc cancel"
-	default:
-		p.paintDetailText(plan.export.Markdown, stage)
-		hint = "c copy plan · d download markdown"
-		if p.canSavePlan() {
-			hint += " · s save to workspace"
-		}
-		if p.selectedPlanReceipt() != nil {
-			hint += " · r check receipt"
-		}
-		hint += " · esc back"
+		return facts
 	}
-	hints := strings.Split(ansi.Wordwrap(hint, max(1, p.textW), ""), "\n")
-	p.paintModalFooter(stage, hints...)
+	q.perform = func(*model) tea.Cmd {
+		item, _ := json.Marshal(selected)
+		destination, _ := json.Marshal(path.text())
+		cmd := p.startWorkControl(target, epoch, api.ReviewAction{Operation: "plan.save", Arguments: map[string]json.RawMessage{"detail": item, "path": destination}})
+		p.result(p.workNotice, p.workNoticeFailed)
+		return cmd
+	}
+	p.askInBar(q)
+}
+
+func (p *passageView) planKeys() string {
+	if p.detailProblem() != "" || p.detail.plan.export == nil {
+		return "esc back"
+	}
+	hint := "c copy · d download · esc back"
+	if p.canSavePlan() {
+		hint += " · s save to workspace"
+	}
+	if p.selectedPlanReceipt() != nil {
+		hint += " · r check receipt"
+	}
+	return hint
 }
 
 func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	detail, plan := p.detail, p.detail.plan
 	if !p.planCurrent() || plan.export == nil {
 		return false, nil
-	}
-	if plan.editing {
-		if input := plan.path.key(tea.Key(key)); input.handled {
-			return true, p.browser.fieldEffect(&plan.path, input)
-		}
-		switch key.String() {
-		case "esc":
-			plan.editing = false
-
-		case "ctrl+c":
-			if !plan.path.clear() {
-				plan.editing = false
-			}
-		case "enter":
-			path := strings.TrimSpace(plan.path.text())
-			if path == "" {
-				p.fail("enter a relative workspace path")
-				return true, nil
-			}
-			if !p.canSavePlan() {
-				p.fail("save unavailable in this workspace")
-				return true, nil
-			}
-			if p.local.WorkReceipt != nil || p.workBusy {
-				p.fail("a control is pending · return to chat for check control result")
-				return true, nil
-			}
-			selected, _ := json.Marshal(plan.selected)
-			destination, _ := json.Marshal(path)
-			plan.editing = false
-			cmd := p.startWorkControl(*p.latest.Target, p.detail.epoch, api.ReviewAction{Operation: "plan.save", Arguments: map[string]json.RawMessage{"detail": selected, "path": destination}})
-			p.result(p.workNotice, p.workNoticeFailed)
-			return true, cmd
-		}
-		return true, nil
 	}
 	switch key.String() {
 	case "c":
@@ -175,11 +126,7 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 				p.fail("a control is pending · return to chat for check control result")
 				return true, nil
 			}
-			plan.editing = true
-			if plan.path.text() == "" {
-				plan.path = readerQuery(plan.export.Filename, 4096)
-			}
-
+			p.askPlanSave()
 		}
 		return true, nil
 	case "r":

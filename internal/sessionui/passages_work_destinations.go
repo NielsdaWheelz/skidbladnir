@@ -65,13 +65,13 @@ func (p *passageView) visitWork(visit passageWorkVisit) tea.Cmd {
 			if visit.request != "" {
 				for _, request := range p.latest.Awaiting.Requests {
 					if request.Handle == visit.request {
-						p.readerFocus = readerFocus{focus: passagePending, item: pendingID{kind: pendingRequest, id: request.Handle}}
+						p.readerFocus = readerFocus{focus: passagePending, item: p.pendingID(pendingRequest, request.Handle)}
 						return nil
 					}
 				}
 				for _, question := range p.latest.Awaiting.MessageQuestions {
 					if question.ID == visit.request {
-						p.readerFocus = readerFocus{focus: passagePending, item: pendingID{kind: pendingMessageQuestion, id: question.ID}}
+						p.readerFocus = readerFocus{focus: passagePending, item: p.pendingID(pendingMessageQuestion, question.ID)}
 						return nil
 					}
 				}
@@ -234,6 +234,10 @@ func (p *passageView) chooseControls() {
 }
 
 func (p *passageView) openOfferedAction(offer api.ReviewAvailableAction) tea.Cmd {
+	return p.openAction(offer, nil)
+}
+
+func (p *passageView) openAction(offer api.ReviewAvailableAction, setup func(*passageWorkConfirmation)) tea.Cmd {
 	p.workNotice = ""
 	if p.latest.Target == nil || !p.workScope(*p.latest.Target, p.latest.Epoch) ||
 		!slices.ContainsFunc(p.latest.AvailableActions, func(now api.ReviewAvailableAction) bool { return reflect.DeepEqual(now, offer) }) {
@@ -259,11 +263,18 @@ func (p *passageView) openOfferedAction(offer api.ReviewAvailableAction) tea.Cmd
 	if destination == "" {
 		return nil
 	}
+	c := &passageWorkConfirmation{target: *p.latest.Target, epoch: p.latest.Epoch, offer: offer}
+	if setup != nil {
+		setup(c)
+	}
+	if offer.Operation != "" && offer.Operation != "queue.edit" && !isMCPCallback(offer.Operation) {
+		p.askAction(c)
+		return nil
+	}
 	if p.work == nil || p.work.destination != destination || !p.workScope(p.work.target, p.work.epoch) {
 		p.work = p.newWorkPanel(destination)
 	}
-	p.work.id = offer.Target
-	p.work.confirm = &passageWorkConfirmation{target: *p.latest.Target, epoch: p.latest.Epoch, offer: offer}
+	p.work.id, p.work.confirm = offer.Target, c
 	if offer.Operation == "queue.edit" {
 		p.windowGeneration++
 		return p.readScoped(passageQueueEdit, "", nil, offer.Target)

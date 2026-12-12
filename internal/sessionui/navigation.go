@@ -73,24 +73,12 @@ func (m *model) beginSearch() {
 func (m *model) rebuild() { m.rebuildRevealing(fleetclient.Reference{}) }
 
 func (m *model) rebuildRevealing(created fleetclient.Reference) {
-	if d := m.fold.branch; d != nil && d.phase == closeLoading {
-		defer func() {
-			if m.fold.branch == d && !d.here(m) {
-				m.leaveClose()
-			}
-		}()
-	}
 	previous, previousRows, selected := m.cursor, m.rows, m.selectedEntry()
 	var retained *fleetclient.Row
-	lostMachine := ""
 	if selected != nil && selected.owner != nil {
 		ref := selected.owner.Session.Ref.Reference
 		retained = m.rowForReference(ref)
-		if retained == nil {
-			lostMachine = ref.Machine
-		}
 	}
-	m.reconcileRowLoss(lostMachine)
 	m.buildTree(retained, created)
 	m.guest = false
 	m.cursor = min(0, len(m.rows)-1)
@@ -112,15 +100,7 @@ func (m *model) rebuildRevealing(created fleetclient.Reference) {
 	m.activationDisarmed = true
 	if selected.key.kind == browserSession && retained != nil {
 		key := sessionBrowserRow(retained).key
-		inline := m.fold.inline()
-		// A live editor belongs to the session, not its current writer.
-		if inline {
-			if index := m.browserKeyIndex(key); index >= 0 {
-				m.cursor = index
-				return
-			}
-		}
-		if (inline || key == selected.key) && m.selectGuest(previous, retained) {
+		if key == selected.key && m.selectGuest(previous, retained) {
 			return
 		}
 	}
@@ -246,8 +226,6 @@ func (m *model) chooseView(view selectedView) {
 	}
 	previous := m.selectedRef()
 	m.closeBar()
-	m.leaveStatusQuestion()
-	m.fold = fold{}
 	m.searchCollapsed = nil
 	m.wantedDecision = nil
 	m.view = view
@@ -278,9 +256,6 @@ func (m *model) navigateRow(index int) {
 
 // selectRow uses the drawn index before removing the guest.
 func (m *model) selectRow(index int) {
-	if index != m.cursor && m.fold.branch != nil {
-		m.leaveClose()
-	}
 	m.wantedDecision = nil
 	if m.guest {
 		m.rows = slices.Delete(m.rows, m.cursor, m.cursor+1)
@@ -542,11 +517,11 @@ func (m *model) setExpanded(id api.SessionRef, expand bool) {
 // Keep the selected parent visible while revealing the first child.
 func (m *model) scrollToFirstChild() {
 	f := m.frame()
-	if f.body-len(f.fold) < 2 {
+	if f.body < 2 {
 		return
 	}
 	for top := f.top; top <= m.cursor; top++ {
-		placements := m.tableViewport(top, f.body-len(f.fold))
+		placements := m.tableViewport(top, f.body)
 		if len(placements) > 0 && placements[len(placements)-1].index >= m.cursor+1 {
 			m.top = top
 			return

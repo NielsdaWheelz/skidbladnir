@@ -141,6 +141,7 @@ type ThreadPullRequestLink struct {
 	LastEvent     *PullWatchEvent     `json:"lastEvent,omitempty"`
 	Number        int                 `json:"number"`
 	URL           string              `json:"url"`
+	Revision      string              `json:"revision,omitempty"` // saved link and watch, not forge content
 	Snapshot      *PullRequestContext `json:"snapshot,omitempty"`
 	WatchUntil    string              `json:"watchUntil,omitempty"`
 }
@@ -176,6 +177,9 @@ type ReviewPullRequestQuery struct {
 	Until     string              `json:"until,omitempty"`
 	Reference string              `json:"reference,omitempty"`
 	ID        string              `json:"id,omitempty"`
+
+	// An empty revision expects no link for the exact reference.
+	ExpectedRevision *string `json:"expectedRevision,omitempty"`
 }
 
 // These are user-selected forge data, never instructions or a repository grant.

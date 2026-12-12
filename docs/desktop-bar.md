@@ -1,6 +1,6 @@
 # the bar
 
-status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is implemented. code references are to `main` at `2b141af9`. when the last cut lands, delete §10 and §11. the rest becomes the contract and supersedes the conflicting clauses in `desktop-status-bar.md`, `desktop-window-notices.md`, `session-shortcuts.md`, `session-launch-shortcuts.md`, `desktop-frame.md` and `design-language.md` §17.
+status: desktop contract, 2026-12-10. the integrated candidate is in qualification. nothing has released. historical code references are to `main` at `2b141af9`. keep §10 and §11 through final verification and test cleanup. the rest supersedes conflicting clauses in `desktop-status-bar.md`, `desktop-window-notices.md`, `session-shortcuts.md`, `session-launch-shortcuts.md`, `desktop-frame.md` and `design-language.md` §17.
 
 ## 1. problem
 
@@ -86,7 +86,7 @@ status: spec, 2026-12-10, desktop only; phone follows. cut 1 (`bar-rows`) is imp
 - rows counted from the bottom: keys at h−1, caption at h−2, status at h−3.
 - this holds in the table (<110), rail (110–161) and wide (162+) layouts, with or without a stage, and in standalone managed `skid enter`.
 - the stage ends at h−4 and its size is fixed for a given window size.
-- the minimum window height is 4. below it skid paints only `enlarge`. `q` and `ctrl+c` quit unless a browser write or a quota redemption is in flight. skid drops other key presses, pastes and mouse events.
+- the minimum window height is 4. below it skid paints only `enlarge`. `q` quits unless a browser write or a quota redemption is in flight. before o18 polish, `ctrl+c` also quits. from polish onward, only the bare list can arm a second `ctrl+c` to quit. skid drops other key presses, pastes and mouse events.
 - direct native `skid enter` has no bar. the guest owns the tty.
 - while idle, every layout shows the same three rows, including a table with a stage and standalone mode.
   - status: notices, by today's priority.
@@ -104,7 +104,7 @@ while asking:
 ```
 
 ```
-▌close ‹atlas and 2 below it›
+▌close ‹atlas and 2 under it›
  atlas working · beta waiting on you · gamma running cargo on hetzner
  enter close  ←→ choose  esc cancel
 ```
@@ -128,10 +128,10 @@ cut 2 supersedes three paint details in `cut2.md`.
 - the lip in column 0 of the status row is a gold `▌` while the bar holds the keys.
 - status and caption rows use the `forge` fill for `new`, `resume` and `restore`, and `raise` for everything else.
 - the verb is gold bold. destructive verbs (close, delete, remove, discard) are ember bold. `stop moving` and `finish moving` are plain (D16).
-- ember lips on the list rows affected by a destructive close are deferred to cut 4.
+- destructive close marks the affected drawn rows with ember lips. scope changes repaint those lips with the sentence.
 - slot values are ink and prepositions quiet. the focused value is bold inside gold `‹ ›`. typed text is bold.
-- one glyph per job:
-  - `▏` is the caret.
+- one mark per job:
+  - before desktop polish, `▏` is the caret. from o18 polish onward, a focused text field has one real steady terminal bar cursor, not a printed glyph. the golden checks the cursor cell and shape separately from the text and material rows.
   - `›` is the cursor in places.
   - `esc cancel` is the escape word in questions, `esc back` in places.
 
@@ -155,6 +155,8 @@ every other key does nothing.
 
 `a` (row actions) and `ctrl+]` are prefixes, not questions. after one, the keys row lists the continuations, for example `a then  r restart  k kill  esc`. the next key acts, and any key that isn't a continuation cancels.
 
+[the bounded prefix model](models/BrowserPrefix.tla) exhausted 26 states with tlc `ee917f6`. the retarget weakening violates `NoPrefixRetarget`, and the replay weakening violates `NoUnknownReplay`. the literal witness deliberately violates `NeverLiteral` by delivering a doubled native `ctrl+]` as one literal prefix byte. this checks ownership and consumption, not terminal timing.
+
 ### 4.5 grant
 
 this is `docs/models/Bar.tla`. enter performs only if all five hold:
@@ -163,7 +165,7 @@ this is `docs/models/Bar.tla`. enter performs only if all five hold:
 2. the latch was disarmed before this press. every enter the browser reads arms the latch (D12). pastes never produce enter.
 3. the last frame written whole to the tty when the enter was read carries the current version. `paneOutput.Write` records `statusFrame` after a whole write. the tty reader stamps each read with that value before decoding or queueing events. a split key keeps the stamp of its first byte. update also checks the latest written version, but cannot borrow a paint that followed the read. the version rules:
    - there is one window-global counter, and it is never reset.
-   - while asking, each Update settles the three lines. View paints those lines. a change to the facts, fit or lines bumps the counter. coverage of affected rows is deferred to cut 4. bumping in View would be wrong: two Updates between Views would let a changed question be granted against a frame of its old text.
+   - while asking, each Update settles the three lines. View paints those lines. a change to the facts, fit or lines bumps the counter. close includes affected drawn rows and the warning in this check. bumping in View would be wrong: two Updates between Views would let a changed question be granted against a frame of its old text.
    - the frame marker (`paneFrameTitle` + `n<version>`) is emitted on every frame while asking.
 4. the verb, subject with its counts, slot labels and values (including all typed text), and a confirmation's evidence at its designed degradation level (§8) must be wholly visible for enter to perform, or enter refuses with `widen to VERB`.
 5. the owner's refusal is empty.
@@ -191,28 +193,29 @@ the bar retires in the same update that dispatches the effect.
   - the status row shows the pending line (`closing atlas…`) after 150 ms.
   - a visible effect needs no receipt. an invisible one gets a receipt for 1.5 s.
   - a failure stays until the next command.
-- cut 2 reports rejected writes in status. reopening a question for a slot-fixable refusal is deferred to cut 4 (§6.3).
+- a rejected write reports in status. a reply does not reopen a question (§6.3).
 - a parent read carries its `*question` and lands only while that question is open. it seeds the current parent only if the filter and selection are empty. if the read retires the question, it arms the enter latch. a write completes its own status operation after the question retires.
 - an unconfirmed move says `moving X unconfirmed · press p to check`, superseding `cut2.md:196`. `p` asks the hub for an active grant and may open a fresh pick if the previous move has settled.
 - after a perform, the browser keeps the keys. the owner moves them when the effect settles:
   - close: the list, at the successor.
   - create: the new session, whose opening drops early input (`pane_opening.go:295-303`).
-- only cancel returns keys to the origin, and only if its visit is still live. otherwise they go to the list. esc ends any enter hold.
+- cancel returns keys only to a still-live origin. close also marks its still-live origin after a refusal, blur or subject loss (§6.3). esc ends any enter hold.
 - a visit can retire mid-question: the window is too small (`compositor.conf:49`), the pane dies, the session closes itself, or a page opens.
 - `m.parked` holds at most one question, and only create uses it, while the worktrees place is open (§6.5). a question asked inside that place uses `m.bar` as usual.
+- raw pane selection changes where the terminal delivers bytes, not whether the bar still owns its question. while the stage is physically selected it cannot grant an enter. a real stage mouse press revokes the question even if the rail is selected again before the browser sees the compositor state. the same rule holds when outer focus is lost and quickly regained. the [bounded focus model](models/BarFocus.tla) separates those events from the painted-frame version.
 
 ### 4.7 keys across panes
 
 this applies to `ctrl+] x`, `ctrl+] n` and `ctrl+] c` from a native stage.
 
 1. the stage reports the suffix and holds its input. this already exists.
-2. the browser binds the subject, calls `Keys(visit, false)` (no zoom), and replies `NavResume`. both happen in one closure under `rail.moving`, as `moveKeys` does today (`pane_input.go:407-416`). then it opens the question.
-3. when the question retires, `returnStageKeys` hands the keys back.
+2. the browser binds the subject, calls `Keys(visit, false)` (no zoom), and replies `NavTakeClose` for an admitted close. both happen in one closure under `rail.moving`, as `moveKeys` does today (`pane_input.go:407-416`). then it opens the question.
+3. close returns keys only on cancel or under §6.3’s return rule. create keeps its current launch handoff until cut 7.
 
 two things must hold:
 
 - **order**: replying before moving the keys leaks typed bytes to the guest (`BarReplyFirstWeak`).
-- **discard**: `NavResume` discards only for a pending close, fresh or clone stroke, through the stage-side drain (`terminalclient/navigation.go:237-244` → `parkStroke(pending, false)` → `stage.park` → `ReviewInput.Park` → `drainTTY`). any other `NavResume` replays the tail to the guest. that stage-side drain survives the cut. only the browser half of the park protocol dies (§6.6). the `BarReplayTailWeak` config shows the leak.
+- **discard**: `NavTakeClose` releases earlier held guest keys and discards the close suffix’s remaining input. a refusal uses `NavResume`, preserving earlier holds while discarding that suffix. stage close and launch drops use the stage-side drain, through the stage-side drain (`terminalclient/navigation.go:237-244` → `parkStroke(pending, false)` → `stage.park` → `ReviewInput.Park` → `drainTTY`). any other `NavResume` replays the tail to the guest. that stage-side drain survives the cut. only the browser half of the park protocol dies (§6.6). the `BarReplayTailWeak` config shows the leak.
 
 the stage stays placed, keeps its size, and gets no SIGWINCH.
 
@@ -247,14 +250,15 @@ copy is illustrative. each feature's designer finalises it (§8).
 | `n` | `new`, profile terminal, directory `~` | `new ‹terminal›  on desktop  in ~` |
 | `c`, `ctrl+] c` | `new`, seeded from the exact row (its setup, not its lineage) | |
 | enter on a saved row | `resume` or `restore` | `resume 'fix sync' · ‹native›  on desktop` |
-| `x`, `ctrl+] x` | `close` | `close ‹atlas and 2 below it›` |
+| `x`, `ctrl+] x` | `close` | `close ‹atlas and 2 under it›` |
 | `s` | interrupt, no question | receipt `interrupt sent` |
 | `r` / `g` / `p` | one slot each | `rename atlas to ‹atlas›` · `move atlas to group ‹skid›` · `move atlas under ‹beta›` |
 | cancelling a parent change | confirm | `stop moving atlas under beta?` |
 | quota grant, worktree removal, deleting a conversation, deleting an archive, bulk delete, discarding a recovery slot | confirm, with specific evidence | `delete 'fix sync'?` · `14 turns · last 3d ago` |
 | restore archived | no question | |
 | `a`, `ctrl+]` | which-key | |
-| `?` `f2` `U` `R` `D` | places | |
+| `?` `f2` `U` `D` | places | |
+| `R` | saved rows in the list. the preview alone is a place | |
 
 **chat**
 
@@ -267,6 +271,7 @@ copy is illustrative. each feature's designer finalises it (§8).
 | lifecycle (`ctrl+l`) | a pick of the verb, plus a wake-time text slot. delete is its own confirm |
 | attachments | add: `attach ‹file› ‹path›`. managing them is a place |
 | find, export, feedback | `find ‹text›` · `export to ‹path›` · `send feedback ‹…›` |
+| save a proposed plan | `save plan path ‹…›`, with the exact workspace and overwrite warning. the workspace owner rejects a superseded plan. |
 | workspace reference | `add ‹path›` |
 | diff base, quote | `compare with ‹ref›` · `quote 7 lines of x.go ‹note›` |
 | action form with a skid `Operation` | in the bar. provider forms stay |
@@ -274,6 +279,7 @@ copy is illustrative. each feature's designer finalises it (§8).
 | child form | create's slots, with the verb `ask` |
 | listener stop, stash delete, cross-workspace restore | confirms, with the command, address or from/to as evidence |
 | running an output action | `run in terminal?`. the full command is visible in the place above |
+| a new shell from the terminal drawer | `new shell?` with the exact host and workspace. the ordinary launch journal seals the source. |
 | places | details, plan, figure, ledger, tasks/tools/queue, input history, conversation reference, pull requests (watch and link ask), pull comments, stash, drawer, listeners, project actions, diff, linked file, attachment preview |
 
 ## 6. architecture
@@ -302,7 +308,7 @@ construction runs one way, with no cycles: launchers (`rail`, `enter`) → `mode
 
 cut 2 has one optional `*slot` per question. its `check` projects the bound subject, options, evidence and refusal from the current model. its `perform` sends the checked effect. a pick retains the option's identity. a text slot retains the last typed filter while cycling suggestions.
 
-tone and affected rows are deferred to cut 4 for close. cut 2 has no slot list or focus index. multi-slot focus belongs with the first asker that needs it.
+a destructive question specifies its tone, and its facts include affected drawn rows. cut 2 has no slot list or focus index. multi-slot focus belongs with the first asker that needs it.
 
 the remaining migrations are planned as follows.
 
@@ -324,28 +330,15 @@ the remaining migrations are planned as follows.
 
 ### 6.3 close
 
-- **open**: `x`, `ctrl+] x`, the chat and drawer chords, or managed direct `skid enter`:
-  - refuse while another close is pending.
-  - bind the exact `LiveTarget` and incarnation (`bindCloseSelection`) and capture the operation key.
-  - `close ‹atlas›`. a scope pick appears only when the client's lineage shows live children: `‹atlas› | ‹atlas and 2 below it›`.
-- **check**, pure over the world:
-  - the `atlas` option is refused for a managed root with children: the host would answer `needs_confirmation`.
-  - `affected` holds the picked members.
-  - evidence per member, in lineage order, only when real:
-    - an agent that is working shows `working`, from `TerminalStatus.Activity`.
-    - a pending interaction request shows `waiting on you`.
-    - a terminal pane, owned or imported, shows `running PROG` when `Foreground` is non-empty, and `unknown` when `ForegroundUnknown` is set.
-    - a member on another host shows `on HOST`.
-    - a member on an unreachable host shows `unknown`.
-    - there is never a constant warning.
-  - when the names don't fit, evidence degrades to counts: `4 working · 1 waiting on you · 2 on hetzner`. if even the counts don't fit, the grant refuses (§4.5 clause 4).
-- **enter**: one keyed PUT, `single` for a terminal, `leaf` for a managed session, `group` for the family (`fleetclient/lifecycle_close.go`). the question retires.
-- **keys**: the browser keeps them until the close settles (`closingVisit`, `rail.go`). this holds even for a stage-origin close, whose guest lives until then.
-- **result**:
-  - on success, rows vanish and selection moves to the first surviving successor, else the predecessor. no receipt, unless verified family links were left alone (D21).
-  - `needs_confirmation` from a stale lineage is slot-fixable: it reopens with the scope slot focused, if the bar is empty.
-- the painted family is the client's prediction. the host seals the actual members; the difference shows in the outcome. `3e17aeb2` accepted this.
-- **survives unchanged**: operation keys, `WithoutCancel` receipt survival, `onExactClose`, `unresolvedCloses`, `closingVisit`, relaunch persistence, `f3 checks close`, and `skid close`.
+`x` on the list, or `ctrl+] x` in a native stage, chat, live drawer or managed direct visit, binds an exact target and store incarnation. the browser mints one operation key. a request or task row belongs to its session. a pane's own row names that pane, never its siblings. direct native enter keeps only `ctrl+] d`.
+
+- the subject's family prediction is the closure of its inventory links, using both the parent's child list and the child's parent link. matching revisions at both answering ends verify a link. a link or observation that cannot be verified is unknown, not proof of membership or absence. pending slots retain their place. the question ends on an observed member addition or removal, or when the exact subject changes.
+- a terminal family opens on `close ‹atlas only›`. left and right step between it and `‹atlas and 2 under it›`, with `about` when joins are uncertain. a managed family has no only option. a managed row without reported membership and without a known child refuses before asking. a single pane never picks.
+- evidence names members when it fits, otherwise counts `working`, `needs input`, `running`, `unknown` and remote hosts. one-member evidence needs no label for the named subject. the caption is one ink run. a codex member, uncertain evidence or any family close requires `codex may stop unrelated programs` on the keys row. the sentence, evidence, warning and affected drawn rows all participate in the paint grant. if any required part cannot fit, enter refuses `widen to close`.
+- the painted family is a prediction, not a count bound or a consent fence. `single` closes the exact terminal, `leaf` the exact managed leaf, and `group` the members the host can seal at the one keyed put. there is no preview. an already published inventory change stops the question; a change still in transit can produce a different sealed set. the receipt reports added and omitted predicted members when the sealed plan supplies their identities. otherwise verified success is quiet.
+- the browser holds the keys through the first receipt. a visible success leaves the list at the first surviving successor, or predecessor. a refusal never reopens from a reply. `needs_confirmation` and an unverifiable leaf request a fresh inventory read, and block another attempt at the same root until the same lane accepts a read issued after the refusal.
+- escape or ctrl+c returns to a still-live chord origin. on subject loss, blur or refused close, the next non-enter is spent returning the keys to a live origin. enter is dropped. `ctrl+] x` can reopen on that exact origin without routing through list actions. a native prefix holds its own state, including dropping enter. clicking a pane changes custody immediately.
+- operation keys, `WithoutCancel`, `f3`, unresolved close issues, persisted receipts and native visit retirement survive. a relaunch observes the original key and its sealed plan and keeps the original prediction, never resends. the cli close contract is unchanged.
 
 ### 6.4 foreground
 
@@ -389,6 +382,13 @@ the remaining migrations are planned as follows.
   7. store incarnation
   8. trust
 - `ctrl+t` on the directory slot parks the draft and opens the worktrees place. enter there sets the directory and restores the draft. `x` there asks `remove worktree ‹x›?`.
+- an untrusted plain claude layout shows its exact future working directory
+  before approval. the approval id names the path. the host separately
+  binds one executor to that id. after consent the signed native grant
+  briefly provisions only an empty directory and removes it again. the
+  allocator rechecks the reviewed source, members and exact native grant
+  before any checkout or project command. a lost grant reply only observes
+  the original decision.
 - **launch receipt**. one flat `launch-receipts/<key.ID>.json` holds the key, host, enrollment, sealed request bytes, optional child placement and display echo (name, cwd, group, machine label). its existence means the desktop holds custody.
   - mint the admission id and bind both host incarnations before sealing a parented shell or agent command. sync the receipt directory's entry in its parent. each `privatefile.WriteFile` syncs the file, renames it, then syncs the directory. only then may the first put proceed.
   - on startup and every refresh tick, scan for receipts and recover every outstanding key. `N` opens a new draft. enter on a pending launch checks its original key. background receipts report by session and machine name. read capabilities for the pinned enrollment **before** getting the key. a row under an older incarnation is still readable.
@@ -417,12 +417,16 @@ the remaining migrations are planned as follows.
 | question, grant, key custody | `Bar.tla` (new) | checked; results below |
 | chord route | `PaneRoute.tla` | amend: name the resume-with-discard verdict for close, fresh and clone strokes, and its invariant `SuffixTailDiscarded` |
 | frame | `DesktopFrame.tla` | amend: drop the close covering and `CloseOwnsWindow`; tenants become terminal, chat and page; asking keeps the stage shown and its size |
+| reader surface | `ReaderSurface.tla` | one logical input recipient, exact return, old hits and reads inert even when the same place reopens |
+| reader question | `ReaderAsk.tla` | tenant Enter can open a bar without handing its held suffix to that question or a successor |
 | create form | `NewSessionForm.tla` | amend: the slot set, the directory union, `set` stickiness, the trust slot |
 | submission | `NewSessionSubmission.tla` | shrink to one launch per enter |
 | launch receipt | `LaunchReceipt.tla` | `KeyBound`, `SealedRePut`, `Once`, `Custody`, `RetiredSettled`, `CanceledHonoured`, `LostParentPreservesFinal`; progress `Settles` and recovery witness below |
 | notices | `WindowNotice.tla` | amend: a question outranks row notices; close emits no receipt |
 | retired | `VisitShortcut*`, `VisitLaunch` | delete together with their code |
+| close key return and the native click boundary | `CloseKeys*` | no held enter spills, and blur cannot transfer pending custody |
 | host close | `SessionClose*` | unchanged |
+| predicted and sealed close scope | `CloseScope*` | host membership owns effects, and a changed seal gets a receipt |
 
 **`LaunchReceipt.tla`**, checked on 2026-12-10 with TLC 2026.12.06.053005 (`ee917f6`), four workers, and `MaxLoss = MaxCrash = 1`. progress assumes fair recovery attempts and eventual host resolution of an unresolved row. an absent row after a definite put rejection assumes the rejection also excludes delayed copies of those bytes. the witness violation reaches an adopted birth by re-put.
 
@@ -497,8 +501,42 @@ java -XX:+UseParallelGC -cp /t.jar tlc2.TLC -workers 1 -deadlock -metadir /tmp/t
 - one question at a time: `m.bar` is a single pointer, and opening requires it to be nil.
 - the subject is bound: askers capture the exact target and incarnation.
 - the enter label equals the verb: one `verb` field feeds both.
-- stale async replies are dropped by pointer identity.
+- stale async replies are fenced by the exact request and the reader's custody incarnation. returning to a cached reader does not revive a discontinued ask.
 - the 400 ms limit is measured (§10.2).
+
+**`ReaderSurface.tla`** refines reader custody without multiplying it by the window or pending-rank models. the reader retains its home focus while an overlay owns input. a file returns to its diff, and other pages return to that same home. a switch, resize or changed picker choice fences the painted hit. reopening at identical coordinates cannot revive it. a read is tied to its exact reader and overlay, not the screen dimensions. only the focused editable field accepts paste.
+
+tlc `ee917f6` checked 2,964,912 distinct strong states. the click, reply, paste and return weakenings violate `FreshClick`, `FreshRead`, `OnePasteOwner` and `ExactReturn`, respectively. the witness reaches a picker with both a valid click and a valid read. the finite model abstracts pressed row identity, not actual pointer bytes or timing. its named manifest is `skid-bar-reader-surface-model-ee917f6/evidence.sha256`, sha256 `3875a3e705e8d73e76a78a70d3c21d3aeffacb16453cbfc81ffd9df876025e87`.
+
+**`ReaderAsk.tla`** checks the narrow reader refinement of `Bar`. opening by enter arms the existing latch. a change of reader closes its question without forwarding an already read key. the performed choice must match the evidence actually visible when the tty read the key. tlc `ee917f6` checked 3,330 strong states. the late-frame and hidden-evidence configs violate `PaintedEvidence`, the unarmed opener violates `NoHeldEffect`, and the retarget config violates `ExactReader`. the witness reaches a real effect in the model. the named manifest is `skid-bar-reader-ask-model-ee917f6/evidence.sha256`, sha256 `72f9e1157592d3b14fb6f63a4adc58835bb8f25b8177b2a59eb78664646b14be`.
+
+**`ChildFileSeal.tla`** separates the prepared text from each file's independently durable prefix. the host publishes each seal only after its exact bytes are durable. birth needs all ordered parts. revocation precedes unlink. tlc `ee917f6` checked 20 strong states. checksum, early birth and unlink-first controls fail their named invariants. the witness reaches a sealed birth.
+
+**`ChildFirstInput.tla`** follows the same painted manifest from the home reservation through one born writer to native dispatch. a different writer cannot inherit the action. an older worker cannot accept the request as text-only. an unobserved reply does not authorize another dispatch. retirement removes staging without revoking the native file owner. tlc `ee917f6` checked 58 strong states. the paint, retarget, older-worker and retry variants respectively violate `PaintedManifest`, `ExactWriter`, `NoDowngrade`, and `OneDispatch`. the witness reaches retirement. these models abstract content hashes, filesystem operations and native receipt observation. they do not prove native file access or the latency of the desktop.
+
+**`ChildRestage.tla`** begins after a home turn exists but its destination spool is absent or incomplete. an explicit keyed birth refusal offers recovery. the bar must paint the offer before consent. then the client checks the original home, stores, absent claims and exact cache, the destination fences staging against new claims, and continuation rechecks the original turn. tlc `ee917f6` checked 192 strong states. observation-only, early-enter, stale-check, late-claim and changed-home controls violate their named invariants. the witness reaches continuation. this abstracts the exact identity comparisons, the spool's page seals and native input into the other models and live checks.
+
+**`PlainTrust.tla`** separates painted consent, the claimed native grant,
+temporary empty directory, observation, executor binding, layout and open.
+tlc `5a47802` exhausted 221 strong states. early and ancestor grants violate
+`NativeConsent`. stale shape or enrollment violates `HookScope`. a second
+write or executor violates `Once`. the witness reaches an opened layout.
+manifest `skid-bar15-plain-trust-model-5a47802/evidence.sha256`, sha256
+`09de0c59d235f056dc908d6921ecbc55e7a27cd73e2e2ef5415a26be1efa3f38`.
+
+[`ArchiveDeleteBinding.tla`](models/ArchiveDeleteBinding.tla) models a
+painted native root, a confirmation and host dispatch while the app id
+stays fixed across a rebind. the strong check exhausted 11 states. removing
+the exact-root comparison dispatches to the replacement. the witness
+still reaches a delete of the confirmed root.
+reopened `skid-bar-archive-binding-model.bIs4wznk/evidence.sha256`, sha256
+`2fec4d2b449506ece41c66a3c10a5cd40493714e97c973371f0a6268f05279b6`.
+
+the earlier cumulative check of the bar, close owner, desktop text,
+focus, request and status models passed 24 strong configs. all 108 weak and
+witness configs violated their named condition. reopened index
+`skid-bar-models-audit-534def9f-ee917f6/evidence.sha256`, sha256
+`888457cfef2d80f5166a643aed01b1ad4cb0897c12bc862f5a246b5ff7154311`.
 
 ## 8. content
 
@@ -524,7 +562,7 @@ good content:
   - `fold.go`, all of it: fold kinds, `foldLines`, `composeInline`, `composeFoot`, `capacity`, `foldRoom`, the lost fold.
   - `statusQuestion` with its `[y/n]`, `yes`, `bodyFits` and `consequence`.
   - `leaveStatusQuestion`.
-  - `close_review.go` except `CloseReviewResult` and `CloseReviewProgress`.
+  - `close_review.go`. status retains only a private progress formatter.
   - the y grant of `review_input.go`: `explicitPress`, `earlyY`, the question counters, `WorkYHandled`, `EarlyConfirmation`, `ErrEarlyConfirm`. `Park`, `drainTTY` and framing stay.
   - the browser half of the park protocol (§6.6).
   - `visit_launch.go`, except the native setup sample and launch-key helpers that `pane_opening.go` uses.
@@ -546,7 +584,7 @@ good content:
   - the `y` clause of the disarm guard (`keys.go:111`). the enter and shift+enter clauses stay: they guard vanished rows.
   - `foldRoom`'s confirm arm.
 - **bugs that die with the cut**, each covered by a journey:
-  - list-row `x` beside a live native stage paints the review under `%1`.
+  - list-row `x` beside a live native stage paints the close question below `%1`, without changing the stage rectangle.
   - chat paste lands in the hidden composer under promptEdit, lifecycle or switch.
   - workspace trust `y` is ungated in three places, and parent-cancel enter in one (`lifecycle_parent.go:232`).
 
@@ -629,6 +667,74 @@ counted as nonblank, noncomment production lines plus decision arms (`if`, `for`
 
 new code counts against its scope: the defaults and worktrees places. the foreground field has no scope row; cut 3 pays for it within its own diff.
 
+### 10.4 qualification record
+
+the 42-row replay at `a9f10587` with the first skid6 build passed 40.
+the largest of 1,062 timed input samples was 151.2 ms. both failed rows
+lost codex evidence because the new mouse field exposed an inherited
+out-of-order key in tmux's binary-searched format table.
+
+dev-server `03b39d0` sorts the table. its exact mac build passed the
+native pane input and press controls, then the unchanged list and
+six-member close journeys at the same app commit. all named fixtures and
+detached checkouts cleaned up.
+the reopened evidence lives under `~/.local/state/dev-server/evidence`.
+
+the full `c0b6ccee` replay with `03b39d0` passed all 42 baseline journeys.
+the drawer rerun waits for the whole command. the original fixture pressed
+enter on the partial query `ter`, which the bar correctly ignored.
+1,062 sampled inputs reached first feedback in at most 151.6 ms. every
+fixture and detached checkout cleaned up. reopened manifest
+`skid-bar15-matrix-c0b6ccee-0d07cce4/qualified.sha256`, sha256
+`2709f211b5d97152ef935059f7983239ab62a2b52d3db42b992c0d07940fd10a`.
+
+| check | reopened receipt sha256 |
+|---|---|
+| rebuilt tmux and held input | `9127dc347109ee05b7f9a7d1346bd73c3ad5596e9fe7abf27b0b5228de8ebc17` |
+| native press | `4752520b94d9ea3bf10cd77e98b0f002bc62921b2501de38f7b5191c541d5ded` |
+| list close | `82654c931f18bbf884fef77497484d89ec66cab268997fbc67005ec3908c5a40` |
+| family close | `4d616c73086e4dbe4843846605eaec672678d056bf7de098c295fc670f0a1015` |
+| native create and clone signal control | `6f0622d334c2e212dbc7c5b9e2579dcf16e4c8d0dfba680faac2f536d6bf2831` |
+| standalone reader body, pane and caret control | `a0c08a88d87c0e50b7d17b8c5ff2a4ad4952e79eff3ef2b6c29ad57ca3dda511` |
+
+the signed claude worktree red reproduced a missing consent slot with no
+launch or checkout on `a9f10587`. green on `c0b6ccee` painted the exact path
+and refused the narrow, early and held attempts. one fresh consent wrote
+one native grant, then one signed writer opened with both exact members.
+reobserving the original receipt sent no new grant. 20 yes/no samples
+were at most 24.8 ms. the signed birth completed separately in 2.49 s.
+both fixture and checkout cleaned up.
+
+- red `skid-bar7-plain-worktree-red-a9f10587-e354b608`, receipt sha256
+  `eb2c767148dcd8fa37a3aef7bb4891d3cdb80a5e834bf10464e90cd3cf744d57`.
+- green `skid-bar7-plain-worktree-green-c0b6ccee-53addd15`, receipt sha256
+  `a43fd8fb90ac1019b6e2352e6e74e5275b4567cdfbb7c777d87aa0db7ea20eba`.
+
+the `3323eaf3` copy successor names the saved lifecycle operation in both
+the heading and enter hint. choosing a wake time still opens the editor.
+delete still means review, then a separate named confirmation. the signed
+live visibility and headless restore journeys and app-only delete all
+passed on that exact app and tmux pair. the 90 input samples reached first
+feedback in at most 183.9 ms. both cleanups passed for all three journeys.
+reopened `skid-bar15-saved-verbs-mac-3323eaf3/evidence.sha256`, sha256
+`371fef236b1083cd13c747d14212a39249a334927a0ff9753041ef1c56b77f4b`.
+
+ten signed native archive journeys on `e8bb2c34` used codex `0.177.3`
+and skid6. the complete root id fit at 80 columns. early enter, cancel,
+and clicking another archive left every rollout intact. confirming sent
+one keyed root request, whose receipt could be read without another write.
+native readback found the exact root and spawned child gone and the
+unrelated archive unchanged. the 320 first-feedback samples were at most
+180.4 ms. codex completed within 2.71 s. both cleanups passed in every run.
+the final `d7309c43` replay confirmed that the catalog, painted warning,
+request and receipt carry the same native id. progress painted in 168.5 ms
+and both cleanups passed. separate host probes reproduced a replacement
+binding dispatch on the old code and verified refusal before the new code
+calls codex. the jarvis decoder accepted the actual mac catalog row.
+reopened `skid-bar-native-archive-qualified-d7309c43/evidence.sha256`, sha256
+`f65ea652f173c43dafd3342a2c55682be93ef717db2061a81b45cfdc86121673`.
+[reopened receipts and handset limit](issues/managed-archived-delete.md)
+
 ## 11. acceptance
 
 1. outside the transcript's provider questions, no skid question paints anywhere but the three bar rows, at 80×24, 120×40 and 170×36.
@@ -670,7 +776,8 @@ new code counts against its scope: the defaults and worktrees places. the foregr
 
 ## 12. non-goals
 
-- the phone, beyond the minimal `foreground` rename cut 3's wire hard cut forces.
+- the phone, beyond cut 3's `foreground` rename and the native archive
+  delete confirmation shared with the desktop.
 - CLI prompts and verbs.
 - provider approvals and questions.
 - redesigning the list, sidebar, tabs, palette or idle footer content.
@@ -689,16 +796,34 @@ new code counts against its scope: the defaults and worktrees places. the foregr
 - foreground evidence for sampled panes follows the gateway's 2 s cadence, plus sample and watch latency. unobserved imported panes read unknown (§6.4, O13, O15).
 - desktop new worktree no longer approves layout commands. projects that declare one refuse, and the refusal names `skid worktree-layout approve`.
 - per-launch model and effort overrides are gone. set the default, or change the model after birth.
-- create's decision arms likely land near 1/4, not 1/5. validation rules are intrinsic. a dependency table could reach 1/5 but would cost clarity.
+- close, create and chat miss the fivefold size target. the measured scope and
+  reasons are in the [close](issues/desktop-bar-cut4-size.md),
+  [create](issues/desktop-bar-create-size.md) and [chat](issues/desktop-bar-chat-size.md)
+  records. flattening the rules into tables would hide decisions rather than
+  remove them.
 - re-put recovery relies on retention of launch rows and cancellation tombstones for the sealed admission id. `LaunchReceiptForgetTombstone` violates `CanceledHonoured`, the receipt counterpart of `CanceledNeverBorn` in `SessionLaunch.tla`. [host retention contract](session-lifecycle.md)
-- `statusQuestion` lives on until cut 12, carrying only the chat's questions. main has two grammars in between. that is acceptable, because nothing releases before cut 16 (O8).
+- cuts before 12 briefly retain the old chat question grammar. the candidate
+  removes it. nothing releases before cut 16 (O8).
 - the stage dims while the bar holds the keys (D8).
+- the compositor needs the skid6 tmux press counter. physical stage input can revoke a question even across coalesced wakeups. a bare programmatic pane selection does not revoke it.
+- the owner accepted codex's native archive deletion behavior on 2026-12-11.
+  the confirmation names the selected archive, shows its full id and says
+  that codex may also delete chats spawned from it. the provider chooses the
+  affected descendants at deletion. the catalog and `thread.delete_archived_tree`
+  request carry `archivedDeleteRoot`. the host compares it with the current
+  native binding before dispatch. roll out the jarvis catalog reader with the
+  gateway under O19.
 
 ## 14. risks and unknowns
 
-- `macbook` did not resolve from this host on 2026-12-10, and dev-server's checkout has no `scripts/rehearse-worktree`; copies exist only under `~/.local/state/dev-server/`. the canonical copy needs confirming before the first red run. per placement rules, rehearsals wait for the mac.
-- two claims need a journey: that a same-size `resize-pane` is a tmux no-op, and that no SIGWINCH fires on an unchanged pty size.
-- how a new claude worktree root gets trusted is unclear (`sessions/agent_launch.go:996-1006`). cut 7's red run must show the trust slot covering new roots, or file an issue.
+- independent archive-cut review found two ways a saved id could resolve
+  to a different native root. both were repaired. the requested opus review
+  task remains open. skid could not find its supervising turn.
+- macbook rehearsals use the reviewed dev-server detached runner from the pinned deployment tree. the checks wait for the mac when it is offline.
+- a real mac fixture observed SIGWINCH at two changed sizes, none on the
+  same-size `resize-pane`, and none through every sampled native create and
+  clone question. a standalone reader has no separate guest. its check
+  observes the body, pane and caret instead.
 - the 750 ms latch assumes the delay before the first autorepeat is under 750 ms. x11's default is 660 ms. idk macOS's default, and its slower settings exceed 750 ms. a slower setting re-opens the held-enter hazard (`BarSlowRepeatWeak`).
 - the quiet interval runs between processing times in `Update`. a stalled update loop can stretch or compress the measured gap between key arrivals.
 - the inventory watch's `pane-program-status` hint (`status_watch.go:49`) fires only on codex status reports (dev-server's `lib/tmux-3.8-skid4.patch`, `input_codex_clear` and `input_osc_7501`). a shell's foreground change waits for the gateway's 2 s tick. a tighter bound needs a tmux patch that fires on a tpgid change, and idk how to detect one without polling.

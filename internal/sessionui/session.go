@@ -68,7 +68,6 @@ type model struct {
 	readingLaunches       bool
 	launchReadReports     map[string]bool // true once the path was reported invalid
 	launchLocks           context.Context
-	launchVisit           *visitLaunch
 	directNext            api.LiveTarget
 	directNotice          string
 	recapFocus            *desktopReviewFocus
@@ -87,8 +86,8 @@ type model struct {
 	browserNavigated      bool // preserve deliberate selection as the initial inventories arrive
 	guest                 bool
 	busy                  bool
-	closing               *branchDialog // submitted proposal, independent of the fold on screen
-	closeInput            *branchDialog
+	closing               *branchDialog // submitted proposal, independent of the question on screen
+	home                  closeReturn
 	inputTTY              *readerTerminal
 	width, height         int
 	status                windowStatus
@@ -99,14 +98,12 @@ type model struct {
 	barFrame              barFrame
 	screen                windowScreen
 	enterUntil            time.Time
-	fold                  fold
 	band                  bool
 	reveal                time.Time // start of the active reveal
 	now                   time.Time // shared by every projection of this update
 	revealGeneration      int
-	form                  createDraft
 	createRecall          createRecall
-	parkedCreates         []parkedCreate
+	parked                *question
 	worktreeRemoval       *worktreeRemoval
 	view                  selectedView
 	top                   int
@@ -130,7 +127,7 @@ type model struct {
 	managedViews          map[fleetclient.Reference]*passageView
 	shortcutOrigin        navBinding
 	nativePrefix          compositor.NavEvent
-	parkClose             *paneClosePark
+	rowPrefix             *rowAction
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
 	dismissedPrompts      map[api.ReviewThreadRef]string
 	compactionAnswers     map[api.ReviewThreadRef]compactionAnswer
@@ -177,7 +174,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m := &model{
 		ground: terminalGround(output),
 		ctx:    browserContext, client: client, inputTTY: tty,
-		rail:   rail{client: compositorClient, state: state, title: "skid"},
+		rail:   rail{client: compositorClient, state: state},
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(), zone: viewerZone(),
 	}
 	m.relaunch = browserRelaunch{current: release}
@@ -225,12 +222,7 @@ func (m *model) Init() tea.Cmd {
 		var reader tea.Cmd
 		if p := m.chat(); p != nil {
 			reader = p.Init()
-		} else if v := m.launchVisit; v != nil {
-			if v.status == "" {
-				reader = m.openVisitDraft(v)
-			} else {
-				reader = m.paintLaunchKeys(v)
-			}
+
 		}
 		return tea.Batch(opening, m.ground.probe(), reader, m.loadLaunches(), m.refresh(false), tick())
 	}
@@ -278,78 +270,109 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		m.rail.title = result.title
 		return m, m.updateTitle()
 	}
+
+	var reader readerQuestion
+	if p := m.chat(); p != nil {
+		if place := p.questionPlace(); place.current(m) {
+			reader = place
+		}
+	}
+
 	var enterFrame uint64
 	if enter, ok := message.(paintedEnter); ok {
 		message, enterFrame = enter.press, enter.frame
 	}
-	defer func() {
-		m.settleBar()
-		if m.height >= minimumHeight {
-			next = tea.Batch(next, m.status.wake(m.statusForeground()))
-		}
-	}()
-	m.now = time.Now()
 	switch input := message.(type) {
 	case tea.KeyPressMsg:
-		key := input.String()
-		if key != "ctrl+c" {
+		if input.String() != "ctrl+c" {
 			m.status.disarmCancel()
 		}
-		if !enterKey(key) {
-			m.enterUntil = time.Time{}
-		} else if m.keysOwner() != keysTenant {
-			held := m.now.Before(m.enterUntil)
-			m.enterUntil = m.now.Add(enterQuiet)
-			if held {
-				return m, nil
-			}
-		}
-	case tea.MouseClickMsg, tea.PasteMsg, tea.BlurMsg:
+	case tea.MouseClickMsg, tea.PasteMsg:
 		m.status.disarmCancel()
 	}
-	switch review := message.(type) {
-	case closeReviewAccepted:
-		m.acceptCloseReview(review)
-		return m, nil
-	case closeReviewFinished:
-		return m, m.finishCloseReview(review)
+	if m.rail.client == nil {
+		switch message.(type) {
+		case tea.BlurMsg:
+			m.blurred = true
+		case tea.FocusMsg:
+			m.blurred = false
+		}
 	}
-	if m.quotaDetails.pending != nil {
+	defer func() {
+		// Leaving and returning to a cached reader is still a new grant.
+		if reader.reader != nil && !reader.current(m) {
+			reader.reader.questionVisit++
+		}
+		if m.rowPrefix != nil && (m.keysOwner() != keysList || m.page() != nil || m.bar != nil) {
+			m.rowPrefix = nil
+		}
+		m.settleBar()
+		if q := m.bar; q != nil && q.create != nil {
+			draftID := q.create.id
+			command := m.prefetchCreateTrust()
+			if command != nil || draftID != q.create.id {
+				next = tea.Batch(next, command)
+				m.settleBar()
+			}
+		}
+		next = tea.Batch(next, m.status.wake(m.statusForeground()), m.updateTitle())
+	}()
+	m.now = time.Now()
+	if command, handled := m.rowActionInput(message); handled {
+		return m, command
+	}
+	if k, ok := message.(tea.KeyPressMsg); ok {
+		p, name := m.chat(), k.String()
+		if !enterKey(name) {
+			m.enterUntil = time.Time{}
+		} else {
+			before := m.bar
+			defer func() {
+				if m.bar != nil && m.bar != before {
+					m.enterUntil = m.now.Add(enterQuiet)
+				}
+			}()
+			if before != nil || m.keysOwner() != keysTenant || p != nil && p.focus == passagePending && name == "enter" || m.now.Before(m.enterUntil) {
+				held := m.now.Before(m.enterUntil)
+				m.enterUntil = m.now.Add(enterQuiet)
+				if held {
+					return m, nil
+				}
+			}
+		}
+	}
+
+	if m.closing != nil || m.quotaDetails.pending != nil {
 		switch message.(type) {
 		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg:
 			return m, nil
 		}
 	}
-	if m.closeInput != nil {
-		switch message.(type) {
-		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
-			return m, nil
-		}
+	if command, handled := m.savedPrefixInput(message); handled {
+		return m, command
 	}
-
-	if k, ok := message.(tea.KeyPressMsg); ok && !k.IsRepeat && k.Code == 'y' && k.Mod&^(tea.ModCapsLock|tea.ModNumLock) == 0 && m.inputTTY != nil &&
-		m.parkClose == nil && m.fold.branch == nil {
-		m.inputTTY.reviewInput.WorkYHandled()
-	}
-	if _, mouse := message.(tea.MouseMsg); mouse && (m.discardMouse || m.height < minimumHeight) {
-		m.discardMouse = false
+	if m.savedDetailInput(message) {
 		return m, nil
 	}
-	if m.status.updateClock(message, m.now) {
+	if command, handled := m.closeReturnInput(message); handled {
+		return m, command
+	}
+
+	if _, mouse := message.(tea.MouseMsg); mouse && (m.discardMouse || m.height < minimumHeight) {
+		m.discardMouse = false
 		return m, nil
 	}
 	if m.height < minimumHeight {
 		switch input := message.(type) {
 		case tea.KeyPressMsg:
-			if !m.busy {
-				switch input.String() {
-				case "q":
+			sending := m.quotaDetails.pending != nil
+			if key := input.String(); !m.busy && !sending {
+				if key == "q" {
 					return m, tea.Quit
-				case "ctrl+c":
-					if m.chat() == nil && m.bar == nil && m.fold.kind == foldNone &&
-						!m.sessionSearch.typing && !(m.view.kind == viewResume && m.savedBrowser.typing) {
-						return m, tea.Batch(m.quitOnCancel(), m.status.wake(nil))
-					}
+				}
+				if key == "ctrl+c" && m.tenant == nil && m.bar == nil && !m.sessionSearch.typing && !m.savedBrowser.typing {
+					m.status.updateClock(nil, m.now)
+					return m, m.quitOnCancel()
 				}
 			}
 			return m, nil
@@ -360,31 +383,13 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if motion, ok := message.(tea.MouseMotionMsg); !ok || motion.Button != tea.MouseNone || m.chatPress != nil {
 		m.chatPaint = stagePaint{}
 	}
-	previousFold := m.fold.kind
-	previousLaunch := m.launchVisit
-	launchFit := launchFormFits(m.windowSize())
+	if m.status.updateClock(message, m.now) {
+		return m, nil
+	}
 	placeBrowser := false
 	defer func() {
-		if id := m.side.browser; id != nil {
-			if row := m.selectedEntry(); row == nil || row.key != *id || m.chat() != nil || m.fold.kind != foldNone {
-				m.side.browser = nil
-			}
-		}
-		if v := m.launchVisit; v != nil {
-			if m.fold.kind == foldDraft {
-				var key api.OperationKey
-				if f := m.form.submission; f != nil {
-					key = f.receipt.Key
-				}
-				if key != v.key || v == previousLaunch && !launchFit && launchFormFits(m.windowSize()) {
-					v.key = key
-					next = tea.Batch(next, m.paintLaunchKeys(v))
-				}
-			}
-			if previousFold == foldDraft && m.fold.kind == foldNone && !v.key.Valid() {
-				key, _ := message.(tea.KeyPressMsg)
-				next = tea.Batch(next, m.leaveVisitLaunch("", key.String() == "esc"))
-			}
+		if action := m.side.browser; action != nil && (!action.current(m) || m.chat() != nil) {
+			m.side.browser = nil
 		}
 		m.reconcileSavedRows()
 		if placeBrowser {
@@ -393,18 +398,12 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			m.top = frame.top
 			// The band is not drawn under the page, so the page asks for expiry detail itself.
 			demand := frame.bankedReads
-			if m.fold.kind == foldUsage {
+			if m.usagePlace() != nil {
 				demand = quotaDemands(m.usageRows(), m.now)
 			}
 			next = tea.Batch(next, m.followSide(), m.refreshUsage(demand), m.prepareQuotaDetails())
 		}
-		if m.chat() != nil && previousFold != m.fold.kind && previousFold != foldBranch && m.fold.kind != foldBranch {
-			m.listKeys = m.fold.kind != foldNone
-		}
-		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
-			m.status.inspection = nil
-		}
-		next = tea.Batch(next, m.updateTitle())
+
 	}()
 	switch message := message.(type) {
 	case passageClipboardResult:
@@ -430,49 +429,37 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	} else if command != nil {
 		defer func() { next = tea.Batch(next, command) }()
 	}
-	if command, handled := m.updateVisitLaunch(message); handled {
-		return m, command
+	switch msg := message.(type) {
+	case openingKeys:
+		return m, m.acceptOpeningInput(msg)
+	case createSetupRead:
+		return m, m.settleCreateSetup(msg)
+	case createTrustRead:
+		var observed tea.Cmd
+		if msg.launch != nil && m.rail.client != nil && !m.rail.moving {
+			observed = m.readRail(nil)
+		}
+		return m, tea.Batch(observed, m.settleCreateTrust(msg))
 	}
 	if command, handled := m.updatePaneInput(message); handled {
 		return m, command
 	}
 	if _, blurred := message.(tea.BlurMsg); blurred {
 		if m.rail.client == nil {
-			m.closeBar()
-		}
-		m.leaveStatusQuestion()
-	}
-	if m.ownsStatusKeys() {
-		switch input := message.(type) {
-		case tea.KeyPressMsg:
-			if input.String() == "f2" || m.status.inspection != nil {
-				alreadyOpen := m.status.inspection != nil
-				if !m.outerFocused() ||
-					(input.String() == "enter" || input.String() == "d") && (!m.statusPainted() || m.rail.moving) {
-					return m, nil
-				}
-				if handled, action := m.status.inspectKey(input, m.statusPresentation()); handled {
-					if action != nil {
-						m.activationDisarmed = true
-						return m, m.applySavedStatusAction(*action)
-					}
-					if !alreadyOpen {
-						m.leaveStatusQuestion()
-						if p := m.chat(); p != nil {
-							p.leaveStatusQuestion()
-						}
-						m.status.inspection.origin = m.statusSurface()
-					}
-					return m, nil
-				}
-			}
-		case tea.MouseMsg, tea.PasteMsg:
-			if m.status.inspection != nil {
-				return m, nil
-			}
+			m.blurCloseBar()
 		}
 	}
-	if press, ok := message.(tea.KeyPressMsg); ok && m.ownsStatusKeys() && m.status.inspection == nil {
+	if press, ok := message.(tea.KeyPressMsg); ok && m.ownsStatusKeys() {
+		if press.String() == "f2" {
+			var observed tea.Cmd
+			if m.rail.client != nil && !m.rail.moving {
+				observed = m.readRail(nil)
+			}
+			if !m.outerFocused() || m.rail.err != nil || m.rail.moving || !m.ownsStatusKeys() {
+				return m, observed
+			}
+			return m, tea.Batch(observed, m.openIssues())
+		}
 		switch press.String() {
 		case "f3":
 			if len(m.unresolvedCloses) != 0 {
@@ -511,17 +498,19 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, nil
 	}
 	if r, ok := message.(savedHistoryRead); ok {
-		if p := m.fold.conversations; p != nil && r.view == p.history {
-			r.view.accept(r)
-		}
+		m.acceptSavedHistory(r)
 		return m, nil
-	}
-	if r, ok := message.(defaultsRead); ok {
-		return m, m.settleDefaults(r)
 	}
 	if r, ok := message.(attachmentPreviewRead); ok {
 		r.apply()
 		return m, nil
+	}
+	if _, ok := message.(launchSettled); ok && m.rail.client != nil && !m.rail.moving {
+		// Revoking a foreground grant must precede adopting a result. readRail
+		// updates custody synchronously; the returned command handles followup.
+		if command := m.readRail(nil); command != nil {
+			defer func() { next = tea.Batch(next, command) }()
+		}
 	}
 	if cmd, handled := m.updateLaunch(message); handled {
 		return m, cmd
@@ -529,16 +518,21 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if command, handled := m.updateReader(message); handled {
 		return m, tea.Batch(command, m.followSide())
 	}
-	if m.standalone && m.launchVisit == nil {
-		switch message.(type) {
-		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg,
+	painted := m.paintedPointer
+	m.paintedPointer = pointerHit{}
+	if m.standalone && m.bar == nil && m.page() == nil {
+		switch input := message.(type) {
+		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg, exactCloseMsg,
 			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
+		case tea.MouseMsg:
+			if painted.target.kind != 0 || m.touch.pressed.kind != 0 {
+				return m, m.pointerInput(input, painted)
+			}
+			return m, nil
 		default:
 			return m, nil
 		}
 	}
-	painted := m.paintedPointer
-	m.paintedPointer = pointerHit{}
 	if m.rail.err != nil {
 		return m, tea.Quit
 	}
@@ -565,17 +559,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case movementResult:
 		command = m.finishMovement(message)
 	case tea.BlurMsg:
-		m.blurred = true
-		m.touch = touch{}
-		if p := m.fold.conversations; p != nil {
-			p.stop()
-		}
-		m.clearDirectorySearch()
-	case tea.FocusMsg:
-		wasBlurred := m.blurred
-		m.blurred = false
-		if p := m.fold.conversations; p != nil && wasBlurred {
-			command = m.searchConversations()
+		if m.rail.client == nil {
+			m.touch = touch{}
+			m.endBrowserFocus()
 		}
 	case tickMsg:
 		proof := m.checkOutstandingCloses(true)
@@ -679,27 +665,27 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.onExactClose(message)
 	case searchMsg:
 		command = m.onSearch(message)
-	case createTrustResponse:
-		m.settleCreateWorkspace(message)
+	case worktreesReadMsg:
+		m.settleWorktrees(message)
+	case defaultsRead:
+		m.settleDefaults(message)
+	case compactionRead:
+		m.settleCompaction(message)
+	case defaultsSaved:
+		command = m.settleDefaultsSave(message)
 	case worktreeRemovalMsg:
 		command = m.settleWorktreeRemoval(message)
 	case triageBatch:
 		message.notice.accept(message)
-		if p := m.fold.conversations; p != nil {
-			command = m.searchConversations()
-		}
+		command = m.invalidateSavedCatalog()
 	case triageSynced:
-		if p := m.fold.conversations; p != nil {
-			command = m.searchConversations()
-		}
+		command = m.invalidateSavedCatalog()
 	case lifecycleReply:
 		message.menu.accept(message)
 	case savedConversationActionMsg:
 		command = m.settleSavedConversationAction(message)
 	case conversationOrderMsg:
 		command = m.acceptConversationOrder(message)
-	case conversationSearchMsg:
-		m.onConversationSearch(message)
 	case tea.PasteMsg, tea.KeyPressMsg:
 		if paste, ok := message.(tea.PasteMsg); ok && paste.Content == "" {
 			break
@@ -800,7 +786,7 @@ func (m *model) onAction(msg actionMsg) tea.Cmd {
 		switch request.Operation {
 		case "shell":
 			if index >= 0 {
-				enter = m.adoptCreated(index, msg.result.Value.(fleetclient.ObservedSession))
+				enter = m.adoptCreated(index, msg.result.Value.(fleetclient.ObservedSession), nil)
 			}
 		case "stop":
 			if msg.result.Value.(api.WriteResult).Outcome == "unknown" {
@@ -823,28 +809,49 @@ func (m *model) interruptUnconfirmed(ref fleetclient.Reference, subject string) 
 	}
 }
 
-func (m *model) recordCreated(index int, session fleetclient.Session) {
+// A managed receipt can supply a missing row, but it cannot replace inventory.
+func (m *model) recordCreated(index int, session fleetclient.Session) (fleetclient.Session, bool) {
+	if index < 0 {
+		return fleetclient.Session{}, false
+	}
 	created := session.Ref.Reference
 	isCreated := func(session fleetclient.Session) bool { return session.Ref.SessionEqual(created) }
-	if row := slices.IndexFunc(m.peers[index].Sessions, isCreated); row >= 0 {
-		m.peers[index].Sessions[row] = session
+	peer := &m.peers[index]
+	if row := slices.IndexFunc(peer.Sessions, isCreated); row >= 0 {
+		if created.ConversationID != "" {
+			current := peer.Sessions[row]
+			if len(session.LiveTargets) != 1 || len(current.LiveTargets) != 1 ||
+				current.LiveTargets[0] != session.LiveTargets[0] || slices.ContainsFunc(peer.Sessions[row+1:], isCreated) {
+				return fleetclient.Session{}, false
+			}
+			return current, true
+		}
+		peer.Sessions[row] = session
 	} else {
-		m.peers[index].Sessions = append(m.peers[index].Sessions, session)
-		slices.SortStableFunc(m.peers[index].Sessions, fleetclient.CompareSessions)
+		peer.Sessions = append(peer.Sessions, session)
+		slices.SortStableFunc(peer.Sessions, fleetclient.CompareSessions)
 	}
+	return session, true
 }
 
 // adoptCreated reveals and selects the new session, then attaches it unless the
 // session shown has the keys.
-func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.Cmd {
+func (m *model) adoptCreated(index int, value fleetclient.ObservedSession, origin navBinding) tea.Cmd {
 	// Creation is a separate sample. Do not attach its observation metadata
 	// to this peer's earlier inventory receipt.
-	m.endSearch()
-	if m.view.kind == viewNeedsInput || m.view.kind == viewGroup && m.view.label != value.Session.Group {
-		m.view = selectedView{kind: viewGroup, label: value.Session.Group}
+	row, open := m.recordCreated(index, value.Session)
+	if !open {
+		m.receipt("session created · open it from sessions")
+		return m.closeHome(origin)
 	}
-	m.recordCreated(index, value.Session)
-	created := value.Session.Ref.Reference
+	if origin != nil {
+		m.nav = &paneSelection{origin: origin}
+	}
+	m.endSearch()
+	if m.view.kind == viewNeedsInput || m.view.kind == viewGroup && m.view.label != row.Group {
+		m.view = selectedView{kind: viewGroup, label: row.Group}
+	}
+	created := row.Ref.Reference
 	m.rebuildRevealing(created)
 	if row := m.rowIndex(created); row >= 0 {
 		m.selectRow(row)
@@ -860,14 +867,22 @@ func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.C
 		m.fail("terminal created on " + value.Label + "; " + attachSize + ".")
 		return nil
 	}
-	return m.enter(created)
+	before := m.navOpening
+	cmd := m.enter(created)
+	if opening := m.navOpening; opening != nil && opening != before && opening.input == nil {
+		if _, managed := opening.destination.(paneManagedOpening); managed {
+			return tea.Batch(cmd, m.holdOpeningInput(opening))
+		}
+	}
+	return cmd
 }
 
 func (m *model) onSearch(message searchMsg) tea.Cmd {
-	f := m.form.createForm
-	if m.fold.kind != foldDraft || m.blurred || m.ctx.Err() != nil {
+	if q := m.bar; q == nil || q.create == nil || m.blurred || m.ctx.Err() != nil {
 		return nil
 	}
+	d := m.bar.create
+	f := d.createForm
 	var reply directorySearch
 	if message.result.OK {
 		value := message.result.Value.(workdir.SearchResult)
@@ -888,7 +903,7 @@ func (m *model) onSearch(message searchMsg) tea.Cmd {
 		return nil
 	}
 	m.clearDirectorySearchCommand()
-	m.form.createForm = f.refreshPick(m.createWorld())
+	d.createForm = f.refreshPick(m.createWorld())
 	m.invalidateAccess(message.machine, message.result.Error)
 	return nil
 }

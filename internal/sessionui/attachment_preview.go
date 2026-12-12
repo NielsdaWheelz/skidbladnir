@@ -56,22 +56,17 @@ func (r attachmentPreviewRead) apply() {
 	r.preview.body = r.body
 }
 
-func (v *attachmentPreview) rows(width, height int) []string {
-	lines := wrapped(v.body, width)
-	v.top = min(v.top, max(0, len(lines)-height))
-	return lines[v.top:min(len(lines), v.top+height)]
+func (v *attachmentPreview) page(title string, width int) pageContent {
+	return pageContent{
+		title: title + " · " + displaytext.SingleLine(v.name),
+		rows:  pageTextRows(wrapped(v.body, width-2)),
+	}
 }
 
-func (v *attachmentPreview) scroll(key string, height int) {
-	switch key {
-	case "up":
-		v.top = max(0, v.top-1)
-	case "down":
-		v.top++
-	case "pgup":
-		v.top = max(0, v.top-height)
-	case "pgdown":
-		v.top += height
+func (v *attachmentPreview) scroll(key string, width, height int) {
+	if step := pageReadStep(key, height-pageBody); step != 0 {
+		last := max(0, len(wrapped(v.body, width-2))-1)
+		v.top = min(max(0, min(v.top, last)+step), last)
 	}
 }
 

@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,43 +52,55 @@ func (p *passageView) openSwitch() tea.Cmd {
 	if p.local.Switch != nil {
 		return p.checkSwitch()
 	}
-	if p.local.Dirty || p.local.Conflict || p.local.Edit != nil || p.editing || p.sending || p.local.Delivery != nil || p.local.SideChat != nil {
+	if p.switchHasPendingWork() {
 		p.fail("finish the pending draft or delivery before switching")
 		return nil
 	}
-	p.switchChoices = p.switchOptions()
-	p.switchRow = 0
-	if len(p.switchChoices) == 0 {
+	profiles := p.switchOptions()
+	if len(profiles) == 0 {
 		p.fail("no other provider profile is available")
+		return nil
 	}
-	return nil
-}
-
-func (p *passageView) switchKey(key string) tea.Cmd {
-	switch key {
-	case "esc":
-		p.switchChoices = nil
-	case "up":
-		p.switchRow = max(0, p.switchRow-1)
-	case "down":
-		p.switchRow = min(len(p.switchChoices)-1, p.switchRow+1)
-	case "enter":
-		profile := p.switchChoices[p.switchRow]
-		p.switchChoices = nil
-		if !slices.ContainsFunc(p.switchOptions(), func(current api.Profile) bool {
-			return current.Key == profile.Key && current.AccountScope == profile.AccountScope && current.Provider == profile.Provider
-		}) {
-			p.fail("provider profile changed · select it again")
-			return nil
+	options := make([]barOption, len(profiles))
+	for i, profile := range profiles {
+		label := cmp.Or(profile.Label, profile.Key)
+		if label != profile.Key {
+			label += " · " + profile.Key
 		}
+		options[i] = barOption{key: profile.Key, label: label}
+	}
+	s := &slot{label: "to", selected: options[0]}
+	p.askInBar(&question{verb: "switch", slot: s, check: func(*model) barFacts {
+		f := barFacts{options: options}
+		at := s.index(options)
+		if p.switchHasPendingWork() || p.local.Switch != nil {
+			f.why = "finish the pending draft or delivery before switching"
+		} else if at < 0 {
+			f.why = "choose a provider profile"
+		} else {
+			profile := profiles[at]
+			if !slices.ContainsFunc(p.switchOptions(), func(current api.Profile) bool {
+				return current.Key == profile.Key && current.AccountScope == profile.AccountScope && current.Provider == profile.Provider
+			}) {
+				f.why = "provider profile changed · reopen switch"
+			}
+		}
+		return f
+	}, perform: func(*model) tea.Cmd {
+		profile := profiles[s.index(options)]
 		p.local.Switch = &passageSwitch{newUUID(), profile.Key, profile.AccountScope, *p.latest.Target, p.latest.Epoch}
 		if !p.persist() {
 			p.local.Switch = nil
 			return nil
 		}
+		p.painted = nil
 		return p.checkSwitch()
-	}
+	}})
 	return nil
+}
+
+func (p *passageView) switchHasPendingWork() bool {
+	return p.local.Dirty || p.local.Conflict || p.local.Edit != nil || p.editing || p.sending || p.local.Delivery != nil || p.local.SideChat != nil
 }
 
 func (p *passageView) checkSwitch() tea.Cmd {

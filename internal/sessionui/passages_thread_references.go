@@ -14,7 +14,6 @@ import (
 type passageThreadPicker struct {
 	pulls        *api.ThreadPullRequests
 	pullStart    int
-	watchPull    string
 	history      *pullCommentHistory
 	typedPull    bool
 	queue        *passageWorkConfirmation
@@ -39,6 +38,8 @@ type passageThreadResponse struct {
 	query     string
 	threads   fleetclient.ThreadReferences
 	err       error
+
+	pullAddress string
 }
 
 func (p *passageView) editorPending() bool {
@@ -105,7 +106,7 @@ func (p *passageView) searchThreadPicker() tea.Cmd {
 	picker.loading = true
 
 	if picker.pulls != nil {
-		return p.queryPullPicker(picker, "", "", "")
+		return p.queryPullPicker(picker, api.ReviewPullRequestQuery{})
 	}
 	return func() tea.Msg {
 		page, err := p.client.ReviewThreadReferences(p.ctx, picker.target, picker.epoch, query)
@@ -154,7 +155,14 @@ func (p *passageView) receiveThreadPicker(event passageThreadResponse) {
 	}
 	if event.pulls != nil {
 		picker.pulls, picker.row, picker.loaded = event.pulls, 0, event.query
-
+		if event.pullAddress != "" {
+			for i, row := range pullChoices(picker.pulls, picker.loaded) {
+				if strings.EqualFold(row.URL, event.pullAddress) {
+					picker.row = i
+					break
+				}
+			}
+		}
 		if event.pulls.Unavailable {
 			p.fail("some pull requests could not be refreshed")
 		}
@@ -244,23 +252,20 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) paintThreadPicker(stage func(int, string)) {
+func (p *passageView) threadReferencePage() pageContent {
 	picker := p.threadPicker
-	if picker.pulls != nil {
-		p.paintPullPicker(stage)
-		return
+	page := pageContent{
+		title: "conversation reference",
+		lead:  readerPageField("search conversations  ", &picker.query, p.textW, true),
 	}
-	stage(2, "conversation reference")
-	p.paintReaderField(stage, 3, "search conversations  ", &picker.query, 1, true)
-	count := max(1, p.height-7)
-	start := min(max(0, picker.row-count+1), len(picker.threads))
-	for i, row := range picker.threads[start:min(start+count, len(picker.threads))] {
-		focus := " "
-		if start+i == picker.row {
-			focus = ">"
-		}
-		stage(4+i, fmt.Sprintf("%s %s · %s · %s", focus, displaytext.SingleLine(row.Title),
-			displaytext.SingleLine(row.EnvironmentID), displaytext.SingleLine(row.ThreadID)))
+	if picker.loading {
+		page.empty = "reading conversations…"
+	} else {
+		page.empty = "no matching conversations"
 	}
-	p.paintModalFooter(stage, "enter searches or selects · esc closes")
+	for _, row := range picker.threads {
+		page.rows = append(page.rows, line{{text: fmt.Sprintf("%s · %s · %s", displaytext.SingleLine(row.Title),
+			displaytext.SingleLine(row.EnvironmentID), displaytext.SingleLine(row.ThreadID))}})
+	}
+	return page
 }

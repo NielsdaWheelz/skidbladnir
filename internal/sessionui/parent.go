@@ -104,7 +104,7 @@ func (m *model) openParent() tea.Cmd {
 		case expected.Revision == "":
 			facts.note, facts.why = "checking "+facts.subject+"'s parent…", "checking the current parent · wait a moment"
 		case s.selected.key == "":
-			facts.why = "nothing matches '" + s.filter() + "' · backspace to widen"
+			facts.why = "nothing matches '" + s.query + "' · backspace to widen"
 		case at >= 0 && facts.options[at].refusal != "":
 			facts.why = facts.options[at].refusal
 		case at < 0:

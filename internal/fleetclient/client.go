@@ -175,26 +175,6 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			return client.startManaged(ctx, request)
 		}
 		return client.startTerminal(ctx, request)
-	case "shell":
-		if request.ShellSource == nil {
-			return Failed("SessionIdentityMismatch", "not_sent")
-		}
-		key, receipt, err := client.ShellFrom(ctx, *request.ShellSource, api.OperationKey{})
-		if receipt.Phase == api.LaunchOpened && err == nil {
-			return success(ObservedLifecycleLaunch(*receipt.Target, "", "", ""))
-		}
-		result := reviewFailure(err)
-		if err == nil {
-			result = Failed("launch_unresolved", "unknown")
-			if receipt.Phase == api.LaunchRefused || receipt.Phase == api.LaunchCanceled {
-				result = Failed("launch_refused", "not_sent")
-			}
-			result.Error.Message = receipt.Reason
-		}
-		if key.Valid() {
-			result.Error.ActionID = key.String()
-		}
-		return result
 	}
 	resolved, failure := client.resolve(ctx, request)
 	if failure != nil {
@@ -317,6 +297,18 @@ func (client *Client) SearchDirectories(ctx context.Context, handle string, term
 	if !ok {
 		return Failed("machine_unknown", "not_sent")
 	}
+	return client.searchDirectories(ctx, target, terms)
+}
+
+func (client *Client) SearchDirectoriesAt(ctx context.Context, authority api.HostIdentity, route string, terms []string) Result {
+	target, failure := client.enrolledRoute(authority, route)
+	if failure != nil {
+		return Result{Error: failure}
+	}
+	return client.searchDirectories(ctx, target, terms)
+}
+
+func (client *Client) searchDirectories(ctx context.Context, target peer, terms []string) Result {
 	body, _ := json.Marshal(struct {
 		Terms []string `json:"terms"`
 	}{terms})

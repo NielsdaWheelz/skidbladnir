@@ -1,46 +1,23 @@
 package sessionui
 
-import (
-	"cmp"
-	"fmt"
-)
+import "cmp"
 
 // Embedded in asynchronous replies whose outcome belongs to a deliberate command.
 func (s statusOperation) receiptOperation() statusOperation { return s }
 
-func (p *passageView) leaveStatusQuestion() {
-	if p.stashPicker != nil {
-		p.stashPicker.confirmation = ""
-	}
-	if d := p.terminalDrawer; d != nil && d.mode == "listener-confirm" {
-		d.mode = "listeners"
-	}
-	if l := p.lifecycle; l != nil {
-		l.confirmDelete = false
-	}
-}
-
 func (p *passageView) statusForeground() statusForeground {
-	if l := p.lifecycle; l != nil && l.confirmDelete {
-		return l.deleteQuestion()
+	if d := p.terminalDrawer; d != nil && d.mode == "listener-wait" {
+		return statusWorking{"checking terminal listeners…"}
 	}
-	if d := p.terminalDrawer; d != nil {
-		switch d.mode {
-		case "listener-confirm":
-			s := d.servers[d.row]
-			return statusQuestion{text: fmt.Sprintf("stop %s (pid %d)?", s.Command, s.PID), yes: "y", bodyFits: p.height >= readerRows}
-		case "listener-wait":
-			return statusWorking{"checking terminal listeners…"}
-		}
-	}
-	if s := p.stashPicker; s != nil && s.confirmation != "" {
-		if s.confirmation == "review" {
-			return statusQuestion{text: "restore this stash here?", yes: "enter", bodyFits: p.height >= 10}
-		}
-		return statusQuestion{text: fmt.Sprintf("delete stash %d?", s.row+1), yes: "enter", bodyFits: p.height >= readerRows}
-	}
-	if p.diff != nil {
+	switch p.activeOverlay() {
+	case diffOverlay:
 		return p.diff.statusForeground()
+	case transcriptOverlay:
+		return statusWorking{string(p.transcript.mode)}
+	case noOverlay:
+		if c := p.child; p.focus == passageEditor && c != nil && c.Confirmed && c.busy() {
+			return statusWorking{"checking the original question…"}
+		}
 	}
 	if p.reading != nil {
 		switch seam := p.reading.seam.(type) {
@@ -103,9 +80,7 @@ func (p *passageView) statusConditions() []statusCondition {
 		add("project action", d.project.problem)
 		add("project actions", d.project.view.Problem)
 	}
-	if k := p.modelPicker; p.commandsMenu == nil && p.modelOpen() && (k.statusFailed || k.stale) {
-		add("model", k.status)
-	} else if panel := p.bottomPanel(); panel != nil && panel.statusFailed {
+	if panel := p.bottomPanel(); panel != nil && panel.statusFailed {
 		add("controls", panel.status)
 	}
 	if p.localUnavailable {

@@ -58,18 +58,6 @@ func statusHintRoom(width, count int) int {
 	return width
 }
 
-func (m *model) inspectionSize() (int, int) {
-	left, _, width, height := m.stage()
-	switch {
-	case m.chat() != nil:
-		return width, height
-	case m.hasStage():
-		return max(0, left-1), m.footer().body()
-	default:
-		return m.width, m.footer().body()
-	}
-}
-
 type frame struct {
 	width, rowWidth, body, top int
 	live, shelf                int
@@ -77,13 +65,11 @@ type frame struct {
 	footer                     windowFooter
 	columns                    tableColumns
 	rows                       []tablePlacement
-	foldAt                     int
-	fold                       []line
 	band                       []line
 	bankedReads                []quotaDemand
 }
 
-func (f frame) bandLimit() int { return (f.body + len(f.band) - len(f.fold)) / 2 }
+func (f frame) bandLimit() int { return (f.body + len(f.band)) / 2 }
 
 // listBody measures the list's chrome without consulting its rows.
 func (m *model) listBody() frame {
@@ -106,25 +92,17 @@ func (m *model) listBody() frame {
 	return f
 }
 
-func (m *model) chrome() frame { return m.chromeFor(m.fold) }
-
-// chromeFor reserves the shelf before sizing the proposed fold and usage.
-func (m *model) chromeFor(dialog fold) frame {
+func (m *model) chrome() frame {
 	f := m.listBody()
 	f.live = m.shelfStart()
 	f.shelf = min(len(m.rows)-f.live, savedRowBudget(f.body))
-	if dialog.kind != foldNone {
-		f.shelf = min(f.shelf, 1)
-	}
 	f.body -= f.shelf
 	pinned := f.shelf > 0
-	picker := dialog.savedConversationPicker()
-	showUsage := dialog.kind != foldUsage &&
-		!(pinned && picker && dialog.conversations.screen == "preview")
+	showUsage := m.usagePlace() == nil
 	if m.band && showUsage {
 		f.band, f.bankedReads = m.usageBand(f.bandLimit(), f.width)
 	}
-	if showUsage && (pinned || !picker) && len(f.band) == 0 && f.width >= 12 && f.body > len(f.fold)+1 {
+	if showUsage && len(f.band) == 0 && f.width >= 12 && f.body > 1 {
 		if usage := m.weeklyQuota(f.width, pinned); len(usage) != 0 {
 			f.band = []line{usage}
 		}
@@ -137,7 +115,7 @@ func (m *model) chromeFor(dialog fold) frame {
 func (m *model) viewport() frame {
 	f := m.chrome()
 	f.top = min(max(0, f.top), max(0, f.live-1))
-	tableHeight := f.body - len(f.fold)
+	tableHeight := f.body
 	if f.live == 0 || tableHeight <= 0 {
 		return f
 	}
@@ -166,24 +144,6 @@ func (m *model) frame() frame {
 		nameRoom-- // the last row cell names the session shown on the stage
 	}
 	f.columns = m.fitColumns(max(0, nameRoom))
-	if m.fold.foot() || m.fold.inline() && m.cursor >= 0 {
-		capacity := m.fold.capacity(f.body)
-		if m.fold.kind == foldKeys {
-			// The map cannot scroll, so it also takes the lines below the list's
-			// last row. Keep its ordinary page size when the shelf takes a line.
-			drawn := 1
-			if len(f.rows) > 0 {
-				drawn = f.rows[len(f.rows)-1].line + 1
-			}
-			capacity = max(min(f.body, m.fold.capacity(f.body+f.shelf)), f.body-drawn)
-		}
-		lines := m.foldLines(m.fold, capacity, f.rowWidth)
-		if m.fold.foot() {
-			f.composeFoot(lines)
-		} else {
-			f.composeInline(m.cursor, lines)
-		}
-	}
 	for i := range f.shelf {
 		f.rows = append(f.rows, tablePlacement{index: f.live + i, line: f.body + i, heading: -1})
 	}
@@ -204,27 +164,13 @@ func (m *model) caption() line {
 	}
 	var caption line
 	switch left, _, _, _ := m.stage(); {
+	case m.page() != nil:
 	case m.standalone || m.hasStage() && left == 0:
 		if i := m.rowIndex(m.shown().ref); i >= 0 {
 			// With no list columns, the caption includes every fact that fits.
 			caption = m.tableCaption(&m.rows[i], frame{}, false, room)
 		}
-	case m.fold.kind == foldDraft && !m.fold.seeded:
-		label := "new session on "
-		if _, terminal := m.form.target.(terminalTarget); terminal {
-			label = "new terminal on "
-		}
-		caption = line{{text: ansi.Truncate(label+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
-	case m.fold.savedConversationPicker():
-		label := "saved conversations"
-		if machine := m.fold.conversations.scope.machine; machine != "" {
-			if i := m.peerIndex(machine); i >= 0 && m.peers[i].Label != "" {
-				machine = m.peers[i].Label
-			}
-			label += " on " + displaytext.SingleLine(machine)
-		}
-		caption = line{{text: ansi.Truncate(label, room, "…")}}
-	case m.cursor >= 0 && m.fold.kind != foldUsage:
+	case m.cursor >= 0:
 		entry := m.selectedEntry()
 		var f frame
 		if entry != nil && entry.key.kind == browserSession {
@@ -495,7 +441,7 @@ func (m *model) tableLines(f frame) []line {
 		row := *entry.owner
 		ref := row.Session.Ref.SessionRef()
 		node := m.tree[ref]
-		selected := index == m.cursor && !m.fold.savedConversationPicker() && m.fold.kind != foldUsage
+		selected := index == m.cursor
 		sign := m.rowSign(row)
 		if entry.attention.id != "" {
 			sign = signSpan(api.SignRequest)
@@ -511,6 +457,9 @@ func (m *model) tableLines(f frame) []line {
 			if m.keysOwner() == keysTenant {
 				lip = span{text: "▏", role: quietRole}
 			}
+		}
+		if m.closingLip(entry.key) {
+			lip = span{text: "▌", role: emberRole}
 		}
 		finished := line{lip, sign}
 		indent := min(node.depth*2, max(0, f.columns.name-1))

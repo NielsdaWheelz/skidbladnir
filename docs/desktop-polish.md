@@ -8,6 +8,8 @@ a plan for the desktop tui, written against `2b141af9` and carried forward to `e
 
 the defects it answers are recorded in [text editing keys](issues/text-editing-keys.md) and [painted carets](issues/painted-carets.md).
 
+o18 integration keeps the surviving browser bar and places. the old fold and creation editors below are historical, not restored. the bar uses the shared editor and one actual terminal bar caret, while esc and ctrl+c still cancel its question. test cursor position and shape separately from the golden text cells. the detached evidence below qualifies the original polish tree, not its integration after the browser cuts.
+
 ## owner decisions (interview, 2026-12-09)
 
 | # | decision |

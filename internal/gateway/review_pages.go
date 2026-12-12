@@ -329,6 +329,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	actor.Thread = view.Thread
 	socket := session.Agent.WorkerSocket
 	var composition managedworker.ReviewComposition
+	var fastWorkspace string
 	var currentProtocol, requests bool
 	if in.LinkedFile == nil {
 		probe, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
@@ -341,6 +342,11 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		}
 		currentProtocol = version.Protocol == api.ManagedSessionProtocol && version.ExecutionBackend == managedworker.ExecutionBackend
 		bound := version.Thread == view.Thread && version.Epoch == view.Epoch && api.ValidUUID(view.Epoch)
+		// A first exact read can name the inherited workspace without offering the full composition surface.
+		if first && currentProtocol && bound && view.SessionProtocol == api.ManagedSessionProtocol &&
+			version.Workspace == session.CWD && validDiffWorkspace(version.Workspace) {
+			fastWorkspace = version.Workspace
+		}
 		if currentProtocol && bound && !first && !in.ComposerOnly && (version.Workspace != "" ||
 			version.Attachments == api.ReviewAttachmentsCapability || version.InputHistory == api.ReviewInputHistoryCapability) {
 			composition = version
@@ -356,7 +362,8 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	}
 	out := api.ReviewPage{
 		Turns: view.Turns, Clock: view.Clock,
-		Session: actor.Session, WorkID: view.WorkID, TabLabel: session.TmuxName, WorkspaceLabel: session.Group.String(),
+		WorkspaceCWD: fastWorkspace,
+		Session:      actor.Session, WorkID: view.WorkID, TabLabel: session.TmuxName, WorkspaceLabel: session.Group.String(),
 		Capabilities: []string{"copy", "quote", "jump"}, WorkInspection: view.WorkInspection, QueuedMessage: view.QueuedMessage,
 		Conversation: &api.ReviewConversation{Provider: actor.Foreground.Provider, Account: actor.Account, Thread: view.Thread},
 		Blocks:       view.Blocks, OlderCursor: view.OlderCursor, NewerCursor: view.NewerCursor,

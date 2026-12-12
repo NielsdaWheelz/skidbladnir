@@ -17,6 +17,14 @@ func (g *Gateway) inspectWorkspaceTrust(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
+func (g *Gateway) inspectWorktreeTrust(w http.ResponseWriter, r *http.Request) {
+	input, ok := decodeJSON[api.AgentWorktreeTrustInspect](w, r)
+	if ok {
+		result, err := g.sessions.InspectWorktreeTrust(r.Context(), input)
+		writeWorkspaceTrust(w, result, err)
+	}
+}
+
 func (g *Gateway) grantWorkspaceTrust(w http.ResponseWriter, r *http.Request) {
 	input, ok := decodeJSON[api.AgentWorkspaceTrustGrant](w, r)
 	if ok {

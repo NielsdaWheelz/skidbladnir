@@ -87,7 +87,6 @@ type Request struct {
 	Machine          string
 	MachineID        machine.Handle // start by captured identity
 	LiveParent       *api.LiveTarget
-	ShellSource      *api.LiveTarget
 	Parent           *api.SessionRef // exact selection, independent of pane
 	ParentHandle     string          // explicit CLI selection to resolve
 	Ref              Reference       // the exact captured target; zero means resolve Handle

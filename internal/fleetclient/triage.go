@@ -76,6 +76,20 @@ func transientTriage(err error) bool {
 }
 
 func (c *Client) EditTriage(ctx context.Context, machine, thread, id string, change api.AppLifecycleChange, seen *api.AppLifecycle) (api.AppLifecycleReceipt, error) {
+	return c.editTriage(ctx, machine, thread, id, change, seen, func(id string, change *api.AppLifecycleChange) (api.AppLifecycleReceipt, error) {
+		return c.ConversationLifecycle(ctx, machine, thread, id, change)
+	})
+}
+
+func (c *Client) EditTriageAt(ctx context.Context, host api.HostIdentity, route, thread, id string, change api.AppLifecycleChange, seen *api.AppLifecycle) (api.AppLifecycleReceipt, error) {
+	return c.editTriage(ctx, host.Host, thread, id, change, seen, func(id string, change *api.AppLifecycleChange) (api.AppLifecycleReceipt, error) {
+		return c.ConversationLifecycleAt(ctx, host, route, thread, id, change)
+	})
+}
+
+func (c *Client) editTriage(ctx context.Context, machine, thread, id string, change api.AppLifecycleChange, seen *api.AppLifecycle,
+	submit func(string, *api.AppLifecycleChange) (api.AppLifecycleReceipt, error),
+) (api.AppLifecycleReceipt, error) {
 	canQueue := seen != nil && seen.TriageStamp != "" && (change.Operation == "settle" && seen.CanQueueSettle || change.Operation == "snooze" && seen.CanQueueSnooze)
 	f, err := c.openTriage(ctx, machine)
 	if err != nil {
@@ -88,7 +102,7 @@ func (c *Client) EditTriage(ctx context.Context, machine, thread, id string, cha
 		return api.AppLifecycleReceipt{ID: id, Thread: thread, State: "applied", Reason: "cancelled on this device", Lifecycle: &q.Seen}, f.save()
 	}
 	if exists && q.Sending && q.ID != id {
-		if _, err = c.ConversationLifecycle(ctx, machine, thread, q.ID, &q.Change); err != nil {
+		if _, err = submit(q.ID, &q.Change); err != nil {
 			return api.AppLifecycleReceipt{}, err
 		}
 	}
@@ -97,7 +111,7 @@ func (c *Client) EditTriage(ctx context.Context, machine, thread, id string, cha
 			seen = &q.Seen
 		}
 		change.ExpectedTriage = seen.TriageStamp
-		current, readErr := c.ConversationLifecycle(ctx, machine, thread, "", nil)
+		current, readErr := submit("", nil)
 		if readErr != nil && !transientTriage(readErr) {
 			return current, readErr
 		}
@@ -118,7 +132,7 @@ func (c *Client) EditTriage(ctx context.Context, machine, thread, id string, cha
 			return q.overlay(thread), nil
 		}
 	}
-	out, err := c.ConversationLifecycle(ctx, machine, thread, id, &change)
+	out, err := submit(id, &change)
 	if canQueue && transientTriage(err) {
 		return q.overlay(thread), nil
 	}

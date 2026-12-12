@@ -3,6 +3,7 @@ package sessionui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -63,21 +64,38 @@ func (c *passageWorkConfirmation) queueFiles(added []passageAttachment) []passag
 	return append(files, added...)
 }
 
-func (p *passageView) saveQueueEdit(c *passageWorkConfirmation) tea.Cmd {
+func (p *passageView) askQueueEdit(c *passageWorkConfirmation) tea.Cmd {
 	if !p.queueFormCurrent(c) {
-		c.form.problem = "queued message changed · reopen it"
+		p.fail("queued message changed · reopen it")
 		return nil
 	}
 	text := c.form.text("text")
 	files := c.queueFiles(c.queue.added)
-	if problem := promptProblem(text); problem != "" {
-		c.form.problem = problem
-		return nil
-	}
-	if api.TrimPromptText(text) == "" && len(files) == 0 {
-		c.form.problem = "enter a message or attach a file"
-		return nil
-	}
+	refs := slices.Clone(c.queue.refs)
+	selectedModel := c.form.text("model")
+	p.askInBar(&question{verb: "save queued draft", check: func(*model) barFacts {
+		if !p.queueFormCurrent(c) || c.form.text("text") != text || !slices.Equal(c.queueFiles(c.queue.added), files) ||
+			!slices.Equal(c.queue.refs, refs) || c.form.text("model") != selectedModel {
+			return barFacts{ended: statusFailure{"queued message changed · reopen it"}}
+		}
+		f := barFacts{subject: c.offer.Target, evidence: []string{fmt.Sprintf("%d bytes · %d files", len(text), len(files))}}
+		if p.local.WorkReceipt != nil {
+			f.why = "check the previous control result first"
+		} else if c.queue.staging {
+			f.why = "preparing queued files"
+		} else if problem := promptProblem(text); problem != "" {
+			f.why = problem
+		} else if api.TrimPromptText(text) == "" && len(files) == 0 {
+			f.why = "enter a message or attach a file"
+		}
+		return f
+	}, perform: func(*model) tea.Cmd { return p.saveQueueEdit(c) }})
+	return nil
+}
+
+func (p *passageView) saveQueueEdit(c *passageWorkConfirmation) tea.Cmd {
+	text := c.form.text("text")
+	files := c.queueFiles(c.queue.added)
 	args := api.ReviewArguments{}
 	args["text"], _ = json.Marshal(text)
 	row := c.queue.original

@@ -64,6 +64,51 @@ func forkResult(pending *passageWorkReceipt, receipt api.ReviewReceipt, cwd stri
 		Conversation: api.ReviewConversation{Provider: provider, Account: source.Account, Thread: target}}
 }
 
+func (p *passageView) askFork() tea.Cmd {
+	fork := p.local.Fork
+	if p.workBusy || fork == nil {
+		return nil
+	}
+	if fork.Opening {
+		return p.openFork() // Observe the original launch key.
+	}
+	verb := "open conversation result"
+	perform := p.openFork
+	evidence := fork.Profile + " · " + fork.CWD
+	var trust workspaceApproval
+	if fork.Conversation.Provider == "Claude" {
+		if fork.Trust == nil || fork.Trust.State == "unknown" {
+			return p.checkForkWorkspace(fork, false)
+		}
+		trust = *fork.Trust
+		if !trust.matches(fork.Profile, fork.Conversation.Account, fork.CWD, fork.ID) {
+			p.fail("workspace decision changed · reopen the result")
+			return nil
+		}
+		if trust.State == "needs_approval" {
+			verb = "trust workspace"
+			evidence = fork.Profile + " · " + trust.Target.Root
+			if trust.Target.Scope == "session" {
+				evidence = "this launch · " + evidence
+			}
+			perform = func() tea.Cmd { return p.checkForkWorkspace(fork, true) }
+		} else if !trust.ready() {
+			p.fail(defaultLabel(trust.Reason, "workspace approval refused"))
+			return nil
+		}
+	}
+	id, profile, cwd, conversation, archive := fork.ID, fork.Profile, fork.CWD, fork.Conversation, fork.RestoreArchive
+	p.askInBar(&question{verb: verb, check: func(*model) barFacts {
+		if p.local.Fork != fork || fork.ID != id || fork.Profile != profile || fork.CWD != cwd ||
+			fork.Conversation != conversation || fork.RestoreArchive != archive || p.workBusy || fork.Opening ||
+			conversation.Provider == "Claude" && (fork.Trust == nil || *fork.Trust != trust) {
+			return barFacts{ended: statusFailure{"conversation result changed · choose it again"}}
+		}
+		return barFacts{subject: conversation.Thread, evidence: []string{evidence}, grant: id}
+	}, perform: func(*model) tea.Cmd { return perform() }})
+	return nil
+}
+
 func (p *passageView) openFork() tea.Cmd {
 	fork := p.local.Fork
 	if p.workBusy || fork == nil {
@@ -144,7 +189,7 @@ func (p *passageView) checkForkWorkspace(fork *passageForkResult, grant bool) te
 		p.workBusy, p.workNotice, p.workNoticeFailed = true, "checking the selected workspace…", false
 		profile, account, cwd, id := fork.Profile, fork.Conversation.Account, fork.CWD, fork.ID
 		return func() tea.Msg {
-			trust, problem := inspectWorkspace(ctx, client, host, profile, account, cwd, id, true, false)
+			trust, problem := inspectWorkspace(ctx, client.Execute, host, profile, account, cwd, id, true, false)
 			return forkTrustResponse{p, fork, trust, problem}
 		}
 	}
@@ -161,7 +206,7 @@ func (p *passageView) checkForkWorkspace(fork *passageForkResult, grant bool) te
 	}
 	p.workBusy, p.workNotice, p.workNoticeFailed = true, "checking the workspace decision…", false
 	return func() tea.Msg {
-		outcome := approval.observe(ctx, client, host, grant)
+		outcome := approval.observe(ctx, client.Execute, host, grant)
 		return forkTrustResponse{view: p, fork: fork, result: &outcome}
 	}
 }

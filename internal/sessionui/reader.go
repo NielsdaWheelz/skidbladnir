@@ -192,28 +192,6 @@ func (p *passageView) visible() bool {
 	return p.browser != nil && p.browser.chat() == p
 }
 
-func (p *passageView) closeViewedSession(terminal *fleetclient.RawTerminalTarget) *branchDialog {
-	if !p.visible() {
-		return nil
-	}
-	if terminal == nil && p.live == nil {
-		p.fail("no live session to close")
-		return nil
-	}
-	ref, name := p.ref, p.name
-	if terminal != nil {
-		ref, name = terminal.Reference, terminal.Handle()
-		if row := p.browser.rowForReference(ref); row != nil {
-			name = row.Session.Name
-		}
-	}
-	label := ref.Machine
-	if index := p.browser.peerIndex(ref.Machine); index >= 0 {
-		label = p.browser.peers[index].Label
-	}
-	return p.browser.openCloseTarget(ref, name, label, terminal, p)
-}
-
 func (m *model) closeReaders() {
 	for _, p := range m.managedViews {
 		p.closeHostTerminal()
@@ -227,9 +205,8 @@ func (m *model) hideReader() {
 	m.cancelReaderOpen()
 	m.rail.unlistedReaderTab = 0
 	if p := m.chat(); p != nil {
-		p.leaveStatusQuestion()
-		if d := m.fold.branch; d != nil && d.reader == p {
-			m.leaveClose()
+		if q := m.bar; q != nil && q.origin != nil {
+			m.bar = nil
 		}
 		p.sendAfterEdit, p.cancelStash, p.drag = nil, nil, false
 		p.cancelScroll()
@@ -485,23 +462,6 @@ func (p *passageView) observeInventoryCWD(peer fleetclient.Peer) {
 
 func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	p := m.chat()
-	switch event := message.(type) {
-	case exactCloseMsg:
-		if event.dialog.reader != nil {
-			return m.onExactClose(event), true
-		}
-	}
-	if d := m.fold.branch; d != nil && d.reader != nil && d.reader == p {
-		switch message.(type) {
-		case tea.KeyPressMsg:
-			if !m.busy {
-				return m.cancelBranch(), true
-			}
-			return nil, true
-		case tea.MouseMsg, tea.PasteMsg:
-			return nil, true
-		}
-	}
 	if open := m.rail.waitingReader; open != nil {
 		switch input := message.(type) {
 		case tea.KeyPressMsg:
@@ -782,17 +742,12 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 		owner = p
 	case tea.MouseMsg:
-		if p == nil {
+		if p == nil || m.chatMouse == nil {
 			return nil, false
 		}
-		if p.diff == nil {
-			if m.chatMouse == nil {
-				return nil, false
-			}
-			message, m.chatMouse = m.chatMouse, nil
-			if click, ok := message.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
-				m.listKeys = false
-			}
+		message, m.chatMouse = m.chatMouse, nil
+		if click, ok := message.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+			m.listKeys = false
 		}
 		if !m.rail.moving {
 			owner = p

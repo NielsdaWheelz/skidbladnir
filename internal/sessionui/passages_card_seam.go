@@ -22,8 +22,10 @@ type cardFrame struct {
 // cardInput is the keyboard surface published by the last paint, not a
 // reconstruction from what would be painted now.
 type cardInput struct {
-	surface requestCardSurface
-	scroll  *cardScroll
+	request  *api.Request
+	surface  requestCardSurface
+	revision uint64
+	scroll   *cardScroll
 }
 
 type cardScroll struct {

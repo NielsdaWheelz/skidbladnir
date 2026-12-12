@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -44,11 +43,21 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	if mouse.Mod != 0 {
 		return nil
 	}
-	if m.keysOwner() == keysList && !m.busy && (painted.field.marker != nil || m.fieldDrag != nil) &&
-		m.fieldPointer(message, painted.field, m.paintBody().fields) {
+	if m.browserFieldPointer(message, painted.field) {
 		return nil
 	}
 	if _, wheel := message.(tea.MouseWheelMsg); wheel {
+		if p := m.page(); p != nil {
+			if m.inStage(mouse.X, mouse.Y) {
+				switch mouse.Button {
+				case tea.MouseWheelUp:
+					return m.onKey(tea.KeyPressMsg{Code: tea.KeyUp})
+				case tea.MouseWheelDown:
+					return m.onKey(tea.KeyPressMsg{Code: tea.KeyDown})
+				}
+			}
+			return nil
+		}
 		// Only the list scrolls; beside a visit the wheel also reaches the dividers and the sidebar.
 		if m.busy || m.quotaDetails.pending != nil || mouse.X >= m.width {
 			return nil
@@ -59,16 +68,9 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		}
 		switch mouse.Button {
 		case tea.MouseWheelUp, tea.MouseWheelDown:
-			switch m.fold.kind {
-			case foldNone:
-				m.leaveClose()
-				m.move(delta)
-			}
+			m.move(delta)
 		case tea.MouseWheelLeft, tea.MouseWheelRight:
-			if m.fold.kind == foldNone {
-				m.leaveClose()
-				m.step(delta)
-			}
+			m.step(delta)
 		}
 		return nil
 	}
@@ -104,7 +106,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		m.refuse(listingChanged)
 		return tea.ClearScreen
 	}
-	// While a fold or a write holds the list, a press on the sidebar still
+	// While a write holds the list, a press on the sidebar still
 	// fills its control and its release acts on nothing.
 	if !m.admitsClick(painted.target) {
 		if side && !release && painted.target.kind != 0 {
@@ -153,6 +155,99 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	return m.click(target)
 }
 
+// A tab click follows its numbered shortcut wherever that shortcut is admitted.
+func (m *model) admitsClick(target pointerTarget) bool {
+	if m.page() != nil {
+		return false
+	}
+	if !target.shown.ref.IsZero() && target.shown != m.shown() {
+		return false
+	}
+	if target.tab != 0 {
+		_, admitted := m.tabKey(target)
+		return admitted
+	}
+	return !m.busy && m.quotaDetails.pending == nil
+}
+
+// click acts on a control its frame admitted: the browser's, or the right
+// sidebar's.
+func (m *model) click(target pointerTarget) tea.Cmd {
+	if !target.shown.ref.IsZero() && target.shown != m.shown() {
+		return nil
+	}
+	m.browserNavigated = true
+	if target.tab != 0 {
+		if entry, admitted := m.tabKey(target); admitted {
+			return m.press(entry)
+		}
+		return nil
+	}
+	m.status.begin()
+	m.activationDisarmed = false
+	switch target.kind {
+	case pointerDiffCopy:
+		if p := m.chat(); p != nil && target.diff != nil && p.diff == target.diff && target.diff.copied == target.value {
+			return m.status.copy(m.ctx, target.value, "diff")
+		}
+	case pointerFigure:
+		if p := m.chat(); p != nil && p.figureButton.figure.Kind == "html" && target.value == p.figureButton.key() {
+			return p.pressFigure(p.figureButton)
+		}
+	case pointerEditor:
+		return m.openEditor(target.editor, target.folder)
+	case pointerFile:
+		req := pageRequest(target.ref, "diff", &target.file, "")
+		req.Worktree = target.folder
+		return m.openDiff(target.ref, req)
+	case pointerCopyBranch:
+		m.status.track(m.status.operation)
+		return terminalClipboard(target.value, m.status.operation, "branch")
+	case pointerVisitReview:
+		shown, ctx, operation := m.shown(), m.ctx, m.status.operation
+		return func() tea.Msg { return reviewHandoffMsg{operation, shown, target, openDesktopURL(ctx, target.value)} }
+	case pointerCopyReview:
+		return m.status.copy(m.ctx, target.value, "pr url")
+	case pointerCheckoutDiff:
+		return m.openCheckoutReader(target.ref, target.folder, target.section, target.value)
+	case pointerCheckoutSteps:
+		return m.startSideAction(target)
+	case pointerNeedsInput:
+		return m.followBrowserDecision(target.browser)
+	case pointerAttach, pointerDisclose, pointerRowActions:
+		index := m.browserKeyIndex(target.browser)
+		if index < 0 {
+			m.fail(listingChanged)
+			return nil
+		}
+		m.navigateRow(index)
+		entry := *m.selectedEntry()
+		if m.busy {
+			return nil
+		}
+		switch target.kind {
+		case pointerDisclose:
+			return m.toggleDisclosure()
+		case pointerRowActions:
+			return m.openSavedActions(entry)
+		}
+		if refusal := m.browserAttachGuard(); refusal != "" {
+			m.fail(refusal)
+			return nil
+		}
+		return m.attach()
+	case pointerChoose:
+		// As in step, a search's highlight keeps its row where the view lists it.
+		highlighted := m.selectedRef()
+		m.endSearch()
+		m.chooseView(target.view)
+		if row := m.rowIndex(highlighted); row >= 0 {
+			m.navigateRow(row)
+		}
+	}
+	return nil
+}
+
 // fieldPointer handles selection from the field under the press through its
 // release. The current frame must still display that same field.
 func (m *model) fieldPointer(message tea.MouseMsg, painted fieldHit, fields []fieldHit) bool {
@@ -197,122 +292,22 @@ func (m *model) fieldPointer(message tea.MouseMsg, painted fieldHit, fields []fi
 	return false
 }
 
-// An open browser menu accepts only its own drawn controls.
-func (m *model) foldClick(t pointerTarget) bool {
-	switch m.fold.kind {
-	case foldUsage:
-		return t.kind == pointerUsageTab
-	case foldLiveActions:
-		return t.kind == pointerLiveAction
-	case foldConversations:
-		return t.kind == pointerLiveAction && t.section == "saved"
-	}
-	return false
-}
-
-// A tab click follows its numbered shortcut wherever that shortcut is admitted.
-func (m *model) admitsClick(target pointerTarget) bool {
-	if !target.shown.ref.IsZero() && target.shown != m.shown() {
+func (m *model) browserFieldPointer(message tea.MouseMsg, painted fieldHit) bool {
+	if m.bar == nil && m.keysOwner() != keysList || m.rail.moving || !m.outerFocused() || m.busy ||
+		painted.marker == nil && m.fieldDrag == nil {
 		return false
 	}
-	if target.tab != 0 {
-		_, admitted := m.tabKey(target)
-		return admitted
-	}
-	return !m.busy && m.quotaDetails.pending == nil && (m.foldClick(target) || m.fold.kind == foldNone)
-}
-
-// click acts on a control its frame admitted: the browser's, or the right
-// sidebar's.
-func (m *model) click(target pointerTarget) tea.Cmd {
-	if !target.shown.ref.IsZero() && target.shown != m.shown() {
-		return nil
-	}
-	m.browserNavigated = true
-	if target.tab != 0 {
-		if entry, admitted := m.tabKey(target); admitted {
-			return m.press(entry)
+	if q := m.bar; q != nil {
+		if q.place == nil || !q.place.current(m) || q.slot == nil || q.slot.input == nil {
+			return false
 		}
-		return nil
-	}
-	m.status.begin()
-	m.leaveClose()
-	m.activationDisarmed = false
-	switch target.kind {
-	case pointerFigure:
-		if p := m.chat(); p != nil && p.figureButton.figure.Kind == "html" && target.value == p.figureButton.key() {
-			return p.pressFigure(p.figureButton)
-		}
-	case pointerEditor:
-		return m.openEditor(target.editor, target.folder)
-	case pointerFile:
-		req := pageRequest(target.ref, "diff", &target.file, "")
-		req.Worktree = target.folder
-		return m.openDiff(target.ref, req)
-	case pointerCopyBranch:
-		m.status.track(m.status.operation)
-		return terminalClipboard(target.value, m.status.operation, "branch")
-	case pointerVisitReview:
-		shown, ctx, operation := m.shown(), m.ctx, m.status.operation
-		return func() tea.Msg { return reviewHandoffMsg{operation, shown, target, openDesktopURL(ctx, target.value)} }
-	case pointerCopyReview:
-		return m.status.copy(m.ctx, target.value, "pr url")
-	case pointerCheckoutDiff:
-		return m.openCheckoutReader(target.ref, target.folder, target.section, target.value)
-	case pointerCheckoutSteps:
-		return m.startSideAction(target)
-	case pointerUsageTab:
-		// A view name acts as its step key, refused where the key is.
-		step := "right"
-		if target.value == "quota" {
-			step = "left"
-		}
-		for _, entry := range m.keys() {
-			if slices.Contains(entry.keys, step) {
-				return m.press(entry)
-			}
-		}
-		return nil
-	case pointerLiveAction:
-		if target.section == "saved" {
-			return m.clickSavedOption(target)
-		}
-		return m.runBrowserAction(target.browser, target.value)
-	case pointerNeedsInput:
-		return m.followBrowserDecision(target.browser)
-	case pointerAttach, pointerDisclose, pointerRowActions:
-		index := m.browserKeyIndex(target.browser)
-		if index < 0 {
-			m.fail(listingChanged)
-			return nil
-		}
-		m.navigateRow(index)
-		entry := *m.selectedEntry()
-		if m.busy {
-			return nil
-		}
-		switch target.kind {
-		case pointerDisclose:
-			return m.toggleDisclosure()
-		case pointerRowActions:
-			if entry.saved != nil {
-				return m.openSavedActions(entry)
-			}
-			return m.openLiveActions()
-		}
-		if refusal := m.browserAttachGuard(); refusal != "" {
-			m.fail(refusal)
-			return nil
-		}
-		return m.attach()
-	case pointerChoose:
-		// As in step, a search's highlight keeps its row where the view lists it.
-		highlighted := m.selectedRef()
-		m.endSearch()
-		m.chooseView(target.view)
-		if row := m.rowIndex(highlighted); row >= 0 {
-			m.navigateRow(row)
+		if painted.marker != nil && painted.marker.owner != q.slot.input {
+			painted = fieldHit{}
 		}
 	}
-	return nil
+	chrome := m.paintBody()
+	if p := m.page(); p != nil && m.bar == nil {
+		m.pageFieldHits(&chrome, p)
+	}
+	return m.fieldPointer(message, painted, chrome.fields)
 }

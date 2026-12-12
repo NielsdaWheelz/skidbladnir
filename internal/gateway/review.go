@@ -47,6 +47,8 @@ func reviewError(w http.ResponseWriter, err error) {
 		writeError(w, apiError{api.Error{Code: "ReviewAttachmentReattach", Message: err.Error()}, http.StatusUnprocessableEntity})
 	case errors.Is(err, review.ErrFilePreview):
 		writeError(w, apiError{api.Error{Code: "FilePreviewUnavailable", Message: err.Error()}, http.StatusUnprocessableEntity})
+	case errors.Is(err, review.ErrContextStageMissing):
+		writeError(w, apiError{api.Error{Code: "ReviewContextStageMissing", Message: err.Error(), Dispatch: "not_sent"}, http.StatusConflict})
 	case errors.Is(err, review.ErrMissing):
 		writeError(w, apiError{api.Error{Code: "ReviewNotFound", Message: "the requested review item is unavailable."}, http.StatusNotFound})
 	case errors.Is(err, review.ErrResultPending):
@@ -164,7 +166,12 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("GET /v1/reviews/{r}/asides/{s}/turns/{a}", g.reviewAsideTurn)
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}", putAsideTurn(
 		func(in api.ReviewAsideTurnRequest) string { return in.SessionProtocol },
-		g.reviews.ReserveAside,
+		func(handle, aside, action string, in api.ReviewAsideTurnRequest) (api.ReviewAsideTurn, error) {
+			if in.Context == nil || !g.contextHome(in.Context.Destination) {
+				return api.ReviewAsideTurn{}, review.ErrStale
+			}
+			return g.reviews.ReserveAside(handle, aside, action, in)
+		},
 	))
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/binding", putAsideTurn(
 		func(in api.ReviewAsideBinding) string { return in.SessionProtocol },

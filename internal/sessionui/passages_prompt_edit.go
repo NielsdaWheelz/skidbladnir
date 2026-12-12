@@ -53,30 +53,33 @@ func (p *passageView) openPromptEdit() tea.Cmd {
 		p.fail("finish the pending send or control first")
 		return nil
 	}
-	p.promptEdit = source
+	options := []barOption{{key: "chat", label: "chat only"}}
+	if source.restoreFiles {
+		options = append(options, barOption{key: "files", label: "chat and files"})
+	}
+	s := &slot{selected: options[0], stepped: true}
+	p.askInBar(&question{verb: "rewind", slot: s, destructive: true, check: func(*model) barFacts {
+		f := barFacts{subject: "to here", options: options}
+		if current := p.selectedPrompt(); current == nil || *current != *source ||
+			p.local.Dirty || p.local.Edit != nil || p.local.Delivery != nil || p.local.WorkReceipt != nil {
+			f.why = "the selected prompt or draft changed"
+			f.note = f.why
+			return f
+		}
+		effect := "files stay"
+		if s.selected.key == "files" {
+			effect = "restored file changes become unstaged"
+		}
+		f.evidence = []string{"prompt and attachments return to draft · " + effect}
+		return f
+	}, perform: func(*model) tea.Cmd {
+		args := api.ReviewArguments{}
+		for k, v := range map[string]any{"turnId": source.turn, "restoreFiles": s.selected.key == "files", "draftRevision": source.revision, "attachmentCount": source.existingFiles, "containsFile": source.containsFile, "inlineBytes": source.inlineBytes} {
+			args[k], _ = json.Marshal(v)
+		}
+		return p.startWorkControl(source.target, source.epoch, api.ReviewAction{Operation: "message.edit", TargetID: source.item, Arguments: args})
+	}})
 	return nil
-}
-
-func (p *passageView) confirmPromptEdit(key string) tea.Cmd {
-	selected := p.promptEdit
-	if key == "esc" || key == "ctrl+]" {
-		p.promptEdit = nil
-		return nil
-	}
-	if key != "enter" && (key != "r" || !selected.restoreFiles) {
-		return nil
-	}
-	p.promptEdit = nil
-	current := p.selectedPrompt()
-	if current == nil || *current != *selected {
-		p.fail("the selected prompt or draft changed")
-		return nil
-	}
-	args := api.ReviewArguments{}
-	for k, v := range map[string]any{"turnId": selected.turn, "restoreFiles": key == "r", "draftRevision": selected.revision, "attachmentCount": selected.existingFiles, "containsFile": selected.containsFile, "inlineBytes": selected.inlineBytes} {
-		args[k], _ = json.Marshal(v)
-	}
-	return p.startWorkControl(selected.target, selected.epoch, api.ReviewAction{Operation: "message.edit", TargetID: selected.item, Arguments: args})
 }
 
 func (p *passageView) observeRestoredFiles(editor *api.ReviewEditor) {

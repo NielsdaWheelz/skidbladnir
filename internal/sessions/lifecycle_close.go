@@ -342,8 +342,8 @@ func ownedRawExitProof(b api.OwnedBinding, server tmux.ServerIdentity) string {
 	return "raw_terminal_exited/" + server.PID + "/" + server.StartTime + "/" + server.Epoch + "/" + b.Generation
 }
 
-// The terminal guard authorizes the effect. This pin can only improve what
-// we report afterward. An opaque or replaced foreground proves no exit.
+// The terminal guard authorizes the effect. A known non-provider needs no
+// conversation proof, but an opaque foreground cannot prove a writer ended.
 func (m *Manager) nativeClosePin(birth agentBirth, target api.Target, root int, provider string) nativeClosePin {
 	pin := nativeClosePin{Provider: true}
 	foreground, err := processinfo.ObserveForeground(processinfo.PID(root))
@@ -351,6 +351,16 @@ func (m *Manager) nativeClosePin(birth agentBirth, target api.Target, root int, 
 		return pin
 	}
 	a, isAgent := agentruntime.Classify(foreground)
+	if !isAgent {
+		// A retained alternate shell can settle only after this exact idle root exits.
+		if (foreground.ExecutableBase() == "bash" || foreground.ExecutableBase() == "zsh") &&
+			target.Root == strconv.Itoa(root)+"."+string(foreground.StartIdentity) &&
+			!processinfo.InteractiveRootShell(processinfo.PID(root), foreground, m.settings.Load().shellPath) &&
+			processinfo.InteractiveRootShell(processinfo.PID(root), foreground, foreground.Executable) {
+			return nativeClosePin{PID: foreground.PID, Start: foreground.StartIdentity}
+		}
+		return nativeClosePin{}
+	}
 	if birth.FirstInputRoot != nil || birth.Conversation != nil {
 		if birth.Receipt.Target == nil || *birth.Receipt.Target != target {
 			return pin
@@ -366,30 +376,19 @@ func (m *Manager) nativeClosePin(birth agentBirth, target api.Target, root int, 
 				return pin
 			}
 		}
-		if !isAgent || a.Provider.String() != birth.Provider {
+		if a.Provider.String() != birth.Provider {
 			return pin
 		}
 	}
-	if !isAgent && provider == "" && birth.Provider == "" {
-		if processinfo.InteractiveRootShell(processinfo.PID(root), foreground, m.settings.Load().shellPath) {
-			return nativeClosePin{}
-		}
-		// A retained alternate shell can settle only after this exact idle root exits.
-		if (foreground.ExecutableBase() == "bash" || foreground.ExecutableBase() == "zsh") &&
-			target.Root == strconv.Itoa(root)+"."+string(foreground.StartIdentity) &&
-			processinfo.InteractiveRootShell(processinfo.PID(root), foreground, foreground.Executable) {
-			return nativeClosePin{PID: foreground.PID, Start: foreground.StartIdentity}
-		}
-	}
-	if isAgent && provider != "" && a.Provider.String() != registeredProvider(provider) {
+	if provider != "" && a.Provider.String() != registeredProvider(provider) {
 		return pin
 	}
-	if isAgent && a.Provider == agentruntime.ProviderCodex {
+	if a.Provider == agentruntime.ProviderCodex {
 		// The tmux marker proves closure of this terminal. Exiting stock
 		// Codex does not prove which conversation released its writer, if any.
 		return nativeClosePin{}
 	}
-	if isAgent && foreground.PID == processinfo.PID(root) {
+	if foreground.PID == processinfo.PID(root) {
 		pin.PID, pin.Start = foreground.PID, foreground.StartIdentity
 	}
 	return pin

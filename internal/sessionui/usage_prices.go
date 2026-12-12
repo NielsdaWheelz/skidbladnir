@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -144,6 +145,48 @@ func (s *priceSave) change(original api.UsagePrice) (api.UsagePriceChange, error
 	}
 	change.Price = &original
 	return change, nil
+}
+
+func (m *model) askPrice(d priceDraft) tea.Cmd {
+	if len(d.targets) == 0 {
+		return nil
+	}
+	p, v, row := m.page(), m.spend, m.spend.cursor
+	var targets, routes, values []string
+	for _, host := range d.targets {
+		targets = append(targets, host.Label)
+		routes = append(routes, m.client.CurrentRoute(host.Handle))
+	}
+	verb := "set price"
+	if d.clear {
+		verb = "clear price"
+	}
+	for i, changed := range d.touched {
+		if changed {
+			values = append(values, priceFields[i]+" "+cmp.Or(d.fields[i].text(), "use input price"))
+		}
+	}
+	evidence := strings.Join(append(values, "on "+strings.Join(targets, ", ")), " · ")
+	m.ask(&question{verb: verb, destructive: d.clear, check: func(m *model) barFacts {
+		if p == nil || p != m.page() || m.pageSpend() != v || v.cursor != row || !slices.Equal(d.targets, v.selected) {
+			return barFacts{ended: statusFailure{"price selection changed"}}
+		}
+		rows, at := m.spendRows()
+		if at < 0 || rows[at].row != row || rows[at].price == nil || rows[at].price.model != d.model {
+			return barFacts{ended: statusFailure{"price selection changed"}}
+		}
+		for i, host := range d.targets {
+			if m.client.CurrentRoute(host.Handle) != routes[i] {
+				return barFacts{ended: statusFailure{"machine changed · review the price again"}}
+			}
+		}
+		facts := barFacts{subject: d.model, evidence: []string{evidence}}
+		if _, err := d.parseEdits(); err != nil {
+			facts.why = err.Error()
+		}
+		return facts
+	}, perform: func(m *model) tea.Cmd { return m.savePrice(d) }})
+	return nil
 }
 
 // savePrice writes the draft to its targets, or refuses it on the fold's
@@ -370,7 +413,7 @@ func (m *model) priceKeys() []key {
 		}})
 	}
 	return append(keys,
-		key{keys: []string{"enter"}, show: "enter", label: "save", rank: 1, act: func(m *model) tea.Cmd { m.selectField(nil); return m.savePrice(*d) }},
+		key{keys: []string{"enter"}, show: "enter", label: "save", rank: 1, act: func(m *model) tea.Cmd { m.selectField(nil); return m.askPrice(*d) }},
 		key{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next field", rank: 2, act: func(*model) tea.Cmd { return move(1) }},
 		key{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return move(-1) }},
 		key{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(*model) tea.Cmd { m.selectField(nil); v.price = priceClosed{}; return nil }})

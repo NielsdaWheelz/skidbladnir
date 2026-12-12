@@ -2,7 +2,6 @@ package terminalclient
 
 import (
 	"context"
-	"errors"
 	"os"
 	"testing"
 )
@@ -18,9 +17,9 @@ func TestVisitChords(t *testing.T) {
 		{"detach across reads", []string{"before\x1d", "dafter"}, "before", "detach"},
 		{"kitty detach split", []string{"\x1b[93;", "5u\x1b", "[100u"}, "", "detach"},
 		{"modify-other-keys detach", []string{"\x1b[27;5;93~\x1b[27;1;100~"}, "", "detach"},
-		{"close", []string{"\x1dx"}, "", "close"},
-		{"new with tail", []string{"before\x1dn\rafter"}, "before", "new"},
-		{"clone across reads", []string{"\x1b[93;5u\x1b[9", "9;1u\r"}, "", "clone"},
+		{"retired close", []string{"\x1dx"}, "", ""},
+		{"retired new with tail", []string{"before\x1dn\rafter"}, "before\rafter", ""},
+		{"retired clone across reads", []string{"\x1b[93;5u\x1b[9", "9;1u\r"}, "\r", ""},
 		{"draft repeat and release", []string{"\x1d\x1b[110;1:2u\x1b[110;1:3u"}, "", ""},
 		{"draft letters in work", []string{"nc\r"}, "nc\r", ""},
 		{"literal prefix", []string{"\x1d\x1dx"}, "\x1dx", ""},
@@ -43,14 +42,7 @@ func TestVisitChords(t *testing.T) {
 					sent = append(sent, data...)
 					return nil
 				})
-				draft, requested := errors.AsType[DraftRequested](err)
 				switch {
-				case errors.Is(err, ErrCloseRequested):
-					command = "close"
-				case requested && draft.Clone:
-					command = "clone"
-				case requested:
-					command = "new"
 				case err != nil:
 					t.Fatal(err)
 				case detach:
@@ -104,20 +96,5 @@ func TestReviewReturnFraming(t *testing.T) {
 	}
 	if !input.keys.pasting {
 		t.Fatal("restored reader lost its own paste")
-	}
-}
-
-func TestReopenReviewDuringReturnPaste(t *testing.T) {
-	var input ReviewInput
-	input.Track([]byte(pasteStart + "early"))
-	work := input.ReturnToWork()
-	if got := work([]byte("still pasted")); len(got) != 0 {
-		t.Fatalf("restored work got %q", got)
-	}
-	input.question = 1
-	var keys string
-	input.scan([]byte("y"+pasteEnd+"n"), 1, func(s ReviewStroke) { keys += s.Key })
-	if keys != "n" {
-		t.Fatalf("second review got %q, want the fresh n", keys)
 	}
 }

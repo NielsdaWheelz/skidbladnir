@@ -8,7 +8,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
@@ -18,14 +17,13 @@ import (
 // chip; the hosting conversation alone can put it in a composer. Capture is a
 // read: it changes no draft and reaches no provider.
 type codeQuote struct {
-	composer codeComposer         // the host composer these lines were picked for
-	draft    []api.ReviewSegment  // its contents when the selection began
-	anchor   bookPos              // first byte of the line picked first; block -1 while none can be picked
-	caret    bookPos              // first byte of the moving line
-	drag     bool                 // the pointer is extending the lines
-	noting   bool                 // the note field holds the keys
-	note     field                // the note
-	sent     *api.ReviewCodeQuote // awaiting the source
+	composer codeComposer        // the host composer these lines were picked for
+	draft    []api.ReviewSegment // its contents when the selection began
+	anchor   bookPos             // first byte of the line picked first; block -1 while none can be picked
+	caret    bookPos             // first byte of the moving line
+	drag     bool                // the pointer is extending the lines
+	note     *field              // edited only by the shared bar
+	sent     *codeQuoteAdmission // awaiting the source
 }
 
 // codeComposer names one composer of one live session: its draft or its
@@ -37,7 +35,13 @@ type codeComposer struct {
 	revision int64
 	caret    int
 	note     bool
-	followUp bool
+	draft    *[]api.ReviewSegment
+}
+
+type codeQuoteAdmission struct {
+	request  *api.ReviewCodeQuote
+	expected api.ReviewComment
+	source   diffReadStamp
 }
 
 func (c codeComposer) name() string {
@@ -68,9 +72,7 @@ type codeQuoteResult struct {
 type screenLine struct {
 	span     blockSpan // a text row, or the row a note line hangs beneath
 	text     string    // a saved note
-	editor   line      // the editable note's painted spans
 	inserted bool
-	field    bool // the note's caret is visible on this row
 }
 
 // codeLine returns the logical line holding byte at: its first byte and the end
@@ -234,10 +236,12 @@ func (m *checkoutDiff) startQuote(composer codeComposer, note string) {
 		m.windowStatus().fail("a quote covers one file · select lines of one file")
 		return
 	}
-	m.quote = &codeQuote{composer: composer, anchor: lo, caret: hi,
-		note: newField(note, textedit.Lines, func(value string) bool {
-			return api.ValidPromptString(value) && api.PromptTextLength(value) <= 16000
-		})}
+	input := newBarField(note)
+	input.mode = textedit.Lines
+	input.accept = func(value string) bool {
+		return api.ValidPromptString(value) && api.PromptTextLength(value) <= 16000
+	}
+	m.quote = &codeQuote{composer: composer, anchor: lo, caret: hi, note: input}
 	m.copied, m.drag = "", false
 	m.windowStatus().begin()
 	m.reveal()
@@ -249,7 +253,7 @@ func (m *checkoutDiff) requote() {
 	if q == nil {
 		return
 	}
-	q.noting, q.sent, q.drag = false, nil, false
+	q.sent, q.drag = nil, false
 	q.anchor = bookPos{block: -1}
 	if line, found := m.codeLineNear(bookPos{}, 1); found {
 		q.anchor = line
@@ -267,54 +271,12 @@ func (m *checkoutDiff) quoteKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 
-	if key.String() == "ctrl+c" {
-		switch {
-		case q.noting && len(q.note.doc) != 0:
-			q.note.clear()
-			if m.owner != nil {
-				m.owner.browser.selectField(nil)
-			}
-			m.windowStatus().publish(statusReceipt{"cleared · cmd+z restores"})
-			m.reveal()
-		case len(q.note.doc) != 0:
-			m.windowStatus().publish(statusReceipt{"esc closes"})
-		default:
-			m.quote = nil
-		}
-		return nil
-	}
-
-	if q.noting {
-		result := q.note.key(tea.Key(key))
-		if result.handled {
-			m.reveal()
-			if m.owner != nil {
-				return m.owner.browser.fieldEffect(&q.note, result)
-			}
-			if result.copy != "" {
-				return m.windowStatus().copy(m.ctx, result.copy, "quote note")
-			}
-			return nil
-		}
-		switch key.String() {
-		case "esc":
-			q.noting = false
-			if m.owner != nil {
-				m.owner.browser.selectField(nil)
-			}
-		case "enter":
-			return m.sendQuote()
-		}
-		return nil
-	}
 	switch key.String() {
-	case "esc", "q":
+	case "esc", "q", "ctrl+c":
 		m.quote = nil
 	case "enter":
-		if q.caret.block >= 0 {
-			q.noting = true
-			m.reveal()
-		}
+		m.owner.askCodeQuote()
+
 	case "up", "down", "shift+up", "shift+down":
 		blocks := m.book.page.Blocks
 		step := 1
@@ -349,14 +311,10 @@ func (m *checkoutDiff) quoteKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (m *checkoutDiff) quotePointer(message tea.MouseMsg) {
 	q := m.quote
-	if q.noting && q.sent == nil && m.owner != nil {
-		mouse := message.Mouse()
-		m.owner.browser.fieldPointer(message, hitField(m.quoteHits, mouse.X, mouse.Y), m.quoteHits)
+	if q.sent != nil || len(m.rows) == 0 {
 		return
 	}
-	if q.noting || q.sent != nil || len(m.rows) == 0 {
-		return
-	}
+
 	row, exact := m.rowAt(message.Mouse().Y)
 	blocks := m.book.page.Blocks
 	start, _ := codeLine(blocks[row.block].VisibleText, row.start)
@@ -377,67 +335,41 @@ func (m *checkoutDiff) quotePointer(message tea.MouseMsg) {
 	}
 }
 
-// sendQuote asks the source to verify the picked lines at the displayed
-// revision. Each endpoint is the first byte of a grapheme inside its line.
-func (m *checkoutDiff) sendQuote() tea.Cmd {
-	q := m.quote
+// quoteSelection pins the first bytes of complete source lines in reading order.
+func (m *checkoutDiff) quoteSelection() (api.ReviewCodeQuote, int, string) {
 	blocks := m.book.page.Blocks
-	lo, hi := q.lines()
+	lo, hi := m.quote.lines()
+	if lo.block < 0 || hi.block >= len(blocks) {
+		return api.ReviewCodeQuote{}, 0, "select whole source lines of one file"
+	}
 	_, first := slices.BinarySearch(m.codeLines(lo.block), lo.offset)
 	_, last := slices.BinarySearch(m.codeLines(hi.block), hi.offset)
-	if !first || !last || !sameCodeFile(blocks[lo.block].Source, blocks[hi.block].Source) {
-		q.noting = false
-		m.windowStatus().fail("select whole source lines of one file")
-		return nil
-	}
 	a, z := blocks[lo.block], blocks[hi.block]
-	_, end := codeLine(z.VisibleText, hi.offset)
-	size := 0
+	if !first || !last || !sameCodeFile(a.Source, z.Source) {
+		return api.ReviewCodeQuote{}, 0, "select whole source lines of one file"
+	}
+	lines, size := 0, 0
 	for n := lo.block; n <= hi.block; n++ {
 		from, to := 0, len(blocks[n].VisibleText)
 		if n == lo.block {
 			from = lo.offset
 		}
 		if n == hi.block {
-			to = end
+			_, to = codeLine(z.VisibleText, hi.offset)
+		}
+		for _, at := range m.codeLines(n) {
+			if at >= from && at <= to {
+				lines++
+			}
 		}
 		size += api.PromptTextLength(blocks[n].VisibleText[from:to]) + 1
 	}
-	note := strings.TrimSpace(q.note.text())
-	switch {
-	case size-1 > 32000: // the source's bound on an excerpt
-		q.noting = false
-		m.windowStatus().fail("select fewer lines · a quote holds at most 32,000 characters")
-		return nil
-	case note == "":
-		m.windowStatus().fail("write a note for these lines")
-		return nil
+	if size-1 > 32000 {
+		return api.ReviewCodeQuote{}, 0, "select fewer lines · a quote holds at most 32,000 characters"
 	}
-	q.sent = &api.ReviewCodeQuote{ID: newUUID(), Revision: m.book.page.CodeRevision, Comment: note,
+	return api.ReviewCodeQuote{ID: newUUID(), Revision: m.book.page.CodeRevision,
 		Start: api.ReviewCodePoint{Block: a.CodeIndex, Byte: a.StartByte + lo.offset},
-		End:   api.ReviewCodePoint{Block: z.CodeIndex, Byte: z.StartByte + hi.offset}}
-	request := m.source()
-	request.CodeQuote = q.sent
-	return m.ask(request)
-}
-
-// verifiedQuote accepts only the answer to the request asked: a valid chip that
-// names this very read and these two points, whose saved rows begin and end
-// with the complete lines picked here.
-func (m *checkoutDiff) verifiedQuote(chip api.ReviewComment, asked api.ReviewPageRequest) bool {
-	sent, origin := asked.CodeQuote, chip.Source.Code
-	asked.CodeQuote = nil
-	lo, hi := m.quote.lines()
-	shown := func(pos bookPos) string {
-		text := m.book.page.Blocks[pos.block].VisibleText
-		_, end := codeLine(text, pos.offset)
-		return text[pos.offset:end]
-	}
-	rows := strings.Split(chip.Excerpt, "\n")
-	return chip.Valid() && chip.ID == sent.ID && chip.Revision == sent.Revision && chip.Comment == sent.Comment &&
-		origin != nil && origin.Start == sent.Start && origin.End == sent.End &&
-		reflect.DeepEqual(origin.Request(asked.Target, asked.Epoch, asked.Conversation), asked) &&
-		rows[0] == shown(lo) && rows[len(rows)-1] == shown(hi)
+		End:   api.ReviewCodePoint{Block: z.CodeIndex, Byte: z.StartByte + hi.offset}}, lines, ""
 }
 
 // screen lists the text rows from the top with each note beneath its lines.
@@ -445,17 +377,18 @@ func (m *checkoutDiff) screen() []screenLine {
 	if len(m.book.page.Blocks) == 0 {
 		return nil
 	}
-	width, room := max(1, m.width-2), max(1, m.height-4)
+	start, end := m.bodyBounds()
+	width, room := max(1, m.width-2), max(1, end-start)
 	window := m.book.window(width, m.book.top, room)
 	var out []screenLine
-	note := func(row blockSpan, label, text string) {
+	note := func(label, text string) {
 		for i, wrappedRow := range wrapped(label+text, max(1, m.width-6)) {
 			lead := "  ╰ "
 			if i > 0 {
 				lead = "    "
 			}
 			if len(out) < room {
-				out = append(out, screenLine{span: row, inserted: true, text: lead + m.ground.renderLine(line{{text: wrappedRow, role: faintRole}})})
+				out = append(out, screenLine{inserted: true, text: lead + m.ground.renderLine(line{{text: wrappedRow, role: faintRole}})})
 			}
 		}
 	}
@@ -471,17 +404,7 @@ func (m *checkoutDiff) screen() []screenLine {
 		line := bookPos{row.block, start}
 		for _, mark := range m.marks {
 			if mark.end == line {
-				note(row, mark.label+" · ", mark.note)
-			}
-		}
-		if q := m.quote; q != nil && q.caret.block >= 0 {
-			if _, last := q.lines(); last == line && q.noting {
-				for _, painted := range appendAnswerRows(nil, &q.note, "  ╰ note · ", m.width, room-len(out), true, nil) {
-					hasCaret := slices.ContainsFunc(painted, func(part span) bool { return part.field != nil && part.field.caret >= 0 })
-					out = append(out, screenLine{span: row, inserted: true, editor: painted, field: hasCaret})
-				}
-			} else if last == line && len(q.note.doc) != 0 {
-				note(row, "note kept · ", q.note.text())
+				note(mark.label+" · ", mark.note)
 			}
 		}
 	}
@@ -493,11 +416,13 @@ func (m *checkoutDiff) rowAt(y int) (blockSpan, bool) {
 	if len(m.rows) == 0 {
 		return blockSpan{}, false
 	}
-	at := max(0, sort.SearchInts(m.rowsY, y-1)-1)
-	return m.rows[at], m.rowsY[at] == y-2
+	start, _ := m.bodyBounds()
+	y -= start
+	at := max(0, sort.SearchInts(m.rowsY, y+1)-1)
+	return m.rows[at], m.rowsY[at] == y
 }
 
-// reveal scrolls until the moving line, or the open note field beneath the last line, is on screen.
+// reveal keeps the moving source line on screen.
 func (m *checkoutDiff) reveal() {
 	q := m.quote
 	if q == nil || q.caret.block < 0 {
@@ -505,22 +430,18 @@ func (m *checkoutDiff) reveal() {
 	}
 	width := max(1, m.width-2)
 	line := q.caret
-	if q.noting {
-		_, line = q.lines()
-	}
 	target := bookPos{line.block, m.book.blockRows(width, line.block).before(line.offset)}
 	if comparePos(target, m.book.top) < 0 {
 		m.book.top = target
 	}
 	for range max(1, m.height-3) {
-		seen, field := false, !q.noting
+		seen := false
 		for _, shown := range m.screen() {
 			seen = seen || !shown.inserted && shown.span.pos() == target
-			field = field || shown.field
 		}
 		window := m.book.window(width, m.book.top, 1)
 		at := window.rowOf(m.book.top)
-		if seen && field || at+1 >= len(window) {
+		if seen || at+1 >= len(window) {
 			return
 		}
 		m.book.top = window[at+1].pos()
@@ -545,6 +466,9 @@ func (m *checkoutDiff) gutter(row blockSpan) string {
 			return m.ground.renderLine(line{{text: "│", role: faintRole}})
 		}
 	}
+	if m.owner != nil && row.pos() == m.book.top {
+		return m.ground.renderLine(line{{text: "›", bold: true, role: goldRole}})
+	}
 	return " "
 }
 
@@ -554,13 +478,8 @@ func (m *checkoutDiff) quoteFooter() string {
 	switch {
 	case q.sent != nil:
 		hint = "esc stop waiting"
-	case q.noting:
-		hint = "enter add to " + q.composer.name() + " · shift+enter new line · esc back to lines"
 	case q.caret.block < 0:
 		hint = "no source lines here · esc discard"
-		if len(q.note.doc) != 0 {
-			hint = "note kept · " + displaytext.SingleLine(q.note.text()) + " · " + hint
-		}
 	}
 	return hint
 }

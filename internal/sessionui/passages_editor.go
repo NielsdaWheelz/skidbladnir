@@ -61,8 +61,8 @@ const (
 type passageLocalEdit struct {
 	next        editDispatch
 	Files       []passageAttachment         `json:"files,omitempty"`
-	StashID     string                      `json:"stashId,omitempty"`
 	StashInsert bool                        `json:"stashInsert,omitempty"`
+	StashID     string                      `json:"stashId,omitempty"`
 	Threads     []api.ReviewThreadReference `json:"threads,omitempty"`
 	Draft       []api.ReviewSegment         `json:"draft"`
 	ID          string                      `json:"id"`
@@ -798,13 +798,6 @@ func modeUnavailableLabel(reason string) string {
 
 func (p *passageView) submit(key composerKey) tea.Cmd {
 	contract := p.composerContract()
-	if _, child := contract.(contractChild); child {
-		if key == composerEnter {
-			p.browser.status.begin()
-			return p.submitChild()
-		}
-		return nil
-	}
 	if p.fitAddress(contract, true, p.width).keys&key == 0 {
 		return nil
 	}
@@ -1034,6 +1027,12 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	}
 }
 
+func (p *passageView) canStartFreshDraft() bool {
+	editor, local := p.latest.Editor, &p.local
+	return p.workCurrent && !p.note && local.WaitUnknown && local.WaitRevision != 0 && local.Delivery == nil &&
+		editor != nil && !editor.PendingClaimed && editor.Revision == local.WaitRevision && editor.ID == local.ID
+}
+
 func (p *passageView) unknownDeliveryLabel() string {
 	provider := "the provider"
 	if c := p.latest.Conversation; c != nil && c.Provider != "" {
@@ -1096,12 +1095,10 @@ func (p *passageView) restoreFollowUp() tea.Cmd {
 }
 
 func (p *passageView) openFeedback(offer api.ReviewAvailableAction, reason string, source *passageFeedbackDraft) tea.Cmd {
-	cmd := p.openOfferedAction(offer)
-	if p.work != nil && p.work.confirm != nil && p.work.confirm.offer.Operation == offer.Operation && p.work.confirm.offer.Target == offer.Target {
-		p.work.confirm.feedback = source
-		p.work.confirm.form.set("reason", reason)
-	}
-	return cmd
+	return p.openAction(offer, func(c *passageWorkConfirmation) {
+		c.feedback = source
+		c.form.set("reason", reason)
+	})
 }
 
 // Palette text owns no editor revision. Send just its explicit command through the

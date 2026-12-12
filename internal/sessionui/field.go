@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
@@ -19,12 +20,28 @@ type field struct {
 	width, scroll int
 	accept        func(string) bool
 	masked        bool
-	escaped       bool
+	format        func(string) string
 }
 
 func newField(value string, mode textedit.Mode, accept func(string) bool) field {
 	doc := textedit.Plain(value)
 	return field{doc: doc, mode: mode, accept: accept, at: textedit.Cursor{Anchor: len(doc), Caret: len(doc)}}
+}
+
+func newBarField(value string) *field {
+	f := newField(value, textedit.Line, nil)
+	f.format = barValue
+	return &f
+}
+
+func (f *field) edit(message tea.Msg) fieldInput {
+	switch msg := message.(type) {
+	case tea.KeyPressMsg:
+		return f.key(tea.Key(msg))
+	case tea.PasteMsg:
+		return fieldInput{handled: true, changed: f.paste(msg.Content)}
+	}
+	return fieldInput{}
 }
 
 func (f *field) text() string { return f.doc.String(nil) }
@@ -139,8 +156,8 @@ func (f *field) glyph(atom textedit.Atom) string {
 		return "•"
 	}
 	text, _ := atom.Text()
-	if f.escaped {
-		return barValue(text)
+	if f.format != nil {
+		return f.format(text)
 	}
 	return text
 }
@@ -283,6 +300,17 @@ func hitField(hits []fieldHit, x, y int) fieldHit {
 	return fieldHit{}
 }
 
+func fieldCaretRow(rows []line) int {
+	for i, row := range rows {
+		for _, span := range row {
+			if span.field != nil && span.field.caret >= 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 func (g *ground) fieldCaret(hits []fieldHit) *tea.Cursor {
 	for _, hit := range hits {
 		if c := hit.marker.caret; c >= 0 {
@@ -321,42 +349,39 @@ func (m *model) fieldEffect(f *field, input fieldInput) tea.Cmd {
 }
 
 func (m *model) activeBrowserField() (*field, func() tea.Cmd) {
-	switch {
-	case m.busy:
+	if m.busy || m.bar != nil {
 		return nil, nil
-	case m.fold.kind == foldConversations:
-		p := m.fold.conversations
-		if l := p.lifecycle; l != nil {
-			if l.custom && !l.busy && (l.undo == nil || !l.undo.busy) {
-				return &l.date, nil
+	}
+	if m.page() == nil {
+		if m.view.kind == viewResume && m.savedBrowser.typing {
+			return &m.savedBrowser.query, m.savedSearchChanged
+		}
+		if m.sessionSearch.typing {
+			return &m.sessionSearch.input, func() tea.Cmd {
+				m.activationDisarmed = false
+				m.editSearch(m.sessionSearch.input.text())
+				return nil
 			}
-			return nil, nil
 		}
-		if p.worktrees != nil && p.confirmRemoval == nil {
-			return &p.worktreeQuery, m.searchConversations
-		}
-		if p.bulk && p.bulkCustom && !m.triage.busy {
-			return &p.bulkWake, nil
-		}
-	case m.fold.kind == foldNone && m.view.kind == viewResume && m.savedBrowser.typing:
-		return &m.savedBrowser.query, m.savedSearchChanged
-	case m.fold.kind == foldNone && m.sessionSearch.typing:
-		return &m.sessionSearch.input, func() tea.Cmd {
-			m.activationDisarmed = false
-			m.editSearch(m.sessionSearch.input.text())
-			return nil
-		}
-	case m.fold.kind == foldDraft && m.form.trust == nil && m.form.submission == nil:
-		if m.form.defaults != nil {
-			return m.newThreadField()
-		}
-		if m.form.fieldPresent(m.createWorld(), m.form.focus) {
-			return m.form.input(), m.createInputChanged
-		}
-	case m.fold.usage.spendEntered && m.spend != nil:
+	}
+	if u := m.usagePlace(); u != nil && u.spend && m.spend != nil {
 		if editing, ok := m.spend.price.(priceEditing); ok {
-			return &editing.draft.fields[editing.draft.field], editing.draft.fieldChanged
+			d := editing.draft
+			return &d.fields[d.field], d.fieldChanged
 		}
 	}
 	return nil, nil
+}
+
+func validAnswerText(value string) bool {
+	return len(value) <= api.ReviewTextLimit && !strings.ContainsRune(value, 0)
+}
+
+func appendAnswerRows(rows []line, f *field, label string, width, height int, focused bool, focus func() bool) []line {
+	prefix, indent := label, ansi.StringWidth(label)
+	for _, row := range f.paint(width-indent, height, focused, focus) {
+		rows = append(rows, append(line{{text: prefix, role: quietRole}}, row...))
+		prefix = strings.Repeat(" ", indent)
+	}
+	return rows
 }

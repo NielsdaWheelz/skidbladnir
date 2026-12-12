@@ -13,7 +13,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -63,7 +62,7 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 		t.Fatalf("a window below the minimum height painted more than enlarge: %q", got)
 	}
 	m.width = 80
-	m.bar = &question{verb: "use", check: func(*model) barFacts { return barFacts{} }}
+	m.ask(&question{verb: "use", check: func(*model) barFacts { return barFacts{} }})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.browserNavigated || m.bar == nil {
 		t.Fatal("enlarge dispatched an enter for the hidden question")
@@ -86,7 +85,8 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 			t.Fatal("catalog failure became a selectable session row")
 		}
 	}
-	m.fold = fold{kind: foldConversations, conversations: &conversationPicker{screen: "actions", problem: "the selected chat changed"}}
+	detail := &conversationPicker{screen: "actions", problem: "the selected chat changed"}
+	m.savedBrowser.detail = detail
 	m.settleBar()
 	got := ansi.Strip(m.View().Content)
 	if !strings.Contains(got, "+1") || !strings.Contains(got, "f2 issues") {
@@ -100,8 +100,8 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 		}
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.status.inspection != nil || m.fold.kind != foldConversations {
-		t.Fatal("issues view did not restore browser fold")
+	if m.page() != nil || m.savedBrowser.detail != detail {
+		t.Fatal("issues view did not leave saved history in place")
 	}
 }
 
@@ -138,7 +138,7 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 	m.height = minimumHeight - 1
 	m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.browserNavigated || m.fold.kind != foldNone {
+	if m.browserNavigated || m.page() != nil {
 		t.Fatal("enlarge dispatched an action on the hidden list")
 	}
 	m.sessionSearch.typing = true
@@ -147,6 +147,7 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 	if m.view.words != "" || m.cursor != 0 {
 		t.Fatal("enlarge edited the search or moved the hidden cursor")
 	}
+	m.sessionSearch.typing = false
 	for _, state := range []struct {
 		name    string
 		busy    bool
@@ -154,13 +155,23 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 	}{{name: "idle"}, {name: "busy", busy: true}, {name: "quota sending", pending: &quotaRedemption{}}} {
 		t.Run(state.name, func(t *testing.T) {
 			m.busy, m.quotaDetails.pending = state.busy, state.pending
-			_, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
-			if state.busy || state.pending != nil {
-				if cmd != nil {
-					t.Fatal("enlarge acted on q during a write")
+			for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
+				_, cmd := m.Update(key)
+				if state.busy || state.pending != nil {
+					if cmd != nil {
+						t.Fatalf("enlarge acted on %s during a write", key)
+					}
+				} else {
+					if key.String() == "ctrl+c" {
+						if slot, armed := m.status.slot.(statusSettled); !armed || slot.cancel == nil {
+							t.Fatal("first ctrl+c did not arm quit")
+						}
+						_, cmd = m.Update(key)
+					}
+					if cmd == nil || cmd() != (tea.QuitMsg{}) {
+						t.Fatalf("%s did not quit from enlarge", key)
+					}
 				}
-			} else if cmd == nil || cmd() != (tea.QuitMsg{}) {
-				t.Fatal("q did not quit from enlarge")
 			}
 		})
 	}
@@ -169,7 +180,7 @@ func TestEnlargeDropsInputExceptQuit(t *testing.T) {
 		m.height = minimumHeight
 		m.rebuild()
 		m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
-		if m.fold.kind != foldKeys {
+		if p := m.page(); p == nil || p.content().title != "keys" {
 			t.Fatal("key map did not open at minimum height")
 		}
 	})
@@ -197,10 +208,10 @@ func TestRegrowRequiresFreshStatusFrame(t *testing.T) {
 			client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"})}
 		m.rebuild()
 		performed := 0
-		m.bar = &question{verb: "use", check: func(*model) barFacts {
+		m.ask(&question{verb: "use", check: func(*model) barFacts {
 			return barFacts{subject: "a reset", evidence: []string{"account details"}}
 		},
-			perform: func(*model) tea.Cmd { performed++; return nil }}
+			perform: func(*model) tea.Cmd { performed++; return nil }})
 		m.settleBar()
 		writeBarFrame(t, &m)
 		m.height = minimumHeight - 1
@@ -245,9 +256,9 @@ func TestParentReadPreservesEarlyPick(t *testing.T) {
 	}
 	m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	q := m.bar
-	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	if q == nil || q.slot.selected.key != "top" {
-		t.Fatal("down did not select top level while the read was pending")
+		t.Fatal("right did not select top level while the read was pending")
 	}
 	_, _, target := closeFixture(t, "host")
 	parent := api.ParentEndpoint{Target: target, SessionID: api.RecoverySessionID(api.NewUUID()), Incarnation: child.Incarnation}
@@ -308,14 +319,6 @@ func TestRefusedEnterCannotStopParentRecovery(t *testing.T) {
 	})
 }
 
-func TestEnlargeMarksLaunchFrame(t *testing.T) {
-	m := model{width: 80, height: minimumHeight - 1, launchVisit: &visitLaunch{paint: 7}}
-	m.settleBar()
-	if got := m.View().WindowTitle; got != paneFrameTitle+"7" {
-		t.Fatalf("enlarge launch frame title = %q", got)
-	}
-}
-
 func TestBarKeepsMouseFromTheList(t *testing.T) {
 	m := model{client: &fleetclient.Client{}, width: 80, height: 24, rows: []browserRow{{title: "first"}, {title: "second"}}}
 	q := &question{verb: "move", slot: &slot{kind: textSlot}, check: func(*model) barFacts {
@@ -338,7 +341,7 @@ func TestBarKeepsMouseFromTheList(t *testing.T) {
 	}
 	m.View().OnMouse(click)
 	m.Update(click)
-	if m.bar != nil || q.slot.input.text() != "" {
+	if m.bar != nil || q.slot.text() != "" {
 		t.Fatal("option click must dismiss the question without selecting or performing")
 	}
 }
@@ -351,7 +354,7 @@ func TestBarEnterRefusals(t *testing.T) {
 		m.rebuild()
 		q := &question{verb: "rename", check: func(*model) barFacts { return barFacts{subject: "a", why: tc.why} }}
 		if tc.why == "" {
-			q.slot = &slot{kind: textSlot, input: newField(strings.Repeat("x", m.width), textedit.Line, nil)}
+			q.slot = &slot{kind: textSlot, input: newBarField(strings.Repeat("x", m.width))}
 		}
 		m.ask(q)
 		m.settleBar()

@@ -9,15 +9,55 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/clipperhouse/uax29/v2/graphemes"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
+
+type requestEntryKind string
+
+const (
+	requestFile      requestEntryKind = "file"
+	requestFieldNote requestEntryKind = "note"
+	requestOther     requestEntryKind = "other"
+)
+
+type requestEntry struct {
+	kind  requestEntryKind
+	input field
+}
 
 type requestForm struct {
 	field, choice int
 	values        api.FieldAnswers
 	files         map[string][]string
-	entry         string // file, note, or other
-	text          string
+	editors       map[string]*field
+	entry         *requestEntry
+	revision      uint64
+}
+
+func (f *requestForm) editor(spec api.Field) *field {
+	if f.entry != nil {
+		return &f.entry.input
+	}
+	if spec.Kind != api.FieldText && spec.Kind != api.FieldNumber {
+		return nil
+	}
+	if input := f.editors[spec.ID]; input != nil {
+		return input
+	}
+	value, mode, secret := "", textedit.Line, false
+	answer := f.value(spec)
+	if spec.Text != nil {
+		mode, secret = textedit.Lines, spec.Text.Secret
+		if answer.Text != nil {
+			value = answer.Text.Value
+		}
+	} else if answer.Number != nil {
+		value = answer.Number.Value
+	}
+	input := newField(value, mode, validAnswerText)
+	input.masked = secret
+	f.editors[spec.ID] = &input
+	return &input
 }
 
 func (f requestForm) value(field api.Field) api.FieldAnswer {
@@ -30,16 +70,26 @@ func (f requestForm) value(field api.Field) api.FieldAnswer {
 	return api.FieldAnswer{}
 }
 
-func (f requestForm) lines(q api.Question) (lines []string, focus int) {
+func (f *requestForm) lines(q api.Question, width, height int) (rows []line, focus int) {
 	field := q.Fields[f.field]
+	add := func(text string, color role) {
+		for _, part := range wrapped(text, width) {
+			rows = append(rows, line{{text: part, role: color}})
+		}
+	}
 	title := fmt.Sprintf("%d of %d · %s", f.field+1, len(q.Fields), field.Prompt)
 	if field.Required {
 		title += " · required"
 	}
-	out := []string{title}
-	focus = 1
+	add(title, inkRole)
+	focus = len(rows)
+	if f.entry != nil {
+		rows = appendAnswerRows(rows, &f.entry.input, string(f.entry.kind)+" · ", width, height, true, nil)
+		add("enter keep · esc cancel", quietRole)
+		return rows, focus
+	}
 	value := f.value(field)
-	hints := "←→ field · enter send · ctrl+d details · esc draft"
+	hints := "tab field · enter send · alt+i details · esc draft"
 	switch field.Kind {
 	case api.FieldChoice:
 		choice := value.Choice
@@ -50,22 +100,22 @@ func (f requestForm) lines(q api.Question) (lines []string, focus int) {
 		for i, c := range field.Choice.Choices {
 			mark, selected := "  ", "○"
 			if i == at {
-				mark, focus = "› ", len(out)
+				mark, focus = "› ", len(rows)
 			}
 			if slices.Contains(choice.Chosen, c.ID) {
 				selected = "●"
 			}
-			out = append(out, fmt.Sprintf("%s%s %d %s", mark, selected, i+1, c.Label))
+			add(fmt.Sprintf("%s%s %d %s", mark, selected, i+1, c.Label), inkRole)
 		}
 		if field.Choice.Other && choice.Other != "" {
 			text := choice.Other
 			if field.Choice.Secret {
 				text = strings.Repeat("•", min(40, utf8.RuneCountInString(text)))
 			}
-			out = append(out, "other · "+text)
+			add("other · "+text, inkRole)
 		}
 		if choice.Note != "" {
-			out = append(out, "note · "+choice.Note)
+			add("note · "+choice.Note, inkRole)
 		}
 		hints = "↑↓ option · space choose · " + hints
 		if field.Choice.Other {
@@ -74,22 +124,8 @@ func (f requestForm) lines(q api.Question) (lines []string, focus int) {
 		if field.Choice.Note {
 			hints = "n note · " + hints
 		}
-	case api.FieldText:
-		if t := value.Text; t != nil {
-			text := t.Value
-			if field.Text.Secret {
-				text = strings.Repeat("•", min(40, utf8.RuneCountInString(text)))
-			}
-			out = append(out, "› "+text)
-		} else {
-			out = append(out, "› type an answer")
-		}
-	case api.FieldNumber:
-		if n := value.Number; n != nil {
-			out = append(out, "› "+n.Value)
-		} else {
-			out = append(out, "› type a number")
-		}
+	case api.FieldText, api.FieldNumber:
+		rows = appendAnswerRows(rows, f.editor(field), "› ", width, height, true, nil)
 	case api.FieldBoolean:
 		words := "1 yes · 2 no"
 		if b := value.Boolean; b != nil {
@@ -99,51 +135,38 @@ func (f requestForm) lines(q api.Question) (lines []string, focus int) {
 				words = "1 yes · › 2 no"
 			}
 		}
-		out = append(out, words)
+		add(words, inkRole)
 	}
 	for _, path := range f.files[field.ID] {
-		out = append(out, "file · "+filepath.Base(path))
-	}
-	if f.entry != "" {
-		text := f.text
-		if f.entry == "other" && field.Choice.Secret {
-			text = strings.Repeat("•", min(40, utf8.RuneCountInString(text)))
-		}
-		return []string{title, f.entry + " · " + text, "enter keep · esc cancel"}, 1
+		add("file · "+filepath.Base(path), inkRole)
 	}
 	if field.Text != nil && field.Text.Attachments || field.Choice != nil && field.Choice.Attachments {
-		hints = "ctrl+o attach · ctrl+u remove file · " + hints
+		hints = "ctrl+o attach · alt+o remove file · " + hints
 	}
 	if len(q.Exits) != 0 {
 		hints += " · ctrl+x other actions"
 	}
-	return append(out, hints), focus
+	if at := fieldCaretRow(rows); at >= 0 {
+		focus = at
+	}
+	add(hints, quietRole)
+	return rows, focus
 }
 
 func (c passageRequestCard) formKey(raw tea.Msg) (cardEffect, bool) {
-	key, typed := raw.(tea.KeyPressMsg)
-	paste, pasted := raw.(tea.PasteMsg)
-	if !typed && !pasted {
+	key, pressed := raw.(tea.KeyPressMsg)
+	_, pasted := raw.(tea.PasteMsg)
+	if !pressed && !pasted {
 		return nil, false
 	}
-	name, text := key.String(), key.Text
-	if pasted {
-		text = strings.ReplaceAll(paste.Content, "\x00", "")
-	}
-	if name == "esc" && c.form.entry == "" {
+	f, q := c.form, c.request.Question
+	name := key.String()
+	input := f.editor(q.Fields[f.field])
+	if f.entry == nil && (name == "esc" && (input == nil || input.at.Anchor == input.at.Caret) ||
+		name == "ctrl+c" && (input == nil || len(input.doc) == 0)) {
 		return nil, false
 	}
 	return func(p *passageView) tea.Cmd {
-		handle := c.request.Handle
-		q := c.request.Question
-		if p.requestForms == nil {
-			p.requestForms = make(map[string]*requestForm)
-		}
-		f := p.requestForms[handle]
-		if f == nil {
-			f = &requestForm{values: make(api.FieldAnswers), files: make(map[string][]string)}
-			p.requestForms[handle] = f
-		}
 		field := q.Fields[f.field]
 		value := f.value(field)
 		choice := api.ChoiceAnswer{}
@@ -152,67 +175,79 @@ func (c passageRequestCard) formKey(raw tea.Msg) (cardEffect, bool) {
 		}
 		putChoice := func() {
 			f.values[field.ID] = api.FieldAnswer{Kind: api.FieldChoice, Choice: &choice}
+			f.revision++
 		}
-		edit := func(previous string) string {
-			if name == "backspace" {
-				last := 0
-				for g := graphemes.FromString(previous); g.Next(); {
-					last = g.End() - len(g.Value())
-				}
-				return previous[:last]
+		if input != nil {
+			edit := input.edit(raw)
+			if name == "ctrl+c" && len(input.doc) != 0 {
+				edit = fieldInput{handled: true, changed: input.clear()}
 			}
-			return previous + text
+			if edit.handled {
+				if edit.changed {
+					f.revision++
+					if f.entry == nil {
+						if field.Kind == api.FieldText {
+							f.values[field.ID] = api.FieldAnswer{Kind: api.FieldText, Text: &api.TextAnswer{Value: input.text()}}
+						} else {
+							f.values[field.ID] = api.FieldAnswer{Kind: api.FieldNumber, Number: &api.NumberAnswer{Value: input.text()}}
+						}
+					}
+				}
+				return p.browser.fieldEffect(input, edit)
+			}
 		}
-		if f.entry != "" {
+		if entry := f.entry; entry != nil {
 			switch name {
-			case "esc":
-				f.entry, f.text = "", ""
+			case "esc", "ctrl+c":
+				f.entry = nil
 			case "enter":
-				switch f.entry {
-				case "file":
-					if path := strings.TrimSpace(f.text); path != "" {
+				switch entry.kind {
+				case requestFile:
+					if path := strings.TrimSpace(entry.input.text()); path != "" {
 						f.files[field.ID] = append(f.files[field.ID], path)
 					}
-				case "note":
-					choice.Note = f.text
+				case requestFieldNote:
+					choice.Note = entry.input.text()
 					putChoice()
-				case "other":
-					choice.Other = f.text
+				case requestOther:
+					choice.Other = entry.input.text()
 					if !field.Choice.Multi {
 						choice.Chosen = nil
 					}
 					putChoice()
 				}
-				f.entry, f.text = "", ""
-			default:
-				f.text = edit(f.text)
+				f.entry = nil
+				f.revision++
 			}
 			return nil
 		}
 		switch name {
-		case "left":
-			f.field, f.choice = max(0, f.field-1), 0
+		case "shift+tab", "tab":
+			p.browser.selectField(nil)
+			next := f.field + 1
+			if name == "shift+tab" {
+				next = f.field - 1
+			}
+			f.field, f.choice = max(0, min(len(q.Fields)-1, next)), 0
 			return nil
-		case "right":
-			f.field, f.choice = min(len(q.Fields)-1, f.field+1), 0
+		case "alt+i":
+			p.requestEdit = requestCardEdit{owner: c.owner, details: true}
 			return nil
-		case "ctrl+d":
-			p.requestEdit = requestCardEdit{handle: handle, details: true}
-			return nil
-		case "ctrl+u":
+		case "alt+o":
 			paths := f.files[field.ID]
 			if len(paths) != 0 {
 				f.files[field.ID] = paths[:len(paths)-1]
+				f.revision++
 			}
 			return nil
 		case "ctrl+x":
 			if len(q.Exits) != 0 {
-				p.requestEdit = requestCardEdit{handle: handle, exiting: true}
+				p.requestEdit = requestCardEdit{owner: c.owner, exiting: true}
 			}
 			return nil
 		case "ctrl+o":
 			if field.Text != nil && field.Text.Attachments || field.Choice != nil && field.Choice.Attachments {
-				f.entry = "file"
+				f.entry = &requestEntry{requestFile, newField("", textedit.Line, validAnswerText)}
 			}
 			return nil
 		case "enter":
@@ -235,33 +270,20 @@ func (c passageRequestCard) formKey(raw tea.Msg) (cardEffect, bool) {
 			return p.answerCard(c.request, api.Answer{Kind: api.AnswerFields, Fields: &values}, "answers")
 		}
 		switch field.Kind {
-		case api.FieldText:
-			before := ""
-			if value.Text != nil {
-				before = value.Text.Value
-			}
-			if text != "" || name == "backspace" {
-				f.values[field.ID] = api.FieldAnswer{Kind: api.FieldText, Text: &api.TextAnswer{Value: edit(before)}}
-			}
-		case api.FieldNumber:
-			before := ""
-			if value.Number != nil {
-				before = value.Number.Value
-			}
-			if text != "" || name == "backspace" {
-				f.values[field.ID] = api.FieldAnswer{Kind: api.FieldNumber, Number: &api.NumberAnswer{Value: edit(before)}}
-			}
 		case api.FieldBoolean:
 			if name == "1" || name == "2" {
 				f.values[field.ID] = api.FieldAnswer{Kind: api.FieldBoolean, Boolean: &api.BooleanAnswer{Value: name == "1"}}
+				f.revision++
 			}
 		case api.FieldChoice:
 			choices := field.Choice.Choices
 			switch {
 			case name == "n" && field.Choice.Note:
-				f.entry, f.text = "note", choice.Note
+				f.entry = &requestEntry{requestFieldNote, newField(choice.Note, textedit.Line, validAnswerText)}
 			case name == "o" && field.Choice.Other:
-				f.entry, f.text = "other", choice.Other
+				input := newField(choice.Other, textedit.Line, validAnswerText)
+				input.masked = field.Choice.Secret
+				f.entry = &requestEntry{requestOther, input}
 			case name == "up":
 				f.choice = max(0, f.choice-1)
 			case name == "down":
@@ -285,5 +307,5 @@ func (c passageRequestCard) formKey(raw tea.Msg) (cardEffect, bool) {
 			}
 		}
 		return nil
-	}, name != "" || text != ""
+	}, true
 }

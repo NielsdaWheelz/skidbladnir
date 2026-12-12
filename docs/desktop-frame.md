@@ -2,7 +2,7 @@
 
 baseline `8af510ab`. applies to the desktop browser and every session it shows. supersedes the movable shelf in [pane navigation](desktop-pane-navigation.md), "the managed reader" in [family sidebar](issues/session-family-sidebar.md), and the reader clauses of [architecture §11](architecture.md) and [design language §17](design-language.md). excludes gateway, storage, phone, cli verbs, the shell drawer and the chat's own transcript.
 
-a chat (managed session) and a terminal (native session) get the same window: list left, session in the middle, checkout right, status and keys below. today a chat takes the whole window and redraws poorer copies of its neighbours: three files where a terminal shows twelve, no committed or pushed sections, no commit, push or pr. the cause is one early decision. the reader was built as a full-window program with its own layout, hit map, sidebar, checkout reader and focus model. this cut makes it a **tenant of the middle** and deletes the copies.
+a chat (managed session) and a terminal (native session) share the desktop frame. the list and checkout surround the stage. [the desktop bar](desktop-bar.md) owns the three bottom rows and applies the same geometry to live visits, places and standalone managed readers. the record below preserves the frame cut's design and verification where the newer bar contract does not supersede it.
 
 ## decisions
 
@@ -14,7 +14,7 @@ all settled by the owner. each cost is listed under [costs accepted](#costs-acce
 - under 162 columns selections open on demand over the right edge of the chat.
 - selections take typing (`q n a j x`, up, down). `ctrl+right` reaches them. escape returns.
 - on a short window selections spend the blank gap first, then shrink to one counted line. they never vanish while any are held.
-- **standalone.** `skid enter` on a chat shows the chat alone: full window, status and keys rows, selections on demand, no sidebars. family links were its only way to a terminal, so tty lending is dead code and goes. this reverses "including in standalone entry". rejected: the whole layout without tmux, a second and worse browser. deferred: `skid enter` opening the full app, which changes what the command means.
+- **standalone.** `skid enter` on a chat shows the chat alone: full window, the shared three-row bar, selections on demand, no sidebars. family links were its only way to a terminal, so tty lending is dead code and goes. this reverses "including in standalone entry". rejected: the whole layout without tmux, a second and worse browser. deferred: `skid enter` opening the full app, which changes what the command means.
 - **width.** the list and sidebar are always drawn at their thresholds. a chat is narrower for it. rejected: a chat-only exception, which is the fork again.
 - **diff.** a sidebar click on a file or section under a chat opens the chat's own diff over the window, so its lines can be quoted into the draft. rejected: the terminal's popup, which is another process.
 - **title row.** the chat's parent link and `folder · branch` go. the sidebar shows all three.
@@ -46,17 +46,17 @@ rows, top to bottom: tab bar over the session's columns where the stage keeps it
 **rules.** each holds for both kinds unless it names one.
 
 1. **geometry.** the stage rectangle is `compositor.State.Stage`. tmux computes it from the window alone, so it is valid with a chat shown; go reads it. nothing else measures.
-2. **one painter per cell.** the frame paints list, dividers, tab bar, sidebar, status and keys. the tenant paints the stage and nothing outside it. two exceptions, both existing: a diff covers the whole window (a terminal's is a tmux popup, a chat's is its own view), and `f2` inspection draws in the list's columns beside a terminal and in the stage beside a chat, because tmux covers a terminal's stage.
+2. **one painter per cell.** the frame paints the surrounding chrome and the bar. the tenant paints only the stage. managed diffs and inspection are places. the native diff remains a tmux popup confined to the stage rectangle.
 3. **left.** the list is the browser at 28 columns: view strip, scrolling sessions, the settled shelf pinned above the selected profile's weekly usage.
 4. **right.** the sidebar is `sideLines` for the shown session: parent, branch, folder, worktree, sharers, children; then a tenant section; then the gap; then uncommitted, committed, pushed; notes; default-branch rule; verbs. an empty section is absent.
 5. **selections** are the one tenant section. heading `selections` with the held count; rows `n  text`, at most five, then `… n more`. rows yield before any git or family row, down to the heading. with the keys, the focused row also stays. the heading and that row never yield; a chat's minimum stage (rule 12) leaves the sidebar seven rows, which is exactly title, heading, focused row, two notes, rule and verbs. below that minimum no section is passed.
 6. **narrow selections.** with no sidebar drawn and selections holding the keys, the frame paints the same section over the stage's right 32 columns (stage width less four where narrower). it yields to a live shell drawer and to any chat modal. losing the keys removes it.
-7. **status** is the window's one presenter at full width. a chat's questions, failures and receipts go through it as a terminal's do.
+7. **the bar** paints a question's sentence, evidence and keys without changing the stage rect. idle status, selection caption and current-owner keys use the same three rows.
 8. **keys row** belongs to whoever has the keys and starts at column 0. it is a line of spans. the chat editor's changing verbs, model selection and use-suggestion target belong to its [composer](managed-composer.md), inside the stage.
 9. **sidebar verbs** act on the shown session through one path (`click`). two effects are the tenant's: opening a diff, and telling the agent to resolve conflicts. under a chat that goes through the chat's own send at its default delivery and leaves the draft alone; never a bare `send` behind the composer.
 10. **pointer capture.** the region a press lands in gets its motion and release. the stage hears the pointer in its own coordinates.
 11. **`ctrl+right`** with none held does nothing. sidebar controls are reached by `ctrl+]`, as beside a terminal.
-12. **minimums.** a terminal needs the stage tmux already enforces. a chat needs six stage rows and twelve columns (today's eight rows less the two the frame now owns). under it the stage is blank and status carries the existing size notice.
+12. **minimums.** a terminal needs the stage tmux already enforces. a chat needs six stage rows and twelve columns (within the stage, independently of the three reserved rows). under it the stage is blank and status carries the existing size notice.
 
 ## concepts and owners
 
@@ -118,9 +118,10 @@ the kind of tenant is one sum, today spread over two nullable pointers (`rail.vi
 |---|---|---|---|
 | table | list | no tenant | opening a row |
 | opening | as today for each kind | a row, tab or link | ready → tenant; refusal → what was shown, which for a retired terminal is a re-attach that can fail to the table |
-| tenant | the session | ready; enter on the shown row; a press in the stage | `ctrl+]`; a family reveal or list form; leave or detach; `ctrl+right` |
+| tenant | the session | ready; enter on the shown row; a press in the stage | `ctrl+]`; a family reveal or bar question; leave or detach; `ctrl+right` |
 | selections (chat) | selections | `ctrl+right` with one held; collecting one | escape, `q`, `n`, `a` → tenant; `j` or enter → tenant, possibly another chat; `x` on the last remaining → tenant |
-| list | the list beside a tenant | a family reveal; a list form or fold | enter on the shown row; a press in the stage; the form closing |
+| list | the list beside a tenant | a family reveal; returning keys from a tenant | enter on the shown row; a press in the stage; opening a bar question |
+| bar | the painted question | an explicit key while the bar is empty | performs, cancels or loses custody under the bar contract |
 | navigating | chrome | `ctrl+]` | as [PaneNavigation](models/PaneNavigation.tla) |
 
 **invariants.**
@@ -138,7 +139,7 @@ the kind of tenant is one sum, today spread over two nullable pointers (`rail.vi
 
 the frame keeps remembered selection focus separate from effective input. resize, hiding, a drawer or a modal can suspend that input without changing the remembered row. closing the cover restores it when the stage fits. ordinary tenant-owned async operations may still settle on a hidden chat. stale presses may cancel their original gesture but cannot act on a new binding.
 
-## cuts
+## original cuts
 
 one code chain, each cut a pr that leaves main working. in parallel and touching no code: the model, the journeys, and the content briefs. a designer per feature writes its brief first: golden frames at 80×24, 110×30, 161×40, 162×50 and 200×60 plus a short statement of what good means. the brief defines good; the red journeys assert it.
 
@@ -157,7 +158,7 @@ each superseded doc is amended in the cut that makes it false: pane navigation a
 
 **proposed, not yet ruled on.** cut no release between cuts 1 and 5. merging to main only runs verification, so the installed binary then never shows the gap. and show the owner each brief's frames once before its journeys are written.
 
-## acceptance
+## original acceptance
 
 **red.** temporary live journeys through a real pty against private gateways, written before the code and failing on `8af510ab`.
 

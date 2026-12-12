@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -14,19 +15,36 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
+type diffReadStamp struct {
+	request api.ReviewPageRequest
+	first   *api.ReviewBlock
+	count   int
+	rev     string
+	root    string
+}
+
+func (m *checkoutDiff) readStamp() diffReadStamp {
+	blocks := m.book.page.Blocks
+	stamp := diffReadStamp{request: m.source(), count: len(blocks), rev: m.book.page.CodeRevision, root: m.owner.latest.WorkspaceCWD}
+	if len(blocks) != 0 {
+		stamp.first = &blocks[0]
+	}
+	return stamp
+}
+
+func (m *checkoutDiff) displays(want diffReadStamp) bool {
+	if m.owner.diff != m || m.scope != nil && !m.owner.diffHasWriter() {
+		return false
+	}
+	got := m.readStamp()
+	return got.first == want.first && got.count == want.count && got.rev == want.rev && got.root == want.root &&
+		reflect.DeepEqual(got.request, want.request)
+}
+
 func (p *passageView) canReadDiff(kind string) bool {
 	page := p.latest
 	return page.Session == p.ref.SessionRef() && page.Conversation != nil && api.ValidUUID(page.Epoch) &&
 		slices.Contains(page.Capabilities, kind) && (kind != "workspace-diff" || p.workCurrent && page.WorkspaceCWD != "")
-}
-
-func hasWorkEdits(work api.ReviewWork) bool {
-	switch work.Kind {
-	case "turn", "agent", "child", "subagent":
-		return work.ID != ""
-	default:
-		return false
-	}
 }
 
 func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.Cmd {
@@ -206,22 +224,6 @@ func (p *passageView) showsEditorReceipt(r *passageWorkReceipt) bool {
 	}
 	source, ok := p.diff.selectedFile()
 	return ok && source.NewPath == path && source.Worktree == tree
-}
-
-func (p *passageView) editorStatus() string {
-	if r := p.local.WorkReceipt; p.showsEditorReceipt(r) {
-		if p.workBusy {
-			return "checking host editor · " + editorLabel(r)
-		}
-		if p.editorResult != nil && p.editorResult.ID == r.ID && p.editorResultText != "" {
-			return "r check result · " + p.editorResultText
-		}
-		return "r check host editor result · " + editorLabel(r)
-	}
-	if p.showsEditorReceipt(p.editorResult) {
-		return p.editorResultText
-	}
-	return ""
 }
 
 func (p *passageView) launchHostEditor(source api.ReviewSource) tea.Cmd {

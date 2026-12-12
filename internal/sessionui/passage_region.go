@@ -559,7 +559,10 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			case pointerAttachPasted:
 				if pressed.target.paste != nil && pressed.target.paste == p.currentPastedFiles() {
 					p.openAttachmentPicker()
-					return p.preparePastedFiles()
+					if picker := p.attachmentPicker; picker != nil {
+						p.askAttachmentAdd(picker, "pasted paths")
+					}
+					return nil
 				}
 			}
 			p.fail(listingChanged)

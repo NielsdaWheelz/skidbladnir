@@ -1,8 +1,6 @@
 package sessionui
 
 import (
-	"cmp"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -48,83 +46,21 @@ func (m *model) reconcileCloses(peer fleetclient.Peer) {
 	}
 }
 
-// Losing the answering view retires its question. A submitted leaf still
-// owns its receipt and any resulting uncertainty.
-func (m *model) leaveClose() {
-	d := m.fold.branch
-	if d == nil {
-		return
-	}
-	m.fold = fold{}
-	if d.phase == closeLoading {
-		if d.cancel != nil {
-			d.cancel()
-		}
-		d.phase = closeSettled
-		m.status.finish(d.operation, nil)
-	}
-	if m.closing == d {
-		m.busy = false
-	}
-}
-
-func (m *model) leaveStatusQuestion() {
-	m.leaveClose()
-	if p := m.fold.conversations; p != nil {
-		if p.lifecycle != nil {
-			p.lifecycle.confirmDelete = false
-		}
-		p.confirmRemoval = nil
-		if p.bulkConfirm {
-			p.bulkConfirm = false
-			p.choice = ""
-		}
-		if p.screen == "delete" && !p.sendingChange {
-			p.confirmDelete = nil
-			p.screen, p.choice = "actions", ""
-		}
-	}
-}
-
 func (m *model) actionStatus() statusForeground {
-	if d := m.fold.branch; d != nil && d.here(m) {
-		switch d.phase {
-		case closeLoading:
-			return statusWorking{"checking sessions under " + d.name + "…"}
-		case closeSending:
-			return statusWorking{"closing " + d.name + "…"}
-		}
-	}
-	if d := m.closing; d != nil && d.operation == m.status.operation {
-		return statusWorking{"closing " + d.name + "…"}
-	}
 	if open := m.rail.waitingReader; open != nil && m.navOpening == nil {
 		return statusWorking{"opening " + open.reader.name + "… · esc cancel"}
 	}
 	if m.chat() != nil {
 		return nil
 	}
-	if p := m.fold.conversations; p != nil {
+	if p := m.savedBrowser.detail; p != nil {
 		switch {
 		case p.sendingChange:
 			return statusWorking{"updating saved conversation…"}
-		case p.lifecycle != nil && p.lifecycle.confirmDelete:
-			return p.lifecycle.deleteQuestion()
-		case p.confirmRemoval != nil:
-			chrome := m.chrome()
-			q := statusQuestion{text: "permanently remove " + p.confirmRemoval.Root + "?", yes: "enter", bodyFits: len(m.worktreeConfirmationLines(p, *p.confirmRemoval, max(1, chrome.rowWidth-rowNameStart))) <= m.fold.capacity(chrome.body)}
-			if p.confirmRemoval.ConfirmHoldersOf != "" {
-				q.text = "remove " + p.confirmRemoval.Root + " despite live sessions?"
-			}
-			return q
-		case p.confirmDelete != nil && p.screen == "delete" && p.changes == nil:
-			return statusQuestion{text: "permanently delete native history for " + cmp.Or(p.confirmDelete.Name, p.confirmDelete.Conversation.Thread) + "?", yes: "enter", bodyFits: true}
-		case p.bulkConfirm:
-			return statusQuestion{text: fmt.Sprintf("permanently delete %d selected app histories?", len(p.selected)), yes: "enter", bodyFits: true}
+		case p.search != nil || p.planning || p.lifecycle != nil && p.lifecycle.busy:
+			return statusWorking{"checking saved conversation…"}
+
 		}
-	}
-	if a, p := m.worktreeRemoval, m.fold.conversations; a != nil && a.running && p != nil && p.worktrees != nil && p.scope == a.scope {
-		return statusWorking{"removing " + a.input.Root + "…"}
 	}
 	return nil
 }

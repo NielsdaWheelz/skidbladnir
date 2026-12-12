@@ -1,9 +1,11 @@
 package sessionui
 
 import (
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -46,9 +48,6 @@ func (p *diffBasePicker) key(m *checkoutDiff, key tea.KeyPressMsg) tea.Cmd {
 		if input.changed {
 			p.at = 0
 		}
-		if m.owner != nil {
-			return m.owner.browser.fieldEffect(&p.query, input)
-		}
 		if p.query.at.Anchor != p.query.at.Caret {
 			m.book.anchor, m.copied = m.book.caret, ""
 		}
@@ -73,30 +72,40 @@ func (p *diffBasePicker) key(m *checkoutDiff, key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+type diffComparison struct {
+	place  readerQuestion
+	source diffReadStamp
+}
+
+func comparisonLoaded(selected, actual string) bool {
+	if selected == "automatic" {
+		return api.ValidDiffBase(actual) && actual != "automatic" && actual != "list"
+	}
+	return actual == selected
+}
+
 func (p *diffBasePicker) paint(m *checkoutDiff, rows []string) []fieldHit {
-	height := len(rows)
+	first, end := m.bodyBounds()
+	found := p.matches()
 	rows[0] = " compare against"
 	const prefix = " search refs  "
 	var hits []fieldHit
 	for _, row := range p.query.paint(m.width-ansi.StringWidth(prefix), 1, !m.loading, nil) {
 		row = append(line{{text: prefix}}, row...)
-		rows[1] = m.ground.renderLine(row)
-		hits = row.fieldHits(hits, 0, 1)
+		rows[first-1] = m.ground.renderLine(row)
+		hits = row.fieldHits(hits, 0, first-1)
 	}
-	rows[height-1] = " enter select · esc back"
-	limit := height - 2
-	found := p.matches()
-	start := max(0, p.at-(limit-2)+1)
-	for y := 2; y < limit && start+y-2 < len(found); y++ {
-		i := start + y - 2
+	start := max(0, p.at-(end-first)+1)
+	for y := first; y < end && start+y-first < len(found); y++ {
+		i := start + y - first
 		mark := "   "
 		if i == p.at {
-			mark = " > "
+			mark = " › "
 		}
 		rows[y] = mark + displaytext.SingleLine(diffBaseLabel(found[i]))
 	}
-	if len(found) == 0 {
-		rows[2] = " no matching branches"
+	if len(found) == 0 && first < end {
+		rows[first] = " no matching branches"
 	}
 	return hits
 }
@@ -108,10 +117,6 @@ func (p *diffBasePicker) pointer(m *checkoutDiff, message tea.MouseMsg, hits []f
 	}
 	point := message.Mouse()
 	hit := hitField(hits, point.X, point.Y)
-	if m.owner != nil {
-		m.owner.browser.fieldPointer(message, hit, hits)
-		return nil
-	}
 	if point.Button != tea.MouseLeft || point.Mod != 0 {
 		return nil
 	}
@@ -131,4 +136,37 @@ func (p *diffBasePicker) pointer(m *checkoutDiff, message tea.MouseMsg, hits []f
 		}
 	}
 	return nil
+}
+
+func (m *checkoutDiff) askBase(opening *diffComparison, refs []string) {
+	if opening == nil || !opening.place.current(m.owner.browser) || !m.displays(opening.source) {
+		return
+	}
+	options := []barOption{{key: "uncommitted", label: "uncommitted"}, {key: "automatic", label: "automatic"}}
+	for _, ref := range refs {
+		if ref != "" && ref != "automatic" && ref != "list" && api.ValidDiffBase(ref) {
+			options = append(options, barOption{key: ref, label: ref})
+		}
+	}
+	pick := &slot{kind: pickSlot, label: "with", selected: options[0]}
+	if i := slices.IndexFunc(options, func(o barOption) bool { return o.key == m.request.DiffBase }); i >= 0 {
+		pick.selected = options[i]
+	}
+	grant := newUUID()
+	m.owner.askInBar(&question{verb: "compare", slot: pick, check: func(*model) barFacts {
+		if !m.displays(opening.source) {
+			return barFacts{ended: statusFailure{"diff changed · open compare again"}}
+		}
+		facts := barFacts{options: options, grant: grant + "\x00" + pick.selected.key}
+		if pick.index(options) < 0 {
+			facts.why = "choose a comparison ref"
+		}
+		return facts
+	}, perform: func(*model) tea.Cmd {
+		base := pick.selected.key
+		if base == "uncommitted" {
+			base = ""
+		}
+		return m.fetchBase(base, "")
+	}})
 }

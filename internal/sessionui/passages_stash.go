@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const promptStashLimit = 100
@@ -45,12 +47,17 @@ type passageStashEntry struct {
 }
 
 type passageStashPicker struct {
-	entries      []passageStashEntry
-	row          int
-	confirmation string
-	destination  passageStashOrigin
-	top          int
+	entries []passageStashEntry
+	row     int
 }
+
+type stashTake uint8
+
+const (
+	stashDelete stashTake = iota
+	stashRestore
+	stashReviewedRestore
+)
 
 // The stable lock serializes the limit check and taking an entry across readers.
 // Publish the destination before clearing the source on either transfer.
@@ -167,15 +174,18 @@ func (p *passageView) stashReady() bool {
 	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
 		return false
 	}
-	if !p.candidatePage() || !p.workCurrent || p.localUnavailable || p.journal == "" || p.child != nil || p.note || p.latest.Target == nil || p.latest.Editor == nil || p.editorPending() || p.latest.Editor.UnknownAction != "" || p.local.Conflict || p.local.Delivery != nil || p.local.Edit != nil || p.sending || p.editing || p.sendAfterEdit != nil || p.local.WaitRevision != 0 || p.latest.Editor.ID != p.local.ID || p.latest.Editor.Revision != p.local.Revision {
-		p.fail("prompt stash needs a current main draft · finish the pending edit or delivery")
+	if why := p.stashRefusal(); why != "" {
+		p.fail(why)
 		return false
 	}
 	return true
 }
 
-func (p *passageView) stashCommandAvailable() bool {
-	return p.child == nil && !p.note && (p.candidatePage() || p.canKeepParkedDraft())
+func (p *passageView) stashRefusal() string {
+	if !p.candidatePage() || !p.workCurrent || p.localUnavailable || p.journal == "" || p.child != nil || p.note || p.latest.Target == nil || p.latest.Editor == nil || p.editorPending() || p.latest.Editor.UnknownAction != "" || p.local.Conflict || p.local.Delivery != nil || p.local.Edit != nil || p.sending || p.editing || p.sendAfterEdit != nil || p.local.WaitRevision != 0 || p.latest.Editor.ID != p.local.ID || p.latest.Editor.Revision != p.local.Revision {
+		return "prompt stash needs a current main draft · finish the pending edit or delivery"
+	}
+	return ""
 }
 
 type passageCancelStash struct {
@@ -219,6 +229,10 @@ func (p *passageView) finishCancelStash() tea.Cmd {
 	}
 	p.cancelStash = nil
 	return p.promptStash(false)
+}
+
+func (p *passageView) stashCommandAvailable() bool {
+	return p.child == nil && !p.note && (p.candidatePage() || p.canKeepParkedDraft())
 }
 
 func (p *passageView) promptStash(browse bool) tea.Cmd {
@@ -268,7 +282,7 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 	p.stashPicker = &passageStashPicker{entries: s.entries}
 
 	if !browse && len(s.entries) == 1 {
-		return p.restoreStash(s, 0)
+		return p.restoreStash(s, 0, stashRestore)
 	}
 	return nil
 }
@@ -438,7 +452,7 @@ func (e passageStashEntry) semantic() bool {
 	})
 }
 
-func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
+func (p *passageView) restoreStash(s *passageStashStore, index int, take stashTake) tea.Cmd {
 	entry := s.entries[index]
 	if !p.stashAvailable(entry) {
 		return nil
@@ -461,10 +475,8 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 		return nil
 	}
 	sameWorkspace := sameEnvironment && entry.Origin.Directory == dest.Directory && (dest.Directory != "" || sameConversation)
-	picker := p.stashPicker
-	if (!sameWorkspace || entry.Restoring != "" && entry.RestoreEdit == "") && (picker.confirmation != "review" || picker.destination != dest) {
-		picker.confirmation, picker.destination, picker.top = "review", dest, 0
-
+	if take == stashRestore && (!sameWorkspace || entry.Restoring != "" && entry.RestoreEdit == "") {
+		p.askStash(entry, stashReviewedRestore)
 		return nil
 	}
 	var files []passageAttachment
@@ -626,18 +638,8 @@ func (s *passageStashStore) remove(index int) error {
 
 func (p *passageView) stashKey(key string) tea.Cmd {
 	picker := p.stashPicker
-	if picker.confirmation != "" {
-		if key == "n" || key == "esc" {
-			picker.confirmation = ""
-			return nil
-		}
-		if key == "enter" && !p.browser.statusCanConfirm() {
-			return nil
-		}
-	}
 	if key == "esc" {
 		p.stashPicker = nil
-
 		return nil
 	}
 	if len(picker.entries) == 0 {
@@ -652,21 +654,53 @@ func (p *passageView) stashKey(key string) tea.Cmd {
 		if key == "up" || key == "pgup" {
 			delta = -delta
 		}
-		if picker.confirmation == "review" {
-			picker.top = max(0, picker.top+delta)
-			return nil
-		}
 		picker.row = max(0, min(len(picker.entries)-1, picker.row+delta))
-		picker.confirmation = ""
-
-		return nil
 	case "d":
-		picker.confirmation = "delete"
-		return nil
+		p.askStash(picker.entries[picker.row], stashDelete)
 	case "enter":
-	default:
-		return nil
+		return p.takeStash(picker.entries[picker.row], stashRestore)
 	}
+	return nil
+}
+
+func (p *passageView) askStash(entry passageStashEntry, take stashTake) {
+	picker := p.stashPicker
+	verb := "delete"
+	evidence := fmt.Sprintf("1 draft · %d attachments", len(entry.Files))
+	dest, editor, revision := p.stashOrigin(), p.local.ID, p.local.Revision
+	if take == stashReviewedRestore {
+		verb = "restore"
+		from, to := entry.Origin.Directory, dest.Directory
+		if from == "" {
+			from = "unknown workspace"
+		}
+		if to == "" {
+			to = "unknown workspace"
+		}
+		if entry.Origin.Environment != dest.Environment {
+			from += " @ " + entry.Origin.Environment
+			to += " @ " + dest.Environment
+		}
+		evidence = "from ‹" + from + "› to ‹" + to + "›"
+		if entry.Restoring != "" && entry.RestoreEdit == "" {
+			evidence += " · earlier restore unconfirmed"
+		}
+	}
+	subject := strings.TrimSpace(displaytext.SingleLine(entry.text()))
+	if subject == "" {
+		subject = "stash"
+	} else {
+		subject = "‹" + ansi.Truncate(subject, 54, "…") + "›"
+	}
+	p.askInBar(&question{verb: verb, destructive: take == stashDelete, check: func(*model) barFacts {
+		if p.stashPicker != picker || take == stashReviewedRestore && (p.stashOrigin() != dest || p.local.ID != editor || p.local.Revision != revision) {
+			return barFacts{ended: statusFailure{"stash selection or receiving draft changed"}}
+		}
+		return barFacts{subject: subject, evidence: []string{evidence}, why: p.stashRefusal()}
+	}, perform: func(*model) tea.Cmd { return p.takeStash(entry, take) }})
+}
+
+func (p *passageView) takeStash(entry passageStashEntry, take stashTake) tea.Cmd {
 	if !p.stashReady() {
 		return nil
 	}
@@ -676,25 +710,24 @@ func (p *passageView) stashKey(key string) tea.Cmd {
 		return nil
 	}
 	defer s.lock.Close()
-	id := picker.entries[picker.row].ID
-	index := slices.IndexFunc(s.entries, func(e passageStashEntry) bool { return e.ID == id })
-	if index < 0 {
+	index := slices.IndexFunc(s.entries, func(e passageStashEntry) bool { return e.ID == entry.ID })
+	if index < 0 || !reflect.DeepEqual(s.entries[index], entry) {
 		p.stashPicker = nil
-		p.fail("stash already restored or deleted · reopen prompt stash")
+		p.fail("stash changed · reopen prompt stash")
 		return nil
 	}
-	if picker.confirmation == "delete" {
-		if !p.stashAvailable(s.entries[index]) {
-			return nil
-		}
-		if err := s.remove(index); err != nil {
-			p.fail("could not delete prompt stash · reopen to check")
-			return nil
-		}
-		p.stashPicker = nil
+	if take != stashDelete {
+		return p.restoreStash(s, index, take)
+	}
+	if !p.stashAvailable(entry) {
 		return nil
 	}
-	return p.restoreStash(s, index)
+	if err := s.remove(index); err != nil {
+		p.fail("could not delete prompt stash · reopen to check")
+		return nil
+	}
+	p.stashPicker = nil
+	return nil
 }
 
 func (e passageStashEntry) text() string {
@@ -716,38 +749,10 @@ func (e passageStashEntry) text() string {
 	return text.String()
 }
 
-func (p *passageView) paintStash(stage func(int, string)) {
-	picker := p.stashPicker
-	stage(2, fmt.Sprintf("prompt stash · %d/%d", len(picker.entries), promptStashLimit))
-	if picker.confirmation == "review" {
-		entry := picker.entries[picker.row]
-		if entry.Restoring != "" && entry.RestoreEdit == "" {
-			stage(3, "earlier restore has no saved receipt · check the receiving draft before restoring again")
-		} else {
-			stage(3, "review draft for a different workspace")
-		}
-		stage(4, "from "+displaytext.SingleLine(entry.Origin.Environment+" "+entry.Origin.Directory))
-		stage(5, "to   "+displaytext.SingleLine(picker.destination.Environment+" "+picker.destination.Directory))
-		lines := wrapped(entry.text(), max(1, p.textW-2))
-		room := max(1, p.height-10)
-		top := min(picker.top, max(0, len(lines)-room))
-		for i, line := range lines[top:min(len(lines), top+room)] {
-			stage(7+i, displaytext.SingleLine(line))
-		}
-		p.paintModalFooter(stage, "↑↓ review paths")
-	} else {
-		room := max(1, p.height-7)
-		top := max(0, picker.row-room+1)
-		for i, e := range picker.entries[top:min(len(picker.entries), top+room)] {
-			prefix := "  "
-			if top+i == picker.row {
-				prefix = "› "
-			}
-			stage(4+i, prefix+displaytext.SingleLine(e.text()))
-		}
-		if len(picker.entries) == 0 {
-			stage(4, "no stashed prompts · ctrl+s saves an unsent draft")
-		}
-		p.paintModalFooter(stage, "↑↓ select · enter restore · d delete · esc close")
+func (p *passageView) stashPage() pageContent {
+	page := pageContent{title: "prompt stash", empty: "no stashed prompts · ctrl+s saves an unsent draft"}
+	for _, entry := range p.stashPicker.entries {
+		page.rows = append(page.rows, line{{text: displaytext.SingleLine(entry.text())}})
 	}
+	return page
 }

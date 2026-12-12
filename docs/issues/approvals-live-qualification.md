@@ -13,3 +13,5 @@ the owner was asked to sign in on macbook. rerun the live claude cases in
 `docs/approvals-and-reader-focus.md` §11 from a disposable trusted project
 without changing account-wide grants. reopen the resulting receipts, including
 the persistent local rule's original and restored bytes.
+
+also rerun the reader journeys on the o18 merge. verify real terminal caret, focus, masked field editing, and one request effect across keep then held enter. the prior detached approval evidence and the local bounded model checks do not qualify the composed terminal and native provider chain.

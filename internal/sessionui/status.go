@@ -13,26 +13,13 @@ import (
 )
 
 type statusForeground interface{ foregroundStatus() }
-type statusQuestion struct {
-	text, yes string
-	bodyFits  bool
-}
 type statusWorking struct{ text string }
 type statusProgress struct{ text string }
 type statusResize struct{ text string }
 
-func (statusQuestion) foregroundStatus() {}
 func (statusWorking) foregroundStatus()  {}
 func (statusProgress) foregroundStatus() {}
 func (statusResize) foregroundStatus()   {}
-
-func (q statusQuestion) prompt() string {
-	return displaytext.SingleLine(q.text) + " [" + q.yes + "/n]"
-}
-
-func (q statusQuestion) fits(width int) bool {
-	return q.bodyFits && ansi.StringWidth(q.prompt()) <= width
-}
 
 type statusResult interface{ resultStatus() }
 type statusReceipt struct{ text string }
@@ -46,7 +33,7 @@ func (statusUnconfirmed) resultStatus() {}
 type statusCondition interface{ conditionStatus() }
 type statusIssue struct{ kind, machine, source, subject, text string }
 type statusFirstLoad struct{ text string }
-type statusLateFailure struct {
+type statusLateNotice struct {
 	operation statusOperation
 	text      string
 }
@@ -79,12 +66,11 @@ type windowStatus struct {
 	operation   statusOperation
 	slot        statusSlot
 	outstanding map[statusOperation]struct{}
-	late        []statusLateFailure
+	late        []statusLateNotice
 	now         time.Time
 	scheduled   statusWake
 	inspection  *statusInspection
 	painted     statusInspectionKey
-	question    statusQuestion
 	version     uint64
 }
 
@@ -127,7 +113,7 @@ func (s *windowStatus) finish(operation statusOperation, outcome statusResult) {
 		return
 	}
 	if failure, ok := outcome.(statusFailure); outstanding && ok && failure.text != "" {
-		s.late = append(s.late, statusLateFailure{operation, failure.text})
+		s.late = append(s.late, statusLateNotice{operation, failure.text})
 	}
 }
 
@@ -141,6 +127,11 @@ func (s *windowStatus) result() statusResult {
 
 func (s *windowStatus) publish(outcome statusResult) {
 	s.finish(s.begin(), outcome)
+}
+
+type statusSurface struct {
+	shown shownKey
+	view  selectedView
 }
 
 func (s *windowStatus) pressCancel(surface statusSurface, text string) bool {
@@ -222,7 +213,6 @@ type statusInspectionKey struct {
 type statusInspection struct {
 	selected statusIssueIdentity
 	armed    statusInspectionKey
-	origin   statusSurface
 	offset   *int
 }
 
@@ -230,11 +220,10 @@ type statusPresentation struct {
 	row, inspectionHints   line
 	inspector              []line
 	entries                []statusEntry
+	failure                string
 	selected, scroll, body int
 	top                    int
 	key                    statusInspectionKey
-	question               statusQuestion
-	questionFits           bool
 	issueCount             int
 }
 
@@ -268,6 +257,7 @@ func (s *windowStatus) frame(foreground statusForeground, conditions []statusCon
 	unknown, _ := result.(statusUnconfirmed)
 	receipt, _ := result.(statusReceipt)
 	failure := cmp.Or(failed.text, unknown.text)
+	shown.failure = failure
 	if failure != "" {
 		shown.issueCount++
 	}
@@ -278,17 +268,6 @@ func (s *windowStatus) frame(foreground statusForeground, conditions []statusCon
 			shown.inspectionHints = statusLine("esc back", quietRole, width)
 			return shown
 		}
-	}
-	if q, ok := foreground.(statusQuestion); ok {
-		question := q.prompt()
-		shown.questionFits = q.fits(width)
-		if shown.questionFits {
-			shown.question = q
-		} else {
-			question = "enlarge to confirm [n cancels]"
-		}
-		shown.row = statusLine(question, goldRole, width)
-		return shown
 	}
 	if resize, ok := foreground.(statusResize); ok {
 		shown.row = statusLine(resize.text, goldRole, width)
@@ -384,8 +363,8 @@ func (shown *statusPresentation) inspect(selection statusInspection, failure str
 }
 
 func (s *windowStatus) record(shown statusPresentation, changed bool) {
-	if changed || s.painted != shown.key || s.question != shown.question {
-		s.painted, s.question = shown.key, shown.question
+	if changed || s.painted != shown.key {
+		s.painted = shown.key
 		s.version++
 	}
 	if s.inspection != nil && s.inspection.armed != shown.key {
@@ -446,7 +425,7 @@ func (s *windowStatus) inspectSelection(key string, shown statusPresentation) *s
 		selection.offset = &top
 	case "d":
 		if shown.key == s.painted && shown.key.id.operation != 0 {
-			s.late = slices.DeleteFunc(s.late, func(issue statusLateFailure) bool { return issue.operation == shown.key.id.operation })
+			s.late = slices.DeleteFunc(s.late, func(issue statusLateNotice) bool { return issue.operation == shown.key.id.operation })
 			selection.selected, selection.offset = statusIssueIdentity{}, nil
 		}
 	case "enter":

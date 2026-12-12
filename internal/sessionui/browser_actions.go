@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +17,9 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 	mark := span{text: " "}
 	if selected {
 		mark = span{text: "▌", role: goldRole}
+	}
+	if m.closingLip(row.key) {
+		mark = span{text: "▌", role: emberRole}
 	}
 	lineOut := line{mark}
 	if width < 2 {
@@ -108,7 +110,7 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 		lineOut = append(lineOut, span{text: strings.Repeat(" ", max(1, ageEnd-lineOut.width()-len(age))) + age, role: quietRole})
 	}
 	if action != "" {
-		tag := line{{text: action, role: goldRole, bold: m.savedBrowser.focusing && m.savedBrowser.actionFocus == row.key}}
+		tag := line{{text: action, role: goldRole}}
 		tag.mark(pointerTarget{kind: pointerRowActions, browser: row.key})
 		lineOut = append(lineOut, span{text: strings.Repeat(" ", max(1, width-lineOut.width()-len(action)))})
 		lineOut = append(lineOut, tag...)
@@ -119,107 +121,118 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 	return lineOut
 }
 
-func (m *model) liveActionGuard() string {
+type rowAction struct {
+	row       browserRowKey
+	live      api.LiveTarget
+	authority api.HostAdvertisement
+}
+
+func (m *model) rowActionSelection() (rowAction, string) {
 	r := m.selectedEntry()
 	if r == nil || r.owner == nil || (r.key.kind != browserSession && r.key.kind != browserRaw) {
-		return "choose a terminal or agent"
+		return rowAction{}, "choose a terminal or agent"
 	}
 	if !r.owner.Available {
-		return "the selected machine is unavailable"
+		return rowAction{}, "the selected machine is unavailable"
 	}
-	if r.owner.Session.Connection != nil {
-		return "open the owning machine to inspect this checkout"
+	s := r.owner.Session
+	if s.Connection != nil {
+		return rowAction{}, "open the owning machine to inspect this checkout"
 	}
-	return ""
+	var live api.LiveTarget
+	if r.key.kind == browserSession && r.key.actor.PID != 0 {
+		var ok bool
+		if live, ok = s.ManagedLiveTarget(); !ok {
+			return rowAction{}, "choose an exact session"
+		}
+	} else {
+		term := s.BindRawTerminal(fleetclient.RawTerminalTarget{Reference: r.key.ref, Generation: r.key.id})
+		if term.Live == nil {
+			return rowAction{}, "choose an exact session"
+		}
+		live = *term.Live
+	}
+	return rowAction{r.key, live, m.checkoutAuthority(r.key.ref.Machine)}, ""
+}
+
+func (m *model) liveActionGuard() string {
+	_, why := m.rowActionSelection()
+	return why
 }
 
 func (m *model) openLiveActions() tea.Cmd {
-	if why := m.liveActionGuard(); why != "" {
+	target, why := m.rowActionSelection()
+	if why != "" {
 		m.fail(why)
 		return nil
 	}
-	r := m.selectedEntry()
-	m.fold = fold{kind: foldLiveActions, browser: r.key}
+	m.rowPrefix = &target
 	return nil
 }
 
-func (m *model) liveActions() []string {
-	list := []string{"all changes"}
-	if m.fold.browser.kind == browserSession && m.fold.browser.actor.PID != 0 {
-		list = append(list, "visibility")
+func (target *rowAction) current(m *model) bool {
+	if m.rail.moving || !m.outerFocused() || m.keysOwner() != keysList || m.page() != nil || m.bar != nil || m.rowPrefix != nil ||
+		m.busy || m.closing != nil || m.quotaDetails.pending != nil {
+		return false
 	}
-	return list
+	current, why := m.rowActionSelection()
+	return why == "" && target.row == current.row && target.live == current.live && sameCheckoutHost(target.authority, current.authority)
 }
 
-func (m *model) liveActionLines(capacity int) []line {
-	lines := []line{{{text: "row actions", bold: true}}}
-	for i, name := range m.liveActions() {
-		row := line{{text: "  " + name}}
-		if i == m.fold.actionIndex {
-			row[0] = span{text: "› " + name, role: goldRole, bold: true}
+func (m *model) rowActionInput(message tea.Msg) (tea.Cmd, bool) {
+	target := m.rowPrefix
+	if target == nil {
+		return nil, false
+	}
+	switch input := message.(type) {
+	case tea.MouseClickMsg, tea.MouseWheelMsg, tea.BlurMsg:
+		m.rowPrefix = nil
+	case tea.PasteMsg:
+		m.rowPrefix = nil
+		return nil, true
+	case tea.KeyPressMsg:
+		m.rowPrefix = nil
+		choice := input.String()
+		if input.IsRepeat || choice != "c" && (choice != "v" || target.row.actor.PID == 0) {
+			return nil, true
 		}
-		row.mark(pointerTarget{kind: pointerLiveAction, browser: m.fold.browser, value: name})
-		lines = append(lines, row)
+		var observed tea.Cmd
+		if m.rail.client != nil && !m.rail.moving {
+			observed = m.readRail(nil)
+		}
+		if !target.current(m) || m.height < minimumHeight || m.rail.err != nil {
+			return observed, true
+		}
+		m.status.begin()
+		if choice == "v" {
+			return tea.Batch(observed, m.savedVisibility(m.selectedEntry())), true
+		}
+		return tea.Batch(observed, m.readBrowserCheckout(target)), true
 	}
-	return lines[:min(capacity, len(lines))]
-}
-
-func (m *model) liveActionKeys() []key {
-	move := func(d int) tea.Cmd {
-		m.fold.actionIndex = max(0, min(len(m.liveActions())-1, m.fold.actionIndex+d))
-		return nil
-	}
-	return []key{
-		{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "choose", act: func(*model) tea.Cmd { return move(-1) }},
-		{keys: []string{"down", "tab"}, keepsResult: true, act: func(*model) tea.Cmd { return move(1) }},
-		{keys: []string{"enter"}, show: "enter", label: "open", rank: 1, act: func(*model) tea.Cmd { return m.runBrowserAction(m.fold.browser, m.liveActions()[m.fold.actionIndex]) }},
-		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { m.fold = fold{}; return nil }},
-	}
+	return nil, false
 }
 
 type browserCheckoutRead struct {
-	row       *browserRowKey
-	authority api.HostAdvertisement
-	result    fleetclient.Result
+	target *rowAction
+	result fleetclient.Result
 }
 
-func (m *model) runBrowserAction(id browserRowKey, action string) tea.Cmd {
-	if m.fold.kind != foldLiveActions || m.fold.browser != id || !slices.Contains(m.liveActions(), action) {
-		return nil
-	}
-	m.fold = fold{}
-	row := m.selectedEntry()
-	if row == nil || row.key != id || m.liveActionGuard() != "" {
-		m.fail("the selected row changed")
-		return nil
-	}
-	if action == "visibility" {
-		return m.savedVisibility(row)
-	}
+func (m *model) readBrowserCheckout(target *rowAction) tea.Cmd {
 	client, ctx := m.client, m.ctx
-	authority := m.checkoutAuthority(id.ref.Machine)
-	live, ok := row.owner.Session.ManagedLiveTarget()
-	if !ok {
-		term := row.owner.Session.BindRawTerminal(fleetclient.RawTerminalTarget{Reference: id.ref, Generation: id.id})
-		if term.Live != nil {
-			live = *term.Live
-		}
-	}
-	m.side.browser = &id
+	m.side.browser = target
 	return func() tea.Msg {
-		read := client.CheckoutObservation(ctx, authority, live, "core", nil)
+		read := client.CheckoutObservation(ctx, target.authority, target.live, "core", nil)
 		if read.OK {
 			o := read.Value.(checkout.Observation)
 			if o.Key != nil {
-				read = client.CheckoutObservation(ctx, authority, live, "detail", o.Key)
+				read = client.CheckoutObservation(ctx, target.authority, target.live, "detail", o.Key)
 			}
 		}
-		return browserCheckoutRead{&id, authority, read}
+		return browserCheckoutRead{target, read}
 	}
 }
 func (m *model) acceptBrowserCheckout(msg browserCheckoutRead) tea.Cmd {
-	r := m.selectedEntry()
-	if m.side.browser != msg.row || r == nil || r.key != *msg.row || !sameCheckoutHost(m.checkoutAuthority(msg.row.ref.Machine), msg.authority) || m.fold.kind != foldNone || m.chat() != nil {
+	if m.side.browser != msg.target || !msg.target.current(m) || m.chat() != nil {
 		return nil
 	}
 	if !msg.result.OK {
@@ -232,5 +245,5 @@ func (m *model) acceptBrowserCheckout(msg browserCheckoutRead) tea.Cmd {
 		m.fail("checkout changes unavailable")
 		return nil
 	}
-	return m.runSideKey(sideDiff, &sideReport{Report: *observation.Report, shown: shownKey{ref: msg.row.ref}})
+	return m.runSideKey(sideDiff, &sideReport{Report: *observation.Report, shown: shownKey{ref: msg.target.row.ref}})
 }

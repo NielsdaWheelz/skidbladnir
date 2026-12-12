@@ -1,7 +1,6 @@
 package sessionui
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 
@@ -75,11 +74,11 @@ func (p *passageView) providerCommands() []passageCommand {
 			}
 			textField := len(offer.Forms) == 1 && len(offer.Forms[0].Fields) == 1 && offer.Forms[0].Fields[0].Key == "text" && offer.Forms[0].Fields[0].Kind == "text"
 			commands = append(commands, passageCommand{id: "native:" + offer.Operation + "\x00" + offer.Target, name: name, label: label, owner: provider, reason: reason, help: strings.TrimSpace(native.Description + " " + native.ArgumentHint), offer: &offer, takesArgs: textField, run: func(arg string) tea.Cmd {
-				cmd := p.openOfferedAction(offer)
-				if arg != "" && p.work != nil && p.work.confirm != nil && reflect.DeepEqual(p.work.confirm.offer, offer) {
-					p.work.confirm.form.set("text", arg)
-				}
-				return cmd
+				return p.openAction(offer, func(c *passageWorkConfirmation) {
+					if arg != "" {
+						c.form.set("text", arg)
+					}
+				})
 			}})
 		}
 	}

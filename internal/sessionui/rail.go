@@ -170,6 +170,14 @@ func (m *model) waitForCompositor() tea.Cmd {
 	}
 }
 
+func (m *model) endBrowserFocus() {
+	m.status.disarmCancel()
+	if p := m.savedBrowser.detail; p != nil {
+		p.stop()
+	}
+	m.clearDirectorySearchCommand()
+}
+
 // Only a key handoff can be in flight. Read and discard any queued rail input
 // until its result has been reconciled against the compositor.
 func (m *model) moveKeys(change func() movementResult) tea.Cmd {
@@ -188,6 +196,13 @@ func (m *model) finishMovement(result movementResult) tea.Cmd {
 		ready := *o.ready
 		o.ready = nil
 		m.readyPaneNative(ready)
+	}
+	if q := m.bar; q != nil && result.err != nil {
+		if origin, native := q.origin.(navNative); native {
+			m.bar, m.home = nil, homePending{origin}
+			m.fail("could not take the keys for close · press ctrl+] x again")
+			return command
+		}
 	}
 	if v := m.nativeVisit(); result.err != nil && m.rail.err == nil && v != nil && returns == m.rail.state.Returns {
 		m.fail("could not return the keys to " + v.subject() + ".")
@@ -417,7 +432,7 @@ func (m *model) prepareOpen(row *fleetclient.Row, number int) {
 		m.selectLinkedRow(row)
 	}
 	m.endSearch()
-	m.fold, m.reveal = fold{}, time.Time{}
+	m.reveal = time.Time{}
 	m.revealGeneration++
 }
 
@@ -442,7 +457,7 @@ func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
 func (m *model) tabbed() bool { return m.rail.tabs != ([9]browserRowKey{}) }
 
 func (m *model) stage() (left, top, width, height int) {
-	if m.standalone {
+	if m.standalone || m.rail.client == nil && m.rail.state.Stage == (compositor.Stage{}) {
 		return 0, 0, m.width, m.footer().body()
 	}
 	r := m.rail.state.Stage
@@ -465,8 +480,10 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	}
 	// A rail read can be followed by dispatch in the same input event.
 	defer m.reconcileSavedRows()
-	returned := state.Returns != m.rail.state.Returns
-	if old := m.rail.state; state.Columns != old.Columns || state.Rows != old.Rows ||
+	old := m.rail.state
+	returned := state.Returns != old.Returns
+	outerChanged := !state.Focused || state.FocusEvents != old.FocusEvents
+	if state.Columns != old.Columns || state.Rows != old.Rows ||
 		state.Live != old.Live || state.StageKeys != old.StageKeys || state.Visit != old.Visit || returned {
 		m.touch = touch{}
 	} else if state.Focused != old.Focused {
@@ -477,26 +494,31 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.touch.pressed = pointerTarget{}
 		}
 	}
-	if state.StageKeys || !state.Focused || state.FocusEvents != m.rail.state.FocusEvents {
+	if state.StageKeys || outerChanged {
+		m.savedBrowser.prefix = nil
+	}
+	// Pane selection changes physical delivery, not the question's place.
+	// A captured stage press still counts when the rail is selected again
+	// before this read.
+	if state.StagePresses != old.StagePresses || returned && state.StageKeys {
 		m.closeBar()
+		m.home = nil
+	} else if outerChanged {
+		m.blurCloseBar()
 	}
-	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
-		m.status.inspection = nil
-		m.leaveStatusQuestion()
-		if p := m.chat(); p != nil {
-			p.leaveStatusQuestion()
-		}
+	m.blurred = !state.Focused
+	if old.Focused && outerChanged {
+		m.endBrowserFocus()
 	}
-	previous := m.rail.state
 	if state.End == "size" && !state.Stage.Fits() {
 		state.Notice = attachSize
 	}
 	m.rail.state = state
-	if previous.Focused && (!state.Focused || previous.FocusEvents != state.FocusEvents) {
+	if old.Focused && outerChanged {
 		m.revokePaneOpening()
 	}
 	m.width, m.height = state.Columns, state.Rows
-	if state.Live || m.chat() != nil {
+	if state.Live || m.chat() != nil || m.page() != nil {
 		m.width = compositor.RailColumns
 	}
 	resized := m.sizeReader()
@@ -523,10 +545,8 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			return movementResult{err: m.rail.client.Table(current.id)}
 		}))
 	}
-	// A fold with a write in flight stays open for its result.
 	sending := m.quotaDetails.pending != nil
 	if returned && current != nil && !m.busy && !sending {
-		m.closeFold()
 		m.endSearch()
 		m.selectVisit(current.ref)
 		if attempt != nil && current.restoreNotice != "" {
@@ -614,7 +634,7 @@ func (m *model) restoreTenant(previous tenant, stageKeys bool) tea.Cmd {
 	}
 	key := rawTabKey(fleetclient.RawTerminalTarget{Reference: old.ref, Generation: old.generation})
 	row := m.tabRow(key)
-	if row == nil || !row.Available || old.tab == 0 || m.rail.activeTab != old.tab || m.rail.tabs[old.tab-1] != key {
+	if row == nil || !row.Available || m.rail.activeTab != old.tab || old.tab != 0 && m.rail.tabs[old.tab-1] != key {
 		return nil
 	}
 	if old.route != "" {

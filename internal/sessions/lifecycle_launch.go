@@ -292,8 +292,7 @@ func (m *Manager) bindLaunchSelection(p LifecycleLaunchPermit) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	path := filepath.Join(filepath.Dir(m.recovery.path), "launch-selection-"+p.TrustOperation+".generation")
-	selected, err := sealLaunchValue(path, p.Generation+"\n")
+	selected, err := sealLaunchValue(m.launchSelectionPath(p.TrustOperation), p.Generation+"\n")
 	if err != nil {
 		return err
 	}
@@ -301,6 +300,10 @@ func (m *Manager) bindLaunchSelection(p LifecycleLaunchPermit) error {
 		return ErrWorkspaceTrustConflict
 	}
 	return nil
+}
+
+func (m *Manager) launchSelectionPath(id string) string {
+	return filepath.Join(filepath.Dir(m.recovery.path), "launch-selection-"+id+".generation")
 }
 
 // Resolve both identities in the same account, workspace and catalog read.

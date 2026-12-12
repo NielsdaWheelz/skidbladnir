@@ -228,13 +228,6 @@ func (m *model) releaseInput() error {
 	return source.Close()
 }
 
-func (t *readerTerminal) restore() error {
-	if err := t.program.RestoreTerminal(); err != nil {
-		return err
-	}
-	return t.resumeInput()
-}
-
 // RunManaged opens the chat directly, without a browser compositor.
 func RunManaged(ctx context.Context, client *fleetclient.Client, row fleetclient.Session, prior *terminalclient.ReviewInput, handoff bool, input, output *os.File) (api.LiveTarget, error) {
 	return runDirect(ctx, client, input, output, prior, handoff, func(m *model) {
@@ -245,24 +238,6 @@ func RunManaged(ctx context.Context, client *fleetclient.Client, row fleetclient
 			request := &readerOpen{reader: reader, operation: m.status.begin()}
 			m.navOpening = &paneOpening{destination: paneManagedOpening{request}, sequence: m.navSequence, operation: request.operation}
 		}
-	})
-}
-
-func RunNativeLaunch(ctx context.Context, client *fleetclient.Client, target api.LiveTarget, clone bool, peer fleetclient.Peer, prior *terminalclient.ReviewInput, input, output *os.File) (api.LiveTarget, error) {
-	return runDirect(ctx, client, input, output, prior, false, func(m *model) {
-		if i := m.peerIndex(peer.Machine); i >= 0 {
-			m.peers[i] = peer
-		}
-		v := &visitLaunch{target: target}
-		if clone {
-			seed, refusal := m.launchSeed(target, false, nil)
-			if refusal != "" {
-				v.status = refusal
-			} else {
-				v.seed = &seed
-			}
-		}
-		m.launchVisit = v
 	})
 }
 

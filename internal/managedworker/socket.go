@@ -70,6 +70,7 @@ type Request struct {
 	Seek                     *api.ReviewSeek               `json:"seek,omitempty"`
 	Since                    string                        `json:"since,omitempty"`
 	SealedInput              *api.ReviewSealedInput        `json:"sealed_input,omitempty"`
+	SealedContextFiles       bool                          `json:"sealed_context_files,omitempty"`
 	WantResult               bool                          `json:"want_result,omitempty"`
 	GoalCommand              bool                          `json:"goal_command,omitempty"`
 	CompactCommand           bool                          `json:"compact_command,omitempty"`

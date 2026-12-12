@@ -201,6 +201,8 @@ def _prepare(
     project_commands,
     require_delegation,
     run_setup_script,
+    check_trust,
+    trusted_layout,
 ):
     record = _record(results, socket_name, launch_id)
     record.parent.mkdir(mode=0o700, exist_ok=True)
@@ -239,11 +241,16 @@ def _prepare(
         startFromOrigin=True if start_from_origin is None else start_from_origin,
         trackedRoots=list(map(str, tracked_roots)),
     )
+    if trusted_layout:
+        if inherited or not check_trust:
+            raise LaunchRefused("worktree_selection_changed")
+        choices["trustedLayout"] = {"id": trusted_layout[0], "digest": trusted_layout[1]}
     if inherited and inherited.get("baseOid"):
         choices["delegatedBaseOid"] = inherited["baseOid"]
     with (results / "worktree-operations.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if record.exists():
+        fresh = not record.exists()
+        if not fresh:
             row = json.loads(record.read_bytes())
             layout.members(row)
             if any(row.get(k) != v for k, v in identity.items()) or any(
@@ -251,7 +258,7 @@ def _prepare(
                 != v
                 for k, v in choices.items()
                 if k != "startFromOrigin" or start_from_origin is not None
-            ):
+            ) or row.get("trustedLayout") != choices.get("trustedLayout"):
                 raise LaunchRefused("worktree_selection_changed")
             if row["state"] == "removed":
                 failure = row.get("layoutCommand", {}).get("create", {}).get("reason")
@@ -269,17 +276,27 @@ def _prepare(
                 require_current_branch,
                 project_commands,
                 delegation=inherited,
+                check_trust=check_trust,
+                trusted_layout=trusted_layout,
             )
-            if os.path.lexists(plan["root"]):
-                raise LaunchRefused("worktree_selection_changed")
             row = {**identity, **choices, **plan, "state": "allocating"}
-            replace_file(record, json.dumps(row).encode())
         cwd = Path(row["cwd"])
         if row["state"] != "allocating":
             layout.revision(row)
             if not cwd.is_dir():
                 raise LaunchRefused("worktree_unavailable")
             return cwd
+        if check_trust and not fresh:
+            from ._claude_trust import require_worktree_trust
+
+            members = row["repositories"]
+            require_worktree_trust(
+                source, cwd, (Path(member["source"]) for member in members),
+                plain=not any(cwd.is_relative_to(Path(member["root"])) for member in members),
+                exact=trusted_layout is not None,
+            )
+        if fresh:
+            replace_file(record, json.dumps(row).encode())
         active_branch = row["branch"]
         try:
             if "layoutCommand" in row:
@@ -344,6 +361,8 @@ async def prepare(
     project_commands=True,
     require_delegation=False,
     run_setup_script=True,
+    check_trust=False,
+    trusted_layout: tuple[str, str] | None = None,
 ) -> Path:
     try:
         return await asyncio.to_thread(
@@ -364,6 +383,8 @@ async def prepare(
             project_commands,
             require_delegation,
             run_setup_script,
+            check_trust,
+            trusted_layout,
         )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise LaunchRefused("worktree_setup_required") from error
@@ -381,7 +402,7 @@ def _external_roots(row, *, check_trust=False):
         from ._claude_trust import workspace_trusted
 
         if not all(
-            workspace_trusted(path)
+            workspace_trusted(path, exact=path == cwd and bool(row.get("trustedLayout")))
             for path in {cwd, *(Path(m["root"]) for m in layout.members(row))}
         ):
             raise LaunchRefused("workspace_trust_required")

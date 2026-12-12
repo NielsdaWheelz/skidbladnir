@@ -32,7 +32,7 @@ type stageNavigation struct {
 	pending  *sentStroke
 	tail     []byte
 	held     map[string][]byte
-	park     func([]byte, bool) (compositor.NavKey, bool, error)
+	discard  func([]byte) (bool, error)
 }
 
 func (s *stageNavigation) request(key compositor.NavKey, token inputToken) error {
@@ -134,8 +134,6 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 			switch {
 			case s.mode == stageNavigate:
 				switch token.kind {
-				case mouseMotion:
-					command = compositor.NavOther
 				case keyPress, mousePress, bracketedPaste:
 					command = token.key
 				}
@@ -147,15 +145,11 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 					case detachSuffix:
 						detach = true
 					case compositor.NavCloseKey:
-						if s.wire == nil {
-							err = ErrCloseRequested
-						} else {
+						if s.wire != nil {
 							command = compositor.NavClose
 						}
 					case compositor.NavFreshKey, compositor.NavCloneKey:
-						if s.wire == nil {
-							err = DraftRequested{Clone: token.key == compositor.NavCloneKey}
-						} else {
+						if s.wire != nil {
 							command = token.key
 						}
 					case escapePrefix:
@@ -195,23 +189,14 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 	return detach, err
 }
 
-func (s *stageNavigation) parkStroke(stroke *sentStroke, acknowledge bool) error {
-	closeReview := stroke.token.key == compositor.NavCloseKey
-	key, ignored, err := s.park(s.tail, closeReview)
+func (s *stageNavigation) discardTail(stroke *sentStroke) error {
+	ignored, err := s.discard(s.tail)
 	s.tail = nil
 	if err != nil {
 		return err
 	}
-	ack := compositor.NavStroke{Lifetime: s.lifetime, Stroke: stroke.sequence, Key: key}
-	if ignored && !closeReview {
-		notice := ack
-		notice.Key = compositor.NavIgnored
-		if err := s.wire.Send(notice); err != nil {
-			return err
-		}
-	}
-	if acknowledge {
-		return s.wire.Send(ack)
+	if ignored && stroke.token.key != compositor.NavCloseKey {
+		return s.ignored()
 	}
 	return nil
 }
@@ -240,7 +225,7 @@ func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecisio
 			// A refused modal request still owns the remainder of its read.
 			switch pending.token.key {
 			case compositor.NavCloseKey, compositor.NavFreshKey, compositor.NavCloneKey:
-				return false, s.parkStroke(pending, false)
+				return false, s.discardTail(pending)
 			}
 		}
 		if !decision.Final && (decision.Verdict == compositor.NavLiteral || pending.token.kind == mousePress) {
@@ -249,20 +234,19 @@ func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecisio
 				return false, err
 			}
 		}
-	case compositor.NavParkClose, compositor.NavParkDraft:
+	case compositor.NavTakeBar:
 		if pending == nil {
 			return false, nil
 		}
 		key := pending.token.key
-		if decision.Verdict == compositor.NavParkClose && key != compositor.NavCloseKey ||
-			decision.Verdict == compositor.NavParkDraft && key != compositor.NavFreshKey && key != compositor.NavCloneKey {
+		if key != compositor.NavCloseKey && key != compositor.NavFreshKey && key != compositor.NavCloneKey {
 			return false, nil
 		}
 		s.mode = stageWork
 		if err := forward(s.releaseHeld()); err != nil {
 			return false, err
 		}
-		return false, s.parkStroke(pending, true)
+		return false, s.discardTail(pending)
 	case compositor.NavYield, compositor.NavDetach:
 		if err := forward(s.releaseHeld()); err != nil {
 			return true, err

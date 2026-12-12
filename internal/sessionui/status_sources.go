@@ -13,12 +13,6 @@ func (m *model) statusWidth() int {
 
 func (m *model) statusForeground() statusForeground {
 	action := m.actionStatus()
-	if q, asking := action.(statusQuestion); asking {
-		if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
-			q.bodyFits = false
-		}
-		return q
-	}
 	p := m.chat()
 	if p != nil && !p.fitsStage() {
 		return statusResize{attachSize}
@@ -37,11 +31,6 @@ func (m *model) statusForeground() statusForeground {
 			return phase
 		}
 	}
-	if m.fold.kind == foldDraft {
-		if v := m.form.defaults; v != nil && v.editor == nil {
-			return statusWorking{"reading new-thread settings…"}
-		}
-	}
 	if m.busy {
 		return statusWorking{"saving…"}
 	}
@@ -49,12 +38,11 @@ func (m *model) statusForeground() statusForeground {
 }
 
 func (m *model) statusPresentation() statusPresentation {
-	width, height := m.inspectionSize()
-	return m.statusFrame(m.statusWidth(), width, height)
+	return m.statusFrame(m.statusWidth())
 }
 
-func (m *model) statusFrame(width, bodyWidth, bodyHeight int) statusPresentation {
-	return m.status.frame(m.statusForeground(), m.statusConditions(), width, bodyWidth, bodyHeight)
+func (m *model) statusFrame(width int) statusPresentation {
+	return m.status.frame(m.statusForeground(), m.statusConditions(), width, 0, 0)
 }
 
 func (m *model) statusConditions() []statusCondition {
@@ -95,7 +83,13 @@ func (m *model) statusConditions() []statusCondition {
 		ref := m.side.shown.ref
 		conditions = append(conditions, statusIssue{"read", ref.Machine, "checkout", ref.Encode(), text})
 	}
-	if p := m.chat(); p != nil {
+	reader := m.chat()
+	if pg := m.page(); pg != nil {
+		if _, issues := pg.place.(issuesPlace); issues {
+			reader, _ = pg.previous.(*passageView)
+		}
+	}
+	if p := reader; p != nil {
 		return orderedStatus(append(conditions, p.statusConditions()...), statusFocus{p.ref.Machine, p.ref.Encode()})
 	}
 	var focused statusFocus
@@ -115,7 +109,7 @@ func (m *model) browserStatus() []statusCondition {
 			conditions = append(conditions, statusIssue{"read", r.owner.Machine, "child work", r.key.ref.Encode(), r.owner.Session.Name + " · child work unavailable"})
 		}
 	}
-	if m.fold.usage.spend {
+	if u := m.usagePlace(); u != nil && u.spend {
 		v := m.spend
 		for _, machine := range v.counting() {
 			if failed, ok := v.sources[machine.Handle].(sourceFailed); ok {
@@ -130,7 +124,7 @@ func (m *model) browserStatus() []statusCondition {
 			}
 		}
 	}
-	if _, failed := m.quotaDetails.offer.(offerFailed); failed && m.fold.kind == foldUsage && !m.fold.usage.spend {
+	if _, failed := m.quotaDetails.offer.(offerFailed); failed && m.usagePlace() != nil && !m.usagePlace().spend {
 		conditions = append(conditions, statusIssue{kind: "read", source: "quota", text: "reset details unavailable"})
 	}
 	left, _, _, _ := m.stage()
@@ -157,21 +151,4 @@ func (m *model) ownsStatusKeys() bool {
 
 func (m *model) statusPainted() bool {
 	return m.navOutput == nil || m.navOutput.statusFrame.Load() == m.status.version
-}
-
-func (m *model) statusCanConfirm() bool {
-	q, ok := m.statusForeground().(statusQuestion)
-	return ok && m.ownsStatusKeys() && !m.blurred && !m.rail.moving &&
-		(m.chat() == nil || !m.chat().blurred) && q.fits(m.statusWidth()) &&
-		(m.navOutput == nil || q == m.status.question && m.statusPainted())
-}
-
-type statusSurface struct {
-	reader *passageView
-	view   selectedView
-	fold   foldKind
-}
-
-func (m *model) statusSurface() statusSurface {
-	return statusSurface{m.chat(), m.view, m.fold.kind}
 }

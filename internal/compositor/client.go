@@ -38,10 +38,10 @@ type State struct {
 	End           string
 	Notice        string
 	StageKeys     bool
-	Zoomed        bool
 	Returns       int
 	Focused       bool
 	FocusEvents   uint64
+	StagePresses  uint64
 }
 
 type Client struct {
@@ -60,7 +60,10 @@ func Open(directory, tmux, command, config string) (*Client, error) {
 	// The rail rereads tmux state. One pending signal covers every change before that read.
 	client.woken = make(chan os.Signal, 1)
 	signal.Notify(client.woken, syscall.SIGUSR1)
-	if capture, err := client.run("show-options", "-gv", "mouse-capture"); err != nil || strings.TrimSpace(capture) != "on" {
+	capture, captureErr := client.run("show-options", "-gv", "mouse-capture")
+	presses, pressErr := client.run("display-message", "-p", "-t", "%0", "#{pane_mouse_presses}")
+	_, counterErr := strconv.ParseUint(strings.TrimSpace(presses), 10, 64)
+	if captureErr != nil || strings.TrimSpace(capture) != "on" || pressErr != nil || counterErr != nil {
 		client.Close()
 		issue := errors.New("skid needs its pane-client tmux build for desktop terminal input")
 		_ = WriteHandoff(filepath.Join(directory, "startup-error"), []byte(issue.Error()))
@@ -89,7 +92,8 @@ func (client *Client) Woken() <-chan os.Signal { return client.woken }
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
 		"#{E:@skid_stage_left}\t#{E:@skid_stage_top}\t#{E:@skid_stage_width}\t#{E:@skid_stage_height}\t" +
-		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}\t#{@skid_notice}\t#{window_zoomed_flag}"
+		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}\t#{@skid_notice}\t" +
+		"#{P:#{?#{==:#{pane_id},%1},#{pane_mouse_presses},}}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
@@ -120,8 +124,13 @@ func (client *Client) State() (State, error) {
 		return State{}, errors.New("invalid compositor state")
 	}
 	state.Live, state.StageKeys, state.Focused = fields[7] == "1", fields[8] == "1", fields[11] == "1"
+	if fields[15] != "" || state.Live {
+		state.StagePresses, err = strconv.ParseUint(fields[15], 10, 64)
+		if err != nil {
+			return State{}, errors.New("invalid compositor state")
+		}
+	}
 	state.Visit, state.End, state.Notice = fields[9], fields[10], fields[14]
-	state.Zoomed = fields[15] == "1"
 	state.Presented = state.Visit != "" && fields[12] == state.Visit
 	return state, nil
 }
@@ -175,18 +184,6 @@ func PresentStage(outcome string, number int) error {
 	client := Client{directory: filepath.Dir(outcome), tmux: "tmux"}
 	visit := strconv.Itoa(number)
 	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; skid-wake")
-}
-
-// ParkStage gives the rail the whole display without resizing or stopping the guest.
-func (client *Client) ParkStage(visit string) error {
-	// A visit with physical stage keys is unzoomed. Use one guarded tmux
-	// command sequence; the event loop verifies the observed zoom afterwards.
-	err := client.whileLive(visit, "select-pane -t %0 ; resize-pane -Z -t %0")
-	var failed *exec.ExitError
-	if errors.As(err, &failed) && len(failed.Stderr) != 0 {
-		return fmt.Errorf("%w · %s", err, displaytext.SingleLine(string(failed.Stderr)))
-	}
-	return err
 }
 
 func (client *Client) Keys(visit string, stage bool) error {

@@ -7,3 +7,5 @@ the paired reader pty test at `4bdd3f7d` timed input to the rendered frame again
 for J0, capture the raw keystrokes in a fresh mac ghostty window outside tmux. compare them with the bytes the compositor delivers and settle the command-shift-arrow and undo variants before the owner chord run. the temporary J0 probe and managed rig were removed at closeout. use a fresh fixture with exact ownership for the provider journeys.
 
 the managed run must verify exact host segments and pane cursors, two-writer undo, routing and clipboard output, stash and interrupt behavior, real image paste, and paired key-to-frame samples. reopen and hash its named evidence and check fixture cleanup independently.
+
+after o18 integration, rerun the field and bar journeys on that exact tree. confirm click and drag edit only the focused field, undo does not change the owner, ctrl+c cancels a bar question, and a pre-edit enter cannot confirm the resulting value. inspect the actual cursor shape and position separately from the unchanged row materials. local package and model checks do not establish physical ghostty delivery or paired input-to-frame timing.

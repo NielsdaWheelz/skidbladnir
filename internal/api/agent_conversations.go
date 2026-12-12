@@ -50,8 +50,10 @@ type AgentConversationRow struct {
 	Pinned         *bool             `json:"pinned,omitempty"`
 	Read           *bool             `json:"read,omitempty"`
 	PinOperation   string            `json:"pinOperation,omitempty"`
-	DeleteArchived bool              `json:"deleteArchived,omitempty"`
 	ReadRevision   string            `json:"readRevision,omitempty"`
+
+	// The exact native root offered for deletion, including any spawned descendants selected by Codex.
+	ArchivedDeleteRoot string `json:"archivedDeleteRoot,omitempty"`
 }
 
 // CatalogTimestamp is the key used to order and continue a saved-history shelf.
@@ -63,12 +65,13 @@ func (row AgentConversationRow) CatalogTimestamp(shelf string) string {
 }
 
 type AgentConversationAction struct {
-	Profile      string            `json:"profile"`
-	CWD          string            `json:"cwd"`
-	Conversation AgentConversation `json:"conversation"`
-	Operation    string            `json:"operation"`
-	Revision     string            `json:"revision,omitempty"`
-	Confirm      bool              `json:"confirm,omitempty"`
+	Profile            string            `json:"profile"`
+	CWD                string            `json:"cwd"`
+	Conversation       AgentConversation `json:"conversation"`
+	Operation          string            `json:"operation"`
+	Revision           string            `json:"revision,omitempty"`
+	Confirm            bool              `json:"confirm,omitempty"`
+	ArchivedDeleteRoot string            `json:"archivedDeleteRoot,omitempty"`
 }
 
 type AgentConversationActionReceipt struct {

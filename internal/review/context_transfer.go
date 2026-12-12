@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
+
+var ErrContextStageMissing = errors.New("prepared child files are not fully staged")
 
 var ErrContextChecksum = errors.New("context checksum failed; restart staging from offset zero")
 
@@ -30,6 +33,7 @@ type contextTransfer struct {
 	Manifest      api.ReviewContextManifest   `json:"manifest"`
 	RequestDigest string                      `json:"requestDigest,omitempty"`
 	Sealed        bool                        `json:"sealed,omitempty"`
+	SealedFiles   int                         `json:"sealedFiles,omitempty"`
 	Canceled      bool                        `json:"canceled,omitempty"`
 }
 
@@ -88,7 +92,8 @@ func validContextItem(item api.ReviewSource, target api.ReviewTarget) bool {
 
 func ValidContextManifest(m api.ReviewContextManifest) bool {
 	if !api.ValidUUID(m.ActionID) || m.Source != m.Destination.Supervisor || m.Length <= 0 ||
-		!api.ValidSHA256(m.SHA256) || m.CitationSHA256 != "" && !api.ValidSHA256(m.CitationSHA256) || !ValidContextDestination(m.Destination) || !validContextRange(m.Source, m.Range) {
+		!api.ValidSHA256(m.SHA256) || m.CitationSHA256 != "" && !api.ValidSHA256(m.CitationSHA256) || !ValidContextDestination(m.Destination) || !validContextRange(m.Source, m.Range) ||
+		!validContextFiles(m.Destination, m.Files) {
 		return false
 	}
 	if m.Range == nil {
@@ -109,6 +114,10 @@ func ValidContextManifest(m api.ReviewContextManifest) bool {
 		})
 }
 
+func validContextFiles(setup api.ReviewAsideSetup, files []api.ReviewAttachment) bool {
+	return len(files) == 0 || setup.Placement.Launch.Valid() && api.ValidReviewContextFiles(setup.Provider, files)
+}
+
 func ValidSealedInput(input api.ReviewInput) bool {
 	ref := input.SealedInput
 	return ref != nil && ref.EffectiveModel != "" && api.ValidUUID(ref.AsideID) && ref.AsideID != ref.Manifest.ActionID && input.Scope == "child" &&
@@ -126,7 +135,7 @@ func (s *Store) PrepareContext(ctx context.Context, action string, req api.Revie
 	var zero api.ReviewContextManifest
 	if !api.ValidUUID(action) || req.Source != req.Destination.Supervisor || req.Source.Machine != s.machine ||
 		!ValidContextDestination(req.Destination) || !validContextRange(req.Source, req.Range) ||
-		(req.Range == nil) != (history == nil) {
+		(req.Range == nil) != (history == nil) || !validContextFiles(req.Destination, req.Files) {
 		return zero, ErrInvalid
 	}
 	body, err := renderSegments(req.Question)
@@ -137,8 +146,14 @@ func (s *Store) PrepareContext(ctx context.Context, action string, req api.Revie
 	if err != nil {
 		return zero, err
 	}
-	if strings.TrimSpace(question) == "" || !validDisplayText(question) {
+	if !validDisplayText(question) {
 		return zero, ErrInvalid
+	}
+	if strings.TrimSpace(question) == "" {
+		if len(req.Files) == 0 {
+			return zero, ErrInvalid
+		}
+		question = "Respond using the attached files."
 	}
 
 	path := s.contextPath("prepared", "", action)
@@ -210,7 +225,7 @@ func (s *Store) PrepareContext(ctx context.Context, action string, req api.Revie
 	}
 	m := api.ReviewContextManifest{
 		ActionID: action, Source: req.Source, Range: req.Range, Destination: req.Destination,
-		Length: int(length), SHA256: hex.EncodeToString(hasher.Sum(nil)), Bounds: bounds,
+		Files: req.Files, Length: int(length), SHA256: hex.EncodeToString(hasher.Sum(nil)), Bounds: bounds,
 		MissingBefore: bounds != nil && bounds.MissingBefore,
 	}
 	var citations *api.ReviewCitationManifest
@@ -234,8 +249,16 @@ func (s *Store) PrepareContext(ctx context.Context, action string, req api.Revie
 		}
 	}
 	// A preview cannot be actionable if its largest serialized page exceeds the ordinary request envelope.
-	pageBytes := base64.StdEncoding.EncodedLen(min(m.Length, api.ReviewPageSize))
-	encoded, err := api.EncodeJSON(api.ReviewContextStage{SessionProtocol: api.ManagedSessionProtocol, Manifest: m, Page: strings.Repeat("A", pageBytes)})
+	largest := m.Length
+	stage := api.ReviewContextStage{SessionProtocol: api.ManagedSessionProtocol, Manifest: m}
+	if last := len(m.Files) - 1; last >= 0 {
+		stage.FileIndex = &last
+		for _, file := range m.Files {
+			largest = max(largest, file.Length)
+		}
+	}
+	stage.Page = strings.Repeat("A", base64.StdEncoding.EncodedLen(min(largest, api.ReviewPageSize)))
+	encoded, err := api.EncodeJSON(stage)
 	if err != nil {
 		return zero, err
 	}
@@ -345,17 +368,29 @@ func validContextOffset(offset int) bool {
 
 func (s *Store) StageContext(aside, action string, offset int, stage api.ReviewContextStage) (out api.ReviewContextProgress, err error) {
 	m := stage.Manifest
-	data, decodeErr := decodeSealedPage(offset, m.Length, stage.Page)
-	if decodeErr != nil || !api.ValidUUID(aside) || aside == action || m.ActionID != action || !ValidContextManifest(m) ||
-		m.Destination.Machine != s.machine {
+	if !api.ValidUUID(aside) || aside == action || m.ActionID != action || !ValidContextManifest(m) ||
+		m.Destination.Machine != s.machine || len(m.Files) != 0 && m.Destination.Placement.Launch.ID != aside {
 		return out, ErrInvalid
+	}
+	length, checksum := m.Length, m.SHA256
+	index := stage.FileIndex
+	if index != nil {
+		if *index < 0 || *index >= len(m.Files) {
+			return out, ErrInvalid
+		}
+		file := m.Files[*index]
+		length, checksum = file.Length, file.SHA256
+	}
+	data, err := decodeSealedPage(offset, length, stage.Page)
+	if err != nil {
+		return out, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	path := s.contextPath("staged", aside, action)
 	record, err := readContext(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if offset != 0 {
+		if offset != 0 || index != nil {
 			return out, ErrStale
 		}
 		d, err := s.load()
@@ -363,7 +398,7 @@ func (s *Store) StageContext(aside, action string, offset int, stage api.ReviewC
 			return out, err
 		}
 		child := d.AsideLaunches[aside]
-		if _, exists := d.Inputs[action]; exists || child.ContextAction == action && child.State == "refused" {
+		if _, exists := d.Inputs[action]; exists || child.ContextAction == action && (len(m.Files) != 0 || child.State == "refused") {
 			return out, ErrStale
 		}
 		dir := s.contextPath("staged", "", "")
@@ -384,6 +419,10 @@ func (s *Store) StageContext(aside, action string, offset int, stage api.ReviewC
 			}
 		}
 		record = contextTransfer{Manifest: m}
+		// An interrupted reap may leave bytes after the old seal is gone.
+		if err := removeContext(path); err != nil {
+			return out, err
+		}
 		if err := saveContext(path, record); err != nil {
 			return out, err
 		}
@@ -392,12 +431,31 @@ func (s *Store) StageContext(aside, action string, offset int, stage api.ReviewC
 	} else if record.Canceled || !reflect.DeepEqual(record.Manifest, m) {
 		return out, ErrStale
 	}
-	out, err = stageSealedPage(path+".input", offset, m.Length, m.SHA256, data, record.Sealed)
+	part, sealed := path+".input", record.Sealed
+	if index != nil {
+		if !record.Sealed || *index > record.SealedFiles {
+			return out, ErrStale
+		}
+		part, sealed = filepath.Join(path+".files", strconv.Itoa(*index)+".input"), *index < record.SealedFiles
+		if !sealed && offset == 0 {
+			if err := os.MkdirAll(filepath.Dir(part), 0700); err != nil {
+				return out, err
+			}
+		}
+	}
+	out, err = stageSealedPage(part, offset, length, checksum, data, sealed)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, ErrStale
+	}
 	if err != nil {
 		return out, err
 	}
-	if out.Sealed && !record.Sealed {
-		record.Sealed = true
+	if out.Sealed && !sealed {
+		if index == nil {
+			record.Sealed = true
+		} else {
+			record.SealedFiles++
+		}
 		if err := saveContext(path, record); err != nil {
 			return out, err
 		}
@@ -411,7 +469,11 @@ func (s *Store) VerifyStagedContext(aside string, m api.ReviewContextManifest) e
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.verifyStagedContext(aside, m)
+	err := s.verifyStagedContext(aside, m)
+	if errors.Is(err, ErrContextStageMissing) {
+		return ErrStale
+	}
+	return err
 }
 
 func (s *Store) verifyStagedContext(aside string, m api.ReviewContextManifest) error {
@@ -422,7 +484,13 @@ func (s *Store) verifyStagedContext(aside string, m api.ReviewContextManifest) e
 	if err != nil {
 		return err
 	}
-	if !record.Sealed || !reflect.DeepEqual(record.Manifest, m) {
+	if record.Canceled || !reflect.DeepEqual(record.Manifest, m) || record.SealedFiles > len(m.Files) {
+		return ErrStale
+	}
+	if !record.Sealed || record.SealedFiles < len(m.Files) {
+		if len(m.Files) != 0 {
+			return ErrContextStageMissing
+		}
 		return ErrStale
 	}
 	return nil
@@ -477,7 +545,12 @@ func removeContext(path string) error {
 	} else if err != nil {
 		return err
 	}
-	return errors.Join(privatefile.Remove(path+".input"), privatefile.Remove(path+".json"))
+	// Revoke the seal before unlinking bytes. A restart must not read a
+	// sealed manifest for a part that teardown has already removed.
+	if err := privatefile.Remove(path + ".json"); err != nil {
+		return err
+	}
+	return errors.Join(os.RemoveAll(path+".files"), privatefile.Remove(path+".input"))
 }
 
 func (s *Store) cleanupStagedContext(action, aside string) error {

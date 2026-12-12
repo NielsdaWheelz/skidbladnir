@@ -2,7 +2,7 @@
 
 ## product contract
 
-browser `x` opens the close actions and `y` submits the selected scope once. inside a native or managed skid visit, `ctrl+]`, `x` opens the same actions. android's native close and unattended `skid close` submit an exact terminal close. `skid close group` and the corresponding explicit client action close only the verified live family and report skipped links. archived and unverified links never extend either action. detach leaves work running.
+browser `x` opens the [close question](desktop-bar.md#63-close) and a fresh enter submits the painted choice once. inside a native stage, chat, live drawer or managed direct visit, `ctrl+] x` asks the same question. standalone native enter does not offer close. android's native close and unattended `skid close` submit an exact terminal close. `skid close group` and the corresponding explicit client action close only the verified live family and report skipped links. desktop reports differences between its prediction and the host’s sealed plan. archived and unverified links never extend either action. detach leaves work running.
 
 preserve saved history, persisted drafts, attachments and sealed results. unfinished work may be lost. external jobs may continue. on affected codex builds, warn in the existing confirmation and cli help that closing this session can also stop an unrelated program. the owner accepts that risk for explicit close. no force flag. never stop a shared daemon to close one conversation. native close acts on the selected terminal’s current foreground, which may differ from what was on screen at selection. archive, handoff, update and recovery retain their existing lossless rules.
 

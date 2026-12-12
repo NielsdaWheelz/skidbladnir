@@ -133,7 +133,7 @@ func (p *passageView) callCard(a requestAttempt, answer *api.Answer) tea.Cmd {
 	epoch := p.latest.Epoch
 	var files map[string][]string
 	if answer != nil && answer.Kind == api.AnswerFields {
-		if draft := p.requestForms[a.Request.Handle]; draft != nil {
+		if draft := p.requestForms[pendingID{kind: pendingRequest, id: a.Request.Handle, scope: epoch}]; draft != nil {
 			files = maps.Clone(draft.files)
 		}
 	}
@@ -164,7 +164,11 @@ func (p *passageView) settleRequestCard(result requestResult) {
 		a.Receipt = &result.receipt
 		p.local.RequestAttempts[a.Action] = a
 		if a.Receipt.State == api.ReceiptResponded {
-			delete(p.requestForms, handle)
+			for id := range p.requestForms {
+				if id.id == handle {
+					delete(p.requestForms, id)
+				}
+			}
 		}
 	} else {
 		var failure *fleetclient.Failure
@@ -191,7 +195,7 @@ func (a requestAttempt) retryable() bool {
 }
 
 func (p *passageView) clearPaintedRequest() {
-	if p.focus != passagePending || p.item.id != p.requestEdit.handle {
+	if p.focus != passagePending || p.item != p.requestEdit.owner {
 		p.requestEdit = requestCardEdit{}
 	}
 	handle := p.paintedReceipt

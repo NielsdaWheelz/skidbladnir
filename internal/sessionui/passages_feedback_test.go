@@ -77,22 +77,29 @@ func TestReaderReceiptAfterNavigation(t *testing.T) {
 	}
 }
 
-func TestReaderIssuesCoverEveryEmbeddedView(t *testing.T) {
+func TestReaderIssuesRevisitsEveryEmbeddedView(t *testing.T) {
 	m := &model{standalone: true, width: 65, height: 16, cursor: -1, ground: ground{noColor: true}}
 	p := &passageView{width: 65, height: 13, browser: m, ground: &m.ground, triage: &m.triage, latestFailure: "source unavailable"}
 	m.tenant = p
 	for _, diff := range []*checkoutDiff{nil, {owner: p, width: p.width, height: p.height, ground: p.ground, request: api.ReviewPageRequest{Kind: "workspace-diff"}, loadError: "comparison unavailable", basePicker: &diffBasePicker{refs: []string{"selected"}}}} {
 		p.diff = diff
+		issue := "source unavailable"
+		if diff != nil {
+			issue = diff.loadError
+		}
 		m.settleBar()
 		normal := m.View().Content
 		m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
-		overlay := m.View().Content
-		if lines := strings.Split(overlay, "\n"); len(lines) != m.height || !strings.Contains(lines[0], "current issues") || !strings.Contains(lines[m.height-1], "esc back") {
-			t.Fatalf("missing full reader overlay: %v", lines)
+		if pg := m.page(); pg == nil || pg.previous != p || m.chat() != nil {
+			t.Fatal("issues did not retire the exact reader")
+		}
+		if lines := strings.Split(m.View().Content, "\n"); len(lines) != m.height || !strings.Contains(lines[pageTitle], "current issues") ||
+			!strings.Contains(lines[pageBody], issue) || !strings.Contains(lines[m.height-1], "esc back") {
+			t.Fatalf("missing issue page: %v", lines)
 		}
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-		if p.diff != diff || m.View().Content != normal {
-			t.Fatal("issues overlay changed the active reader")
+		if after := m.View().Content; m.chat() != p || p.diff != diff || after != normal {
+			t.Fatalf("issues page did not revisit the reader intact\nwant %q\n got %q", normal, after)
 		}
 	}
 }

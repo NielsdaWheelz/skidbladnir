@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/textedit"
 )
 
 type triageAction struct {
@@ -18,6 +16,7 @@ type triageAction struct {
 	change              api.AppLifecycleChange
 	seen                *api.AppLifecycle
 	provider            string
+	host                savedHost
 }
 type triageOutcome struct {
 	action  triageAction
@@ -35,6 +34,13 @@ type triageNotice struct {
 	busy             bool
 	message, problem string
 	retry            []triageAction
+}
+
+func (a triageAction) observe(ctx context.Context, c *fleetclient.Client) (api.AppLifecycleReceipt, error) {
+	if a.host.route != "" {
+		return c.ConversationLifecycleAt(ctx, a.host.authority, a.host.route, a.thread, a.id, nil)
+	}
+	return c.ConversationLifecycle(ctx, a.machine, a.thread, a.id, nil)
 }
 
 func inverseOf(operation string) string {
@@ -112,11 +118,15 @@ func (n *triageNotice) run(ctx context.Context, client *fleetclient.Client, acti
 			var r api.AppLifecycleReceipt
 			var e error
 			if observing[a.id] {
-				r, e = client.ConversationLifecycle(ctx, a.machine, a.thread, a.id, nil)
+				r, e = a.observe(ctx, client)
 			} else {
 				a.id, e = rememberSavedVisibility(ctx, client, a)
 				if e == nil {
-					r, e = client.EditTriage(ctx, a.machine, a.thread, a.id, a.change, a.seen)
+					if a.host.route != "" {
+						r, e = client.ConversationLifecycleAt(ctx, a.host.authority, a.host.route, a.thread, a.id, &a.change)
+					} else {
+						r, e = client.EditTriage(ctx, a.machine, a.thread, a.id, a.change, a.seen)
+					}
 				}
 			}
 			results = append(results, triageOutcome{a, r, e})
@@ -129,7 +139,7 @@ func (n *triageNotice) run(ctx context.Context, client *fleetclient.Client, acti
 					r.err = ctx.Err()
 				case <-time.After(500 * time.Millisecond):
 					a := r.action
-					r.receipt, r.err = client.ConversationLifecycle(ctx, a.machine, a.thread, a.id, nil)
+					r.receipt, r.err = a.observe(ctx, client)
 				}
 			}
 		}
@@ -196,29 +206,14 @@ func (n *triageNotice) accept(msg triageBatch) {
 }
 
 func (m *model) bulkConversationKeys(p *conversationPicker) []key {
-	keys := []key{{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { p.bulk = false; p.bulkConfirm = false; p.bulkCustom = false; return nil }}}
+	var keys []key
 	if m.triage.busy {
-		return keys
-	}
-	if p.bulkCustom {
-		return append(keys, key{keys: []string{"enter"}, show: "enter", label: "snooze at local time", act: func(*model) tea.Cmd {
-			at, err := time.ParseInLocation("2006-01-02 15:04", p.bulkWake.text(), time.Local)
-			if err != nil || !at.After(time.Now()) {
-				m.triage.problem = "enter a future local date and time"
-				return nil
-			}
-			p.bulkCustom = false
-			return m.runSelected(p, "snooze", at.Format(time.RFC3339))
-		}})
-	}
-	if p.bulkConfirm {
-		return append(keys, key{keys: []string{"enter"}, show: "enter", label: "delete selected app histories", act: func(*model) tea.Cmd { return m.runSelected(p, "delete", "") }})
+		return nil
 	}
 	add := func(k, label, op, until string) {
 		keys = append(keys, key{keys: []string{k}, show: k, label: label, rank: 1, act: func(*model) tea.Cmd {
 			if op == "delete" {
-				p.bulkConfirm, p.choice = true, ""
-				return nil
+				return m.askBulkHistoryDelete(p)
 			}
 			return m.runSelected(p, op, until)
 		}})
@@ -234,10 +229,8 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 		add("s", "settle", "settle", "")
 	}
 	if canSnooze {
-		keys = append(keys, key{keys: []string{"c"}, show: "c", label: "choose wake time", act: func(*model) tea.Cmd {
-			p.bulkCustom, p.choice = true, ""
-			p.bulkWake = newField("", textedit.Line, func(value string) bool { return utf8.RuneCountInString(value) <= 16 })
-			return nil
+		keys = append(keys, key{keys: []string{"c"}, show: "c", label: "choose wake time", act: func(m *model) tea.Cmd {
+			return m.askSavedWake(p, func(m *model, at string) tea.Cmd { return m.runSelected(p, "snooze", at) })
 		}})
 		add("1", "snooze for an hour", "snooze", "1")
 		add("9", "snooze until tomorrow at 9", "snooze", "9")
@@ -251,6 +244,10 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 	return keys
 }
 func (m *model) runSelected(p *conversationPicker, op, until string) tea.Cmd {
+	return m.runSelectedAt(p, op, until, nil)
+}
+
+func (m *model) runSelectedAt(p *conversationPicker, op, until string, hosts map[string]savedHost) tea.Cmd {
 	if until == "1" || until == "9" {
 		now := time.Now()
 		wake := now.Add(time.Hour)
@@ -281,11 +278,11 @@ func (m *model) runSelected(p *conversationPicker, op, until string) tea.Cmd {
 		if op == "delete" {
 			q.Confirm = true
 		}
-		actions = append(actions, triageAction{selected.scope.machine, row.Conversation.Thread, newUUID(), q, row.Lifecycle, selected.scope.provider})
+		actions = append(actions, triageAction{selected.scope.machine, row.Conversation.Thread, newUUID(), q, row.Lifecycle, selected.scope.provider, hosts[selected.scope.machine]})
 	}
-	p.bulk, p.bulkConfirm, p.selected = false, false, nil
+	p.selected = nil
 	m.savedBrowser.selected = nil
-	p.screen, p.choice = "actions", ""
+	p.screen = "actions"
 	return m.triage.run(m.ctx, m.client, actions)
 }
 

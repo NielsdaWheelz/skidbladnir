@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -66,28 +68,126 @@ func (m *model) currentRecoveryPeer(choice recoveryChoice, discard bool) *fleetc
 	return nil
 }
 
-func recoveryTerminal(session fleetclient.Session, selected api.ReviewConversation) (fleetclient.RawTerminalTarget, bool) {
+func recoveryTerminal(session fleetclient.Session, choice *recoveryChoice, selected api.ReviewConversation) (fleetclient.RawTerminalTarget, bool) {
 	if session.Slot == nil || len(session.LiveTargets) != 1 || session.Scope == nil || session.Candidate == nil ||
+		session.Scope.Profile != choice.scope.profile ||
 		!selected.MatchesAccount(session.Scope.Provider, session.Scope.Account) ||
 		selected.Thread != session.Candidate.Thread && selected.Thread != session.Candidate.NativeThread {
 		return fleetclient.RawTerminalTarget{}, false
 	}
-	return fleetclient.RawTerminalForLive(session.LiveTargets[0])
+	live := session.LiveTargets[0]
+	if live.Address.Host != choice.authority.Host || live.Address.Enrollment != choice.authority.Enrollment {
+		return fleetclient.RawTerminalTarget{}, false
+	}
+	return fleetclient.RawTerminalForLive(live)
 }
 
-func (m *model) visitRecovery(choice recoveryChoice, selected api.ReviewConversation, slot api.RecoverySlotRef, live api.LiveTarget) tea.Cmd {
-	if peer := m.currentRecoveryPeer(choice, false); peer != nil && selected.MatchesAccount(choice.scope.provider, choice.scope.account) {
-		for _, session := range peer.Sessions {
-			raw, ok := recoveryTerminal(session, selected)
-			if ok && *session.Slot == slot && *raw.Live == live {
-				owner := peer.Row(session)
-				back := m.leaveSavedBrowser()
-				return tea.Batch(back, m.openShellTarget(&owner, raw, 0))
-			}
+func (m *model) recoveryPeerFor(choice *recoveryChoice, target retainedSelection) *fleetclient.Peer {
+	if m.view.kind != viewResume || m.savedBrowser.recovery != choice || target.scope != choice.scope ||
+		!target.row.Conversation.MatchesAccount(choice.scope.provider, choice.scope.account) {
+		return nil
+	}
+	current := m.currentSaved(target)
+	if current == nil || current.row.Archived || current.row.Conversation != target.row.Conversation ||
+		current.row.CWD != target.row.CWD || current.row.Name != target.row.Name {
+		return nil
+	}
+	return m.currentRecoveryPeer(*choice, false)
+}
+
+func (m *model) reopenSavedRecovery(row browserRow, choice *recoveryChoice) tea.Cmd {
+	target := *row.saved
+	if target.row.Archived {
+		m.fail("select an active conversation")
+		return nil
+	}
+	peer := m.recoveryPeerFor(choice, target)
+	if peer == nil {
+		m.fail("recovery changed · select the session again")
+		return nil
+	}
+	selected := target.row.Conversation
+	visits := &recoveryVisits{choice: choice, target: target, anchor: row.key}
+	for _, session := range peer.Sessions {
+		if raw, ok := recoveryTerminal(session, choice, selected); ok {
+			label := raw.PaneID + " · #" + shortID(string(raw.Live.Address.Instance)) + " · " + displaytext.SingleLine(session.Name)
+			visits.terminals = append(visits.terminals, recoveryVisit{*session.Slot, *raw.Live, label})
 		}
 	}
-	m.fail("the selected recovery terminal changed")
+	if len(visits.terminals) != 0 {
+		return m.openPage(&page{place: visits})
+	}
+	settings := "original settings"
+	if choice.useProfileSettings {
+		settings = choice.scope.profile + " current permissions and defaults"
+	}
+	q := &question{verb: "reopen"}
+	q.check = func(m *model) barFacts {
+		peer := m.recoveryPeerFor(choice, target)
+		if r := m.selectedEntry(); r == nil || r.key != row.key || peer == nil {
+			return barFacts{ended: statusFailure{"recovery changed · select the session again"}}
+		}
+		if slices.ContainsFunc(peer.Sessions, func(s fleetclient.Session) bool {
+			_, ok := recoveryTerminal(s, choice, selected)
+			return ok
+		}) {
+			return barFacts{ended: statusFailure{"conversation is now live · choose it again"}}
+		}
+		return barFacts{subject: target.title(), evidence: []string{settings + " · #" + selected.Thread}}
+	}
+	q.perform = func(m *model) tea.Cmd { return m.submitRecovery(*choice, &selected) }
+	m.ask(q)
 	return nil
+}
+
+type recoveryVisit struct {
+	slot  api.RecoverySlotRef
+	live  api.LiveTarget
+	label string
+}
+
+type recoveryVisits struct {
+	choice    *recoveryChoice
+	target    retainedSelection
+	anchor    browserRowKey
+	terminals []recoveryVisit // A refresh cannot change which terminal a row means.
+}
+
+func (v *recoveryVisits) content() pageContent {
+	c := pageContent{title: "recovery · #" + v.target.row.Conversation.Thread + " · " + v.target.title()}
+	for _, terminal := range v.terminals {
+		c.rows = append(c.rows, line{{text: terminal.label}})
+	}
+	return c
+}
+
+func (v *recoveryVisits) keys(_ *model, p *page) []key {
+	return []key{
+		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
+			if i := m.browserKeyIndex(v.anchor); i >= 0 {
+				m.navigateRow(i)
+			}
+			return m.leavePage(p, true)
+		}},
+		{keys: []string{"enter"}, show: "enter", label: "visit terminal", rank: 1, act: func(m *model) tea.Cmd {
+			terminal := v.terminals[p.cursor]
+			if peer := m.recoveryPeerFor(v.choice, v.target); peer != nil {
+				for _, session := range peer.Sessions {
+					raw, ok := recoveryTerminal(session, v.choice, v.target.row.Conversation)
+					if ok && *session.Slot == terminal.slot && *raw.Live == terminal.live {
+						if !m.clearPage(p) {
+							return nil
+						}
+						owner := peer.Row(session)
+						back := m.leaveSavedBrowser()
+						return tea.Batch(back, m.openShellTarget(&owner, raw, 0))
+					}
+				}
+			}
+			m.fail("the selected recovery terminal changed")
+			return nil
+		}},
+	}
 }
 
 func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation) tea.Cmd {
@@ -96,7 +196,6 @@ func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation)
 		return nil
 	}
 	key := api.OperationKey{Incarnation: choice.authority.StoreIncarnation, ID: api.NewUUID()}
-	m.fold = fold{}
 	var back tea.Cmd
 	if m.view.kind == viewResume {
 		back = m.leaveSavedBrowser()
@@ -203,7 +302,7 @@ func boundSavedWriter(s fleetclient.Session, t *api.ReviewTarget) bool {
 
 func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 	p := msg.picker
-	if m.fold.conversations != p || p.search != msg.search || p.target == nil {
+	if !m.savedDetailCurrent(p) || p.search != msg.search || p.target == nil {
 		return nil
 	}
 	p.stop()
@@ -220,7 +319,7 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 		return nil
 	}
 	if row := msg.writer; row != nil {
-		m.fold = fold{}
+		m.closeSavedDetail(p)
 		return m.openManaged(row)
 	}
 	r := *p.target
@@ -235,13 +334,17 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 	form := openCreateForm(m.createWorld(), createForm{machine: fleetclient.Machine{Handle: r.scope.machine, Label: m.peers[i].Label},
 		target: agentTarget{profile: r.scope.profile, mode: mode}, place: folder{path: r.row.CWD}})
 	form.focus = formInterface
-	return m.openDraft(createDraft{createForm: form, retained: &r}, false)
+	m.closeSavedDetail(p)
+	m.openDraft(&createDraft{createForm: form, retained: &r}, nil)
+	return nil
 }
 
 type savedLiveRead struct {
 	search *conversationSearch
 	picker *conversationPicker
 	ref    fleetclient.Reference
+	live   api.LiveTarget
+	store  api.StoreIncarnation
 	result fleetclient.Result
 }
 
@@ -257,20 +360,31 @@ func (m *model) savedVisibility(row *browserRow) tea.Cmd {
 		return nil
 	}
 	ref := row.owner.Session.Ref.Reference
+	live, ok := row.owner.Session.ManagedLiveTarget()
+	store := m.checkoutAuthority(ref.Machine).StoreIncarnation
+	if !ok || store == "" {
+		m.fail("visibility needs a verified conversation")
+		return nil
+	}
 	p := m.openSavedDetail(row, "live visibility")
+	if why := p.host.refusal(m); why != "" {
+		m.fail(why)
+		return m.closeSavedDetail(p)
+	}
+	p.live = &live
 	ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
 	search := &conversationSearch{cancel}
 	p.search = search
 	client := m.client
 	return func() tea.Msg {
 		defer cancel()
-		return savedLiveRead{search, p, ref, client.Execute(ctx, fleetclient.Request{Operation: "info", Ref: ref})}
+		return savedLiveRead{search, p, ref, live, store, client.Execute(ctx, fleetclient.Request{Operation: "info", Ref: ref})}
 	}
 }
 
 func (m *model) acceptSavedLive(msg savedLiveRead) tea.Cmd {
 	p := msg.picker
-	if p != m.fold.conversations || p.search != msg.search {
+	if !m.savedDetailCurrent(p) || p.search != msg.search {
 		return nil
 	}
 	p.stop()
@@ -281,7 +395,9 @@ func (m *model) acceptSavedLive(msg savedLiveRead) tea.Cmd {
 	info := msg.result.Value.(fleetclient.ObservedSession)
 	row := m.rowForReference(msg.ref)
 	if row == nil || !row.Available || row.Session.Ref.Reference != msg.ref || info.Session.Ref.Reference != msg.ref || info.Managed == nil ||
-		!boundSavedWriter(row.Session, info.Managed.Target) {
+		m.checkoutAuthority(msg.ref.Machine).StoreIncarnation != msg.store ||
+		!slices.Contains(row.Session.LiveTargets, msg.live) || !slices.Contains(info.Session.LiveTargets, msg.live) ||
+		info.Managed.Epoch != msg.live.Binding.(api.ManagedBinding).Epoch || !boundSavedWriter(row.Session, info.Managed.Target) {
 		p.problem = "live conversation changed"
 		return nil
 	}
@@ -296,18 +412,18 @@ func (m *model) openSavedVisibility(p *conversationPicker) tea.Cmd {
 	if p.target == nil {
 		return nil
 	}
-	p.screen, p.choice = "visibility", ""
-	if reason := m.savedScopeProblem(p.scope); reason != "" {
-		p.problem = reason
-		return nil
+	p.screen = "visibility"
+	if reason := cmp.Or(p.host.refusal(m), m.savedScopeProblem(p.scope)); reason != "" {
+		m.fail(reason)
+		return m.closeSavedDetail(p)
 	}
 	r := p.target.row
 	if p.anchor.kind != browserSession && (r.Lifecycle == nil || r.Archived && r.Lifecycle.State != "archived") {
-		return nil
+		return m.askSavedOptions(p, m.savedOptions(p))
 	}
-	p.lifecycle = &lifecycleMenu{browser: m, undo: &m.triage, ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: r.Conversation.Thread,
+	p.lifecycle = &lifecycleMenu{browser: m, host: p.host, undo: &m.triage, ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: r.Conversation.Thread,
 		provider: p.scope.provider, current: r.Lifecycle, selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: p.scope.account, CWD: r.CWD}}
-	return p.lifecycle.send(nil, true)
+	return p.lifecycle.send(nil)
 }
 
 func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
@@ -355,17 +471,6 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			m.rebuild()
 		}
 		return nil, true
-	case savedHistoryRead:
-		if p := m.fold.conversations; p != nil && p.history == r.view {
-			if reason := m.savedScopeProblem(p.scope); reason != "" {
-				r.view.loading = false
-				r.view.page = api.ThreadReferencePage{}
-				r.view.problem = reason
-			} else {
-				r.view.accept(r)
-			}
-		}
-		return nil, true
 	case recoverySubmitted:
 		if r.err != nil {
 			m.fail(reviewError(r.err))
@@ -394,13 +499,8 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog()), true
 		}
 	case lifecycleReply:
-		if p := m.fold.conversations; r.menu.browser == m || p != nil && p.lifecycle == r.menu {
-			changed := r.menu.id != ""
-			r.menu.accept(r)
-			if changed {
-				return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog()), true
-			}
-			return nil, true
+		if r.menu.browser == m {
+			return m.settleBrowserLifecycle(m.savedBrowser.detail, r), true
 		}
 	}
 	return nil, false

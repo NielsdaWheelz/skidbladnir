@@ -251,8 +251,8 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   ctrl+right opens held selections in managed chat.
   ctrl+] then b goes back from a quote or side chat.
   ctrl+] then d detaches the visit and leaves the session running.
-  ctrl+] then x asks to close the session and its descendants.
-  in a native terminal, ctrl+] twice sends one literal ctrl+].
+  in managed chat, ctrl+] then x asks to close the session and its descendants.
+  detach is the only direct native shortcut. ctrl+] twice sends one literal ctrl+].
   choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},
@@ -333,8 +333,9 @@ skid workspace-trust grant (--machine LABEL | --machine-id HANDLE) --id UUID --s
 skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   inspect shows the selected account, canonical workspace and scope. grant
   takes the inspected profile, provider, account, cwd, root, scope and optional
-  launchId as a JSON object on stdin. for home consent, inspect with a fresh
-  launch id, grant with that same id, then separately start with that id.
+  launchId as a JSON object on stdin. for home or scratch, inspect with a
+  fresh launch id, grant with that same id, then separately start with it.
+  scratch inspection does not create the folder.
   observe reads the original grant by id without granting consent.
 `},
 	{"shell", `skid shell REF [--json]
@@ -351,6 +352,7 @@ skid close --machine-id HANDLE --id OPERATION_KEY --recover-session UUID --if-re
 skid close REF --id OPERATION_KEY --observe
   closes one exact terminal without sending an interrupt. managed close stops
   its writer. saved history stays and unfinished work may be lost.
+  on affected codex builds, closing can stop an unrelated program.
   group also closes independently verified descendants without another prompt.
   unknown descendants are left alone and reported.
   --observe reads the original receipt. use the exact reference from skid list.

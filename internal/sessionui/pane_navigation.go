@@ -209,6 +209,39 @@ func (m *model) paneFocus() (navRegion, navTarget, bool) {
 	return m.nav.region, m.nav.items[m.nav.region].target, true
 }
 
+func (m *model) panePrefixHint(width int) line {
+	origin := m.shortcutOrigin
+	if origin == nil || m.paneModal() {
+		return nil
+	}
+	choices := []key{{show: "x", label: "close"}, {show: "n", label: "new"}, {show: "c", label: "clone"}}
+	literal := true
+	switch owner := origin.(type) {
+	case navManaged:
+		if !m.samePaneReader(owner) {
+			return nil
+		}
+		if owner.drawer == nil {
+			choices = append(choices, key{show: "d", label: "detach"}, key{show: "b", label: "back"})
+			literal = false
+		} else {
+			choices = append(choices, key{show: "d", label: "close drawer"})
+		}
+	case navNative:
+		if m.navRoute == nil || m.currentPaneBinding() != owner {
+			return nil
+		}
+		choices = append(choices, key{show: "d", label: "detach"})
+	}
+	if m.navFrame.canBegin(origin) {
+		choices = append(choices, key{show: "tab", label: "panes"})
+	}
+	if literal {
+		choices = append(choices, key{show: "ctrl+]", label: "literal"})
+	}
+	return prefixHints(width, "ctrl+]", choices...)
+}
+
 func (m *model) paneHint(region navRegion, width int) line {
 	name := [...]string{"browser", "work", "sidebar", "tabs"}[region]
 	action := "select an item"

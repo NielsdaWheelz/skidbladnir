@@ -434,13 +434,12 @@ func (m *model) spendKeyTable() (keys []key, canMove bool) {
 		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "set price…", rank: 1, act: func(m *model) tea.Cmd {
 			v.cursor = row
 			v.editPrice(target.model)
-			m.fold.usage.scrolled = [2]int{}
 			return nil
 		}})
 		if target.priced {
 			keys = append(keys, key{keys: []string{"x"}, show: "x", label: "clear price", rank: 2, act: func(m *model) tea.Cmd {
-				v.cursor, m.fold.usage.scrolled = row, [2]int{}
-				return m.savePrice(priceDraft{model: target.model, clear: true, targets: slices.Clone(v.selected)})
+				v.cursor = row
+				return m.askPrice(priceDraft{model: target.model, clear: true, targets: slices.Clone(v.selected)})
 			}})
 		}
 	}
@@ -484,4 +483,12 @@ func (m *model) spendKeyTable() (keys []key, canMove bool) {
 		}})
 	}
 	return keys, len(rows) > 1
+}
+
+func groupedDigits(n int) string {
+	text := strconv.Itoa(n)
+	for i := len(text) - 3; i > 0; i -= 3 {
+		text = text[:i] + "," + text[i:]
+	}
+	return text
 }

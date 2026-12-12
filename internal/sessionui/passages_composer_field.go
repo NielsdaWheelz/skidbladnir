@@ -80,8 +80,7 @@ func (e composerEditor) remember(m textedit.Memory, at textedit.Cursor) {
 
 func (p *passageView) composerClaims(key tea.KeyPressMsg) bool {
 	child := p.child
-	return p.focus == passageEditor && (child == nil || child.field == childQuestion && !child.preview &&
-		!child.Confirmed && child.Trust == nil && !child.busy()) && textedit.Claims(textedit.Lines, tea.Key(key))
+	return p.focus == passageEditor && (child == nil || child.editable()) && textedit.Claims(textedit.Lines, tea.Key(key))
 }
 
 func (p *passageView) editorRange() (int, int) {
@@ -229,7 +228,7 @@ func (p *passageView) tryInsertText(text string) (tea.Cmd, bool) {
 }
 
 func (p *passageView) applyComposer(e composerEditor, doc textedit.Doc, m textedit.Memory, edit textedit.Edited) (tea.Cmd, bool) {
-	if p.child != nil && p.child.busy() {
+	if p.child != nil && !p.child.editable() {
 		return nil, false
 	}
 	if edit.Start == edit.End && len(edit.Insert) == 0 {
@@ -303,9 +302,6 @@ func (p *passageView) composerPointer(msg tea.MouseMsg, painted composerHit) boo
 		p.browser.selectField(nil)
 		p.clearSelection()
 		p.focus = passageEditor
-		if p.child != nil {
-			p.child.field = childQuestion
-		}
 	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		if !p.composerDrag || mouse.Button != tea.MouseLeft {
 			return false
