@@ -61,10 +61,14 @@ func (m *model) changeSavedConversation(row api.AgentConversationRow, operation 
 
 func (m *model) sendSavedConversation(p *conversationPicker, host savedHost, row api.AgentConversationRow, operation string, confirm bool) tea.Cmd {
 	if p.target == nil || p.sendingChange || host.refusal(m) != "" ||
-		p.target.row.Conversation != row.Conversation || p.target.row.CWD != row.CWD {
+		p.target.row.Conversation != row.Conversation || p.target.row.CWD != row.CWD ||
+		confirm && p.target.row.ArchivedDeleteRoot != row.ArchivedDeleteRoot {
 		return nil
 	}
 	input := api.AgentConversationAction{Profile: p.scope.profile, CWD: row.CWD, Conversation: row.Conversation, Operation: operation, Confirm: confirm}
+	if confirm {
+		input.ArchivedDeleteRoot = row.ArchivedDeleteRoot
+	}
 	for _, change := range m.savedBrowser.pending {
 		if change.Machine == p.scope.machine && !change.CheckOnly && change.Request == input {
 			return m.openSavedReminder(p, change, true)
@@ -123,13 +127,17 @@ func savedChangeOutcome(msg savedConversationActionMsg) (status string, terminal
 		return "change conflict", true, true
 	case "applied", "observed":
 		target := change.Request.Conversation
-		if r.Conversation != nil && *r.Conversation == target || r.NativeID == target.Thread && (r.Conversation == nil || r.Conversation.MatchesAccount(target.Provider, target.Account)) {
-			if r.State == "observed" {
-				return "requested state observed", true, false
-			}
-			return "change applied", true, false
+		matches := r.Conversation != nil && *r.Conversation == target || r.NativeID == target.Thread && (r.Conversation == nil || r.Conversation.MatchesAccount(target.Provider, target.Account))
+		if root := change.Request.ArchivedDeleteRoot; root != "" {
+			matches = r.NativeID == root && r.Conversation != nil && *r.Conversation == target
 		}
-		return "change unconfirmed · receipt mismatch", false, true
+		if !matches {
+			return "change unconfirmed · receipt mismatch", false, true
+		}
+		if r.State == "observed" {
+			return "requested state observed", true, false
+		}
+		return "change applied", true, false
 	}
 	return "change unknown", false, true
 }

@@ -198,7 +198,8 @@ func validRetainedRow(row api.AgentConversationRow, provider agentruntime.Provid
 		row.NativePrior != nil && (provider != agentruntime.ProviderAntigravity || !row.NativePrior.Valid()) ||
 		!validWorkspacePath(row.CWD) || !validPinOperation(row, provider) ||
 		row.Archived && provider != agentruntime.ProviderCodex && (row.Lifecycle == nil || row.Lifecycle.State != "archived") ||
-		row.NativeArchived && (!row.Archived || provider != agentruntime.ProviderCodex) || row.DeleteArchivedTree && !row.NativeArchived ||
+		row.NativeArchived && (!row.Archived || provider != agentruntime.ProviderCodex) ||
+		row.ArchivedDeleteRoot != "" && (!row.NativeArchived || !api.ValidUUID(row.ArchivedDeleteRoot)) ||
 		len(row.ReadRevision) > 256 || strings.ContainsFunc(row.ReadRevision, displaytext.IsControl) {
 		return false
 	}

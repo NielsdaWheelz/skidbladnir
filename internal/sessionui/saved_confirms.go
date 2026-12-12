@@ -62,7 +62,7 @@ func (m *model) currentSaved(s retainedSelection) *retainedSelection {
 func savedDeleteSame(before, now api.AgentConversationRow) bool {
 	if before.Conversation != now.Conversation || before.CWD != now.CWD ||
 		before.Name != now.Name || before.UpdatedAt != now.UpdatedAt ||
-		before.Archived != now.Archived || before.DeleteArchivedTree != now.DeleteArchivedTree {
+		before.Archived != now.Archived || before.ArchivedDeleteRoot != now.ArchivedDeleteRoot {
 		return false
 	}
 	if before.Lifecycle == nil || now.Lifecycle == nil {
@@ -73,7 +73,7 @@ func savedDeleteSame(before, now api.AgentConversationRow) bool {
 }
 
 func (m *model) askNativeHistoryDelete(p *conversationPicker) tea.Cmd {
-	if p.target == nil || !p.target.row.Archived || !p.target.row.DeleteArchivedTree {
+	if p.target == nil || !p.target.row.Archived || p.target.row.ArchivedDeleteRoot == "" {
 		return nil
 	}
 	s := *p.target
@@ -91,7 +91,7 @@ func (m *model) askNativeHistoryDelete(p *conversationPicker) tea.Cmd {
 		if now == nil || !savedDeleteSame(s.row, now.row) {
 			return barFacts{ended: statusFailure{"saved archive changed · choose it again"}}
 		}
-		scope := "codex may delete spawned chats too · #" + s.row.Conversation.Thread
+		scope := "codex may delete spawned chats too · #" + s.row.ArchivedDeleteRoot
 		return barFacts{subject: s.title() + " on " + s.scope.machine,
 			evidence: []string{scope + " · last active " + savedActivity(s.row.UpdatedAt), scope}}
 	}

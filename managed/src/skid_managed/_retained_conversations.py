@@ -480,7 +480,7 @@ async def codex_rows(
             and object_value(native.get("status")).get("type") == "notLoaded"
             and "thread.delete_archived_tree" in grants
         ):
-            row["deleteArchivedTree"] = True
+            row["archivedDeleteRoot"] = item.native_id
         read = occurrence.states
         if read is not None and "firstUnread" in (position := object_value(read)):
             row["read"] = position["firstUnread"] is None
@@ -1004,7 +1004,12 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             snapshot=(records, retired),
         )
 
-    selected = (binding(thread) or binding(thread, native=True)) if thread else None
+    selected = None
+    if thread:
+        if options.operation == "thread.delete_archived_tree":
+            selected = binding(thread, native=True)
+        else:
+            selected = binding(thread) or binding(thread, native=True)
     preview = options.page_kind == "saved"
     def app_preview() -> dict:
         from ._app_history import reference_page

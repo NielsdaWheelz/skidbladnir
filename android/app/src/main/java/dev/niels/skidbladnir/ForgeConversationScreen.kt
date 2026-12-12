@@ -96,10 +96,11 @@ internal fun ForgeConversationScreen(
     }
     var deleteSelection by remember(request) { mutableStateOf<RetainedConversation?>(null) }
     deleteSelection?.takeIf { enabled }?.let { row ->
+        val root = row.archivedDeleteRoot ?: return@let
         AlertDialog(
             onDismissRequest = { deleteSelection = null },
             title = { Text("Permanently delete archived conversation?") },
-            text = { Text("${row.title}\n#${row.conversation.thread}\nCodex deletes its saved history and may also delete chats spawned from this one.") },
+            text = { Text("${row.title}\n#$root\nCodex deletes its saved history and may also delete chats spawned from this one.") },
             dismissButton = { TextButton(onClick = { deleteSelection = null }) { Text("Cancel") } },
             confirmButton = {
                 TextButton(onClick = {
@@ -196,7 +197,7 @@ internal fun ForgeConversationScreen(
                                 enabled = enabled && picker.pendingAction?.running != true,
                                 onClick = { controller.changeForgeConversation(request, row) },
                             ) { Text(if (row.pinned == true) "Unpin" else "Pin") }
-                            if (row.archived && row.deleteArchivedTree) TextButton(
+                            if (row.archived && row.archivedDeleteRoot != null) TextButton(
                                 enabled = enabled && picker.pendingAction?.running != true,
                                 onClick = { deleteSelection = row },
                             ) { Text("Delete archive") }

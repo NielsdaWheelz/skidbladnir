@@ -72,12 +72,16 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 		(!appAction && input.Conversation.Provider != "Codex") ||
 		(!appAction && !read && !deleteArchivedTree && input.Operation != "thread.pin" && input.Operation != "thread.unpin") ||
 		input.Confirm != deleteArchivedTree ||
+		deleteArchivedTree && !api.ValidUUID(input.ArchivedDeleteRoot) || !deleteArchivedTree && input.ArchivedDeleteRoot != "" ||
 		read != (input.Revision != "") || len(input.Revision) > 256 || strings.ContainsFunc(input.Revision, displaytext.IsControl) ||
 		!filepath.IsAbs(input.CWD) || filepath.Clean(input.CWD) != input.CWD || len(input.CWD) > 4096 || strings.ContainsFunc(input.CWD, displaytext.IsControl) {
 		if !first {
 			return result, ErrRetainedUnavailable
 		}
 		return result, ErrConversationActionInvalid
+	}
+	if !first && deleteArchivedTree && record.NativeThread != input.ArchivedDeleteRoot {
+		return result, ErrRetainedUnavailable
 	}
 	store := func() error {
 		data, err := api.EncodeJSON(record)
@@ -158,6 +162,9 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 		if err != nil {
 			return result, err
 		}
+		if deleteArchivedTree && (app != selected.Thread || resolved != input.ArchivedDeleteRoot) {
+			return result, store()
+		}
 		selected.Thread, native = app, resolved
 		record.NativeThread = native
 		if deleteArchivedTree {
@@ -172,7 +179,8 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 			if err != nil || page.Truncated {
 				return result, ErrRetainedUnavailable
 			}
-			if len(page.Conversations) != 1 || page.Conversations[0].Conversation != selected || !page.Conversations[0].DeleteArchivedTree {
+			if len(page.Conversations) != 1 || page.Conversations[0].Conversation != selected ||
+				page.Conversations[0].ArchivedDeleteRoot != input.ArchivedDeleteRoot {
 				return result, store()
 			}
 			dormant, err := manager.conversationDormancy(ctx, selected)

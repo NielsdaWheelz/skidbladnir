@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.util.UUID
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -20,7 +21,7 @@ internal data class RetainedConversation(
     val read: Boolean? = null,
     val pinOperation: String? = null,
     val readRevision: String? = null,
-    val deleteArchivedTree: Boolean = false,
+    val archivedDeleteRoot: String? = null,
     val lifecycle: ConversationVisibility? = null,
     val nativePrior: LifecycleOperationKey? = null,
 ) {
@@ -92,6 +93,7 @@ internal data class SavedConversationAction(
     val operation: String,
     val revision: String? = null,
     val confirm: Boolean = false,
+    val archivedDeleteRoot: String? = null,
 )
 
 @Serializable
@@ -111,7 +113,11 @@ internal data class ForgeConversationScope(
             row.conversation.thread.isNotBlank() && row.cwd.startsWith('/') &&
             WorkingDirectoryPath.parse(row.cwd) != null &&
             (row.nativePrior == null || provider == AgentProvider.Antigravity) &&
-            (!row.archived || provider == AgentProvider.Codex || row.lifecycle?.state == "archived")
+            (!row.archived || provider == AgentProvider.Codex || row.lifecycle?.state == "archived") &&
+            (row.archivedDeleteRoot?.let { root ->
+                row.archived && provider == AgentProvider.Codex &&
+                    runCatching { UUID.fromString(root).toString() }.getOrNull() == root
+            } ?: true)
 
     fun canReopen(row: RetainedConversation): Boolean = accepts(row) &&
         if (row.nativePrior == null) mode == LaunchMode.Managed else nativeAvailable && !row.archived
