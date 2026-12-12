@@ -524,6 +524,14 @@ write or executor violates `Once`. the witness reaches an opened layout.
 manifest `skid-bar15-plain-trust-model-5a47802/evidence.sha256`, sha256
 `09de0c59d235f056dc908d6921ecbc55e7a27cd73e2e2ef5415a26be1efa3f38`.
 
+[`ArchiveDeleteBinding.tla`](models/ArchiveDeleteBinding.tla) models a
+painted native root, a confirmation and host dispatch while the app id
+stays fixed across a rebind. the strong check exhausted 11 states. removing
+the exact-root comparison dispatches to the replacement. the witness
+still reaches a delete of the confirmed root.
+reopened `skid-bar-archive-binding-model.bIs4wznk/evidence.sha256`, sha256
+`2fec4d2b449506ece41c66a3c10a5cd40493714e97c973371f0a6268f05279b6`.
+
 the earlier cumulative check of the bar, close owner, desktop text,
 focus, request and status models passed 24 strong configs. all 108 weak and
 witness configs violated their named condition. reopened index
@@ -711,6 +719,22 @@ feedback in at most 183.9 ms. both cleanups passed for all three journeys.
 reopened `skid-bar15-saved-verbs-mac-3323eaf3/evidence.sha256`, sha256
 `371fef236b1083cd13c747d14212a39249a334927a0ff9753041ef1c56b77f4b`.
 
+ten signed native archive journeys on `e8bb2c34` used codex `0.177.3`
+and skid6. the complete root id fit at 80 columns. early enter, cancel,
+and clicking another archive left every rollout intact. confirming sent
+one keyed root request, whose receipt could be read without another write.
+native readback found the exact root and spawned child gone and the
+unrelated archive unchanged. the 320 first-feedback samples were at most
+180.4 ms. codex completed within 2.71 s. both cleanups passed in every run.
+the final `d7309c43` replay confirmed that the catalog, painted warning,
+request and receipt carry the same native id. progress painted in 168.5 ms
+and both cleanups passed. separate host probes reproduced a replacement
+binding dispatch on the old code and verified refusal before the new code
+calls codex. the jarvis decoder accepted the actual mac catalog row.
+reopened `skid-bar-native-archive-qualified-d7309c43/evidence.sha256`, sha256
+`f65ea652f173c43dafd3342a2c55682be93ef717db2061a81b45cfdc86121673`.
+[reopened receipts and handset limit](issues/managed-archived-delete.md)
+
 ## 11. acceptance
 
 1. outside the transcript's provider questions, no skid question paints anywhere but the three bar rows, at 80×24, 120×40 and 170×36.
@@ -783,14 +807,18 @@ reopened `skid-bar15-saved-verbs-mac-3323eaf3/evidence.sha256`, sha256
 - the stage dims while the bar holds the keys (D8).
 - the compositor needs the skid6 tmux press counter. physical stage input can revoke a question even across coalesced wakeups. a bare programmatic pane selection does not revoke it.
 - the owner accepted codex's native archive deletion behavior on 2026-12-11.
-  the confirmation names the selected archive and says that codex may also
-  delete chats spawned from it. the provider chooses the affected descendants
-  at deletion. the catalog offers `deleteArchivedTree` and the client confirms
-  `thread.delete_archived_tree`. the old capability and write operation
-  are retired. roll out the jarvis catalog reader with the gateway under O19.
+  the confirmation names the selected archive, shows its full id and says
+  that codex may also delete chats spawned from it. the provider chooses the
+  affected descendants at deletion. the catalog and `thread.delete_archived_tree`
+  request carry `archivedDeleteRoot`. the host compares it with the current
+  native binding before dispatch. roll out the jarvis catalog reader with the
+  gateway under O19.
 
 ## 14. risks and unknowns
 
+- independent archive-cut review found two ways a saved id could resolve
+  to a different native root. both were repaired. the requested opus review
+  task remains open. skid could not find its supervising turn.
 - macbook rehearsals use the reviewed dev-server detached runner from the pinned deployment tree. the checks wait for the mac when it is offline.
 - a real mac fixture observed SIGWINCH at two changed sizes, none on the
   same-size `resize-pane`, and none through every sampled native create and

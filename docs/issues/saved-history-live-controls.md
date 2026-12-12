@@ -1,32 +1,11 @@
-# qualify destructive saved-history controls on their native owners
+# qualify saved restore with the terminal server present
 
-the cut 10 preview fixture exercises real claude journal reads, the stage page, row return and prefix routing. it cannot prove native archive deletion because claude does not offer that operation. the available codex fixture reports status and a canned catalog, and does not own a disposable native archive. no fake successful reply proves deletion.
-
-on 2026-12-11 the owner accepted codex's native deletion scope. the
-confirmation discloses that codex can also delete spawned descendants of
-the selected archive. signed `0.174.0` and `0.177.3` each passed private
-root and spawned-child deletion on all three enrolled account selectors.
-a same-title archive survived and an independent fork reference prevented
-deletion of its own parent. the old `0.171.0` archive delete grants were
-retired. `0.177.3` adds only the new archive delete grant.
-
-the signed `0.174.0` macbook probe observed a root with no descendants,
-then reopened it and spawned one real indexed native child. the original
-`thread/delete {threadId}` removed both native rollouts. an unrelated
-archive remained, and a separate native fork reference still blocked
-deletion of its parent. this disproves a leaf-only grant based on an
-earlier catalog read. the private fixture and detached checkout cleaned
-up. receipt `skid-bar-native-archive-0174-c4488059-cdade856` sha256
-`bbe15b6fd72387755b9a72bdcb9fffe807b27ce9d27fc67ebb6d1dedf5313404`.
-
-qualify these controls on macbook with isolated signed fixtures:
-
-- archive a native root with a spawned child and an unrelated conversation
-  in one disposable account. check cancel and changed selection, then
-  confirm the selected root. check native root and child removal, the
-  unrelated conversation, and the original receipt.
-- repeat restore with the native terminal server still present. the
-  [writer-replacement proof](live-visibility-replacement.md) is separate.
+repeat restore with the native terminal server still present. archive a
+disposable retired app, reopen its archived row and restore it through
+the saved picker. verify one exact keyed restore, the unchanged terminal
+server, and no new writer. the previous terminal-present setup stopped
+during archive. the [writer-replacement proof](live-visibility-replacement.md)
+and [packaged handset deletion](managed-archived-delete.md) are separate.
 
 the isolated `c4488059` macbook runs passed two real owner journeys. bulk
 deleted only the two selected app histories and their side chats, with the
