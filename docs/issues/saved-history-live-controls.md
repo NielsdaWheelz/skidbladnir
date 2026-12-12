@@ -2,11 +2,13 @@
 
 the cut 10 preview fixture exercises real claude journal reads, the stage page, row return and prefix routing. it cannot prove native archive deletion because claude does not offer that operation. the available codex fixture reports status and a canned catalog, and does not own a disposable native archive. no fake successful reply proves deletion.
 
-
-the catalog requires codex `0.174.0`. the earlier archived-delete grants
-were for the signed `0.171.0` binary. on 2026-12-11 the owner accepted
-codex's native deletion scope. the confirmation discloses that codex can
-also delete spawned descendants of the selected archive.
+on 2026-12-11 the owner accepted codex's native deletion scope. the
+confirmation discloses that codex can also delete spawned descendants of
+the selected archive. signed `0.174.0` and `0.177.3` each passed private
+root and spawned-child deletion on all three enrolled account selectors.
+a same-title archive survived and an independent fork reference prevented
+deletion of its own parent. the old `0.171.0` archive delete grants were
+retired. `0.177.3` adds only the new archive delete grant.
 
 the signed `0.174.0` macbook probe observed a root with no descendants,
 then reopened it and spawned one real indexed native child. the original

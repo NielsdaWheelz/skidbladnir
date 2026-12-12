@@ -28,10 +28,10 @@ async def account_observation(client: CodexAppServerClient) -> object:
 
 
 async def pages(client: CodexAppServerClient, params: dict) -> AsyncIterator[tuple[list, dict]]:
-    # This release qualifies account filtering and the logical index on this
+    # These releases qualify account filtering and the logical index on this
     # connection. An older server can silently ignore unknown list parameters.
     agent = client.metadata.get("userAgent")
-    if not isinstance(agent, str) or not agent.partition(" ")[0].endswith("/0.174.0"):
+    if not isinstance(agent, str) or not agent.partition(" ")[0].endswith(("/0.174.0", "/0.177.3")):
         raise ArchiveError("unsupported")
     cursors: set[str] = set()
     while True:

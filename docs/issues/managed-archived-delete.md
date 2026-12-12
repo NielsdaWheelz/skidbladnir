@@ -9,10 +9,10 @@ provider `2d82d36` carried grants for all three enrolled profiles on codex
 parent. the fork, parent and same-title sibling remained readable after
 deletion of the other archive. these are historical results.
 
-the catalog requires `0.174.0`. a signed macbook probe showed that native
-deletion can remove spawned descendants along with the chosen archive.
-the owner accepted that scope on 2026-12-11. both clients disclose it in
-the confirmation. [reproduction and receipt](saved-history-live-controls.md)
+the owner accepted codex's native deletion scope on 2026-12-11. both
+clients disclose that the chosen archive and its spawned chats may be
+deleted. signed macbook probes qualified codex `0.174.0` and `0.177.3`
+for all three enrolled account selectors. [reproduction and receipts](saved-history-live-controls.md)
 
 qualify confirmation, native subtree deletion and unrelated archive
 preservation on the packaged physical handset. prior retained-window

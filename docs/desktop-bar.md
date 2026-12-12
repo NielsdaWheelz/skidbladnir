@@ -786,7 +786,8 @@ reopened `skid-bar15-saved-verbs-mac-3323eaf3/evidence.sha256`, sha256
   the confirmation names the selected archive and says that codex may also
   delete chats spawned from it. the provider chooses the affected descendants
   at deletion. the catalog offers `deleteArchivedTree` and the client confirms
-  `thread.delete_archived_tree`. app-only deletion has its own scope.
+  `thread.delete_archived_tree`. the old capability and write operation
+  are retired. roll out the jarvis catalog reader with the gateway under O19.
 
 ## 14. risks and unknowns
 
